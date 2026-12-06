@@ -5,6 +5,7 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider};
+use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
@@ -16,6 +17,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -108,6 +110,16 @@ impl Broker {
 
     /// A broker whose relay backs off from `backoff_min` doubling to `backoff_max`.
     fn with_backoff(provider: FakeProvider, backoff_min: Duration, backoff_max: Duration) -> Self {
+        Self::with_clock(provider, backoff_min, backoff_max, Clock::system())
+    }
+
+    /// A broker on `clock`, whose relay backs off from `backoff_min` to `backoff_max`.
+    fn with_clock(
+        provider: FakeProvider,
+        backoff_min: Duration,
+        backoff_max: Duration,
+        clock: Clock,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
         let stop = tx.clone();
@@ -124,7 +136,7 @@ impl Broker {
             let options = HostOptions {
                 platform: "linux",
                 staging_build: true,
-                clock: Clock::system(),
+                clock,
                 secrets: Box::new(move |_| Box::new(Shared(Arc::clone(&store)))),
                 relay: Some(RelaySetup {
                     events: relay,
@@ -1382,6 +1394,45 @@ fn an_approval_that_does_not_take_effect_is_reported_to_the_host() {
     peer.attach(&key, GENERATION - 1, "running", json!([]));
     broker.expect(&mut Some(&mut peer), |l| {
         l["type"] == "grant_failed" && l["code"] == "lease_behind" && l.get("request_id").is_none()
+    });
+    broker.finish();
+}
+
+#[test]
+fn a_refused_approval_names_its_request_however_many_are_waiting() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    let clock = Clock::new(move || now() + offset.load(Ordering::SeqCst));
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        clock,
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    // As many approvals as the grant store holds consents, none answered yet.
+    let mut creates: Vec<Value> = (1..=MAX_CONSENTS)
+        .map(|i| allowed(&mut broker, &mut peer, &format!("req-{i}")))
+        .collect();
+    // Once those consents expire, the person allows one more: more approvals are now
+    // waiting for the Gateway than the store holds consents.
+    ahead.store(CONSENT_TTL_MS + 1_000, Ordering::SeqCst);
+    let last = format!("req-{}", MAX_CONSENTS + 1);
+    creates.push(allowed(&mut broker, &mut peer, &last));
+
+    // The Gateway refuses the oldest create and the newest: each names its request.
+    peer.fail(&creates[0], "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-1"));
+    peer.fail(&creates[MAX_CONSENTS], "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), move |l| {
+        l["type"] == "grant_failed" && l["code"] == "grant_not_created" && l["request_id"] == *last
     });
     broker.finish();
 }

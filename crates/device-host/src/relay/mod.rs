@@ -178,7 +178,7 @@ pub(crate) struct Queued {
 /// what to share (the Wayland portal), only the screens they shared count, and none before
 /// they first shared one.
 ///
-/// The list is sent at attach only: the Gateway has no message for a change after it.
+/// The list is sent at attach only; reporting a change after attach is not done here yet.
 #[derive(Debug, Clone, Default)]
 pub struct DisplaySnapshot(Arc<Mutex<Vec<wire::Display>>>);
 

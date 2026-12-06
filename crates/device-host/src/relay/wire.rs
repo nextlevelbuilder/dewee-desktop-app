@@ -171,6 +171,9 @@ pub struct ChallengeResponse {
 /// The most displays an attach reports, as the Gateway bounds the list.
 pub const MAX_DISPLAYS: usize = 16;
 
+/// The largest scale factor the Gateway accepts for a display.
+pub const MAX_SCALE_FACTOR: f64 = 16.0;
+
 /// A rectangle in global OS coordinates (`Rect`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Rect {
@@ -198,8 +201,8 @@ pub struct Display {
 }
 
 /// The displays an attach reports, from the provider's list: the first
-/// [`MAX_DISPLAYS`] with a distinct id, a size and a finite scale above zero, in the
-/// provider's order. The Gateway refuses an attach whose list breaks one of these, so a
+/// [`MAX_DISPLAYS`] with a distinct id, a size, and a scale above zero and at most
+/// [`MAX_SCALE_FACTOR`], in the provider's order. The Gateway refuses an attach whose list breaks one of these, so a
 /// display that would is left out rather than failing every attach.
 pub fn displays(list: &[DisplayInfo]) -> Vec<Display> {
     let mut out: Vec<Display> = Vec::new();
@@ -211,6 +214,7 @@ pub fn displays(list: &[DisplayInfo]) -> Vec<Display> {
             && d.bounds.height > 0
             && d.scale_factor.is_finite()
             && d.scale_factor > 0.0
+            && d.scale_factor <= MAX_SCALE_FACTOR
             && !out.iter().any(|o| o.id == d.id.as_str());
         if usable {
             out.push(Display {
@@ -481,11 +485,13 @@ mod tests {
             info("3", 800, 0.0),
             info("4", 800, f64::NAN),
             info("5", 800, f64::INFINITY),
+            info("7", 800, 16.5),
+            info("8", 800, MAX_SCALE_FACTOR),
             info("6", 1920, 1.25),
         ];
         let out = displays(&list);
         let ids: Vec<&str> = out.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, ["1", "6"]);
+        assert_eq!(ids, ["1", "8", "6"]);
         assert_eq!(
             serde_json::to_value(&out[0]).unwrap(),
             json!({

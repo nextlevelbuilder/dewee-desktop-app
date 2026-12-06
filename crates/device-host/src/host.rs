@@ -16,7 +16,7 @@ use crate::relay::{
     RelayOptions, RelayParams, RelaySetup, SharedBackoff, COMMAND_INPUTS,
 };
 use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
-use dewee_device_broker::{FileJournal, LoadOutcome};
+use dewee_device_broker::{FileJournal, LoadOutcome, CONSENT_TTL_MS};
 use dewee_device_protocol::{PrincipalId, RequestId, TenantId};
 use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
@@ -154,14 +154,24 @@ pub struct Host<P: DesktopProvider, W: Write> {
     /// fences the lease).
     stop_sent_on: Option<(u64, u64)>,
     grant_creates: Vec<GrantCreate>,
-    /// The consent request each sent `computer.grant.create` answers, by consent id, so a
-    /// grant that does not take effect is reported against the request the person
-    /// answered. Oldest first, at most [`MAX_ANSWERED_CONSENTS`].
-    answered_consents: VecDeque<(String, RequestId)>,
+    /// The consent request each `computer.grant.create` answers, by consent id, with when
+    /// the person allowed it, so a grant that does not take effect is reported against the
+    /// request the person answered. Oldest first; each is kept until its create has a
+    /// result, or for [`ANSWERED_CONSENT_KEEP_MS`] when none comes.
+    answered_consents: VecDeque<AnsweredConsent>,
 }
 
-/// Allowed consents remembered until their grant is created or refused.
-const MAX_ANSWERED_CONSENTS: usize = 32;
+/// An allowed consent whose `computer.grant.create` has no result yet.
+struct AnsweredConsent {
+    consent_id: String,
+    request_id: RequestId,
+    allowed_at_ms: u64,
+}
+
+/// How long an allowed consent's request is remembered when its create gets no result
+/// (the socket ended before the Gateway answered). Twice the consent's lifetime: after
+/// that no grant can be created from it, so no result is still to come.
+const ANSWERED_CONSENT_KEEP_MS: u64 = 2 * CONSENT_TTL_MS;
 
 fn fail<W: Write>(out: &mut W, code: ErrorCode, message: &'static str) -> Exit {
     let _ = write_message(out, &BrokerMessage::error(code, message));
@@ -478,15 +488,30 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         })
     }
 
+    /// Remembers the request an allowed consent answers until its create has a result.
+    fn remember_answered(&mut self, consent_id: String, request_id: RequestId) {
+        let now = self.broker.now_ms();
+        while self
+            .answered_consents
+            .front()
+            .is_some_and(|a| now.saturating_sub(a.allowed_at_ms) > ANSWERED_CONSENT_KEEP_MS)
+        {
+            self.answered_consents.pop_front();
+        }
+        self.answered_consents.push_back(AnsweredConsent {
+            consent_id,
+            request_id,
+            allowed_at_ms: now,
+        });
+    }
+
     /// The consent request the grant for `consent_id` answers, forgotten once asked for.
     fn answered_request(&mut self, consent_id: &str) -> Option<RequestId> {
         let index = self
             .answered_consents
             .iter()
-            .position(|(id, _)| id == consent_id)?;
-        self.answered_consents
-            .remove(index)
-            .map(|(_, request)| request)
+            .position(|a| a.consent_id == consent_id)?;
+        self.answered_consents.remove(index).map(|a| a.request_id)
     }
 
     /// Runs one relayed command: its ACK, then its result or `outcome_unknown`. A command
@@ -722,11 +747,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             }
             HostMessage::Consent(answer) => match self.broker.answer_consent(&answer) {
                 Ok(Some(create)) => {
-                    if self.answered_consents.len() >= MAX_ANSWERED_CONSENTS {
-                        self.answered_consents.pop_front();
-                    }
-                    self.answered_consents
-                        .push_back((create.consent_id.clone(), answer.request_id.clone()));
+                    self.remember_answered(create.consent_id.clone(), answer.request_id.clone());
                     match (&self.relay, &self.session) {
                         (Some(relay), Some(session)) => {
                             relay.send(session.id, Outbound::GrantCreate(create));
