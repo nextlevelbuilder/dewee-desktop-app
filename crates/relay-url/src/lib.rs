@@ -3,8 +3,11 @@
 //! The host is compared exactly after parsing, so `ws://localhost.example`, a user-info
 //! prefix such as `ws://localhost@example` and any other spelling of an address are
 //! refused.
+//!
+//! Pure: no I/O, so the desktop host may link it to check an address before handing it
+//! to the broker, and both apply the same rule.
 
-use tungstenite::http::Uri;
+use http::Uri;
 
 /// The loopback hosts a plain `ws://` socket may open, as the URL names them.
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];

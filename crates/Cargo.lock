@@ -594,6 +594,7 @@ dependencies = [
  "dewee-device-protocol",
  "dewee-provider-linux",
  "dewee-provider-macos",
+ "dewee-relay-url",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "keyring",
@@ -666,6 +667,13 @@ version = "0.0.0"
 dependencies = [
  "dewee-desktop-control",
  "dewee-device-protocol",
+]
+
+[[package]]
+name = "dewee-relay-url"
+version = "0.0.0"
+dependencies = [
+ "http",
 ]
 
 [[package]]

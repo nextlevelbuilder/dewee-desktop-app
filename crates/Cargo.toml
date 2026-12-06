@@ -1,11 +1,12 @@
-# Shared Computer Use core crates for #16 (ADR 0007). Nothing here is linked from the
-# desktop host. Only provider-macos and provider-linux observe or control a desktop, and
-# only through the control session. device-host links them into the broker binary; the
+# Shared Computer Use core crates for #16 (ADR 0007). The desktop host links no capture,
+# input or broker code from here: it may link only the pure, I/O-free crates named in this
+# comment, which for now is relay-url alone. Only provider-macos and provider-linux observe
+# or control a desktop, and only through the control session. device-host links them into the broker binary; the
 # other crates depend on no provider. The wire types follow the upstream Computer Use device
 # contract, version 1.
 [workspace]
 resolver = "2"
-members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux", "device-host"]
+members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux", "device-host", "relay-url"]
 
 [workspace.package]
 edition = "2021"

@@ -10,7 +10,6 @@ use crate::ipc::{
     parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
     Hello, HostMessage, IpcError, RelayState, StateReport,
 };
-use crate::relay::url::RelayUrl;
 use crate::relay::wire::LaneReport;
 use crate::relay::{
     authority, local_grant, Attached, DisplaySnapshot, Outbound, Relay, RelayEvent, RelayNote,
@@ -19,6 +18,7 @@ use crate::relay::{
 use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
 use dewee_device_broker::{FileJournal, LoadOutcome};
 use dewee_device_protocol::{PrincipalId, RequestId, TenantId};
+use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{Receiver, Sender};
