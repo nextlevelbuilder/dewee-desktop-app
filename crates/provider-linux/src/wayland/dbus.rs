@@ -23,6 +23,12 @@ use zbus::MatchRule;
 /// The provider over the Wayland portal backend.
 pub type WaylandProvider = LinuxProvider<WaylandSystem<DbusPortal>>;
 
+// The session runs the provider on a thread of its own: it must stay `Send`.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<WaylandProvider>();
+};
+
 /// The trigger asked for the stop hotkey, in the XDG shortcuts format. The compositor may
 /// let the person pick another.
 pub const STOP_SHORTCUT_TRIGGER: &str = "CTRL+ALT+LOGO+period";
@@ -108,8 +114,17 @@ fn open_capture(screen_cast: &Proxy<'_>, session: &OwnedObjectPath, shared: &[St
     let fd: zbus::zvariant::OwnedFd = screen_cast
         .call("OpenPipeWireRemote", &(session, options))
         .map_err(|e| format!("the portal did not open PipeWire: {e}"))?;
-    let nodes = shared.iter().map(|s| s.node).collect();
-    super::pipewire::Capturer::start(super::pipewire::Remote::Portal(fd.into()), nodes)
+    let nodes: Vec<u32> = shared.iter().map(|s| s.node).collect();
+    let capturer = super::pipewire::Capturer::start(
+        super::pipewire::Remote::Portal(fd.into()),
+        nodes.clone(),
+    )?;
+    // Each stream's first frame, so the displays' scale is known before they are first
+    // listed and stays the same after; a stream with none yet is read later.
+    for node in nodes {
+        let _ = capturer.frame(node);
+    }
+    Ok(capturer)
 }
 
 #[cfg(not(feature = "wayland-capture"))]

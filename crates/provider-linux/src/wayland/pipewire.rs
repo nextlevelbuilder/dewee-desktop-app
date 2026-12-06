@@ -1,6 +1,7 @@
 //! Reads the shared screens' PipeWire streams through the remote the portal opened, on a
-//! thread of its own, keeping the latest frame of each. Only memory buffers are taken (no
-//! DMA-BUF format modifiers are offered), so frames are read without `unsafe` code.
+//! thread of its own, keeping the latest frame of each. Only memory buffers are taken: no
+//! DMA-BUF format modifiers are offered, and once a format is agreed the stream is told it
+//! may use memory buffers only, so frames are read without `unsafe` code.
 
 use super::RawFrame;
 use crate::image::PixelLayout;
@@ -239,6 +240,33 @@ fn format_param() -> Result<Vec<u8>, String> {
     .map_err(|e| format!("{e:?}"))
 }
 
+/// The buffers asked for once a format is agreed: memory (a memfd or plain memory), never a
+/// DMA-BUF, which could not be read without `unsafe` code.
+fn buffers_param() -> Result<Vec<u8>, String> {
+    let memory = (1i32 << DataType::MemFd.as_raw()) | (1i32 << DataType::MemPtr.as_raw());
+    let object = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+        id: ParamType::Buffers.as_raw(),
+        properties: vec![spa::pod::Property {
+            key: spa::sys::SPA_PARAM_BUFFERS_dataType,
+            flags: spa::pod::PropertyFlags::empty(),
+            value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Flags {
+                    default: memory,
+                    flags: vec![memory],
+                },
+            ))),
+        }],
+    };
+    spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(object),
+    )
+    .map(|(cursor, _)| cursor.into_inner())
+    .map_err(|e| format!("{e:?}"))
+}
+
 /// The negotiated format of one stream.
 #[derive(Debug, Default)]
 struct Negotiated {
@@ -337,6 +365,7 @@ fn run(
     }
     .map_err(error)?;
     let format = format_param()?;
+    let buffers = buffers_param()?;
     let mut streams = Vec::new();
     for &node in nodes {
         let stream = StreamRc::new(
@@ -350,6 +379,7 @@ fn run(
         )
         .map_err(error)?;
         let (on_state, on_frame) = (Arc::clone(shared), Arc::clone(shared));
+        let buffers = buffers.clone();
         let listener = stream
             .add_local_listener_with_user_data(Negotiated::default())
             .state_changed(move |_, _, _, new| match new {
@@ -357,12 +387,15 @@ fn run(
                 StreamState::Unconnected => on_state.fail(node, "the stream ended".into()),
                 _ => {}
             })
-            .param_changed(|_, seen, id, param| {
+            .param_changed(move |stream, seen, id, param| {
                 if id != ParamType::Format.as_raw() {
                     return;
                 }
                 if let Some(n) = param.and_then(negotiated) {
                     *seen = n;
+                    if let Some(pod) = Pod::from_bytes(&buffers) {
+                        let _ = stream.update_params(&mut [pod]);
+                    }
                 }
             })
             .process(move |stream, seen| match take_frame(stream, seen) {
@@ -422,9 +455,10 @@ mod tests {
     }
 
     #[test]
-    fn the_format_offer_serializes_to_a_pod() {
-        let bytes = format_param().unwrap();
-        assert!(Pod::from_bytes(&bytes).is_some());
+    fn the_format_offer_and_the_buffer_types_serialize_to_pods() {
+        for bytes in [format_param().unwrap(), buffers_param().unwrap()] {
+            assert!(Pod::from_bytes(&bytes).is_some());
+        }
     }
 
     /// Reads a stream of the user's own PipeWire daemon: set `DEWEE_PIPEWIRE_NODE` to the
