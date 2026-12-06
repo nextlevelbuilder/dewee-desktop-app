@@ -2,7 +2,8 @@
 
 use dewee_device_protocol::{
     canonical_params, params_digest, parse_command, parse_device_message, validate_output,
-    DeviceMessage, FailureCode, Outcome, MAX_CAPTURE_RESULT_BYTES, MAX_MESSAGE_BYTES,
+    DeviceMessage, FailureCode, Outcome, OutgoingMessage, ParsedCommand, MAX_CAPTURE_RESULT_BYTES,
+    MAX_MESSAGE_BYTES,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -254,7 +255,7 @@ fn an_approval_for_other_args_is_refused_at_the_effect() {
     let name = "refused.command.approval_mismatch.json";
     let expect: Value =
         serde_json::from_slice(&read("refused.command.approval_mismatch.expect.json")).unwrap();
-    let mut cmd = parse_command(&read(name)).unwrap();
+    let mut cmd = parse_command(&read(name)).unwrap().into_envelope();
     let code = cmd.verify_approval().unwrap_err();
     assert_eq!(code.as_str(), expect["code"]);
     assert_eq!(expect["refused_at"], "execute");
@@ -370,4 +371,49 @@ fn a_large_capture_result_is_accepted_and_other_large_messages_are_not() {
     capture["outcome"]["output"]["image"]["data_base64"] = Value::String("A".repeat(5_600_000));
     let err = parse_device_message(&serde_json::to_vec(&capture).unwrap()).unwrap_err();
     assert_eq!(err.code, FailureCode::InvalidCommand);
+}
+
+/// Every command fixture that parses, by `command_id`.
+fn commands_by_id() -> std::collections::BTreeMap<String, ParsedCommand> {
+    files()
+        .into_iter()
+        .filter(|f| !f.ends_with(".expect.json"))
+        .filter_map(|name| parse_command(&read(&name)).ok())
+        .map(|cmd| (cmd.command_id.as_str().to_string(), cmd))
+        .collect()
+}
+
+/// `bytes`, a JSON object, as canonical JSON (JCS).
+fn canonical(bytes: &[u8]) -> String {
+    let Value::Object(map) = serde_json::from_slice(bytes).unwrap() else {
+        panic!("not an object");
+    };
+    canonical_params(&map)
+}
+
+#[test]
+fn every_device_message_is_encoded_by_its_constructor_exactly_as_the_fixture() {
+    let commands = commands_by_id();
+    let listed: Vec<String> = files()
+        .into_iter()
+        .filter(|f| f.starts_with("device."))
+        .collect();
+    assert!(!listed.is_empty());
+    for name in &listed {
+        let bytes = read(name);
+        let msg = parse_device_message(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let cmd = commands
+            .get(msg.command_id().as_str())
+            .unwrap_or_else(|| panic!("{name}: no command fixture for its command_id"));
+        let sent = match msg {
+            DeviceMessage::Ack(a) => OutgoingMessage::ack(cmd, a.received_at_ms),
+            DeviceMessage::OutcomeUnknown(u) => OutgoingMessage::outcome_unknown(cmd, u.reason),
+            DeviceMessage::Result(r) => match r.outcome {
+                Outcome::Failed { code } => OutgoingMessage::failed(cmd, code),
+                Outcome::Succeeded { output } => OutgoingMessage::succeeded(cmd, output)
+                    .unwrap_or_else(|e| panic!("{name}: {e}")),
+            },
+        };
+        assert_eq!(canonical(sent.as_bytes()), canonical(&bytes), "{name}");
+    }
 }

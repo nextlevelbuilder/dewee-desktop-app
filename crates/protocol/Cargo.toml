@@ -19,6 +19,11 @@ sha2 = "0.10"
 # Verify the contract's attach-proof vector. Test only; nothing here signs.
 base64 = "0.22"
 ed25519-dalek = "2"
+# Parse the crates' sources to refuse serde attributes that buffer content past the strict
+# reader. Test only; already in the lockfile through serde_derive.
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "visit"] }
 
 [lints]
 workspace = true

@@ -4,8 +4,104 @@ use crate::action::{AppId, DesktopAction, DisplayId, ImageFormat, PixelPoint, Wi
 use crate::capture::{CaptureTransform, OsPoint};
 use crate::CaptureId;
 use dewee_device_broker::TargetState;
-use dewee_device_protocol::{FailureCode, TargetId};
+use dewee_device_protocol::{CommandEnvelope, FailureCode, TargetId};
 use std::fmt;
+
+/// Where one command's input may land, which the session derives from the command's
+/// granted resource and its target. A provider checks it immediately before every key
+/// event, every chunk of typed text and every pointer event, against the window that has
+/// keyboard focus (for keys and text) or the topmost window under the point (for the
+/// pointer, see [`topmost_window_at`]):
+///
+/// - a `window:<id>` target: exactly that window;
+/// - otherwise an `app:<id>` resource: a window of that app;
+/// - otherwise (`desktop:<device>`, the whole computer): any window on this device, or
+///   none.
+///
+/// The pointer check must hit-test the OS's full on-screen window list, every layer
+/// included: overlays, panels, menus, the Dock and system UI, not only the windows
+/// `windows.list` reports. When the topmost window under the point cannot be identified
+/// (its owner is unknown, or the list cannot be read), the provider treats it as no
+/// allowed window, so a `window:` or `app:` constraint refuses. A click or key with
+/// modifiers also sends key events, so the window with keyboard focus is checked before
+/// each modifier, as for any key.
+///
+/// `apps.open`, `apps.focus` and `windows.focus` must name an app or window it allows.
+///
+/// When the check fails before any input was sent, the action fails with
+/// [`ProviderError::TargetGone`] and nothing happened. When it fails after part of the
+/// input was sent, the action fails with [`ProviderError::FailedAfterStart`], so the
+/// outcome is reported as unknown. Either way every key and button the provider pressed is
+/// released first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusConstraint {
+    /// Exactly this window.
+    Window(WindowId),
+    /// Any window of this app.
+    App(AppId),
+    /// Any window on this device.
+    Device,
+}
+
+impl FocusConstraint {
+    /// The constraint for `cmd`: `target_unavailable` for a `window:` target whose id is
+    /// malformed, `wrong_resource` for a resource that is neither a valid `app:<id>` nor
+    /// `desktop:<device>`.
+    pub fn for_command(cmd: &CommandEnvelope) -> Result<Self, FailureCode> {
+        if let Some(id) = cmd.target_id.as_str().strip_prefix("window:") {
+            let window = WindowId::new(id).map_err(|_| FailureCode::TargetUnavailable)?;
+            return Ok(Self::Window(window));
+        }
+        let resource = cmd.resource.as_str();
+        if let Some(app) = resource.strip_prefix("app:") {
+            return AppId::new(app)
+                .map(Self::App)
+                .map_err(|_| FailureCode::WrongResource);
+        }
+        if resource.starts_with("desktop:") {
+            return Ok(Self::Device);
+        }
+        Err(FailureCode::WrongResource)
+    }
+
+    /// True when input may land in `window`, or, for `None`, where no window is.
+    pub fn allows(&self, window: Option<&WindowInfo>) -> bool {
+        match (self, window) {
+            (Self::Device, _) => true,
+            (Self::Window(id), Some(w)) => w.id == *id,
+            (Self::App(app), Some(w)) => w.app == *app,
+            (Self::Window(_) | Self::App(_), None) => false,
+        }
+    }
+
+    /// True when `app` may be opened or focused: the constrained app, the app owning the
+    /// constrained window (`window_app`), or any app on the whole computer.
+    pub fn allows_app(&self, app: &AppId, window_app: Option<&AppId>) -> bool {
+        match self {
+            Self::Device => true,
+            Self::App(allowed) => allowed == app,
+            Self::Window(_) => window_app == Some(app),
+        }
+    }
+}
+
+/// The topmost window containing `at`, from `windows` listed frontmost first; minimised
+/// windows are skipped. A window's bounds include its left and top edges, not its right
+/// and bottom ones.
+///
+/// `windows` must be the OS's full on-screen list across every layer (see
+/// [`FocusConstraint`]); a window left out would let input reach whatever lies below it.
+pub fn topmost_window_at(windows: &[WindowInfo], at: OsPoint) -> Option<&WindowInfo> {
+    windows.iter().find(|w| {
+        let b = w.bounds;
+        let (x0, y0) = (b.x as f64, b.y as f64);
+        !w.minimized
+            && at.x >= x0
+            && at.y >= y0
+            && at.x < x0 + f64::from(b.width)
+            && at.y < y0 + f64::from(b.height)
+    })
+}
 
 /// An OS permission a provider may need. The person grants it in the OS; nothing in
 /// Dewee approves it automatically, and a permission prompt is never driven.
@@ -254,11 +350,13 @@ pub trait DesktopProvider {
     /// Carries out the action. For a pointer action, `points` are its capture coordinates
     /// already mapped to OS coordinates, in argument order (one point for move, click and
     /// scroll; `from` then `to` for a drag); for every other action it is empty. A capture
-    /// returns [`ActionOutput::Frame`].
+    /// returns [`ActionOutput::Frame`]. Input must land only where `focus` allows, checked
+    /// immediately before each event (see [`FocusConstraint`]).
     fn perform(
         &mut self,
         action: &DesktopAction,
         points: &[OsPoint],
+        focus: &FocusConstraint,
     ) -> Result<ActionOutput, ProviderError>;
 
     /// Captures again, for a capture whose image was empty or over
@@ -283,7 +381,8 @@ pub trait DesktopProvider {
             max_width: Some(max_width),
             format: ImageFormat::Jpeg,
         };
-        match self.perform(&jpeg, &[])? {
+        // A capture sends no input, so no focus constraint applies.
+        match self.perform(&jpeg, &[], &FocusConstraint::Device)? {
             ActionOutput::Frame(frame) => Ok(frame),
             _ => Err(ProviderError::FailedAfterStart),
         }
@@ -338,6 +437,95 @@ mod tests {
         let too_large = ProviderError::CaptureTooLarge;
         assert_eq!(too_large.code(), F::ProviderFailed);
         assert!(!too_large.effect_possible());
+    }
+
+    fn window(id: &str, app: &str, x: i64, minimized: bool) -> WindowInfo {
+        WindowInfo {
+            id: WindowId::new(id).unwrap(),
+            app: AppId::new(app).unwrap(),
+            title: String::new(),
+            bounds: Bounds {
+                x,
+                y: 0,
+                width: 100,
+                height: 100,
+            },
+            display: crate::DisplayId::new("main").unwrap(),
+            focused: false,
+            minimized,
+        }
+    }
+
+    fn cmd(resource: &str, target: &str) -> CommandEnvelope {
+        let json = serde_json::json!({
+            "v": 1, "command_id": "cmd-1", "trace_id": "trace-1", "tenant_id": "ws-1",
+            "principal_id": "user-1", "device_id": "dev-1", "target_id": target,
+            "grant_id": "grant-1", "agent_id": "agent-1", "session_id": "sess-1",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": resource, "action": "keyboard.type", "args": {"text": "x"},
+            "policy_epoch": 1, "lease_generation": 0, "issued_at_ms": 1000,
+            "deadline_ms": 2000
+        });
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn the_focus_constraint_comes_from_the_target_then_the_resource() {
+        let window = |id: &str| FocusConstraint::Window(WindowId::new(id).unwrap());
+        let app = FocusConstraint::App(AppId::new("com.example.editor").unwrap());
+        let cases = [
+            ("app:com.example.editor", "window:w-1", Ok(window("w-1"))),
+            ("desktop:dev-1", "window:w-2", Ok(window("w-2"))),
+            ("app:com.example.editor", "screen", Ok(app)),
+            ("desktop:dev-1", "screen", Ok(FocusConstraint::Device)),
+            ("desktop:dev-1", "display:main", Ok(FocusConstraint::Device)),
+        ];
+        for (resource, target, want) in cases {
+            assert_eq!(
+                FocusConstraint::for_command(&cmd(resource, target)),
+                want,
+                "{resource} {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_focus_constraint_allows_only_its_window_or_app() {
+        let mine = window("w-1", "com.example.editor", 0, false);
+        let sibling = window("w-2", "com.example.editor", 0, false);
+        let other = window("w-3", "com.example.other", 0, false);
+        let exact = FocusConstraint::Window(mine.id.clone());
+        let app = FocusConstraint::App(mine.app.clone());
+        assert!(exact.allows(Some(&mine)));
+        assert!(!exact.allows(Some(&sibling)));
+        assert!(app.allows(Some(&sibling)));
+        assert!(!app.allows(Some(&other)));
+        // No window under the point or with focus: only the whole computer allows it.
+        assert!(!exact.allows(None));
+        assert!(!app.allows(None));
+        assert!(FocusConstraint::Device.allows(None));
+        assert!(FocusConstraint::Device.allows(Some(&other)));
+        assert!(app.allows_app(&mine.app, None));
+        assert!(!app.allows_app(&other.app, None));
+        assert!(exact.allows_app(&mine.app, Some(&mine.app)));
+        assert!(!exact.allows_app(&other.app, Some(&mine.app)));
+        assert!(!exact.allows_app(&mine.app, None));
+    }
+
+    #[test]
+    fn the_topmost_window_at_a_point_skips_minimised_ones_and_excludes_far_edges() {
+        let windows = [
+            window("min", "com.example.a", 0, true),
+            window("front", "com.example.b", 50, false),
+            window("back", "com.example.c", 0, false),
+        ];
+        let at =
+            |x: f64| topmost_window_at(&windows, OsPoint { x, y: 10.0 }).map(|w| w.id.as_str());
+        assert_eq!(at(10.0), Some("back"));
+        assert_eq!(at(50.0), Some("front"));
+        assert_eq!(at(149.9), Some("front"));
+        assert_eq!(at(150.0), None);
+        assert_eq!(at(-0.1), None);
     }
 
     #[test]
