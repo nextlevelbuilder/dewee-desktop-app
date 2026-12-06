@@ -47,6 +47,8 @@ struct Frames {
     /// When the streams were last resumed, with each stream's frame number then: only a
     /// later frame shows the screen as it is now.
     resumed: Option<(Instant, HashMap<u32, u64>)>,
+    /// The last resume brought no frame in time: the next use tries it again.
+    resume_failed: bool,
 }
 
 #[derive(Debug)]
@@ -81,6 +83,7 @@ impl Shared {
                 active: true,
                 last_use: now,
                 resumed: None,
+                resume_failed: false,
             }),
             arrived: Condvar::new(),
         }
@@ -100,18 +103,23 @@ impl Shared {
         lock(&self.frames).seq.get(&node).copied().unwrap_or(0)
     }
 
-    /// Notes a capture or input at `now`; true when the streams were paused and must be
-    /// resumed.
-    fn used(&self, now: Instant) -> bool {
+    /// Notes a capture or input at `now`; what to tell the reading thread when the streams
+    /// were paused, or the last resume brought no frame: resume them, or restart them.
+    fn used(&self, now: Instant) -> Option<Control> {
         let mut frames = lock(&self.frames);
         frames.last_use = frames.last_use.max(now);
         if frames.active {
-            return false;
+            return None;
         }
         frames.active = true;
         let seq = frames.seq.clone();
         frames.resumed = Some((now, seq));
-        true
+        let retry = std::mem::take(&mut frames.resume_failed);
+        Some(if retry {
+            Control::Restart
+        } else {
+            Control::Active(true)
+        })
     }
 
     /// True when the streams ran unused for [`IDLE`] by `now` and are now to be paused.
@@ -159,6 +167,10 @@ impl Shared {
                 return match (waiting, frames.latest.get(&node)) {
                     (Waiting::Newer, Some(frame)) => Ok(Arc::clone(frame)),
                     (Waiting::Resumed, _) => {
+                        // Never the frame from before the pause: it may show an old screen.
+                        // The next capture or input resumes the streams again.
+                        frames.active = false;
+                        frames.resume_failed = true;
                         Err("no frame arrived after the stream was resumed".into())
                     }
                     _ => Err("no frame arrived from the stream".into()),
@@ -194,9 +206,12 @@ pub(crate) enum Remote {
 }
 
 /// What the reading thread is told to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
     /// Resume or pause the streams.
     Active(bool),
+    /// Pause and resume the streams again, after a resume brought no frame.
+    Restart,
     Quit,
 }
 
@@ -248,8 +263,8 @@ impl Capturer {
 
     /// Notes a capture or input, resuming the streams if they were paused.
     fn used(&self) {
-        if self.shared.used(Instant::now()) {
-            let _ = self.control.send(Control::Active(true));
+        if let Some(control) = self.shared.used(Instant::now()) {
+            let _ = self.control.send(control);
         }
     }
 
@@ -330,7 +345,8 @@ fn layout(format: VideoFormat) -> Option<PixelLayout> {
 ///
 /// `capped` asks for a variable rate (0/1: a frame when the screen changes) of at most
 /// [`MAX_FRAMES_PER_SECOND`], as compositors offer it; otherwise any rate is taken, for a
-/// source with a fixed one, whose frames beyond that rate are dropped unread.
+/// source with a fixed one. Every frame of either is kept, so the last is never lost; idle
+/// streams are paused to save the work.
 fn format_param(capped: bool) -> Result<Vec<u8>, String> {
     let mut object = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
@@ -446,10 +462,6 @@ struct Negotiated {
     layout: Option<PixelLayout>,
     width: u32,
     height: u32,
-    /// The least time between two frames read, for a fixed rate above the cap.
-    min_interval: Option<Duration>,
-    /// When the last frame was read.
-    last_read: Option<Instant>,
 }
 
 fn negotiated(param: &Pod) -> Option<Negotiated> {
@@ -463,32 +475,18 @@ fn negotiated(param: &Pod) -> Option<Negotiated> {
     if info.size().width == 0 || info.size().height == 0 {
         return None;
     }
-    let rate = info.framerate();
-    let over_cap = rate.denom > 0 && rate.num > MAX_FRAMES_PER_SECOND.saturating_mul(rate.denom);
     Some(Negotiated {
         layout: layout(info.format()),
         width: info.size().width,
         height: info.size().height,
-        min_interval: over_cap.then(|| Duration::from_secs(1) / MAX_FRAMES_PER_SECOND),
-        last_read: None,
     })
 }
 
 /// Copies the frame in the stream's next buffer, if it holds a whole one.
-fn take_frame(
-    stream: &pw::stream::Stream,
-    seen: &mut Negotiated,
-) -> Result<Option<RawFrame>, String> {
+fn take_frame(stream: &pw::stream::Stream, seen: &Negotiated) -> Result<Option<RawFrame>, String> {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return Ok(None);
     };
-    // Above the cap, a frame too soon after the last is given back unread.
-    let now = Instant::now();
-    if let (Some(interval), Some(last)) = (seen.min_interval, seen.last_read) {
-        if now.saturating_duration_since(last) < interval {
-            return Ok(None);
-        }
-    }
     let Some(layout) = seen.layout else {
         return Ok(None);
     };
@@ -511,11 +509,15 @@ fn take_frame(
     let Some(bytes) = data.data() else {
         return Err("the stream's buffers are not mapped".into());
     };
-    let frame = copy_frame(bytes, offset, size, stride, seen.width, seen.height, layout);
-    if frame.is_some() {
-        seen.last_read = Some(now);
-    }
-    Ok(frame)
+    Ok(copy_frame(
+        bytes,
+        offset,
+        size,
+        stride,
+        seen.width,
+        seen.height,
+        layout,
+    ))
 }
 
 /// The frame of `width` x `height` pixels at `offset` in `bytes`, rows `stride` bytes
@@ -659,6 +661,12 @@ fn run(
                 let _ = stream.set_active(on);
             }
         }
+        Control::Restart => {
+            for stream in &controlled {
+                let _ = stream.set_active(false);
+                let _ = stream.set_active(true);
+            }
+        }
     });
     let idle: Vec<StreamRc> = streams.iter().map(|(s, _)| s.clone()).collect();
     let idler = Arc::clone(shared);
@@ -753,17 +761,17 @@ mod tests {
         let t0 = Instant::now();
         let shared = Shared::new(t0);
         // Running, and used again: nothing to resume.
-        assert!(!shared.used(t0));
+        assert_eq!(shared.used(t0), None);
         assert!(!shared.pause_if_idle(t0 + IDLE - Duration::from_millis(1)));
         // A use pushes the idle time back.
-        assert!(!shared.used(t0 + Duration::from_secs(1)));
+        assert_eq!(shared.used(t0 + Duration::from_secs(1)), None);
         assert!(!shared.pause_if_idle(t0 + IDLE));
         assert!(shared.pause_if_idle(t0 + Duration::from_secs(1) + IDLE));
         // Paused once only.
         assert!(!shared.pause_if_idle(t0 + IDLE * 3));
         // The next use resumes them, once.
-        assert!(shared.used(t0 + IDLE * 3));
-        assert!(!shared.used(t0 + IDLE * 3));
+        assert_eq!(shared.used(t0 + IDLE * 3), Some(Control::Active(true)));
+        assert_eq!(shared.used(t0 + IDLE * 3), None);
     }
 
     #[test]
@@ -772,7 +780,7 @@ mod tests {
         shared.store(7, pixel(1));
         assert!(shared.pause_if_idle(Instant::now() + IDLE));
         // Resumed now: the frame from before the pause is not taken, a new one is.
-        assert!(shared.used(Instant::now()));
+        assert_eq!(shared.used(Instant::now()), Some(Control::Active(true)));
         let painter = Arc::clone(&shared);
         let paint = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(50));
@@ -800,9 +808,20 @@ mod tests {
         assert!(shared.pause_if_idle(Instant::now() + IDLE));
         // Resumed long enough ago that the wait for a new frame is over.
         let past = Instant::now().checked_sub(RESUME).unwrap();
-        assert!(shared.used(past));
+        assert_eq!(shared.used(past), Some(Control::Active(true)));
         let failed = shared.wait(7, Instant::now(), None);
         assert!(failed.unwrap_err().contains("resumed"));
+        // The failure is not final: the next use restarts the streams and waits anew.
+        assert_eq!(shared.used(Instant::now()), Some(Control::Restart));
+        let painter = Arc::clone(&shared);
+        let paint = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            painter.store(7, pixel(2));
+        });
+        assert_eq!(got(shared.wait(7, Instant::now(), None)), pixel(2));
+        paint.join().unwrap();
+        // Once a frame came, a use resumes nothing.
+        assert_eq!(shared.used(Instant::now()), None);
     }
 
     #[test]
@@ -884,11 +903,14 @@ mod tests {
         // With `DEWEE_PIPEWIRE_FLOWING` set, the source sends frames all the time: once
         // the streams are paused, they stop (one already under way may still land).
         if std::env::var_os("DEWEE_PIPEWIRE_FLOWING").is_some() {
+            // Every frame is kept, above the cap too: a 30 a second source gives well over
+            // 10 in a second.
             let before = capturer.shared.seq(node);
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(Duration::from_secs(1));
+            let kept = capturer.shared.seq(node) - before;
             assert!(
-                capturer.shared.seq(node) > before,
-                "the source sends no frames"
+                kept > u64::from(MAX_FRAMES_PER_SECOND) + 5,
+                "{kept} frames kept in 1 s"
             );
             assert!(capturer.shared.pause_if_idle(Instant::now() + IDLE));
             let _ = capturer.control.send(Control::Active(false));
