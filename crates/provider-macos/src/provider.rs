@@ -793,13 +793,7 @@ struct Dragging<'a, B: Backend> {
 
 impl<B: Backend> Drag for Dragging<'_, B> {
     fn reachable(&self, at: OsPoint) -> bool {
-        self.provider.backend.displays().iter().any(|d| {
-            let b = d.bounds;
-            at.x >= b.x as f64
-                && at.y >= b.y as f64
-                && at.x < (b.x + i64::from(b.width)) as f64
-                && at.y < (b.y + i64::from(b.height)) as f64
-        })
+        dewee_provider_shared::on_a_display(&self.provider.backend.displays(), at)
     }
 
     fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError> {

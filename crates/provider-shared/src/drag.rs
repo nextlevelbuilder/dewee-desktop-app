@@ -2,7 +2,7 @@
 //! before the button goes down; once it is down, a failure ends the drag back where it
 //! started, except a stop, after which nothing but releases goes out.
 
-use dewee_desktop_control::{OsPoint, ProviderError};
+use dewee_desktop_control::{DisplayInfo, OsPoint, ProviderError};
 
 /// Steps of a drag between its two ends.
 pub const DRAG_STEPS: u32 = 10;
@@ -19,6 +19,18 @@ pub fn drag_path(from: OsPoint, to: OsPoint, steps: u32) -> Vec<OsPoint> {
             }
         })
         .collect()
+}
+
+/// `at` lies on one of `displays`: not off them, nor in a gap between two of different
+/// sizes.
+pub fn on_a_display(displays: &[DisplayInfo], at: OsPoint) -> bool {
+    displays.iter().any(|d| {
+        let b = d.bounds;
+        at.x >= b.x as f64
+            && at.y >= b.y as f64
+            && at.x < (b.x + i64::from(b.width)) as f64
+            && at.y < (b.y + i64::from(b.height)) as f64
+    })
 }
 
 /// What a provider does for each part of a drag; [`drag`] puts the parts in order.
@@ -177,6 +189,29 @@ mod tests {
             screen_width: 1000.0,
             ..Fake::default()
         }
+    }
+
+    #[test]
+    fn a_point_is_on_a_display_only_inside_one() {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        let display = |id: &str, x: i64, width: u32, height: u32| DisplayInfo {
+            id: DisplayId::new(id).unwrap(),
+            bounds: Bounds {
+                x,
+                y: 0,
+                width,
+                height,
+            },
+            scale_factor: 1.0,
+            primary: false,
+        };
+        let displays = [display("1", 0, 1440, 900), display("2", 1440, 1280, 800)];
+        let on = |x, y| on_a_display(&displays, OsPoint { x, y });
+        assert!(on(0.0, 0.0) && on(1439.5, 899.5) && on(1440.0, 799.0));
+        // Below the shorter display, beside the taller one: a gap.
+        assert!(!on(1500.0, 850.0));
+        assert!(!on(-1.0, 10.0) && !on(2720.0, 10.0) && !on(10.0, 900.0));
+        assert!(!on_a_display(&[], OsPoint { x: 0.0, y: 0.0 }));
     }
 
     #[test]

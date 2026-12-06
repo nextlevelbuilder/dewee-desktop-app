@@ -12,7 +12,7 @@ mod drag;
 #[cfg(test)]
 mod tests;
 
-pub use drag::{drag, drag_path, Drag, DRAG_STEPS};
+pub use drag::{drag, drag_path, on_a_display, Drag, DRAG_STEPS};
 
 /// One window of the full on-screen stack, any layer: app windows, panels, menus, the
 /// Dock, overlays and the system's own.
