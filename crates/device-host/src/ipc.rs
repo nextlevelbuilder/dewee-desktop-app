@@ -412,6 +412,9 @@ pub enum ErrorCode {
     Unexpected,
     /// This OS has no provider, or `hello` named another OS. The broker ends.
     UnsupportedPlatform,
+    /// The server switch or the device opt-in is off in `hello`. The broker ends without
+    /// starting anything.
+    CapabilityOff,
     /// The grant journal could not be opened or written.
     StateUnavailable,
     /// The desktop provider could not start. The broker ends.
@@ -435,6 +438,7 @@ impl ErrorCode {
             Self::LineTooLong => "line_too_long",
             Self::Unexpected => "unexpected",
             Self::UnsupportedPlatform => "unsupported_platform",
+            Self::CapabilityOff => "capability_off",
             Self::StateUnavailable => "state_unavailable",
             Self::ProviderUnavailable => "provider_unavailable",
             Self::SecureStore => "secure_store",
@@ -561,9 +565,19 @@ impl BrokerMessage {
     }
 }
 
-/// Writes `message` as one line and flushes it.
+/// Writes `message` as one line and flushes it. A line over [`MAX_LINE_BYTES`] is never
+/// written: it fails with [`io::ErrorKind::InvalidData`], and the broker ends. Every
+/// text a message carries from the Gateway is bounded when it is read (an agent's name and
+/// reason by [`dewee_desktop_control::parse_grant_request`]), so this does not happen.
 pub fn write_message(out: &mut impl io::Write, message: &BrokerMessage) -> io::Result<()> {
-    out.write_all(message.to_line().as_bytes())?;
+    let line = message.to_line();
+    if line.len() - 1 > MAX_LINE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "message over the line limit",
+        ));
+    }
+    out.write_all(line.as_bytes())?;
     out.flush()
 }
 
@@ -763,6 +777,23 @@ mod tests {
             parse_host_message(&vec![b' '; MAX_LINE_BYTES + 1]),
             Err(IpcError::LineTooLong)
         );
+    }
+
+    #[test]
+    fn no_line_over_the_limit_is_written() {
+        let mut out = Vec::new();
+        let at_limit = BrokerMessage::PublicKey {
+            key: "k".repeat(MAX_LINE_BYTES - r#"{"key":"","type":"public_key"}"#.len()),
+        };
+        write_message(&mut out, &at_limit).unwrap();
+        assert_eq!(out.len(), MAX_LINE_BYTES + 1);
+        let mut out = Vec::new();
+        let over = BrokerMessage::PublicKey {
+            key: "k".repeat(MAX_LINE_BYTES),
+        };
+        let err = write_message(&mut out, &over).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(out.is_empty());
     }
 
     #[test]

@@ -33,9 +33,10 @@ base64 = "0.22"
 getrandom = "0.2"
 # Clears the key seed and the relay key from memory when dropped.
 zeroize = { version = "1", features = ["serde"] }
-# The OS secure store, with the desktop app's version and features. `vendored` builds
-# libdbus from source, so the Linux build needs no libdbus development package.
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+# The OS secure store, with the desktop app's version and features. On Linux it links the
+# system libdbus dynamically: building needs libdbus-1-dev and pkg-config, and the
+# packages depend on the libdbus runtime library.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dewee-provider-macos = { path = "../provider-macos" }

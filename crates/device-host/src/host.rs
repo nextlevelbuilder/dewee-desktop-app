@@ -130,6 +130,15 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 "hello names another platform",
             ));
         }
+        // Off unless both switches are on: nothing is opened, started or shown, and no
+        // `ready` is sent.
+        if !hello.server_switch_on || !hello.device_opt_in {
+            return Err(fail(
+                &mut out,
+                ErrorCode::CapabilityOff,
+                "computer use is off",
+            ));
+        }
         let secrets = (options.secrets)(&hello.build);
         if std::fs::create_dir_all(&hello.data_dir).is_err() {
             return Err(fail(

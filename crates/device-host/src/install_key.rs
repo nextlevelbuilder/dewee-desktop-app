@@ -6,8 +6,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use dewee_device_protocol::{attach_message, DeviceId, KEY_PREFIX};
 use ed25519_dalek::{Signer, SigningKey};
+#[cfg(test)]
 use std::collections::HashMap;
 use std::fmt;
+#[cfg(test)]
 use std::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -27,7 +29,7 @@ impl fmt::Display for SecretStoreError {
 impl std::error::Error for SecretStoreError {}
 
 /// Where the broker keeps its secrets: the OS secure store ([`KeyringStore`]) in the
-/// broker, memory ([`MemorySecretStore`]) in tests.
+/// broker, memory in tests.
 pub trait SecretStore {
     /// The secret under `entry`, or `None` when there is none.
     fn get(&self, entry: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError>;
@@ -69,21 +71,23 @@ impl SecretStore for KeyringStore {
     }
 }
 
-/// A secret store in memory, for tests.
-#[derive(Debug, Default)]
-pub struct MemorySecretStore {
+/// A secret store in memory, for this crate's unit tests only.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct MemorySecretStore {
     entries: Mutex<HashMap<String, Zeroizing<String>>>,
     fail: Mutex<bool>,
 }
 
+#[cfg(test)]
 impl MemorySecretStore {
     /// An empty store.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Makes every later call fail, or succeed again.
-    pub fn fail(&self, fail: bool) {
+    pub(crate) fn fail(&self, fail: bool) {
         *self.fail.lock().unwrap_or_else(|e| e.into_inner()) = fail;
     }
 
@@ -95,6 +99,7 @@ impl MemorySecretStore {
     }
 }
 
+#[cfg(test)]
 impl SecretStore for MemorySecretStore {
     fn get(&self, entry: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
         self.check()?;

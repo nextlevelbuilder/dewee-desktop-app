@@ -61,13 +61,19 @@ mod platform {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
+    /// Set once the provider is built, which happens only after `hello` passed every
+    /// check; the main thread then registers the stop hotkey.
+    static HOTKEY_WANTED: AtomicBool = AtomicBool::new(false);
+
     fn provider(setup: ProviderSetup<'_>) -> Result<SystemProvider, String> {
         let system = mac::System::new().map_err(|e| e.to_string())?;
+        HOTKEY_WANTED.store(true, Ordering::SeqCst);
         Ok(MacProvider::new(system).interrupt_on(setup.switch.interrupt_lane()))
     }
 
     /// The broker runs on a thread of its own: the provider refuses input from the main
-    /// thread, which runs the event loop that delivers the stop hotkey.
+    /// thread, which runs the event loop that delivers the stop hotkey. The hotkey is
+    /// registered only once the provider is built, never for a `hello` that is refused.
     pub fn main() -> ExitCode {
         let Some(main) = MainThreadMarker::new() else {
             eprintln!("dewee-device-broker: must start on the main thread");
@@ -81,11 +87,6 @@ mod platform {
             }
         };
         let hotkey_switch = switch.clone();
-        let hotkey = mac::StopHotkey::register(main, move || hotkey_switch.trip());
-        if let Err(e) = &hotkey {
-            // The host's own stop button and shortcut still stop the broker.
-            eprintln!("dewee-device-broker: stop hotkey: {e}");
-        }
         let done = Arc::new(AtomicBool::new(false));
         let finished = Arc::clone(&done);
         let worker = std::thread::Builder::new()
@@ -102,7 +103,21 @@ mod platform {
                 return ExitCode::FAILURE;
             }
         };
-        mac::run_until(main, || done.load(Ordering::SeqCst));
+        let mut hotkey = None;
+        mac::run_until(main, || {
+            if hotkey.is_none() && HOTKEY_WANTED.load(Ordering::SeqCst) {
+                let on_press = hotkey_switch.clone();
+                match mac::StopHotkey::register(main, move || on_press.trip()) {
+                    Ok(h) => hotkey = Some(Ok(h)),
+                    Err(e) => {
+                        // The host's own stop button and shortcut still stop the broker.
+                        eprintln!("dewee-device-broker: stop hotkey: {e}");
+                        hotkey = Some(Err(e));
+                    }
+                }
+            }
+            done.load(Ordering::SeqCst)
+        });
         drop(hotkey);
         code(worker.join().unwrap_or(Exit::Failed))
     }

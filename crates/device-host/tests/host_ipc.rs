@@ -4,13 +4,16 @@ use dewee_desktop_control::{Clock, FakeProvider};
 use dewee_device_broker::{GovernanceMode, Grant, Policy, PolicyLayer, Risk};
 use dewee_device_host::broker::{CommandInputs, Connection, Inbound, StopSwitch};
 use dewee_device_host::host::{run, spawn_reader, Event, Exit, Flow, Host, HostOptions};
-use dewee_device_host::install_key::MemorySecretStore;
+use dewee_device_host::install_key::{SecretStore, SecretStoreError};
 use dewee_device_host::ipc::{parse_host_message, BrokerMessage, Hello};
 use dewee_device_protocol::{GrantId, PrincipalId, ResourceRef, TenantId};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{Cursor, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroizing;
 
 const RELAY_KEY: &str = "rk-very-secret-relay-key";
 
@@ -42,6 +45,24 @@ impl Output {
     }
 }
 
+/// A secure store in memory.
+#[derive(Default)]
+struct MemoryStore(Mutex<HashMap<String, Zeroizing<String>>>);
+
+impl SecretStore for MemoryStore {
+    fn get(&self, entry: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
+        Ok(self.0.lock().unwrap().get(entry).cloned())
+    }
+
+    fn set(&self, entry: &str, secret: &str) -> Result<(), SecretStoreError> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(entry.to_owned(), Zeroizing::new(secret.to_owned()));
+        Ok(())
+    }
+}
+
 fn platform() -> &'static str {
     "linux"
 }
@@ -51,7 +72,7 @@ fn options(staging_build: bool) -> HostOptions {
         platform: platform(),
         staging_build,
         clock: Clock::system(),
-        secrets: Box::new(|_| Box::new(MemorySecretStore::new())),
+        secrets: Box::new(|_| Box::new(MemoryStore::default())),
     }
 }
 
@@ -347,14 +368,99 @@ fn consent_through_the_host_then_a_command_runs() {
     assert!(!out.text().contains(RELAY_KEY));
 }
 
-/// The broker binary itself: on an OS without a provider it says so and ends; elsewhere
-/// it ends cleanly when stdin closes before `hello`, and refuses an unknown message.
+/// With either switch off, the broker answers `capability_off` and ends: no `ready`, no
+/// journal, and the provider is never built.
+#[test]
+fn either_switch_off_starts_nothing() {
+    for flag in ["server_switch_on", "device_opt_in"] {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let mut hello: Value = serde_json::from_str(&hello_line(&data_dir)).unwrap();
+        hello[flag] = json!(false);
+        let (tx, rx) = mpsc::channel();
+        spawn_reader(Cursor::new(format!("{hello}\n")), tx).unwrap();
+        let out = Output::default();
+        let built = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&built);
+        let exit = run(
+            &rx,
+            out.clone(),
+            StopSwitch::new(|| {}),
+            options(true),
+            |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(FakeProvider::default())
+            },
+        );
+        assert_eq!(exit, Exit::Failed, "{flag}");
+        let lines = out.lines();
+        assert_eq!(lines.len(), 1, "{flag}: {lines:?}");
+        assert_eq!(
+            lines[0],
+            json!({"type": "error", "code": "capability_off", "message": "computer use is off"})
+        );
+        assert_eq!(built.load(Ordering::SeqCst), 0, "{flag}");
+        assert!(!data_dir.exists(), "{flag}: the journal was opened");
+    }
+}
+
+/// A grant request whose agent name or reason is over its bound is refused when it is
+/// read, so no consent prompt over the line limit is ever made.
+#[test]
+fn an_oversized_grant_request_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::start(
+        hello(dir.path()),
+        Output::default(),
+        StopSwitch::new(|| {}),
+        options(true),
+        |_| Ok(FakeProvider::default()),
+    )
+    .unwrap();
+    host.handle(line(&connect_line()));
+    let request = |key: &str, value: Value| {
+        let mut r = json!({
+            "device_id": "dev-1",
+            "request_id": "req-1",
+            "agent_id": "agent-1",
+            "agent_name": "Research assistant",
+            "session_id": "sess-1",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": "desktop:dev-1",
+            "actions": ["displays.list"],
+            "reason": "Fill in the form",
+        });
+        r[key] = value;
+        r.to_string()
+    };
+    for (key, value) in [
+        ("reason", json!("r".repeat(70_000))),
+        ("reason", json!("r".repeat(501))),
+        ("agent_name", json!("a".repeat(129))),
+    ] {
+        assert_eq!(
+            host.broker_mut()
+                .consent_request(request(key, value).as_bytes()),
+            Err(dewee_device_protocol::FailureCode::InvalidCommand),
+            "{key}"
+        );
+    }
+    assert!(host.broker_mut().pending_consents().is_empty());
+}
+
+/// The built broker binary, spawned as the host spawns it, with no desktop session in
+/// its environment so nothing can ask the person anything: `hello` gets `ready` on macOS
+/// (then `shutdown` ends it cleanly), `provider_unavailable` on Linux without a session,
+/// and `unsupported_platform` elsewhere. A switch that is off gets `capability_off`.
 #[test]
 fn the_binary_speaks_the_contract() {
     use std::process::{Command, Stdio};
     let bin = env!("CARGO_BIN_EXE_dewee-device-broker");
     let run = |input: &str| {
         let mut child = Command::new(bin)
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -363,22 +469,55 @@ fn the_binary_speaks_the_contract() {
         // The broker may end before reading; a closed pipe is fine.
         let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
         let output = child.wait_with_output().unwrap();
-        (
-            output.status.success(),
-            String::from_utf8(output.stdout).unwrap(),
-        )
+        let lines: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (output.status.success(), lines)
     };
-    let supported = cfg!(any(target_os = "macos", target_os = "linux"));
-    let (ok, out) = run("{\"type\":\"teleport\"}\n");
+    let dir = tempfile::tempdir().unwrap();
+    let hello = |server_switch_on: bool| {
+        json!({
+            "type": "hello",
+            "build": "app.dewee.desktop.test",
+            "platform": std::env::consts::OS,
+            "data_dir": dir.path().to_str().unwrap(),
+            "server_switch_on": server_switch_on,
+            "device_opt_in": true,
+        })
+    };
+    let shutdown = json!({"type": "shutdown"});
+
+    let (ok, lines) = run(&format!("{}\n{shutdown}\n", hello(true)));
+    if cfg!(target_os = "macos") {
+        assert!(ok, "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["type"], "ready");
+    } else {
+        let want = if cfg!(target_os = "linux") {
+            "provider_unavailable"
+        } else {
+            "unsupported_platform"
+        };
+        assert!(!ok);
+        assert_eq!(lines[0]["type"], "error");
+        assert_eq!(lines[0]["code"], want);
+    }
+
+    let (ok, lines) = run(&format!("{}\n", hello(false)));
     assert!(!ok);
-    let reply: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
-    let want = if supported {
-        "unknown_type"
+    let want = if cfg!(any(target_os = "macos", target_os = "linux")) {
+        "capability_off"
     } else {
         "unsupported_platform"
     };
-    assert_eq!(reply["code"], want);
-    if supported {
-        assert_eq!(run(""), (true, String::new()));
+    assert_eq!(lines[0]["code"], want);
+
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        let (ok, lines) = run("{\"type\":\"teleport\"}\n");
+        assert!(!ok);
+        assert_eq!(lines[0]["code"], "unknown_type");
+        assert_eq!(run(""), (true, Vec::new()));
     }
 }
