@@ -9,7 +9,7 @@ use std::process::Stdio;
 
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, BufReader};
 
-use super::view::Unavailable;
+use super::view::{Platform, Unavailable};
 use super::wire::MAX_LINE_BYTES;
 
 /// The suffix of the beta app's identifier (`tauri.beta.conf.json`).
@@ -57,6 +57,15 @@ impl Os {
             Os::Linux
         } else {
             Os::Other
+        }
+    }
+
+    /// The system, as the view names it.
+    pub fn platform(self) -> Platform {
+        match self {
+            Os::Mac(_) => Platform::Macos,
+            Os::Linux => Platform::Linux,
+            Os::Other => Platform::Other,
         }
     }
 

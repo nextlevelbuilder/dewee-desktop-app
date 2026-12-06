@@ -36,15 +36,12 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(180);
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a stopped broker has to end on its own before it is ended.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+/// How often the server switch is read again while a workspace is open.
+pub const SWITCH_POLL: Duration = Duration::from_secs(30);
 /// How many times in a row a switch read that failed is read again.
 const MAX_SWITCH_RETRIES: u32 = 5;
 /// The most consent requests kept waiting behind the one shown; more are denied.
 const MAX_QUEUED_CONSENTS: usize = 8;
-/// The keys the WebView's stop shortcut uses, as the prompt names them.
-#[cfg(target_os = "macos")]
-const STOP_KEYS: &str = "⌘⇧.";
-#[cfg(not(target_os = "macos"))]
-const STOP_KEYS: &str = "Ctrl+Shift+.";
 
 /// Restarts after the broker ended while it ran.
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +78,9 @@ pub struct Config {
     pub ticket_gap: Duration,
     /// How often the session is checked for an account change.
     pub session_poll: Duration,
+    /// How often the open workspace's switch is read again, so a switch turned off on the
+    /// server stops the broker within this time (plus the read itself).
+    pub switch_poll: Duration,
 }
 
 impl Config {
@@ -100,6 +100,7 @@ impl Config {
             // The server allows 20 relay keys a minute per person.
             ticket_gap: Duration::from_secs(5),
             session_poll: Duration::from_secs(5),
+            switch_poll: SWITCH_POLL,
         }
     }
 }
@@ -193,6 +194,7 @@ enum Input {
         request_id: String,
     },
     Poll,
+    SwitchPoll,
 }
 
 /// A broker run.
@@ -213,6 +215,10 @@ struct Broker {
     ticket_in_flight: bool,
     ticket_due: bool,
     last_ticket: Option<Instant>,
+    /// A `connect` was sent and the broker has not reported a state since.
+    connect_pending: bool,
+    /// The broker refused a line the host sent; it ends, and is not started again.
+    refused_line: Option<Unavailable>,
     shown_consent: Option<String>,
     queued_consents: VecDeque<ConsentRequest>,
 }
@@ -248,7 +254,7 @@ struct Actor {
 pub fn start(cfg: Config, deps: Deps) -> Handle {
     let (tx, rx) = mpsc::unbounded_channel();
     let opt_in = deps.opt_in.load();
-    let view = ComputerUseView::off(opt_in);
+    let view = ComputerUseView::off(cfg.os.platform(), opt_in);
     let shared = Arc::new(Mutex::new(view.clone()));
     let mut actor = Actor {
         cfg,
@@ -270,18 +276,23 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         restart_pending: false,
     };
     actor.publish();
-    let poll = actor.cfg.session_poll;
-    let poller = tx.clone();
+    every(&tx, actor.cfg.session_poll, || Input::Poll);
+    every(&tx, actor.cfg.switch_poll, || Input::SwitchPoll);
+    tokio::spawn(actor.run(rx));
+    Handle { tx, view: shared }
+}
+
+/// Sends an input every `period` until the supervisor ends.
+fn every(tx: &mpsc::UnboundedSender<Input>, period: Duration, input: fn() -> Input) {
+    let tx = tx.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(poll).await;
-            if poller.send(Input::Poll).is_err() {
+            tokio::time::sleep(period).await;
+            if tx.send(input()).is_err() {
                 return;
             }
         }
     });
-    tokio::spawn(actor.run(rx));
-    Handle { tx, view: shared }
 }
 
 /// Sends `input` after `delay`.
@@ -357,7 +368,9 @@ impl Actor {
                         }
                         Err(GatewayFailure::SignedOut) => self.session = None,
                         Err(failure @ GatewayFailure::Unavailable { .. }) => {
-                            // Read again a few times; the next sync reads it anyway.
+                            // A failed read changes nothing: the broker keeps running on the
+                            // switch last read. Read again a few times; the periodic read
+                            // follows anyway.
                             if self.switch_retries < MAX_SWITCH_RETRIES {
                                 self.switch_retries += 1;
                                 let delay = self.retry_delay(failure);
@@ -402,6 +415,7 @@ impl Actor {
                 }
                 self.after_sign_in_again();
             }
+            Input::SwitchPoll => self.read_switch(),
         }
         self.reconcile();
     }
@@ -563,6 +577,8 @@ impl Actor {
             ticket_in_flight: false,
             ticket_due: false,
             last_ticket: None,
+            connect_pending: false,
+            refused_line: None,
             shown_consent: None,
             queued_consents: VecDeque::new(),
         };
@@ -644,12 +660,17 @@ impl Actor {
                 if matches!(read, Read::TooLong) {
                     eprintln!("Computer Use: the broker sent a line over the limit");
                 }
-                match ready_at {
-                    None => {
+                match (ready_at, broker.refused_line) {
+                    (None, _) => {
                         eprintln!("Computer Use: the broker ended before it was ready");
                         self.fail_before_ready(Unavailable::EndedEarly);
                     }
-                    Some(at) => self.ended_while_running(at),
+                    // Starting it again would send the same line again: stop for good.
+                    (Some(_), Some(reason)) => {
+                        eprintln!("Computer Use: the broker refused what the host sent, so it is not started again");
+                        self.fail_before_ready(reason);
+                    }
+                    (Some(at), None) => self.ended_while_running(at),
                 }
                 return;
             }
@@ -679,8 +700,20 @@ impl Actor {
             _ if ready_at.is_none() => {}
             BrokerEvent::Error { code } => {
                 eprintln!("Computer Use: the broker reported {}", code_text(&code));
-                if code == "secure_store" {
-                    self.view.not_connected = Some(NotConnected::SecureStore);
+                match code.as_str() {
+                    "secure_store" => self.view.not_connected = Some(NotConnected::SecureStore),
+                    // The broker refused a host line and ends. After a `connect`, that is
+                    // the Gateway address the server named.
+                    "malformed" | "unknown_type" | "line_too_long" => {
+                        if let Some(b) = self.current_mut(run) {
+                            b.refused_line = Some(if b.connect_pending {
+                                Unavailable::GatewayAddressRefused
+                            } else {
+                                Unavailable::Failed
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
             BrokerEvent::PublicKey { key } => {
@@ -690,6 +723,9 @@ impl Actor {
                 self.enrol(run);
             }
             BrokerEvent::State(state) => {
+                if let Some(b) = self.current_mut(run) {
+                    b.connect_pending = false;
+                }
                 self.view.relay = Some(state.relay);
                 self.view.stopped = state.stopped;
                 self.view.paused = state.paused;
@@ -734,7 +770,9 @@ impl Actor {
         after.max(self.cfg.ticket_gap.saturating_mul(6))
     }
 
-    /// Once the person signed in again, enrols or fetches a relay key again.
+    /// Once the person signed in again, enrols or fetches a relay key again. The mark also
+    /// changes on a token refresh, which then tries once more and is refused the same way:
+    /// one request per refresh, never a loop.
     fn after_sign_in_again(&mut self) {
         let Some(gateway) = self.deps.gateway.clone() else {
             return;
@@ -796,6 +834,11 @@ impl Actor {
             Err(GatewayFailure::EnrolmentRefused) => {
                 eprintln!("Computer Use: the server refused to enrol this device");
                 self.view.not_connected = Some(NotConnected::EnrolmentRefused);
+            }
+            // The workspace is gone, or the server will refuse the same request again.
+            Err(GatewayFailure::DeviceUnknown | GatewayFailure::Refused) => {
+                eprintln!("Computer Use: the server refused the enrolment for good");
+                self.view.not_connected = Some(NotConnected::ServerRefused);
             }
             Err(failure) => {
                 eprintln!("Computer Use: enrolment failed; trying again");
@@ -863,6 +906,11 @@ impl Actor {
                 }
                 return;
             }
+            Err(GatewayFailure::Refused) => {
+                eprintln!("Computer Use: the server refused a relay key for good");
+                self.view.not_connected = Some(NotConnected::ServerRefused);
+                return;
+            }
             Err(failure) => {
                 eprintln!("Computer Use: no relay key; trying again");
                 self.view.not_connected = Some(NotConnected::ServerUnavailable);
@@ -896,7 +944,8 @@ impl Actor {
             self.view.not_connected = Some(NotConnected::InsecureSocket);
             return;
         };
-        if let Some(b) = self.current(run) {
+        if let Some(b) = self.current_mut(run) {
+            b.connect_pending = true;
             b.send(line);
         }
         self.view.not_connected = None;
@@ -920,7 +969,7 @@ impl Actor {
     }
 
     fn show_consent(&mut self, run: u64, request: ConsentRequest) {
-        let prompt = consent::prompt(&request, self.locale, STOP_KEYS);
+        let prompt = consent::prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
         let request_id = request.request_id.clone();
         if let Some(b) = self.current_mut(run) {
             b.shown_consent = Some(request_id.clone());

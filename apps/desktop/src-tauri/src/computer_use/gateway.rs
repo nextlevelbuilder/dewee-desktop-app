@@ -28,6 +28,9 @@ pub enum GatewayFailure {
     DeviceUnknown,
     /// The install key is enrolled elsewhere, or the installation limit was reached.
     EnrolmentRefused,
+    /// The server refused the request for good (a client error it will answer the same way
+    /// again): not tried again on its own.
+    Refused,
     /// The server could not be reached or refused for now; try again later.
     Unavailable {
         /// When the server said to come back, if it did.
@@ -97,6 +100,12 @@ pub fn failure_of(error: &ClientError) -> GatewayFailure {
         ("TENANT_ACCESS_REVOKED", _, _) => GatewayFailure::Off,
         (_, _, Some(409)) => GatewayFailure::EnrolmentRefused,
         ("NOT_FOUND", _, _) => GatewayFailure::DeviceUnknown,
+        // A request timeout is worth another try; other client errors are answered the
+        // same way again.
+        ("INVALID_REQUEST", _, s) if s != Some(408) => GatewayFailure::Refused,
+        (_, _, Some(s)) if (400..500).contains(&s) && s != 408 && s != 429 => {
+            GatewayFailure::Refused
+        }
         _ => GatewayFailure::Unavailable {
             retry_after_ms: error.retry_after_ms,
         },
@@ -128,6 +137,7 @@ impl Gateway for SessionGateway {
                 Err(e) => match failure_of(&e) {
                     GatewayFailure::DeviceUnknown
                     | GatewayFailure::EnrolmentRefused
+                    | GatewayFailure::Refused
                     | GatewayFailure::SignInAgain => Err(GatewayFailure::Off),
                     other => Err(other),
                 },
@@ -230,6 +240,17 @@ mod tests {
         assert_eq!(
             refused(409, "failed_precondition", None),
             GatewayFailure::EnrolmentRefused
+        );
+        assert_eq!(
+            refused(400, "invalid_request", None),
+            GatewayFailure::Refused
+        );
+        assert_eq!(refused(422, "", None), GatewayFailure::Refused);
+        assert_eq!(
+            refused(408, "", None),
+            GatewayFailure::Unavailable {
+                retry_after_ms: None
+            }
         );
         assert_eq!(
             refused(429, "rate_limited", Some(7)),

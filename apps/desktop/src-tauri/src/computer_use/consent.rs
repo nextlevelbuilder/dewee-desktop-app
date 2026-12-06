@@ -5,6 +5,7 @@
 use tauri::AppHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use super::process::Os;
 use super::wire::ConsentRequest;
 
 /// The app's language for the prompt.
@@ -24,6 +25,45 @@ impl Locale {
     }
 }
 
+/// The keys that stop Computer Use. The broker's global stop hotkey works from any app; the
+/// app's own shortcut works only while Dewee is in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StopKeys {
+    pub global: &'static str,
+    pub in_app: &'static str,
+}
+
+/// The stop keys on this system: on macOS Control-Option-Command-Period, on Linux
+/// Ctrl+Alt+Super+Period (the broker's providers register these).
+pub fn stop_keys(os: Os) -> StopKeys {
+    match os {
+        Os::Mac(_) => StopKeys {
+            global: "⌃⌥⌘.",
+            in_app: "⌘⇧.",
+        },
+        Os::Linux | Os::Other => StopKeys {
+            global: "Ctrl+Alt+Super+.",
+            in_app: "Ctrl+Shift+.",
+        },
+    }
+}
+
+/// What the request applies to, in words: the whole screen, one app, or one window. A
+/// reference of another kind is shown as it is, made plain.
+fn resource_text(resource: &str, locale: Locale) -> String {
+    let (kind, id) = resource.split_once(':').unwrap_or(("", resource));
+    let id = plain(id, MAX_RESOURCE_CHARS);
+    match (kind, locale) {
+        ("desktop", Locale::En) => "the whole screen".into(),
+        ("desktop", Locale::Vi) => "toàn bộ màn hình".into(),
+        ("app", Locale::En) if !id.is_empty() => format!("the app {id}"),
+        ("app", Locale::Vi) if !id.is_empty() => format!("ứng dụng {id}"),
+        ("window", Locale::En) => "one window".into(),
+        ("window", Locale::Vi) => "một cửa sổ".into(),
+        _ => plain(resource, MAX_RESOURCE_CHARS),
+    }
+}
+
 /// What the prompt shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
@@ -39,6 +79,8 @@ const MAX_NAME_CHARS: usize = 80;
 const MAX_REASON_CHARS: usize = 400;
 /// The most actions listed.
 const MAX_ACTIONS: usize = 12;
+/// The longest resource shown.
+const MAX_RESOURCE_CHARS: usize = 120;
 
 /// Text from the Gateway or the agent, made safe to show as one plain paragraph: no
 /// control, format (bidi, zero-width) or line-separator characters, and at most `max`
@@ -66,7 +108,7 @@ fn is_format(c: char) -> bool {
 
 /// The prompt for a request, in the app's language. The agent's name and the request come
 /// from the Gateway; the reason is the agent's own words and is labelled so.
-pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prompt {
+pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Prompt {
     let agent = plain(&request.agent_name, MAX_NAME_CHARS);
     let agent = if agent.is_empty() {
         match locale {
@@ -89,6 +131,8 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prom
         .as_deref()
         .map(|r| plain(r, MAX_REASON_CHARS))
         .filter(|r| !r.is_empty());
+    let resource = resource_text(&request.resource, locale);
+    let StopKeys { global, in_app } = keys;
     let mut lines = Vec::new();
     match locale {
         Locale::En => {
@@ -97,6 +141,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prom
             } else {
                 format!("{agent} asks to see this computer.")
             });
+            lines.push(format!("On: {resource}."));
             if !actions.is_empty() {
                 lines.push(format!("It wants to: {}.", actions.join(", ")));
             }
@@ -115,8 +160,9 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prom
                 ));
             }
             lines.push(format!(
-                "You can stop it at any time with Stop in Dewee or {stop_keys}."
+                "Stop it at any time from any app with {global}, or with Stop in Dewee ({in_app} while Dewee is in front)."
             ));
+            lines.push("Without an answer within 2 minutes, this is refused.".to_string());
             Prompt {
                 title: "Allow Computer Use?".into(),
                 message: lines.join("\n\n"),
@@ -130,6 +176,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prom
             } else {
                 format!("{agent} xin xem máy tính này.")
             });
+            lines.push(format!("Phạm vi: {resource}."));
             if !actions.is_empty() {
                 lines.push(format!("Trợ lý muốn: {}.", actions.join(", ")));
             }
@@ -148,8 +195,9 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, stop_keys: &str) -> Prom
                 ));
             }
             lines.push(format!(
-                "Bạn có thể dừng bất cứ lúc nào bằng nút Dừng trong Dewee hoặc {stop_keys}."
+                "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng {global}, hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
             ));
+            lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
             Prompt {
                 title: "Cho phép điều khiển máy tính?".into(),
                 message: lines.join("\n\n"),
@@ -207,7 +255,7 @@ mod tests {
         let p = prompt(
             &request(Some("Fill in\nthe form")),
             Locale::En,
-            "Ctrl+Shift+.",
+            stop_keys(Os::Linux),
         );
         assert_eq!(p.title, "Allow Computer Use?");
         assert!(
@@ -223,12 +271,20 @@ mod tests {
         assert!(p
             .message
             .contains("The agent says (its own words, not checked by Dewee): Fill in the form"));
-        assert!(p.message.contains("Ctrl+Shift+."));
+        assert!(p.message.contains("On: the whole screen."));
+        assert!(p.message.contains(
+            "from any app with Ctrl+Alt+Super+., or with Stop in Dewee (Ctrl+Shift+. while Dewee is in front)"
+        ));
+        assert!(p.message.contains("within 2 minutes, this is refused"));
         assert_eq!(
             (p.allow.as_str(), p.deny.as_str()),
             ("Allow", "Don’t allow")
         );
-        let vi = prompt(&request(None), Locale::Vi, "Ctrl+Shift+.");
+        let vi = prompt(&request(None), Locale::Vi, stop_keys(Os::Mac(None)));
+        assert!(vi.message.contains("Phạm vi: toàn bộ màn hình."));
+        assert!(vi
+            .message
+            .contains("bằng ⌃⌥⌘., hoặc bằng nút Dừng trong Dewee (⌘⇧."));
         assert!(vi
             .message
             .starts_with("BillingBot xin sử dụng máy tính này."));
@@ -238,7 +294,7 @@ mod tests {
     #[test]
     fn untrusted_text_is_bounded_and_plain() {
         let long = "a".repeat(1000);
-        let p = prompt(&request(Some(&long)), Locale::En, "k");
+        let p = prompt(&request(Some(&long)), Locale::En, stop_keys(Os::Linux));
         assert!(p
             .message
             .contains(&format!("{}…", "a".repeat(MAX_REASON_CHARS))));
@@ -246,5 +302,45 @@ mod tests {
         assert_eq!(plain("a\u{200B}b\u{2066}c\td", 10), "abc d");
         assert_eq!(Locale::parse(Some("vi")), Locale::Vi);
         assert_eq!(Locale::parse(Some("fr")), Locale::En);
+    }
+
+    #[test]
+    fn names_the_stop_keys_of_each_system() {
+        assert_eq!(
+            stop_keys(Os::Mac(Some((14, 0)))),
+            StopKeys {
+                global: "⌃⌥⌘.",
+                in_app: "⌘⇧."
+            }
+        );
+        assert_eq!(
+            stop_keys(Os::Linux),
+            StopKeys {
+                global: "Ctrl+Alt+Super+.",
+                in_app: "Ctrl+Shift+."
+            }
+        );
+    }
+
+    #[test]
+    fn says_what_the_request_applies_to() {
+        assert_eq!(
+            resource_text("desktop:dev-1", Locale::En),
+            "the whole screen"
+        );
+        assert_eq!(
+            resource_text("app:com.apple.Safari", Locale::En),
+            "the app com.apple.Safari"
+        );
+        assert_eq!(
+            resource_text("app:org.gnome.Nautilus", Locale::Vi),
+            "ứng dụng org.gnome.Nautilus"
+        );
+        assert_eq!(resource_text("window:42", Locale::En), "one window");
+        assert_eq!(
+            resource_text("folder:/tmp/\u{202E}x", Locale::En),
+            "folder:/tmp/x"
+        );
+        assert_eq!(resource_text("app:", Locale::En), "app:");
     }
 }

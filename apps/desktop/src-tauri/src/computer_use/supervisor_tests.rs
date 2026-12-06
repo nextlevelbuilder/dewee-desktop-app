@@ -295,6 +295,7 @@ fn harness(setup: Setup) -> Harness {
     };
     cfg.ticket_gap = Duration::from_millis(20);
     cfg.session_poll = Duration::from_millis(30);
+    cfg.switch_poll = Duration::from_millis(60);
     let deps = Deps {
         launcher,
         gateway: setup
@@ -482,6 +483,9 @@ async fn a_broker_that_refuses_to_start_says_why() {
         ("provider_unavailable", Unavailable::NoDesktopAccess),
         ("capability_off", Unavailable::CapabilityOff),
         ("state_unavailable", Unavailable::Failed),
+        ("unexpected", Unavailable::Failed),
+        ("malformed", Unavailable::Failed),
+        ("a_code_from_a_later_broker", Unavailable::Failed),
     ] {
         let mut h = harness(Setup::default());
         let mut broker = h.switch_on().await;
@@ -597,11 +601,70 @@ async fn starts_only_while_both_switches_are_on_and_says_hello_for_this_build() 
 async fn the_server_switch_turning_off_stops_the_broker() {
     let mut h = harness(Setup::default());
     let mut broker = h.connected().await;
+    // Nothing tells the host: it reads the switch again on its own.
     h.server.lock().unwrap().switch_on = false;
-    h.sync(Some(WORKSPACE));
     assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
     let view = h.wait("off", |v| v.status == Status::Off).await;
     assert_eq!(view.server_switch, ServerSwitch::Off);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_that_fails_leaves_the_broker_running() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_failures = 4;
+    // Several periodic reads fail meanwhile: the broker keeps running on the last answer.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(broker.quiet().await);
+    let view = h.handle.view();
+    assert_eq!(
+        (view.status, view.server_switch),
+        (Status::Running, ServerSwitch::On)
+    );
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_address_the_broker_refuses_stops_for_good() {
+    let mut h = harness(Setup::default());
+    h.server.lock().unwrap().ws_url = Some("ws://localhost:18790/ws");
+    let mut broker = h.connected().await;
+    // The broker refuses the `connect` line and ends.
+    broker
+        .send(json!({"type": "error", "code": "malformed", "message": "malformed message"}))
+        .await;
+    drop(broker);
+    let view = h.wait("refused", |v| v.status == Status::Unavailable).await;
+    assert_eq!(view.unavailable, Some(Unavailable::GatewayAddressRefused));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(h.launches(), 1, "not started again");
+    assert_eq!(h.server.lock().unwrap().tickets, 1, "no new relay key");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_the_server_refuses_for_good_is_not_tried_again() {
+    for failure in [GatewayFailure::Refused, GatewayFailure::DeviceUnknown] {
+        let mut h = harness(Setup::default());
+        h.server.lock().unwrap().enrol = Err(failure);
+        let mut broker = h.switch_on().await;
+        broker.start().await;
+        broker
+            .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+            .await;
+        let view = h.wait("refused", |v| v.not_connected.is_some()).await;
+        assert_eq!(
+            view.not_connected,
+            Some(NotConnected::ServerRefused),
+            "{failure:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(broker.quiet().await);
+        assert_eq!(
+            h.server.lock().unwrap().enrolled_keys.len(),
+            1,
+            "{failure:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

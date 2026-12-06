@@ -20,15 +20,14 @@ pub enum Unavailable {
     Missing,
     /// The broker could not be started.
     CouldNotStart,
-    /// The broker ended before it was ready: the system refused to load it (on Linux, a
-    /// glibc older than 2.39), or it crashed.
+    /// The broker ended before it was ready: the system refused to load it, or it crashed.
     EndedEarly,
     /// The broker did not say it was ready in time.
     NoAnswer,
     /// The broker says this build does not offer Computer Use.
     CapabilityOff,
     /// The desktop could not be reached: screen recording or input is not available (on
-    /// Linux, a desktop portal or PipeWire 1.0 is missing; on macOS, a permission). Shown
+    /// Linux, PipeWire older than 1.0 or no desktop portal; on macOS, a permission). Shown
     /// as the broker's `provider_unavailable`.
     #[serde(rename = "provider-unavailable")]
     NoDesktopAccess,
@@ -36,6 +35,9 @@ pub enum Unavailable {
     Failed,
     /// The broker kept ending while it ran, so the host stopped restarting it.
     KeptEnding,
+    /// The broker refused the Gateway address the server named, so it is not started again
+    /// until the person tries again.
+    GatewayAddressRefused,
 }
 
 /// Why the device is not connected to the Gateway while the broker runs.
@@ -54,6 +56,18 @@ pub enum NotConnected {
     SignInAgain,
     /// The server could not be reached, or refused for now; the host tries again.
     ServerUnavailable,
+    /// The server refused this device's request for good (it is not tried again until
+    /// Computer Use is turned off and on, or the workspace changes).
+    ServerRefused,
+}
+
+/// The system, for the words that differ between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Platform {
+    Macos,
+    Linux,
+    Other,
 }
 
 /// The server's Computer Use switch for the open workspace.
@@ -92,6 +106,7 @@ pub struct LastActivity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputerUseView {
+    pub platform: Platform,
     pub opt_in: bool,
     pub server_switch: ServerSwitch,
     pub status: Status,
@@ -110,8 +125,9 @@ pub struct ComputerUseView {
 }
 
 impl ComputerUseView {
-    pub fn off(opt_in: bool) -> Self {
+    pub fn off(platform: Platform, opt_in: bool) -> Self {
         Self {
+            platform,
             opt_in,
             server_switch: ServerSwitch::Unknown,
             status: Status::Off,
@@ -143,12 +159,12 @@ mod tests {
 
     #[test]
     fn the_webview_sees_display_state_only() {
-        let mut view = ComputerUseView::off(true);
+        let mut view = ComputerUseView::off(Platform::Macos, true);
         view.status = Status::Unavailable;
         view.unavailable = Some(Unavailable::MacosTooOld);
         assert_eq!(
             serde_json::to_value(&view).unwrap(),
-            json!({ "optIn": true, "serverSwitch": "unknown", "status": "unavailable",
+            json!({ "platform": "macos", "optIn": true, "serverSwitch": "unknown", "status": "unavailable",
                 "unavailable": "macos-too-old", "stopped": false, "paused": false })
         );
     }
