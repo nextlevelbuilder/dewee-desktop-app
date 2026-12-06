@@ -12,7 +12,8 @@ pub const TEXT_TYPES: [&str; 5] = [
     "STRING",
 ];
 
-/// The most clipboard bytes read; the contract cuts the text far shorter.
+/// The most clipboard bytes read. The contract cuts the text far shorter, and marks it
+/// `truncated`: even at four bytes a character, this is many times its character limit.
 pub const MAX_READ: usize = 1 << 20;
 
 /// The text type to read from those the clipboard offers, if any, spelled as offered:
@@ -36,13 +37,39 @@ fn latin1(mime: &str) -> bool {
 }
 
 /// The text in `bytes` of type `mime`: Latin-1 for `STRING`, UTF-8 (invalid sequences
-/// replaced) for the rest.
-pub fn decode(mime: &str, bytes: &[u8]) -> String {
+/// replaced) for the rest. `cut` when the bytes stopped at the read limit, not at the
+/// text's end: a character the cut split is left out rather than replaced.
+pub fn decode(mime: &str, bytes: &[u8], cut: bool) -> String {
     if latin1(mime) {
         bytes.iter().map(|b| char::from(*b)).collect()
+    } else if cut {
+        String::from_utf8_lossy(whole_characters(bytes)).into_owned()
     } else {
         String::from_utf8_lossy(bytes).into_owned()
     }
+}
+
+/// `bytes` without the start of a UTF-8 character at their end that lacks the rest.
+fn whole_characters(bytes: &[u8]) -> &[u8] {
+    // A character is at most four bytes: its start is at most three back from the end.
+    for back in 1..=bytes.len().min(3) {
+        let start = bytes.len() - back;
+        let length = match bytes[start] {
+            // A continuation byte: the start is further back.
+            0x80..=0xbf => continue,
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf7 => 4,
+            // A whole ASCII character, or a byte no character starts with.
+            _ => 1,
+        };
+        return if back < length {
+            &bytes[..start]
+        } else {
+            bytes
+        };
+    }
+    bytes
 }
 
 /// `text` as type `mime`: Latin-1 for `STRING`, with `?` for what Latin-1 lacks, UTF-8 for
@@ -81,14 +108,39 @@ mod tests {
 
     #[test]
     fn latin1_and_utf8_round_trip() {
-        assert_eq!(decode("STRING", &[0x63, 0x61, 0x66, 0xe9]), "café");
-        assert_eq!(decode("string", &[0xe9]), "é");
+        assert_eq!(decode("STRING", &[0x63, 0x61, 0x66, 0xe9], false), "café");
+        assert_eq!(decode("string", &[0xe9], true), "é");
         assert_eq!(
             encode("STRING", "café €"),
             [0x63, 0x61, 0x66, 0xe9, 0x20, b'?']
         );
         let text = "Dewee é € 日本";
-        assert_eq!(decode("UTF8_STRING", &encode("UTF8_STRING", text)), text);
-        assert_eq!(decode("text/plain", &[0x61, 0xff]), "a\u{fffd}");
+        assert_eq!(
+            decode("UTF8_STRING", &encode("UTF8_STRING", text), false),
+            text
+        );
+        assert_eq!(decode("text/plain", &[0x61, 0xff], false), "a\u{fffd}");
+    }
+
+    #[test]
+    fn a_cut_drops_the_split_character_and_keeps_whole_ones() {
+        let text = "a é € 日本 😀";
+        let bytes = text.as_bytes();
+        // Cut anywhere, the text decodes to whole characters only: a prefix of the text.
+        for end in 0..=bytes.len() {
+            let got = decode("UTF8_STRING", &bytes[..end], true);
+            assert!(text.starts_with(&got), "{end}: {got:?}");
+            assert!(end - got.len() < 4, "{end}: {got:?}");
+        }
+        // The emoji split after two of its four bytes is left out, not replaced.
+        let split = bytes.len() - 2;
+        assert_eq!(decode("UTF8_STRING", &bytes[..split], true), "a é € 日本 ");
+        assert!(decode("UTF8_STRING", &bytes[..split], false).ends_with('\u{fffd}'));
+        // An invalid byte before the cut is still replaced; Latin-1 has nothing to split.
+        assert_eq!(
+            decode("UTF8_STRING", &[0xff, 0x61, 0xe2, 0x82], true),
+            "\u{fffd}a"
+        );
+        assert_eq!(decode("STRING", &[0x61, 0xe2], true), "aâ");
     }
 }
