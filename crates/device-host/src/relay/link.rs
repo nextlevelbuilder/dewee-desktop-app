@@ -7,8 +7,8 @@
 use super::url::RelayUrl;
 use super::wire::{self, codes, names, InFrame, LaneReport};
 use super::{
-    Attached, CancelledCommands, Outbound, Queued, RelayEvent, RelayNote, RelayOptions,
-    MAX_EARLY_EVENTS,
+    Attached, CancelledCommands, DisplaySnapshot, Outbound, Queued, RelayEvent, RelayNote,
+    RelayOptions, MAX_EARLY_EVENTS,
 };
 use crate::host::Event;
 use crate::install_key::InstallKey;
@@ -187,6 +187,7 @@ pub(super) struct Link {
     pub platform: String,
     pub broker_version: String,
     pub actions: Vec<String>,
+    pub displays: DisplaySnapshot,
     pub options: RelayOptions,
     pub first_delay: Duration,
     pub backoff: SharedBackoff,
@@ -517,6 +518,7 @@ impl Link {
         };
 
         *ids += 1;
+        let displays = self.displays.get();
         let params = wire::raw(&wire::AttachRequest {
             device_id: &self.device_id,
             nonce: &challenge.nonce,
@@ -524,7 +526,7 @@ impl Link {
             platform: &self.platform,
             broker_version: &self.broker_version,
             actions: &self.actions,
-            displays: &[],
+            displays: &displays,
         })
         .ok_or(End::Stopped)?;
         let answer = self.call(

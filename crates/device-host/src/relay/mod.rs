@@ -32,14 +32,14 @@ use crate::broker::CommandInputs;
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
-use dewee_desktop_control::{Clock, GrantCreate};
+use dewee_desktop_control::{Clock, DisplayInfo, GrantCreate};
 use dewee_device_broker::{GovernanceMode, Grant, Policy, PolicyLayer, Risk, UnknownRisk};
 use dewee_device_protocol::{CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, TenantId};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use url::RelayUrl;
 use wire::{LaneReport, Lease, WireGrant};
@@ -173,6 +173,32 @@ pub(crate) struct Queued {
     body: Outbound,
 }
 
+/// The displays the next attach reports. The host refreshes them from the provider, which
+/// only its own thread may call, when a relay starts and whenever a socket ends, so a
+/// reconnect reports the displays as they were after the loss. Where the person chooses
+/// what to share (the Wayland portal), only the screens they shared count, and none before
+/// they first shared one.
+///
+/// The list is sent at attach only: the Gateway has no message for a change after it.
+#[derive(Debug, Clone, Default)]
+pub struct DisplaySnapshot(Arc<Mutex<Vec<wire::Display>>>);
+
+impl DisplaySnapshot {
+    /// Replaces the list with `list`, filtered as [`wire::displays`] does.
+    pub fn set(&self, list: &[DisplayInfo]) {
+        let displays = wire::displays(list);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = displays;
+    }
+
+    /// The list as last set.
+    pub fn get(&self) -> Vec<wire::Display> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// Commands the Gateway cancelled before they started, recorded by the relay's thread as
 /// soon as the cancel arrives.
 #[derive(Debug, Default)]
@@ -216,6 +242,8 @@ pub struct RelayParams {
     pub broker_version: String,
     /// The provider's actions.
     pub actions: Vec<String>,
+    /// The displays each attach reports.
+    pub displays: DisplaySnapshot,
     /// How long to wait before the first attempt: after a refused relay key, the next
     /// key is tried no sooner than the backoff allows.
     pub first_delay: Duration,
@@ -251,6 +279,7 @@ impl Relay {
             platform: params.platform,
             broker_version: params.broker_version,
             actions: params.actions,
+            displays: params.displays,
             options: setup.options.clone(),
             first_delay: params.first_delay,
             backoff: params.backoff,

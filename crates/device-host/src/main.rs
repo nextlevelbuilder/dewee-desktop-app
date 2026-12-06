@@ -140,7 +140,7 @@ mod platform {
 mod platform {
     use super::common::{code, events, options};
     use dewee_desktop_control::{
-        ActionOutput, DesktopAction, DesktopProvider, FocusConstraint, Frame, OsPoint,
+        ActionOutput, DesktopAction, DesktopProvider, DisplayInfo, FocusConstraint, Frame, OsPoint,
         ProviderError, ProviderInfo,
     };
     use dewee_device_broker::TargetState;
@@ -212,6 +212,10 @@ mod platform {
 
         fn display_generation(&self) -> u64 {
             each!(self, p => p.display_generation())
+        }
+
+        fn displays(&self) -> Vec<DisplayInfo> {
+            each!(self, p => p.displays())
         }
     }
 

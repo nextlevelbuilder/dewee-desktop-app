@@ -13,6 +13,7 @@
 //! the protocol's strict reader and refuses unknown members, as the Gateway does on its
 //! side.
 
+use dewee_desktop_control::DisplayInfo;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, ResourceRef, SessionId,
 };
@@ -167,10 +168,66 @@ pub struct ChallengeResponse {
     pub expires_at_ms: u64,
 }
 
-/// A display reported at attach (`Display`). The providers do not list displays outside
-/// a command yet, so the relay reports none; the Gateway accepts an empty list.
-#[derive(Debug, Serialize)]
-pub struct Display {}
+/// The most displays an attach reports, as the Gateway bounds the list.
+pub const MAX_DISPLAYS: usize = 16;
+
+/// A rectangle in global OS coordinates (`Rect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Rect {
+    /// Left edge.
+    pub x: i64,
+    /// Top edge.
+    pub y: i64,
+    /// Width, above zero.
+    pub width: u32,
+    /// Height, above zero.
+    pub height: u32,
+}
+
+/// A display reported at attach (`Display`), as `displays.list` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Display {
+    /// The provider's id.
+    pub id: String,
+    /// Where it is.
+    pub bounds: Rect,
+    /// Physical pixels per OS point, above zero.
+    pub scale_factor: f64,
+    /// True for the main display.
+    pub primary: bool,
+}
+
+/// The displays an attach reports, from the provider's list: the first
+/// [`MAX_DISPLAYS`] with a distinct id, a size and a finite scale above zero, in the
+/// provider's order. The Gateway refuses an attach whose list breaks one of these, so a
+/// display that would is left out rather than failing every attach.
+pub fn displays(list: &[DisplayInfo]) -> Vec<Display> {
+    let mut out: Vec<Display> = Vec::new();
+    for d in list {
+        if out.len() == MAX_DISPLAYS {
+            break;
+        }
+        let usable = d.bounds.width > 0
+            && d.bounds.height > 0
+            && d.scale_factor.is_finite()
+            && d.scale_factor > 0.0
+            && !out.iter().any(|o| o.id == d.id.as_str());
+        if usable {
+            out.push(Display {
+                id: d.id.as_str().to_owned(),
+                bounds: Rect {
+                    x: d.bounds.x,
+                    y: d.bounds.y,
+                    width: d.bounds.width,
+                    height: d.bounds.height,
+                },
+                scale_factor: d.scale_factor,
+                primary: d.primary,
+            });
+        }
+    }
+    out
+}
 
 /// The body of `computer.device.attach` (`AttachRequest`).
 #[derive(Debug, Serialize)]
@@ -187,7 +244,7 @@ pub struct AttachRequest<'a> {
     pub broker_version: &'a str,
     /// What this provider supports.
     pub actions: &'a [String],
-    /// The displays; none yet.
+    /// The displays, as the provider listed them when the relay last refreshed them.
     pub displays: &'a [Display],
 }
 
@@ -377,11 +434,19 @@ mod tests {
             platform: "macos",
             broker_version: "0.1.0",
             actions: &actions,
-            displays: &[],
+            displays: &[Display {
+                id: "1".into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1512,
+                    height: 982,
+                },
+                scale_factor: 2.0,
+                primary: true,
+            }],
         };
-        let mut want = attach.clone();
-        want["displays"] = json!([]);
-        assert_eq!(serde_json::to_value(ours).unwrap(), want);
+        assert_eq!(serde_json::to_value(ours).unwrap(), attach);
     }
 
     #[test]
@@ -393,6 +458,50 @@ mod tests {
         );
         let fenced: LeaseFencedEvent = body(&fixture("event.computer.lease.fenced.json")).unwrap();
         assert_eq!(fenced.lease_generation, 4);
+    }
+
+    #[test]
+    fn attach_reports_the_displays_the_gateway_accepts() {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        let info = |id: &str, width: u32, scale_factor: f64| DisplayInfo {
+            id: DisplayId::new(id).unwrap(),
+            bounds: Bounds {
+                x: -10,
+                y: 20,
+                width,
+                height: 900,
+            },
+            scale_factor,
+            primary: id == "1",
+        };
+        let list = [
+            info("1", 1440, 2.0),
+            info("1", 800, 1.0),
+            info("2", 0, 1.0),
+            info("3", 800, 0.0),
+            info("4", 800, f64::NAN),
+            info("5", 800, f64::INFINITY),
+            info("6", 1920, 1.25),
+        ];
+        let out = displays(&list);
+        let ids: Vec<&str> = out.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["1", "6"]);
+        assert_eq!(
+            serde_json::to_value(&out[0]).unwrap(),
+            json!({
+                "id": "1",
+                "bounds": {"x": -10, "y": 20, "width": 1440, "height": 900},
+                "scale_factor": 2.0,
+                "primary": true,
+            })
+        );
+        let many: Vec<DisplayInfo> = (0..MAX_DISPLAYS + 4)
+            .map(|i| info(&format!("d{i}"), 800, 1.0))
+            .collect();
+        let out = displays(&many);
+        assert_eq!(out.len(), MAX_DISPLAYS);
+        assert_eq!(out[MAX_DISPLAYS - 1].id, format!("d{}", MAX_DISPLAYS - 1));
+        assert!(displays(&[]).is_empty());
     }
 
     /// The same body with one member the contract does not define.

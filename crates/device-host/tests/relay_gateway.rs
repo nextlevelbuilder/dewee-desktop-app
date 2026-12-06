@@ -4,7 +4,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Clock, FakeProvider};
+use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
@@ -254,6 +254,7 @@ impl Gateway {
                         heartbeats: 0,
                         answer_heartbeats: true,
                         closed: false,
+                        displays: reported(&FakeProvider::default().displays),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -280,6 +281,8 @@ struct Peer {
     /// Heartbeats are answered as they come; when false they are kept as requests.
     answer_heartbeats: bool,
     closed: bool,
+    /// The displays the attach must report.
+    displays: Value,
 }
 
 impl Peer {
@@ -405,7 +408,7 @@ impl Peer {
         assert_eq!(p["platform"], "linux");
         assert!(!p["broker_version"].as_str().unwrap().is_empty());
         assert!(!p["actions"].as_array().unwrap().is_empty());
-        assert_eq!(p["displays"], json!([]));
+        assert_eq!(p["displays"], self.displays);
         let signature = p["signature"]
             .as_str()
             .unwrap()
@@ -428,6 +431,18 @@ fn is_state(relay: &'static str) -> impl Fn(&Value) -> bool {
 }
 
 /// A broker attached to the fake Gateway at generation 3.
+/// `list` as an attach reports it.
+fn reported(list: &[DisplayInfo]) -> Value {
+    list.iter()
+        .map(|d| {
+            json!({"id": d.id.as_str(),
+                   "bounds": {"x": d.bounds.x, "y": d.bounds.y,
+                              "width": d.bounds.width, "height": d.bounds.height},
+                   "scale_factor": d.scale_factor, "primary": d.primary})
+        })
+        .collect()
+}
+
 fn attached(provider: FakeProvider) -> (Broker, Gateway, Peer, VerifyingKey) {
     let mut broker = Broker::start(provider);
     let key = broker.public_key();
@@ -1437,5 +1452,48 @@ fn a_lost_socket_reconnects_and_attaches_again() {
     );
     refused(&outcome, "grant_revoked");
     peer.quiet(Duration::from_millis(100));
+    broker.finish();
+}
+
+#[test]
+fn attach_reports_the_providers_displays_on_every_socket() {
+    let display = |id: &str, width: u32, primary: bool| DisplayInfo {
+        id: DisplayId::new(id).unwrap(),
+        bounds: Bounds {
+            x: 0,
+            y: 0,
+            width,
+            height: 900,
+        },
+        scale_factor: 2.0,
+        primary,
+    };
+    let usable = display("main", 1440, true);
+    let provider = FakeProvider {
+        // A second display with the same id, and one with no size: the Gateway would
+        // refuse the attach over either, so neither is reported.
+        displays: vec![
+            usable.clone(),
+            display("main", 800, false),
+            display("empty", 0, false),
+        ],
+        ..FakeProvider::default()
+    };
+    let mut broker = Broker::start(provider);
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.displays = reported(std::slice::from_ref(&usable));
+    assert_eq!(peer.displays[0]["bounds"]["width"], 1440);
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let mut peer = gateway.accept();
+    peer.displays = reported(&[usable]);
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
     broker.finish();
 }

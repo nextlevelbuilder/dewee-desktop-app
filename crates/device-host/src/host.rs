@@ -13,8 +13,8 @@ use crate::ipc::{
 use crate::relay::url::RelayUrl;
 use crate::relay::wire::LaneReport;
 use crate::relay::{
-    authority, local_grant, Attached, Outbound, Relay, RelayEvent, RelayNote, RelayOptions,
-    RelayParams, RelaySetup, SharedBackoff, COMMAND_INPUTS,
+    authority, local_grant, Attached, DisplaySnapshot, Outbound, Relay, RelayEvent, RelayNote,
+    RelayOptions, RelayParams, RelaySetup, SharedBackoff, COMMAND_INPUTS,
 };
 use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
 use dewee_device_broker::{FileJournal, LoadOutcome};
@@ -132,6 +132,9 @@ pub struct Host<P: DesktopProvider, W: Write> {
     connect: Option<Connect>,
     relay_setup: Option<RelaySetup>,
     relay: Option<Relay>,
+    /// The displays each attach reports, refreshed from the provider when a relay starts
+    /// and when its socket ends.
+    displays: DisplaySnapshot,
     /// The one backoff for every attempt to reach the Gateway, which only an attach
     /// resets. A refused key schedules the earliest next attempt on it too: without that
     /// a host that answers `need_ticket` at once would make the relay refuse keys in a loop.
@@ -263,6 +266,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             retry_at: None,
             relay_setup: options.relay,
             relay: None,
+            displays: DisplaySnapshot::default(),
             links: 0,
             session: None,
             relay_state: RelayState::Offline,
@@ -538,6 +542,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             }
             RelayEvent::Offline => {
                 self.detach();
+                // The relay waits out its backoff before the next attach, which reports
+                // the displays as they are now.
+                self.refresh_displays();
                 self.set_relay_state(RelayState::Offline)
             }
             RelayEvent::NeedTicket => {
@@ -603,6 +610,13 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
     }
 
+    /// Reads the provider's displays for the next attach. Listing them raises no
+    /// permission prompt.
+    fn refresh_displays(&self) {
+        self.displays
+            .set(&self.broker.session().provider().displays());
+    }
+
     /// Starts the relay for `connect`, replacing the one running.
     fn start_relay(&mut self, connect: &Connect) -> Flow {
         let Some(setup) = self.relay_setup.clone() else {
@@ -621,6 +635,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         // The running relay stops when dropped; its socket session ends with it.
         self.relay = None;
         self.detach();
+        self.refresh_displays();
         self.links += 1;
         let params = RelayParams {
             url,
@@ -635,6 +650,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            displays: self.displays.clone(),
             backoff: self.backoff.clone(),
             first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
                 at.saturating_duration_since(Instant::now())

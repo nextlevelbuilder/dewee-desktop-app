@@ -568,4 +568,8 @@ impl DesktopProvider for FakeProvider {
     fn display_generation(&self) -> u64 {
         self.display_generation
     }
+
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.displays.clone()
+    }
 }

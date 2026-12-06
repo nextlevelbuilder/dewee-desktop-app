@@ -760,6 +760,10 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
         }
     }
 
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.backend.displays()
+    }
+
     fn display_generation(&self) -> u64 {
         let mut h = DefaultHasher::new();
         for d in self.backend.displays() {
