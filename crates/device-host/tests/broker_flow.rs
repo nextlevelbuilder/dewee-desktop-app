@@ -311,9 +311,13 @@ fn stop_refuses_then_resume_needs_new_consent() {
     let mut env = Env::new(ON);
     let grant = env.consented_grant("req-1");
     assert!(failure(&env.run(&grant, "displays.list")).is_none());
+    let before = env.generation();
 
     env.broker.stop();
     assert!(env.broker.is_stopped());
+    // The stop fences the desktop: anything issued at the old generation is stale.
+    let after = env.generation();
+    assert!(after > before, "{before} -> {after}");
     assert!(env.broker.active_grant().is_none());
     let refused = env.run(&grant, "displays.list");
     assert_eq!(failure(&refused).as_deref(), Some("stopped"));
@@ -333,6 +337,14 @@ fn stop_refuses_then_resume_needs_new_consent() {
     let fresh = env.consented_grant("req-3");
     let allowed = env.run(&fresh, "displays.list");
     assert!(failure(&allowed).is_none(), "{:?}", value(&allowed));
+
+    // A command under the new grant that still carries the generation from before the
+    // stop is refused.
+    let mut old: Value =
+        serde_json::from_slice(&env.command_bytes(&fresh, "displays.list", json!({}))).unwrap();
+    old["lease_generation"] = json!(before);
+    let refused = env.run_bytes(old.to_string().as_bytes());
+    assert_eq!(failure(&refused).as_deref(), Some("stale_generation"));
 }
 
 #[test]

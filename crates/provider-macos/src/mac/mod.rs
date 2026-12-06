@@ -35,6 +35,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSError, NSString};
 use std::collections::HashMap;
 use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 use std::time::Duration;
 use windows::RawWindow;
@@ -395,7 +396,8 @@ impl Backend for System {
         let (tx, rx) = mpsc::channel::<bool>();
         let done = RcBlock::new(
             move |opened: *mut NSRunningApplication, _error: *mut NSError| {
-                let _ = tx.send(!opened.is_null());
+                // A panic must not unwind into AppKit.
+                let _ = catch_unwind(AssertUnwindSafe(|| tx.send(!opened.is_null())));
             },
         );
         workspace.openApplicationAtURL_configuration_completionHandler(

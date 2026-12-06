@@ -412,8 +412,8 @@ pub enum ErrorCode {
     Unexpected,
     /// This OS has no provider, or `hello` named another OS. The broker ends.
     UnsupportedPlatform,
-    /// The server switch or the device opt-in is off in `hello`. The broker ends without
-    /// starting anything.
+    /// This build is not a beta against a non-production issuer, or the server switch or
+    /// the device opt-in is off in `hello`. The broker ends without starting anything.
     CapabilityOff,
     /// The grant journal could not be opened or written.
     StateUnavailable,

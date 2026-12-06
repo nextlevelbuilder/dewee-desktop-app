@@ -169,9 +169,17 @@ impl InstallKey {
         store
             .set(INSTALL_KEY_ENTRY, &encoded)
             .map_err(InstallKeyError::Store)?;
-        Ok(Self {
-            key: SigningKey::from_bytes(&seed),
-        })
+        // Read it back: when another broker of this build stored its key at the same time,
+        // the one kept is the one both use.
+        match store
+            .get(INSTALL_KEY_ENTRY)
+            .map_err(InstallKeyError::Store)?
+        {
+            Some(stored) => Self::from_stored(&stored),
+            None => Err(InstallKeyError::Store(SecretStoreError(
+                "secure store did not keep the install key",
+            ))),
+        }
     }
 
     fn from_stored(stored: &str) -> Result<Self, InstallKeyError> {
@@ -262,6 +270,38 @@ mod tests {
                 foreign
             );
         }
+    }
+
+    /// A store where another broker stores its own key between this one's write and its
+    /// read-back.
+    struct Raced {
+        other: String,
+        writes: Mutex<usize>,
+    }
+
+    impl SecretStore for Raced {
+        fn get(&self, _: &str) -> Result<Option<Zeroizing<String>>, SecretStoreError> {
+            let written = *self.writes.lock().unwrap() > 0;
+            Ok(written.then(|| Zeroizing::new(self.other.clone())))
+        }
+
+        fn set(&self, _: &str, _: &str) -> Result<(), SecretStoreError> {
+            *self.writes.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_key_kept_by_the_store_wins_a_race() {
+        let other = InstallKey::load_or_create(&MemorySecretStore::new()).unwrap();
+        let other_seed = STANDARD.encode(other.key.to_bytes());
+        let store = Raced {
+            other: other_seed,
+            writes: Mutex::new(0),
+        };
+        let key = InstallKey::load_or_create(&store).unwrap();
+        assert_eq!(key.public_key(), other.public_key());
+        assert_eq!(*store.writes.lock().unwrap(), 1);
     }
 
     #[test]

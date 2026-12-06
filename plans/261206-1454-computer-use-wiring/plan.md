@@ -35,7 +35,7 @@ Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`)
 Each line is one JSON object with a `type` field, at most 64 KiB. Unknown types, unknown or repeated members and over-long lines are refused with an `error`, and the broker then ends.
 
 Host to broker:
-- `hello {build, platform, data_dir, server_switch_on, device_opt_in}`: first and once. `build` also names the secure-store service holding this build's install key; `platform` is `macos` or `linux` and must be the broker's own; `data_dir` is an absolute directory for the grant journal; with either switch off the broker answers `error` `capability_off` and ends before it opens the journal, starts the provider or registers the stop hotkey, and sends no `ready`; with both on they feed the broker's enablement (the third condition, a beta build against a non-production issuer, is the `staging-build` feature, off by default)
+- `hello {build, platform, data_dir, server_switch_on, device_opt_in}`: first and once. `build` also names the secure-store service holding this build's install key; `platform` is `macos` or `linux` and must be the broker's own; `data_dir` is an absolute directory for the grant journal; in a build without the `staging-build` feature (a beta against a non-production issuer; off by default), or with either switch off, the broker answers `error` `capability_off` and ends before it opens the journal, starts the provider or registers the stop hotkey, and sends no `ready`
 - `public_key {}`
 - `connect {ws_url, relay_key, device_id}`: `ws_url` is `wss://` only
 - `consent {request_id, answer: "allow"|"deny", lifetime_s?}`: `lifetime_s` from 60 to 3600 (control) or 28800 (observe), default 3600

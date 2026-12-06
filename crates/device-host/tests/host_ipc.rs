@@ -166,7 +166,7 @@ fn a_session_of_host_messages_round_trips() {
 
 #[test]
 fn refused_lines_end_the_broker_with_an_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
     let cases = [
         ("{\"type\":\"teleport\"}".to_string(), "unknown_type"),
         ("not json".to_string(), "malformed"),
@@ -176,9 +176,11 @@ fn refused_lines_end_the_broker_with_an_error() {
             "malformed",
         ),
         ("x".repeat(64 * 1024 + 1), "line_too_long"),
-        (hello_line(dir.path()), "unexpected"),
+        (hello_line(other.path()), "unexpected"),
     ];
     for (bad, code) in cases {
+        // A data directory of its own for each broker, as the host gives each one.
+        let dir = tempfile::tempdir().unwrap();
         let input = format!(
             "{}\n{bad}\n{}\n",
             hello_line(dir.path()),
@@ -368,15 +370,22 @@ fn consent_through_the_host_then_a_command_runs() {
     assert!(!out.text().contains(RELAY_KEY));
 }
 
-/// With either switch off, the broker answers `capability_off` and ends: no `ready`, no
-/// journal, and the provider is never built.
+/// In a build that is not a beta against a non-production issuer, or with either switch
+/// off, the broker answers `capability_off` and ends: no `ready`, no journal, and the
+/// provider is never built.
 #[test]
-fn either_switch_off_starts_nothing() {
-    for flag in ["server_switch_on", "device_opt_in"] {
+fn computer_use_off_starts_nothing() {
+    for (flag, staging_build) in [
+        ("server_switch_on", true),
+        ("device_opt_in", true),
+        ("staging_build", false),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let mut hello: Value = serde_json::from_str(&hello_line(&data_dir)).unwrap();
-        hello[flag] = json!(false);
+        if staging_build {
+            hello[flag] = json!(false);
+        }
         let (tx, rx) = mpsc::channel();
         spawn_reader(Cursor::new(format!("{hello}\n")), tx).unwrap();
         let out = Output::default();
@@ -386,7 +395,7 @@ fn either_switch_off_starts_nothing() {
             &rx,
             out.clone(),
             StopSwitch::new(|| {}),
-            options(true),
+            options(staging_build),
             |_| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Ok(FakeProvider::default())
@@ -449,9 +458,11 @@ fn an_oversized_grant_request_is_refused() {
 }
 
 /// The built broker binary, spawned as the host spawns it, with no desktop session in
-/// its environment so nothing can ask the person anything: `hello` gets `ready` on macOS
-/// (then `shutdown` ends it cleanly), `provider_unavailable` on Linux without a session,
-/// and `unsupported_platform` elsewhere. A switch that is off gets `capability_off`.
+/// its environment so nothing can ask the person anything. In a beta build (the
+/// `staging-build` feature) `hello` gets `ready` on macOS (then `shutdown` ends it
+/// cleanly) and `provider_unavailable` on Linux without a session; in any other build it
+/// gets `capability_off`. Other platforms get `unsupported_platform`. A switch that is
+/// off gets `capability_off`.
 #[test]
 fn the_binary_speaks_the_contract() {
     use std::process::{Command, Stdio};
@@ -489,8 +500,15 @@ fn the_binary_speaks_the_contract() {
     };
     let shutdown = json!({"type": "shutdown"});
 
+    let staging = cfg!(feature = "staging-build");
+    let supported = cfg!(any(target_os = "macos", target_os = "linux"));
     let (ok, lines) = run(&format!("{}\n{shutdown}\n", hello(true)));
-    if cfg!(target_os = "macos") {
+    if supported && !staging {
+        // Not a beta build: nothing starts.
+        assert!(!ok);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["code"], "capability_off");
+    } else if cfg!(target_os = "macos") {
         assert!(ok, "{lines:?}");
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0]["type"], "ready");
@@ -507,14 +525,14 @@ fn the_binary_speaks_the_contract() {
 
     let (ok, lines) = run(&format!("{}\n", hello(false)));
     assert!(!ok);
-    let want = if cfg!(any(target_os = "macos", target_os = "linux")) {
+    let want = if supported {
         "capability_off"
     } else {
         "unsupported_platform"
     };
     assert_eq!(lines[0]["code"], want);
 
-    if cfg!(any(target_os = "macos", target_os = "linux")) {
+    if supported {
         let (ok, lines) = run("{\"type\":\"teleport\"}\n");
         assert!(!ok);
         assert_eq!(lines[0]["code"], "unknown_type");

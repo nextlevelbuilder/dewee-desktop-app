@@ -334,6 +334,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p dewee-provider-linux --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked --all-features
+      # The broker without the beta-build feature, which answers capability_off.
+      - run: cargo test --locked -p dewee-device-host
       # The Wayland backend's portal signals on a private session bus, the test playing the
       # portal: the stop hotkey's trigger followed, nothing left running once dropped, and
       # a paste of the clipboard served. Bounded: a missed signal would wait forever.

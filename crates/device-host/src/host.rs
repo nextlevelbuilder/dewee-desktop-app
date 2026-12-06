@@ -130,9 +130,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 "hello names another platform",
             ));
         }
-        // Off unless both switches are on: nothing is opened, started or shown, and no
-        // `ready` is sent.
-        if !hello.server_switch_on || !hello.device_opt_in {
+        // Off unless this is a beta build against a non-production issuer and both
+        // switches are on: nothing is opened, started or shown, and no `ready` is sent.
+        if !options.staging_build || !hello.server_switch_on || !hello.device_opt_in {
             return Err(fail(
                 &mut out,
                 ErrorCode::CapabilityOff,
