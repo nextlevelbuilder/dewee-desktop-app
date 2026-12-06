@@ -1,0 +1,259 @@
+//! `dewee-device-broker`: the Device Broker process the desktop host supervises. It reads
+//! the host's messages from stdin and answers on stdout, one JSON object per line, and
+//! ends on `shutdown`, at the end of stdin or on a refused line, releasing held input.
+//!
+//! macOS runs the macOS provider and Linux the Linux provider (X11, or Wayland through the
+//! desktop portal); any other OS answers with an `unsupported_platform` error and ends.
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    platform::main()
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod common {
+    use dewee_desktop_control::Clock;
+    use dewee_device_host::broker::StopSwitch;
+    use dewee_device_host::host::{spawn_reader, Event, Exit, HostOptions};
+    use dewee_device_host::install_key::KeyringStore;
+    use dewee_device_host::STAGING_BUILD;
+    use std::io;
+    use std::process::ExitCode;
+    use std::sync::mpsc::{self, Receiver};
+
+    /// The event queue, fed by a stdin reader, and the stop switch that wakes it.
+    pub fn events() -> io::Result<(Receiver<Event>, StopSwitch)> {
+        let (tx, rx) = mpsc::channel();
+        let stop = tx.clone();
+        let switch = StopSwitch::new(move || {
+            let _ = stop.send(Event::Stop);
+        });
+        spawn_reader(io::BufReader::new(io::stdin()), tx)?;
+        Ok((rx, switch))
+    }
+
+    pub fn options(platform: &'static str) -> HostOptions {
+        HostOptions {
+            platform,
+            staging_build: STAGING_BUILD,
+            clock: Clock::system(),
+            secrets: Box::new(|build| Box::new(KeyringStore::new(build))),
+        }
+    }
+
+    pub fn code(exit: Exit) -> ExitCode {
+        match exit {
+            Exit::Clean => ExitCode::SUCCESS,
+            Exit::Failed => ExitCode::FAILURE,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::common::{code, events, options};
+    use dewee_device_host::host::{run, Exit, ProviderSetup};
+    use dewee_provider_macos::{mac, MacProvider, SystemProvider};
+    use objc2::MainThreadMarker;
+    use std::io;
+    use std::process::ExitCode;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    fn provider(setup: ProviderSetup<'_>) -> Result<SystemProvider, String> {
+        let system = mac::System::new().map_err(|e| e.to_string())?;
+        Ok(MacProvider::new(system).interrupt_on(setup.switch.interrupt_lane()))
+    }
+
+    /// The broker runs on a thread of its own: the provider refuses input from the main
+    /// thread, which runs the event loop that delivers the stop hotkey.
+    pub fn main() -> ExitCode {
+        let Some(main) = MainThreadMarker::new() else {
+            eprintln!("dewee-device-broker: must start on the main thread");
+            return ExitCode::FAILURE;
+        };
+        let (events, switch) = match events() {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("dewee-device-broker: stdin reader: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let hotkey_switch = switch.clone();
+        let hotkey = mac::StopHotkey::register(main, move || hotkey_switch.trip());
+        if let Err(e) = &hotkey {
+            // The host's own stop button and shortcut still stop the broker.
+            eprintln!("dewee-device-broker: stop hotkey: {e}");
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let finished = Arc::clone(&done);
+        let worker = std::thread::Builder::new()
+            .name("broker".into())
+            .spawn(move || {
+                let exit = run(&events, io::stdout(), switch, options("macos"), provider);
+                finished.store(true, Ordering::SeqCst);
+                exit
+            });
+        let worker = match worker {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("dewee-device-broker: broker thread: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        mac::run_until(main, || done.load(Ordering::SeqCst));
+        drop(hotkey);
+        code(worker.join().unwrap_or(Exit::Failed))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::common::{code, events, options};
+    use dewee_desktop_control::{
+        ActionOutput, DesktopAction, DesktopProvider, FocusConstraint, Frame, OsPoint,
+        ProviderError, ProviderInfo,
+    };
+    use dewee_device_broker::TargetState;
+    use dewee_device_host::host::{run, ProviderSetup};
+    use dewee_device_protocol::TargetId;
+    use dewee_provider_linux::wayland::{self, RestoreToken, WaylandProvider};
+    use dewee_provider_linux::x11::X11System;
+    use dewee_provider_linux::{LinuxProvider, SessionKind, X11Provider};
+    use std::io;
+    use std::process::ExitCode;
+
+    /// The secure-store entry that keeps the portal's restore token, so the person is not
+    /// asked to share their screens on every start.
+    const RESTORE_TOKEN_ENTRY: &str = "computer-use-portal-restore-token";
+
+    /// The provider for this session: X11 or Wayland.
+    enum LinuxDesktop {
+        X11(Box<X11Provider>),
+        Wayland(Box<WaylandProvider>),
+    }
+
+    macro_rules! each {
+        ($self:expr, $p:ident => $body:expr) => {
+            match $self {
+                LinuxDesktop::X11($p) => $body,
+                LinuxDesktop::Wayland($p) => $body,
+            }
+        };
+    }
+
+    impl DesktopProvider for LinuxDesktop {
+        fn info(&self) -> ProviderInfo {
+            each!(self, p => p.info())
+        }
+
+        fn preflight(&mut self, action: &DesktopAction) -> Result<(), ProviderError> {
+            each!(self, p => p.preflight(action))
+        }
+
+        fn perform(
+            &mut self,
+            action: &DesktopAction,
+            points: &[OsPoint],
+            focus: &FocusConstraint,
+        ) -> Result<ActionOutput, ProviderError> {
+            each!(self, p => p.perform(action, points, focus))
+        }
+
+        fn recapture(
+            &mut self,
+            action: &DesktopAction,
+            max_width: u32,
+            quality: u8,
+        ) -> Result<Frame, ProviderError> {
+            each!(self, p => p.recapture(action, max_width, quality))
+        }
+
+        fn release_all(&mut self) {
+            each!(self, p => p.release_all())
+        }
+
+        fn ms_since_human_input(&mut self) -> Option<u64> {
+            each!(self, p => p.ms_since_human_input())
+        }
+
+        fn resolve(&self, target: &TargetId) -> TargetState {
+            each!(self, p => p.resolve(target))
+        }
+
+        fn display_generation(&self) -> u64 {
+            each!(self, p => p.display_generation())
+        }
+    }
+
+    fn provider(setup: ProviderSetup<'_>) -> Result<LinuxDesktop, String> {
+        let interrupt = setup.switch.interrupt_lane();
+        let switch = setup.switch.clone();
+        match SessionKind::from_env() {
+            Some(SessionKind::X11) => {
+                let system =
+                    X11System::connect(move || switch.trip()).map_err(|e| e.to_string())?;
+                Ok(LinuxDesktop::X11(Box::new(
+                    LinuxProvider::new(system).interrupt_on(interrupt),
+                )))
+            }
+            Some(SessionKind::Wayland) => {
+                // Without a stored token the person is asked again; nothing else is lost.
+                let restore = match setup.secrets.get(RESTORE_TOKEN_ENTRY) {
+                    Ok(token) => token.map(|t| RestoreToken::new(t.as_str())),
+                    Err(e) => {
+                        eprintln!("dewee-device-broker: portal restore token: {e}");
+                        None
+                    }
+                };
+                let (system, token) =
+                    wayland::connect(restore, move || switch.trip()).map_err(|e| e.to_string())?;
+                if let Some(token) = token {
+                    if let Err(e) = setup.secrets.set(RESTORE_TOKEN_ENTRY, token.secret()) {
+                        eprintln!("dewee-device-broker: portal restore token: {e}");
+                    }
+                }
+                Ok(LinuxDesktop::Wayland(Box::new(
+                    LinuxProvider::new(system).interrupt_on(interrupt),
+                )))
+            }
+            None => Err("no X11 or Wayland session".into()),
+        }
+    }
+
+    pub fn main() -> ExitCode {
+        let (events, switch) = match events() {
+            Ok(started) => started,
+            Err(e) => {
+                eprintln!("dewee-device-broker: stdin reader: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        code(run(
+            &events,
+            io::stdout(),
+            switch,
+            options("linux"),
+            provider,
+        ))
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod platform {
+    use dewee_device_host::ipc::{write_message, BrokerMessage, ErrorCode};
+    use std::io;
+    use std::process::ExitCode;
+
+    pub fn main() -> ExitCode {
+        let _ = write_message(
+            &mut io::stdout(),
+            &BrokerMessage::error(
+                ErrorCode::UnsupportedPlatform,
+                "this platform has no desktop provider",
+            ),
+        );
+        ExitCode::FAILURE
+    }
+}

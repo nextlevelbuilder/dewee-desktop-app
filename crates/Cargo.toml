@@ -4,7 +4,7 @@
 # upstream Computer Use device contract, version 1.
 [workspace]
 resolver = "2"
-members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux"]
+members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux", "device-host"]
 
 [workspace.package]
 edition = "2021"

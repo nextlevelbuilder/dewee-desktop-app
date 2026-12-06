@@ -28,15 +28,17 @@ Goal: in a beta build on macOS and Linux, an agent can use the person's computer
 | W3 host integration | `apps/desktop/src-tauri/src/computer_use/**` (new), `apps/desktop/src-tauri/src/lib.rs`, `apps/desktop/src-tauri/Cargo.toml` and lock, `apps/desktop/src-tauri/capabilities/**`, `apps/desktop/src/**`, `packages/app-core/src/features/computer-use/**`, `packages/core/src/server-capabilities.ts` | W1 merged (IPC contract) | W2, W4 |
 | W4 packaging | `apps/desktop/src-tauri/tauri*.conf.json`, macOS `Info.plist` and entitlements (new), `.github/workflows/release.yml`, `.github/scripts/**` | W1 merged (binary name) | W2, W3 |
 
+Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W2, W3 and W4 not started.
+
 ## IPC contract (host to broker, set by W1)
 
-Each line is one JSON object with a `type` field. Unknown types are refused, and the broker ends on malformed input.
+Each line is one JSON object with a `type` field, at most 64 KiB. Unknown types, unknown or repeated members and over-long lines are refused with an `error`, and the broker then ends.
 
 Host to broker:
-- `hello {build, platform}`
+- `hello {build, platform, data_dir, server_switch_on, device_opt_in}`: first and once. `build` also names the secure-store service holding this build's install key; `platform` is `macos` or `linux` and must be the broker's own; `data_dir` is an absolute directory for the grant journal; the two switches feed the broker's enablement (the third condition, a beta build against a non-production issuer, is the `staging-build` feature, off by default)
 - `public_key {}`
-- `connect {ws_url, relay_key, device_id}`
-- `consent {request_id, answer: "allow"|"deny", lifetime_s?}`
+- `connect {ws_url, relay_key, device_id}`: `ws_url` is `wss://` only
+- `consent {request_id, answer: "allow"|"deny", lifetime_s?}`: `lifetime_s` from 60 to 3600 (control) or 28800 (observe), default 3600
 - `stop {scope: "all"}`
 - `resume {}`
 - `shutdown {}`
@@ -44,11 +46,11 @@ Host to broker:
 Broker to host:
 - `ready {broker_version, actions[]}`
 - `public_key {key: "ed25519:..."}`
-- `state {relay: "connecting"|"attached"|"offline", stopped, active_grant?}`
+- `state {relay: "connecting"|"attached"|"offline", stopped, paused, active_grant?}`: `paused` is a takeover pause that `resume` clears; `active_grant` is `{grant_id, agent_id, mode, resource, actions, expires_at_ms}`. After `stop`, `resume` opens the grant store afresh: no grant from before the stop runs again, only new consent
 - `consent_request {request_id, agent_name, reason?, mode, resource, actions[]}`
 - `activity {command_id, action, at_ms}`
 - `need_ticket {}` (relay key expired or socket closed)
-- `error {code, message}`
+- `error {code, message}`: `code` is one of `malformed`, `unknown_type`, `line_too_long`, `unexpected`, `unsupported_platform`, `state_unavailable`, `provider_unavailable`, `secure_store`, `unknown_request`, `consent_failed`, `stopped`; `message` is fixed text
 
 Secrets (`relay_key`) are never logged by either side.
 
