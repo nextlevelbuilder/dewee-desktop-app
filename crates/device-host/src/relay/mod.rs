@@ -23,6 +23,8 @@
 //! attach answer and from every fence, and it only goes up.
 
 mod link;
+
+pub(crate) use link::Backoff;
 pub mod url;
 pub mod wire;
 
@@ -205,6 +207,9 @@ pub struct RelayParams {
     pub broker_version: String,
     /// The provider's actions.
     pub actions: Vec<String>,
+    /// How long to wait before the first attempt: after a refused relay key, the next
+    /// key is tried no sooner than the refusal backoff allows.
+    pub first_delay: Duration,
 }
 
 /// A running relay. Dropping it stops its thread, which then closes its socket.
@@ -236,6 +241,7 @@ impl Relay {
             broker_version: params.broker_version,
             actions: params.actions,
             options: setup.options.clone(),
+            first_delay: params.first_delay,
             clock,
             events: setup.events.clone(),
             link,

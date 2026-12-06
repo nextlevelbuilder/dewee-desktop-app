@@ -99,6 +99,15 @@ struct Broker {
 
 impl Broker {
     fn start(provider: FakeProvider) -> Self {
+        Self::with_backoff(
+            provider,
+            Duration::from_millis(50),
+            Duration::from_millis(200),
+        )
+    }
+
+    /// A broker whose relay backs off from `backoff_min` doubling to `backoff_max`.
+    fn with_backoff(provider: FakeProvider, backoff_min: Duration, backoff_max: Duration) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
         let stop = tx.clone();
@@ -121,8 +130,8 @@ impl Broker {
                     events: relay,
                     options: RelayOptions {
                         heartbeat: Duration::from_millis(500),
-                        backoff_min: Duration::from_millis(50),
-                        backoff_max: Duration::from_millis(200),
+                        backoff_min,
+                        backoff_max,
                         io_timeout: Duration::from_secs(5),
                         poll: Duration::from_millis(10),
                     },
@@ -1019,6 +1028,54 @@ fn a_refused_relay_key_asks_the_host_for_a_new_one() {
     peer.fail(&heartbeat, "UNAUTHORIZED");
     broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
     assert!(gateway.try_accept(Duration::from_millis(500)).is_none());
+    broker.finish();
+}
+
+#[test]
+fn refused_keys_are_spaced_by_the_backoff_until_an_attach() {
+    // Backoff 300 ms doubling to 600 ms, less up to 20% jitter.
+    let mut broker = Broker::with_backoff(
+        FakeProvider::default(),
+        Duration::from_millis(300),
+        Duration::from_millis(600),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    // The host answers every `need_ticket` with a new key at once; the relay still waits.
+    let refused_after = |broker: &mut Broker| -> Duration {
+        let asked = Instant::now();
+        broker.connect(&gateway.url());
+        let mut peer = gateway.accept();
+        let waited = asked.elapsed();
+        let connect = peer.expect("connect");
+        peer.fail(&connect, "UNAUTHORIZED");
+        broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
+        waited
+    };
+    let first = refused_after(&mut broker);
+    assert!(first < Duration::from_millis(200), "{first:?}");
+    let second = refused_after(&mut broker);
+    assert!(second >= Duration::from_millis(200), "{second:?}");
+    let third = refused_after(&mut broker);
+    assert!(third >= Duration::from_millis(440), "{third:?}");
+    let fourth = refused_after(&mut broker);
+    assert!(fourth >= Duration::from_millis(440), "{fourth:?}");
+
+    // An attach resets it: the next refusal waits the shortest backoff again.
+    std::thread::sleep(Duration::from_millis(600));
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.answer_heartbeats = false;
+    let heartbeat = peer.expect("computer.device.heartbeat");
+    peer.fail(&heartbeat, "UNAUTHORIZED");
+    broker.expect(&mut Some(&mut peer), |l| l["type"] == "need_ticket");
+    let after_attach = refused_after(&mut broker);
+    assert!(
+        after_attach >= Duration::from_millis(200) && after_attach < Duration::from_millis(440),
+        "{after_attach:?}"
+    );
     broker.finish();
 }
 

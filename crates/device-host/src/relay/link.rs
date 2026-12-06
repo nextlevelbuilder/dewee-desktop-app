@@ -93,14 +93,14 @@ enum Pending {
 
 /// Doubling delays between `min` and `max`, each shortened by up to a fifth at random so
 /// that many installations do not reconnect in step.
-struct Backoff {
+pub(crate) struct Backoff {
     min: Duration,
     max: Duration,
     next: Duration,
 }
 
 impl Backoff {
-    fn new(options: &RelayOptions) -> Self {
+    pub(crate) fn new(options: &RelayOptions) -> Self {
         Self {
             min: options.backoff_min,
             max: options.backoff_max.max(options.backoff_min),
@@ -108,7 +108,7 @@ impl Backoff {
         }
     }
 
-    fn next(&mut self) -> Duration {
+    pub(crate) fn next(&mut self) -> Duration {
         let delay = self.next;
         self.next = (self.next * 2).min(self.max);
         let mut byte = [0u8];
@@ -119,7 +119,7 @@ impl Backoff {
         delay - delay * percent / 100
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.next = self.min;
     }
 }
@@ -134,6 +134,7 @@ pub(super) struct Link {
     pub broker_version: String,
     pub actions: Vec<String>,
     pub options: RelayOptions,
+    pub first_delay: Duration,
     pub clock: Clock,
     pub events: Sender<Event>,
     pub link: u64,
@@ -184,6 +185,9 @@ impl Link {
         let mut backoff = Backoff::new(&self.options);
         let mut session = 0u64;
         let mut tls = None;
+        if !self.wait(self.first_delay) {
+            return;
+        }
         loop {
             if self.stopped() || !self.post(0, RelayEvent::Connecting) {
                 return;

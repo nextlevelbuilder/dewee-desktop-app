@@ -13,7 +13,7 @@ use crate::ipc::{
 use crate::relay::url::RelayUrl;
 use crate::relay::wire::LaneReport;
 use crate::relay::{
-    authority, local_grant, Attached, Outbound, Relay, RelayEvent, RelayNote, RelayParams,
+    authority, local_grant, Attached, Backoff, Outbound, Relay, RelayEvent, RelayNote, RelayParams,
     RelaySetup, COMMAND_INPUTS,
 };
 use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
@@ -23,6 +23,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// The grant journal's file name in the host's data directory.
 pub const JOURNAL_FILE: &str = "computer-use-grants.journal";
@@ -130,6 +131,12 @@ pub struct Host<P: DesktopProvider, W: Write> {
     connect: Option<Connect>,
     relay_setup: Option<RelaySetup>,
     relay: Option<Relay>,
+    /// Spaces the keys the Gateway refuses: a refused key schedules the earliest next
+    /// attempt on the relay's backoff, which only an attach resets. Without it a host
+    /// that answers `need_ticket` at once would make the relay refuse keys in a loop.
+    refusals: Option<Backoff>,
+    /// No relay connects before this, after a refused key.
+    retry_at: Option<Instant>,
     links: u64,
     session: Option<Session>,
     relay_state: RelayState,
@@ -239,6 +246,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             clock,
             platform: hello.platform.clone(),
             connect: None,
+            refusals: options.relay.as_ref().map(|s| Backoff::new(&s.options)),
+            retry_at: None,
             relay_setup: options.relay,
             relay: None,
             links: 0,
@@ -392,6 +401,11 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             principal_id: a.principal_id,
             clock_offset_ms: a.clock_offset_ms,
         };
+        // The key was accepted: the next refusal waits only the shortest backoff.
+        if let Some(refusals) = self.refusals.as_mut() {
+            refusals.reset();
+        }
+        self.retry_at = None;
         self.broker
             .set_connection(Some(Self::connection(&s, a.policy_epoch)));
         if let Err(e) = self.broker.adopt_lease_generation(a.lease.generation) {
@@ -476,6 +490,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             RelayEvent::NeedTicket => {
                 self.detach();
                 self.relay = None;
+                if let Some(refusals) = self.refusals.as_mut() {
+                    self.retry_at = Some(Instant::now() + refusals.next());
+                }
                 self.set_relay_state(RelayState::Offline)?;
                 self.send(&BrokerMessage::NeedTicket)
             }
@@ -565,6 +582,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
+                at.saturating_duration_since(Instant::now())
+            }),
         };
         match Relay::start(self.links, params, &setup, self.clock.clone()) {
             Ok(relay) => {
