@@ -25,7 +25,6 @@
 mod link;
 
 pub(crate) use link::SharedBackoff;
-pub mod url;
 pub mod wire;
 
 use crate::broker::CommandInputs;
@@ -35,13 +34,13 @@ use crate::ipc::RelayKey;
 use dewee_desktop_control::{Clock, GrantCreate};
 use dewee_device_broker::{GovernanceMode, Grant, Policy, PolicyLayer, Risk, UnknownRisk};
 use dewee_device_protocol::{CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, TenantId};
+use dewee_relay_url::RelayUrl;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use url::RelayUrl;
 use wire::{LaneReport, Lease, WireGrant};
 
 /// How often an attached broker heartbeats: every 20 s, and the Gateway detaches an

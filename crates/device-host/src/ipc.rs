@@ -7,10 +7,10 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
-use crate::relay::url::RelayUrl;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
 };
+use dewee_relay_url::RelayUrl;
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -137,7 +137,7 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connect {
     /// The Gateway socket: `wss://`, or `ws://` to this machine's loopback only
-    /// ([`crate::relay::url::RelayUrl`]).
+    /// ([`RelayUrl`]).
     pub ws_url: String,
     /// The relay key the host fetched for this installation.
     pub relay_key: RelayKey,
