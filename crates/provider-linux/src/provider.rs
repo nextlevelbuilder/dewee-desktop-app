@@ -124,11 +124,15 @@ impl<B: Backend> LinuxProvider<B> {
         progress.fail(reason)
     }
 
-    /// Before every event but a release: no authentication prompt is on screen, read now,
-    /// as one can appear in the middle of an action. On X11 this costs one round trip for
-    /// the client list and two per managed window, before every event.
-    fn no_prompt(&self) -> Result<(), ProviderError> {
-        if self.backend.permission_prompt_on_screen() {
+    /// Before every event but a release: the stop hotkey is still active (on Wayland the
+    /// person or the compositor can unbind it at any time), and no authentication prompt
+    /// is on screen, read now, as one can appear in the middle of an action. On X11 the
+    /// prompt costs one round trip for the client list and two per managed window, before
+    /// every event.
+    fn may_continue(&self) -> Result<(), ProviderError> {
+        if !self.backend.stop_hotkey_active() {
+            Err(ProviderError::UnsupportedEnvironment)
+        } else if self.backend.permission_prompt_on_screen() {
             Err(ProviderError::PermissionPrompt)
         } else {
             Ok(())
@@ -241,14 +245,15 @@ impl<B: Backend> LinuxProvider<B> {
             event,
             InputEvent::KeyUp { .. } | InputEvent::ButtonUp { .. }
         );
-        let verdict = if release { Ok(()) } else { self.no_prompt() }.and_then(|()| match check {
-            None => Ok(()),
-            Some(Check::Keys) => self.keys_ok(focus, &event),
-            Some(Check::Point(at)) => self.point_ok(focus, at),
-            Some(Check::KeysAndPoint(at)) => self
-                .keys_ok(focus, &event)
-                .and_then(|()| self.point_ok(focus, at)),
-        });
+        let verdict =
+            if release { Ok(()) } else { self.may_continue() }.and_then(|()| match check {
+                None => Ok(()),
+                Some(Check::Keys) => self.keys_ok(focus, &event),
+                Some(Check::Point(at)) => self.point_ok(focus, at),
+                Some(Check::KeysAndPoint(at)) => self
+                    .keys_ok(focus, &event)
+                    .and_then(|()| self.point_ok(focus, at)),
+            });
         if let Err(reason) = verdict {
             return Err(self.abort(progress, reason));
         }
@@ -313,6 +318,11 @@ impl<B: Backend> LinuxProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
+        // Every character is checked before any is typed: none is ever skipped.
+        let typable = |c: char| matches!(c, '\n' | '\r' | '\t') || keys::char_keysym(c).is_some();
+        if !text.chars().all(typable) {
+            return Err(self.abort(&progress, ProviderError::UnsupportedAction));
+        }
         // With Control, Meta, Alt, Super or Hyper held, typed characters would be
         // shortcuts: typing then is not supported.
         if self
@@ -812,7 +822,7 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 
     fn may_continue(&mut self) -> Result<(), ProviderError> {
-        self.provider.no_prompt()
+        self.provider.may_continue()
     }
 
     fn step(&mut self, at: OsPoint) -> Result<(), ProviderError> {

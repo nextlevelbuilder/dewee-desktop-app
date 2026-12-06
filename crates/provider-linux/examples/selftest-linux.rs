@@ -1104,6 +1104,166 @@ mod linux {
         out
     }
 
+    /// The Wayland run, on a physical desktop: it asks the person, through the portal's
+    /// own dialog, to share their screens and allow keyboard and pointer, then checks what
+    /// the backend does with that session. It moves the pointer but types nothing.
+    fn wayland_steps() -> Vec<(&'static str, Outcome)> {
+        use dewee_desktop_control::{CaptureTarget, FocusConstraint, ImageFormat, PixelPoint};
+        use dewee_provider_linux::wayland::{self, STOP_SHORTCUT_TRIGGER};
+        let mut out = Vec::new();
+        let pressed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&pressed);
+        println!("selftest: the desktop now asks to share your screens and allow remote input");
+        let (system, token) = match wayland::connect(None, move || {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }) {
+            Ok(started) => started,
+            Err(e) => {
+                out.push(("portal session", Outcome::Fail(e.to_string())));
+                return out;
+            }
+        };
+        out.push((
+            "portal session",
+            Outcome::Pass(format!(
+                "{} screen(s) shared; restore token returned: {}",
+                system.streams().len(),
+                token.is_some()
+            )),
+        ));
+        out.push((
+            "stop hotkey bound",
+            match (system.stop_hotkey_trigger(), system.hotkey_problem()) {
+                (Some(t), None) => Outcome::Pass(format!(
+                    "the compositor reports {t} (asked for {STOP_SHORTCUT_TRIGGER})"
+                )),
+                (_, p) => Outcome::Fail(p.unwrap_or_default()),
+            },
+        ));
+        let first = system.streams()[0];
+        let mut p = LinuxProvider::new(system);
+        out.push((
+            "takeover",
+            Outcome::Pass(format!(
+                "{:?}: the person's own input does not stop the agent",
+                p.info().takeover
+            )),
+        ));
+        let middle = OsPoint {
+            x: f64::from(first.position.0) + f64::from(first.size.0) / 2.0,
+            y: f64::from(first.position.1) + f64::from(first.size.1) / 2.0,
+        };
+        let capture_id = dewee_desktop_control::CaptureId::new("selftest").expect("capture id");
+        let move_to = DesktopAction::PointerMove {
+            capture: capture_id,
+            at: PixelPoint { x: 0, y: 0 },
+        };
+        println!("selftest: watch the pointer: it moves to the middle of the first shared screen");
+        let moved = p
+            .preflight(&move_to)
+            .and_then(|()| p.perform(&move_to, &[middle], &FocusConstraint::Device));
+        out.push((
+            "pointer.move on the whole computer",
+            match moved {
+                Ok(_) if p.backend().cursor() == Some(middle) => Outcome::Pass(format!(
+                    "the portal took the move to {middle:?}; check the pointer is there"
+                )),
+                other => Outcome::Fail(format!("{other:?}")),
+            },
+        ));
+        // The compositor turns each keysym into key presses; whether every character comes
+        // out as sent, on every compositor and layout, is only seen on screen.
+        let sample = "Dewee aZ09 !@#$%^&*()_+ é ß € 日本";
+        println!(
+            "selftest: click into an empty text field now (within 10 s); the test then types:              {sample}"
+        );
+        std::thread::sleep(Duration::from_secs(10));
+        let typing = DesktopAction::TypeText {
+            text: sample.into(),
+        };
+        let typed = p
+            .preflight(&typing)
+            .and_then(|()| p.perform(&typing, &[], &FocusConstraint::Device));
+        out.push((
+            "type.text compared on screen",
+            match typed {
+                Ok(_) => {
+                    println!("selftest: does the field show exactly the text above? [y/N]");
+                    let mut line = String::new();
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(n) if n > 0 && line.trim().eq_ignore_ascii_case("y") => {
+                            Outcome::Pass("the person saw the text as sent".into())
+                        }
+                        Ok(n) if n > 0 => {
+                            Outcome::Fail("the person saw other text than was sent".into())
+                        }
+                        _ => Outcome::Skip(format!("no answer on stdin; compare by eye: {sample}")),
+                    }
+                }
+                Err(e) => Outcome::Fail(format!("{e:?}")),
+            },
+        ));
+        let app = FocusConstraint::App(AppId::new("org.example.App").expect("app id"));
+        let typed = p.perform(&DesktopAction::TypeText { text: "x".into() }, &[], &app);
+        out.push((
+            "input under app:",
+            match typed {
+                Err(ProviderError::UnsupportedEnvironment) => {
+                    Outcome::Pass("refused as unsupported_environment".into())
+                }
+                other => Outcome::Fail(format!("{other:?}")),
+            },
+        ));
+        let capture = DesktopAction::Capture {
+            target: CaptureTarget::Screen,
+            region: None,
+            max_width: None,
+            format: ImageFormat::Png,
+        };
+        out.push((
+            "screen.capture",
+            match p.perform(&capture, &[], &FocusConstraint::Device) {
+                Err(ProviderError::UnsupportedEnvironment) => {
+                    Outcome::Skip("not served before the PipeWire capture".into())
+                }
+                other => Outcome::Fail(format!("{other:?}")),
+            },
+        ));
+        if p.backend().hotkey_problem().is_none() {
+            let trigger = p.backend().stop_hotkey_trigger().unwrap_or_default();
+            println!("selftest: press the stop hotkey ({trigger}) now (within 15 s)");
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline && !pressed.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            out.push((
+                "stop hotkey",
+                if pressed.load(std::sync::atomic::Ordering::SeqCst) {
+                    Outcome::Pass("the press reached Dewee".into())
+                } else {
+                    Outcome::Fail("no press arrived within 15 s".into())
+                },
+            ));
+        }
+        // The lock state is read anew each time: locking now must refuse input.
+        println!("selftest: lock the screen now (within 30 s), then unlock it");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut locked = false;
+        while Instant::now() < deadline && !locked {
+            locked = p.preflight(&move_to) == Err(ProviderError::ScreenLocked);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        out.push((
+            "screen lock",
+            if locked {
+                Outcome::Pass("input refused as screen_locked while locked".into())
+            } else {
+                Outcome::Fail("input was never refused as screen_locked within 30 s".into())
+            },
+        ));
+        out
+    }
+
     pub fn main() -> ExitCode {
         if let Ok(role) = std::env::var(CHILD_ROLE) {
             return child(&role);
@@ -1117,13 +1277,7 @@ mod linux {
         }
         match SessionKind::from_env() {
             Some(SessionKind::X11) => {}
-            Some(SessionKind::Wayland) => {
-                println!(
-                    "selftest: SKIP input: this is a Wayland session, and the Wayland portal \
-                     backend is not built yet"
-                );
-                return ExitCode::SUCCESS;
-            }
+            Some(SessionKind::Wayland) => return report(&wayland_steps()),
             None => {
                 println!("selftest: skipped: no graphical session (DISPLAY is not set)");
                 return ExitCode::SUCCESS;
@@ -1131,9 +1285,13 @@ mod linux {
         }
         let store = GrantStore::new();
         let lane = Arc::clone(store.device_lane());
-        let results = steps(lane, store);
+        report(&steps(lane, store))
+    }
+
+    /// Prints one line per step; fails when any step failed.
+    fn report(results: &[(&'static str, Outcome)]) -> ExitCode {
         let mut failed = false;
-        for (name, outcome) in &results {
+        for (name, outcome) in results {
             let (label, detail) = match outcome {
                 Outcome::Pass(d) => ("PASS", d),
                 Outcome::Skip(d) => ("SKIP", d),

@@ -326,7 +326,11 @@ jobs:
       # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
       - if: runner.os == 'Linux'
         working-directory: .
-        run: .github/scripts/apt-install.sh xvfb openbox picom
+        run: .github/scripts/apt-install.sh xvfb openbox picom dbus
+      # The Wayland backend's portal signals on a private session bus, the test playing the
+      # portal: the stop hotkey's trigger followed, and nothing left running once dropped.
+      - if: runner.os == 'Linux'
+        run: dbus-run-session -- cargo test --locked -p dewee-provider-linux --lib -- --ignored
       - if: runner.os == 'Linux'
         env:
           DEWEE_SELFTEST: "1"

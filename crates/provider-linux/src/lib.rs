@@ -9,9 +9,14 @@
 //! - On X11 the provider sees every window, the focus and the stacking order. A window
 //!   whose owner cannot be identified is refused under an `app:` or `window:` constraint.
 //! - On Wayland it sees neither windows nor focus: input is allowed only on the whole
-//!   computer, and listing or focusing windows and apps is `unsupported_environment`.
-//! - Input needs the stop hotkey (Ctrl+Alt+Super+Period on X11): without it every input
-//!   action is refused as `unsupported_environment`; capture and observing still work.
+//!   computer, through the RemoteDesktop portal session the person approved and on the
+//!   screens they shared ([`wayland`]), and listing or focusing windows and apps is
+//!   `unsupported_environment`. Captures are not served there yet.
+//! - Input needs the stop hotkey (Ctrl+Alt+Super+Period; on Wayland bound through the
+//!   GlobalShortcuts portal, and active there only while the compositor reports a
+//!   trigger for it): without it every input action is refused as
+//!   `unsupported_environment`, checked before every event; capture and observing still
+//!   work.
 
 mod backend;
 mod ids;
@@ -19,6 +24,7 @@ pub mod image;
 mod keys;
 mod provider;
 
+pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
