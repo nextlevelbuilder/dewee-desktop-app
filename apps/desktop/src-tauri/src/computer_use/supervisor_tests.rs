@@ -1097,6 +1097,41 @@ async fn access_that_needs_approving_again_is_shown_until_the_next_prompt() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_same_failure_reported_on_each_attach_shows_once() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let attached = json!({"type": "state", "relay": "attached", "stopped": false, "paused": false});
+    let lease_behind = json!({"type": "grant_failed", "code": "lease_behind"});
+    for _ in 0..3 {
+        broker.send(attached.clone()).await;
+        broker.send(lease_behind.clone()).await;
+    }
+    broker
+        .send(
+            json!({"type": "activity", "command_id": "c-1", "action": "pointer.click", "at_ms": 1}),
+        )
+        .await;
+    let view = h.wait("all read", |v| v.last_activity.is_some()).await;
+    assert_eq!(view.grant_failed, Some(GrantFailed::ApproveAgain));
+    // One notice: it appeared once and was never shown again while it showed.
+    let appeared = |h: &Harness| {
+        let seen = h.events.lock().unwrap();
+        seen.windows(2)
+            .filter(|w| w[0].grant_failed.is_none() && w[1].grant_failed.is_some())
+            .count()
+            + usize::from(seen.first().is_some_and(|v| v.grant_failed.is_some()))
+    };
+    assert_eq!(appeared(&h), 1);
+    // Once dismissed, the next report is a new notice.
+    h.handle.send(Command::DismissGrantFailed);
+    h.wait("dismissed", |v| v.grant_failed.is_none()).await;
+    broker.send(attached).await;
+    broker.send(lease_behind).await;
+    h.wait("shown again", |v| v.grant_failed.is_some()).await;
+    assert_eq!(appeared(&h), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_approval_failure_this_app_does_not_know_changes_nothing() {
     let mut h = harness(Setup::default());
     let mut broker = h.connected().await;
