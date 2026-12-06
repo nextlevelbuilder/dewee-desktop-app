@@ -326,7 +326,7 @@ jobs:
       - if: runner.os == 'Linux'
         working-directory: .
         run: >-
-          .github/scripts/apt-install.sh libpipewire-0.3-dev clang pkg-config xvfb openbox
+          .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config xvfb openbox
           picom dbus pipewire pipewire-bin wireplumber gstreamer1.0-pipewire
           gstreamer1.0-tools gstreamer1.0-plugins-base jq
       - if: runner.os == 'Linux'
@@ -338,6 +338,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p dewee-provider-linux --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked --all-features
+      # The broker without the beta-build feature, which answers capability_off.
+      - run: cargo test --locked -p dewee-device-host
       # The Intel half of the universal macOS app, from the arm64 runner: lints and links.
       - if: runner.os == 'macOS'
         run: |
@@ -401,7 +403,7 @@ jobs:
           toolchain: ${{ steps.msrv.outputs.version }}
       - if: runner.os == 'Linux'
         working-directory: .
-        run: .github/scripts/apt-install.sh libpipewire-0.3-dev clang pkg-config
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
       - name: Build and test with the minimum version
         run: |
           rustc --version
