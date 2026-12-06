@@ -190,9 +190,6 @@ pub trait Backend {
     fn displays(&self) -> Vec<DisplayInfo>;
     /// The windows of identified apps, frontmost first. Empty on Wayland.
     fn windows(&self) -> Vec<WindowInfo>;
-    /// The pointer can be put at `at`: it lies on a monitor (on X11, one RandR reports,
-    /// not in a gap between two) or on a shared screen (on Wayland).
-    fn reachable(&self, at: OsPoint) -> bool;
     /// What a pointer event at `at` would land on, read from the OS now.
     fn window_at(&self, at: OsPoint) -> Hit;
     /// Where key events go now, read from the OS. `None` when it cannot be read or the

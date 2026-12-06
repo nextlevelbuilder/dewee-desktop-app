@@ -290,10 +290,6 @@ impl<P: Portal> Backend for WaylandSystem<P> {
         Vec::new()
     }
 
-    fn reachable(&self, at: OsPoint) -> bool {
-        self.streams.iter().any(|s| s.local(at).is_some())
-    }
-
     fn window_at(&self, _at: OsPoint) -> Hit {
         Hit::Unreadable
     }

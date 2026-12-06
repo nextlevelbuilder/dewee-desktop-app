@@ -5,9 +5,9 @@ use crate::backend::{Backend, CaptureRequest, Hit, InputEvent, Keysym, MouseButt
 use crate::ids::{window_owner, window_xid};
 use crate::keys;
 use dewee_desktop_control::{
-    ActionOutput, AppId, Button, CaptureTarget, DesktopAction, DesktopProvider, FocusConstraint,
-    Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError, ProviderInfo, Region,
-    WindowId, WindowInfo,
+    ActionOutput, AppId, Button, CaptureTarget, DesktopAction, DesktopProvider, DisplayInfo,
+    FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission, ProviderError,
+    ProviderInfo, Region, WindowId, WindowInfo,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -789,8 +789,9 @@ struct Dragging<'a, B: Backend> {
 }
 
 impl<B: Backend> Drag for Dragging<'_, B> {
-    fn reachable(&self, at: OsPoint) -> bool {
-        self.provider.backend.reachable(at)
+    fn displays(&self) -> Vec<DisplayInfo> {
+        // On X11 the monitors RandR reports, so a gap between two is off them.
+        self.provider.backend.displays()
     }
 
     fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError> {
