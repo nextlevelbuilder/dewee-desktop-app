@@ -450,6 +450,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "x11rb",
  "zbus",
 ]
