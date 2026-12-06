@@ -5,7 +5,10 @@
 //! bounded backoff; when the Gateway refuses the relay key it asks for a new one and ends.
 
 use super::wire::{self, codes, names, InFrame, LaneReport};
-use super::{Attached, CancelledCommands, Outbound, Queued, RelayEvent, RelayNote, RelayOptions};
+use super::{
+    Attached, CancelledCommands, DisplaySnapshot, Outbound, Queued, RelayEvent, RelayNote,
+    RelayOptions, MAX_EARLY_EVENTS,
+};
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
@@ -153,6 +156,28 @@ impl SharedBackoff {
     }
 }
 
+/// Gateway events received before the attach answer, oldest first, at most
+/// [`MAX_EARLY_EVENTS`]; later ones are counted and dropped.
+#[derive(Debug, Default)]
+struct EarlyEvents {
+    frames: Vec<Vec<u8>>,
+    dropped: usize,
+}
+
+impl EarlyEvents {
+    fn keep(&mut self, bytes: &[u8]) {
+        if self.frames.len() < MAX_EARLY_EVENTS {
+            self.frames.push(bytes.to_vec());
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    fn received(&self) -> usize {
+        self.frames.len() + self.dropped
+    }
+}
+
 /// Everything one link needs.
 pub(super) struct Link {
     pub url: RelayUrl,
@@ -162,6 +187,7 @@ pub(super) struct Link {
     pub platform: String,
     pub broker_version: String,
     pub actions: Vec<String>,
+    pub displays: DisplaySnapshot,
     pub options: RelayOptions,
     pub first_delay: Duration,
     pub backoff: SharedBackoff,
@@ -325,9 +351,16 @@ impl Link {
         socket.send(Message::text(frame)).is_ok()
     }
 
-    /// Sends a request and waits for its answer, within the I/O timeout. Anything else
-    /// that arrives first is ignored: nothing is attached yet.
-    fn call(&self, socket: &mut Socket, id: u64, frame: &str) -> Result<Vec<u8>, End> {
+    /// Sends a request and waits for its answer, within the I/O timeout. Events that
+    /// arrive first are kept in `early`, to handle once the attach succeeds; anything else
+    /// is ignored, since nothing is attached yet.
+    fn call(
+        &self,
+        socket: &mut Socket,
+        id: u64,
+        frame: &str,
+        early: &mut EarlyEvents,
+    ) -> Result<Vec<u8>, End> {
         if !Self::send(socket, frame) {
             return Err(End::Retry { attached: false });
         }
@@ -344,6 +377,10 @@ impl Link {
                     let Some(frame) = InFrame::parse(text.as_bytes()) else {
                         continue;
                     };
+                    if frame.kind == "event" {
+                        early.keep(text.as_bytes());
+                        continue;
+                    }
                     if frame.kind != "res" || frame.id.as_deref() != Some(&id.to_string()) {
                         continue;
                     }
@@ -381,9 +418,20 @@ impl Link {
             return End::Retry { attached: false };
         };
         let mut ids = 0u64;
-        let attached = match self.attach(&mut socket, &mut ids) {
+        let mut early = EarlyEvents::default();
+        let attached = match self.attach(&mut socket, &mut ids, &mut early) {
             Ok(a) => a,
-            Err(end) => return end,
+            Err(end) => {
+                if early.received() > 0 {
+                    // Not attached, so nothing may act on them; a command never
+                    // acknowledged ends `device_offline` at the Gateway, not run.
+                    log(&format!(
+                        "{} Gateway event(s) received before a failed attach were discarded",
+                        early.received()
+                    ));
+                }
+                return end;
+            }
         };
         *session += 1;
         let _ = socket
@@ -393,10 +441,31 @@ impl Link {
         if !self.post(*session, RelayEvent::Attached(Box::new(attached))) {
             return End::Stopped;
         }
+        // Handled in arrival order after the attach, so each command meets the attached
+        // session and passes every check when it runs, like any later one.
+        if early.dropped > 0 {
+            log(&format!(
+                "{} Gateway event(s) before the attach answer were over the bound and dropped",
+                early.dropped
+            ));
+        }
+        for bytes in early.frames.drain(..) {
+            let Some(frame) = InFrame::parse(&bytes) else {
+                continue;
+            };
+            if !self.event(&frame, *session) {
+                return End::Stopped;
+            }
+        }
         self.serve(&mut socket, *session, &mut ids)
     }
 
-    fn attach(&self, socket: &mut Socket, ids: &mut u64) -> Result<Attached, End> {
+    fn attach(
+        &self,
+        socket: &mut Socket,
+        ids: &mut u64,
+        early: &mut EarlyEvents,
+    ) -> Result<Attached, End> {
         // The relay key is never logged; the frame that carries it is cleared once sent.
         *ids += 1;
         let token =
@@ -407,7 +476,7 @@ impl Link {
             names::CONNECT,
             token.as_str()
         ));
-        let ok = self.call(socket, *ids, &frame)?;
+        let ok = self.call(socket, *ids, &frame, early)?;
         drop(frame);
         // The tenant and member come from the Gateway's answer to the verified key.
         let identity = serde_json::from_slice::<wire::ConnectOk>(&ok)
@@ -435,6 +504,7 @@ impl Link {
             socket,
             *ids,
             &wire::request(*ids, names::CHALLENGE, &params),
+            early,
         )?;
         let challenge: wire::ChallengeResponse =
             wire::body(&answer).ok_or(End::Retry { attached: false })?;
@@ -448,6 +518,7 @@ impl Link {
         };
 
         *ids += 1;
+        let displays = self.displays.get();
         let params = wire::raw(&wire::AttachRequest {
             device_id: &self.device_id,
             nonce: &challenge.nonce,
@@ -455,10 +526,15 @@ impl Link {
             platform: &self.platform,
             broker_version: &self.broker_version,
             actions: &self.actions,
-            displays: &[],
+            displays: &displays,
         })
         .ok_or(End::Stopped)?;
-        let answer = self.call(socket, *ids, &wire::request(*ids, names::ATTACH, &params))?;
+        let answer = self.call(
+            socket,
+            *ids,
+            &wire::request(*ids, names::ATTACH, &params),
+            early,
+        )?;
         let at_ms = self.clock.now_ms();
         let response: wire::AttachResponse =
             wire::body(&answer).ok_or(End::Retry { attached: false })?;
@@ -629,9 +705,9 @@ impl Link {
                     log(&format!("heartbeat refused: {code}"));
                     Err(End::Retry { attached: true })
                 }
-                Pending::GrantCreate { .. } => {
+                Pending::GrantCreate { consent_id } => {
                     log(&format!("grant creation refused: {code}"));
-                    Ok(true)
+                    Ok(self.post(session, RelayEvent::GrantNotCreated(consent_id)))
                 }
                 Pending::DeviceMessage => {
                     log(&format!("device message refused: {code}"));
@@ -656,7 +732,7 @@ impl Link {
                     }
                     _ => {
                         log("the created grant does not answer the consent");
-                        true
+                        self.post(session, RelayEvent::GrantNotCreated(consent_id))
                     }
                 }
             }

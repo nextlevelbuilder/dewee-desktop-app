@@ -4,18 +4,20 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Clock, FakeProvider};
+use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider};
+use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
 use dewee_device_host::install_key::{SecretStore, SecretStoreError};
 use dewee_device_host::ipc::parse_host_message;
-use dewee_device_host::relay::{RelayOptions, RelaySetup};
+use dewee_device_host::relay::{RelayOptions, RelaySetup, MAX_EARLY_EVENTS};
 use dewee_device_protocol::{attach_message, params_digest, DeviceId};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -108,6 +110,16 @@ impl Broker {
 
     /// A broker whose relay backs off from `backoff_min` doubling to `backoff_max`.
     fn with_backoff(provider: FakeProvider, backoff_min: Duration, backoff_max: Duration) -> Self {
+        Self::with_clock(provider, backoff_min, backoff_max, Clock::system())
+    }
+
+    /// A broker on `clock`, whose relay backs off from `backoff_min` to `backoff_max`.
+    fn with_clock(
+        provider: FakeProvider,
+        backoff_min: Duration,
+        backoff_max: Duration,
+        clock: Clock,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
         let stop = tx.clone();
@@ -124,7 +136,7 @@ impl Broker {
             let options = HostOptions {
                 platform: "linux",
                 staging_build: true,
-                clock: Clock::system(),
+                clock,
                 secrets: Box::new(move |_| Box::new(Shared(Arc::clone(&store)))),
                 relay: Some(RelaySetup {
                     events: relay,
@@ -254,6 +266,7 @@ impl Gateway {
                         heartbeats: 0,
                         answer_heartbeats: true,
                         closed: false,
+                        displays: reported(&FakeProvider::default().displays),
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -280,6 +293,8 @@ struct Peer {
     /// Heartbeats are answered as they come; when false they are kept as requests.
     answer_heartbeats: bool,
     closed: bool,
+    /// The displays the attach must report.
+    displays: Value,
 }
 
 impl Peer {
@@ -372,6 +387,18 @@ impl Peer {
 
     /// Plays connect, challenge and attach, checking the proof against `key`.
     fn attach(&mut self, key: &VerifyingKey, generation: u64, state: &str, grants: Value) {
+        let attach = self.attach_request(key);
+        self.ok(
+            &attach,
+            json!({"device_id": DEVICE, "policy_epoch": EPOCH,
+                   "lease": {"generation": generation, "state": state},
+                   "grants": grants, "server_time_ms": now()}),
+        );
+    }
+
+    /// Answers `connect` and the challenge, checks the signed attach request and returns
+    /// it, unanswered.
+    fn attach_request(&mut self, key: &VerifyingKey) -> Value {
         let connect = self.expect("connect");
         assert_eq!(connect["params"], json!({"token": RELAY_KEY}));
         self.ok(
@@ -393,7 +420,7 @@ impl Peer {
         assert_eq!(p["platform"], "linux");
         assert!(!p["broker_version"].as_str().unwrap().is_empty());
         assert!(!p["actions"].as_array().unwrap().is_empty());
-        assert_eq!(p["displays"], json!([]));
+        assert_eq!(p["displays"], self.displays);
         let signature = p["signature"]
             .as_str()
             .unwrap()
@@ -403,12 +430,7 @@ impl Peer {
         let message = attach_message(&DeviceId::new(DEVICE).unwrap(), nonce).unwrap();
         key.verify(&message, &Signature::from_bytes(&signature))
             .expect("the attach signature verifies against the install key");
-        self.ok(
-            &attach,
-            json!({"device_id": DEVICE, "policy_epoch": EPOCH,
-                   "lease": {"generation": generation, "state": state},
-                   "grants": grants, "server_time_ms": now()}),
-        );
+        attach
     }
 }
 
@@ -421,6 +443,18 @@ fn is_state(relay: &'static str) -> impl Fn(&Value) -> bool {
 }
 
 /// A broker attached to the fake Gateway at generation 3.
+/// `list` as an attach reports it.
+fn reported(list: &[DisplayInfo]) -> Value {
+    list.iter()
+        .map(|d| {
+            json!({"id": d.id.as_str(),
+                   "bounds": {"x": d.bounds.x, "y": d.bounds.y,
+                              "width": d.bounds.width, "height": d.bounds.height},
+                   "scale_factor": d.scale_factor, "primary": d.primary})
+        })
+        .collect()
+}
+
 fn attached(provider: FakeProvider) -> (Broker, Gateway, Peer, VerifyingKey) {
     let mut broker = Broker::start(provider);
     let key = broker.public_key();
@@ -766,6 +800,10 @@ fn a_fence_makes_earlier_grants_stale_and_a_lower_generation_changes_nothing() {
         "computer.lease.fenced",
         json!({"device_id": DEVICE, "lease_generation": GENERATION, "reason": "stopped"}),
     );
+    // The host learns that grants at the Gateway's generation will not run.
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "grant_failed" && l["code"] == "lease_behind" && l.get("request_id").is_none()
+    });
     let current = grant(
         &mut broker,
         &mut peer,
@@ -1144,6 +1182,261 @@ fn input_is_refused_while_a_consent_prompt_is_open() {
     broker.finish();
 }
 
+/// An attached broker holding a consented grant for `keyboard.type` and `displays.list`,
+/// whose socket then dropped: the next socket is accepted but not yet attached.
+fn reconnecting() -> (Broker, Gateway, Peer, VerifyingKey, String) {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type", "displays.list"]),
+        GENERATION,
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l.get("active_grant").is_some()
+    });
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let peer = gateway.accept();
+    (broker, gateway, peer, key, grant_id)
+}
+
+/// The attach answer listing `grant_id` as still authorizing.
+fn attach_answer(grant_id: &str) -> Value {
+    json!({"device_id": DEVICE, "policy_epoch": EPOCH,
+           "lease": {"generation": GENERATION, "state": "running"},
+           "grants": [{"grant_id": grant_id, "device_id": DEVICE, "agent_id": "agent-1",
+                "session_id": "sess-1", "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["keyboard.type", "displays.list"],
+                "consent_id": "cns-x", "policy_epoch": EPOCH, "lease_generation": GENERATION,
+                "issued_at_ms": now(), "expires_at_ms": now() + 600_000}],
+           "server_time_ms": now()})
+}
+
+#[test]
+fn events_before_the_attach_answer_are_handled_after_it_in_order() {
+    let (mut broker, _gateway, mut peer, key, grant_id) = reconnecting();
+    let attach = peer.attach_request(&key);
+    // The Gateway registers the installation just before it answers: a command and then a
+    // grant request reach the socket first.
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-early",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": "req-early", "agent_id": "agent-2",
+               "agent_name": "Another agent", "session_id": "sess-2",
+               "mode": {"access": "observe", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["displays.list"]}),
+    );
+    peer.ok(&attach, attach_answer(&grant_id));
+
+    // The command runs under the attached session, checked like any other, and before the
+    // grant request that came after it (which would hold input while it waits).
+    let ack = peer.expect("computer.command.ack");
+    assert_eq!(ack["params"]["command_id"], "cmd-early");
+    let result = peer.expect("computer.command.result");
+    assert_eq!(result["params"]["command_id"], "cmd-early");
+    assert_eq!(
+        result["params"]["outcome"]["status"], "succeeded",
+        "{result}"
+    );
+    peer.ok(&ack, json!({}));
+    peer.ok(&result, json!({}));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == "req-early"
+    });
+    broker.finish();
+}
+
+#[test]
+fn events_before_a_failed_attach_are_discarded() {
+    let (mut broker, gateway, mut peer, key, grant_id) = reconnecting();
+    let attach = peer.attach_request(&key);
+    peer.event(
+        "computer.command",
+        command(
+            "cmd-lost",
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        ),
+    );
+    peer.fail(&attach, "INTERNAL");
+    // Never acknowledged, so the Gateway ends it `device_offline`; it never runs, on this
+    // socket or the next.
+    peer.quiet(Duration::from_millis(300));
+    let mut peer = gateway.accept();
+    peer.attach(
+        &key,
+        GENERATION,
+        "running",
+        attach_answer(&grant_id)["grants"].clone(),
+    );
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.quiet(Duration::from_millis(800));
+    broker.finish();
+}
+
+#[test]
+fn events_before_the_attach_answer_are_bounded() {
+    let (broker, _gateway, mut peer, key, grant_id) = reconnecting();
+    let attach = peer.attach_request(&key);
+    let sent = MAX_EARLY_EVENTS + 3;
+    for i in 0..sent {
+        peer.event(
+            "computer.command",
+            command(
+                &format!("cmd-{i}"),
+                &grant_id,
+                "control",
+                "displays.list",
+                json!({}),
+                EPOCH,
+                GENERATION,
+            ),
+        );
+    }
+    peer.ok(&attach, attach_answer(&grant_id));
+    // The first ones run in order; the rest were dropped and are never acknowledged.
+    for i in 0..MAX_EARLY_EVENTS {
+        let ack = peer.expect("computer.command.ack");
+        assert_eq!(ack["params"]["command_id"], format!("cmd-{i}"));
+        let result = peer.expect("computer.command.result");
+        assert_eq!(result["params"]["command_id"], format!("cmd-{i}"));
+        assert_eq!(
+            result["params"]["outcome"]["status"], "succeeded",
+            "{result}"
+        );
+        peer.ok(&ack, json!({}));
+        peer.ok(&result, json!({}));
+    }
+    peer.quiet(Duration::from_millis(800));
+    broker.finish();
+}
+
+/// Relays a grant request, allows it in the host and returns the unanswered
+/// `computer.grant.create`.
+fn allowed(broker: &mut Broker, peer: &mut Peer, request_id: &str) -> Value {
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": request_id, "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "mode": {"access": "control", "presence": "foreground"},
+               "resource": "desktop:dev-1", "actions": ["displays.list"]}),
+    );
+    broker.expect(&mut Some(&mut *peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == request_id
+    });
+    broker.host(
+        json!({"type": "consent", "request_id": request_id, "answer": "allow",
+                       "lifetime_s": 600}),
+    );
+    peer.expect("computer.grant.create")
+}
+
+fn grant_not_created(request_id: &'static str) -> impl Fn(&Value) -> bool {
+    move |l| {
+        l["type"] == "grant_failed"
+            && l["code"] == "grant_not_created"
+            && l["request_id"] == request_id
+    }
+}
+
+#[test]
+fn an_approval_that_does_not_take_effect_is_reported_to_the_host() {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+    let created = |create: &Value, consent_id: &str, generation: u64| {
+        let issued = now();
+        json!({"grant": {
+            "grant_id": "g-1", "device_id": DEVICE, "agent_id": "agent-1",
+            "session_id": "sess-1", "mode": create["params"]["mode"],
+            "resource": "desktop:dev-1", "actions": ["displays.list"],
+            "consent_id": consent_id, "policy_epoch": EPOCH, "lease_generation": generation,
+            "issued_at_ms": issued, "expires_at_ms": issued + 600_000,
+        }})
+    };
+
+    // The Gateway refuses to create the grant.
+    let create = allowed(&mut broker, &mut peer, "req-1");
+    peer.fail(&create, "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-1"));
+
+    // It answers with a grant for another consent.
+    let create = allowed(&mut broker, &mut peer, "req-2");
+    peer.ok(&create, created(&create, "cns-another", GENERATION));
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-2"));
+
+    // The grant store refuses the grant it created, at a generation already passed.
+    let create = allowed(&mut broker, &mut peer, "req-3");
+    let consent_id = create["params"]["consent_id"].as_str().unwrap().to_owned();
+    peer.ok(&create, created(&create, &consent_id, GENERATION - 1));
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-3"));
+
+    // A new socket attaches at a generation lower than the device's own.
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION - 1, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "grant_failed" && l["code"] == "lease_behind" && l.get("request_id").is_none()
+    });
+    broker.finish();
+}
+
+#[test]
+fn a_refused_approval_names_its_request_however_many_are_waiting() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    let clock = Clock::new(move || now() + offset.load(Ordering::SeqCst));
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        clock,
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    // As many approvals as the grant store holds consents, none answered yet.
+    let mut creates: Vec<Value> = (1..=MAX_CONSENTS)
+        .map(|i| allowed(&mut broker, &mut peer, &format!("req-{i}")))
+        .collect();
+    // Once those consents expire, the person allows one more: more approvals are now
+    // waiting for the Gateway than the store holds consents.
+    ahead.store(CONSENT_TTL_MS + 1_000, Ordering::SeqCst);
+    let last = format!("req-{}", MAX_CONSENTS + 1);
+    creates.push(allowed(&mut broker, &mut peer, &last));
+
+    // The Gateway refuses the oldest create and the newest: each names its request.
+    peer.fail(&creates[0], "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), grant_not_created("req-1"));
+    peer.fail(&creates[MAX_CONSENTS], "FAILED_PRECONDITION");
+    broker.expect(&mut Some(&mut peer), move |l| {
+        l["type"] == "grant_failed" && l["code"] == "grant_not_created" && l["request_id"] == *last
+    });
+    broker.finish();
+}
+
 #[test]
 fn a_lost_socket_reconnects_and_attaches_again() {
     let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
@@ -1210,5 +1503,48 @@ fn a_lost_socket_reconnects_and_attaches_again() {
     );
     refused(&outcome, "grant_revoked");
     peer.quiet(Duration::from_millis(100));
+    broker.finish();
+}
+
+#[test]
+fn attach_reports_the_providers_displays_on_every_socket() {
+    let display = |id: &str, width: u32, primary: bool| DisplayInfo {
+        id: DisplayId::new(id).unwrap(),
+        bounds: Bounds {
+            x: 0,
+            y: 0,
+            width,
+            height: 900,
+        },
+        scale_factor: 2.0,
+        primary,
+    };
+    let usable = display("main", 1440, true);
+    let provider = FakeProvider {
+        // A second display with the same id, and one with no size: the Gateway would
+        // refuse the attach over either, so neither is reported.
+        displays: vec![
+            usable.clone(),
+            display("main", 800, false),
+            display("empty", 0, false),
+        ],
+        ..FakeProvider::default()
+    };
+    let mut broker = Broker::start(provider);
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.displays = reported(std::slice::from_ref(&usable));
+    assert_eq!(peer.displays[0]["bounds"]["width"], 1440);
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    drop(peer);
+    broker.expect(&mut None, is_state("offline"));
+    let mut peer = gateway.accept();
+    peer.displays = reported(&[usable]);
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
     broker.finish();
 }

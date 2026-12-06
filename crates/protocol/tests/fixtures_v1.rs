@@ -32,7 +32,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "fcab26083a33568c4421922b157978e235f10e8b1f4a4d138b1570f416cd02ba";
+const MANIFEST_SHA256: &str = "f224362c2bed19a33e4fd8baf8183d76008c748f04d4054aeb7ed60ac3061005";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {

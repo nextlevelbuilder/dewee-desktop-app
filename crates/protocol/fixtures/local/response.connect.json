@@ -1,0 +1,21 @@
+{
+  "protocol": 3,
+  "role": "viewer",
+  "user_id": "usr_0123456789abcdef0123456789abcdef",
+  "tenant_id": "0193a5b0-7000-7000-8000-000000000223",
+  "is_owner": false,
+  "is_master_scope": false,
+  "edition": "standard",
+  "server": {
+    "name": "dewee",
+    "version": "1.0.0"
+  },
+  "page_context_versions": [
+    1
+  ],
+  "ui_features": {
+    "usage_activity": false
+  },
+  "tenant_name": "Example",
+  "tenant_slug": "example"
+}

@@ -405,6 +405,11 @@ pub trait DesktopProvider {
     /// A number that changes whenever displays are added, removed, moved or rescaled.
     /// Captures taken under an earlier value are stale.
     fn display_generation(&self) -> u64;
+
+    /// The displays as `displays.list` reports them, outside any command and with no
+    /// effect: listing them must never raise a permission prompt. Where the OS lets the
+    /// person choose what to share (the Wayland portal), only the shared screens count.
+    fn displays(&self) -> Vec<DisplayInfo>;
 }
 
 #[cfg(test)]

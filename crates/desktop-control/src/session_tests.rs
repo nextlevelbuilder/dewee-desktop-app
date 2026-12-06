@@ -2,7 +2,7 @@
 
 use crate::{
     ActionOutput, CaptureId, Clock, ControlSession, DesktopAction, DesktopProvider, DisplayId,
-    Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint, Permission,
+    DisplayInfo, Enablement, FakeProvider, FocusConstraint, Held, ImageFormat, OsPoint, Permission,
     ProviderError, Received, Request, RunError, TakeoverSupport, WindowId, CAPTURE_TTL_MS,
     FAKE_TYPE_CHUNK,
 };
@@ -1279,6 +1279,9 @@ fn dropping_the_session_releases_held_input() {
         }
         fn display_generation(&self) -> u64 {
             0
+        }
+        fn displays(&self) -> Vec<DisplayInfo> {
+            Vec::new()
         }
     }
     drop(ControlSession::new(

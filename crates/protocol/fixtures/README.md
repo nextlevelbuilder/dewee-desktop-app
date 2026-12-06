@@ -1,6 +1,6 @@
 # Computer Use device protocol fixtures
 
-`v1/` is a byte-for-byte copy of the upstream Dewee contract fixtures for the Computer Use device protocol, version 1, taken from upstream `dev` at commit `78848d242846c7a228f9c3bafbc082e7368005d9`, after the contract merged there. `v1/manifest.json` pins all 181 files by SHA-256. `tests/fixtures_v1.rs` pins the manifest's own digest, checks every file against it, and runs every command, device message, failure-code list and refusal sidecar through this crate, so any drift fails CI. The `event.*` and `request.*` files are checked by digest here; grant requests also run through the broker crate.
+`v1/` is a byte-for-byte copy of the upstream Dewee contract fixtures for the Computer Use device protocol, version 1: copied from upstream protocol testdata at commit `815e54e3fb288ed0c308366eb047f2ce64908694`, the last commit that changed them. They are identical as of upstream `dev` at `1c9c5d561ba82e0fd0039a75c0d9dc3be810568e`, the revision the connect fixture below is written from. `v1/manifest.json` pins all 186 files by SHA-256. `tests/fixtures_v1.rs` pins the manifest's own digest, checks every file against it, and runs every command, device message, failure-code list and refusal sidecar through this crate, so any drift fails CI. The `event.*` and `request.*` files are checked by digest here; grant requests also run through the broker crate.
 
 Do not edit these files here. A contract change lands upstream first and is copied in whole, together with its manifest. If a fixture and this crate disagree, report it to the contract owner instead of changing either side alone.
 
@@ -12,3 +12,10 @@ Every `invalid.*` and `refused.*` fixture has a `<name>.expect.json` sidecar wit
 - `digest.params.*` vectors pin the canonical RFC 8785 bytes and the parameters digest of real command fixtures. This crate reproduces both (`params_digest`).
 - `event.computer.grant.request.json` and `invalid.event.computer.grant.request.*` are an agent's request for a grant. The action-table crate parses them; the agent-written `reason` and `agent_name` must be bounded plain text, without controls, invisible format characters or line separators.
 - `proof.computer.device.attach.json` pins the install-key attach proof: this crate builds the signed bytes (`attach_message`) and its tests verify the vector's Ed25519 signature.
+- `response.computer.device.challenge.json`, `response.computer.device.attach.json` and `response.computer.grant.create.json` are the Gateway's answers to the device's requests, and `event.computer.grant.revoked.json` and `event.computer.policy.epoch.json` are Gateway events. The broker's relay (`dewee-device-host`) reads each with strict types that refuse unknown members, and its tests decode these files.
+
+## Local fixtures
+
+`local/` holds shapes the relay reads that upstream does not pin as protocol fixtures. They are not part of the contract manifest.
+
+- `local/response.connect.json` is the Gateway's answer to `connect`, the socket's first request: written from the upstream Gateway connect behaviour at commit `1c9c5d561ba82e0fd0039a75c0d9dc3be810568e` (upstream `dev`). The relay reads only `tenant_id` and `user_id` from it and ignores the rest, which belongs to other clients and grows over time.

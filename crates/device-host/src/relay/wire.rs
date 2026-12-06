@@ -6,21 +6,21 @@
 //! `{type: "res", id, ok, payload?, error?}` and `{type: "event", event, payload?}`. The
 //! first request is `connect` with the relay key as `params.token`.
 //!
-//! The bodies follow the upstream Gateway's Computer Use messages
-//! (`internal/computeruse/protocol/messages.go` in the Dewee repository) and its
-//! decision record (`docs/adr/adr-039-computer-use-device-protocol.md`, section 3). The
-//! pinned fixtures in `protocol/fixtures/v1` cover the requests; the responses and the
-//! revoked and policy-epoch events are pinned upstream only, so they are read here, strictly,
-//! with the shapes of those types. Every body is read through the protocol's strict reader
-//! and refuses unknown members, as the Gateway does on its side.
+//! The bodies follow the upstream Gateway's Computer Use protocol messages and its decision
+//! record (ADR-039, section 3). The fixtures pinned in `protocol/fixtures/v1` cover the
+//! requests, the responses and the events the relay reads, and `protocol/fixtures/local`
+//! the answer to `connect`; the tests decode every one of them. Every body is read through
+//! the protocol's strict reader and refuses unknown members, as the Gateway does on its
+//! side.
 
+use dewee_desktop_control::DisplayInfo;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, ResourceRef, SessionId,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-/// The Gateway's method and event names (`pkg/protocol/methods.go` and `events.go`).
+/// The Gateway's method and event names.
 pub mod names {
     /// The first request on a socket.
     pub const CONNECT: &str = "connect";
@@ -54,7 +54,7 @@ pub mod names {
     pub const LEASE_FENCED: &str = "computer.lease.fenced";
 }
 
-/// The Gateway's error codes the relay acts on (`pkg/protocol/errors.go`).
+/// The Gateway's error codes the relay acts on.
 pub mod codes {
     /// The credential is refused: the relay key expired, was revoked or was replaced, or
     /// the attach proof failed.
@@ -140,7 +140,7 @@ pub fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 }
 
 /// What `connect` answers that the relay reads: the verified tenant and member the relay
-/// key belongs to (`internal/gateway/router.go`, `sendConnectResponse`). The rest of the
+/// key belongs to (`protocol/fixtures/local/response.connect.json`). The rest of the
 /// answer is not the relay's, so other members are ignored.
 #[derive(Debug, Deserialize)]
 pub struct ConnectOk {
@@ -168,10 +168,70 @@ pub struct ChallengeResponse {
     pub expires_at_ms: u64,
 }
 
-/// A display reported at attach (`Display`). The providers do not list displays outside
-/// a command yet, so the relay reports none; the Gateway accepts an empty list.
-#[derive(Debug, Serialize)]
-pub struct Display {}
+/// The most displays an attach reports, as the Gateway bounds the list.
+pub const MAX_DISPLAYS: usize = 16;
+
+/// The largest scale factor the Gateway accepts for a display.
+pub const MAX_SCALE_FACTOR: f64 = 16.0;
+
+/// A rectangle in global OS coordinates (`Rect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Rect {
+    /// Left edge.
+    pub x: i64,
+    /// Top edge.
+    pub y: i64,
+    /// Width, above zero.
+    pub width: u32,
+    /// Height, above zero.
+    pub height: u32,
+}
+
+/// A display reported at attach (`Display`), as `displays.list` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Display {
+    /// The provider's id.
+    pub id: String,
+    /// Where it is.
+    pub bounds: Rect,
+    /// Physical pixels per OS point, above zero.
+    pub scale_factor: f64,
+    /// True for the main display.
+    pub primary: bool,
+}
+
+/// The displays an attach reports, from the provider's list: the first
+/// [`MAX_DISPLAYS`] with a distinct id, a size, and a scale above zero and at most
+/// [`MAX_SCALE_FACTOR`], in the provider's order. The Gateway refuses an attach whose list breaks one of these, so a
+/// display that would is left out rather than failing every attach.
+pub fn displays(list: &[DisplayInfo]) -> Vec<Display> {
+    let mut out: Vec<Display> = Vec::new();
+    for d in list {
+        if out.len() == MAX_DISPLAYS {
+            break;
+        }
+        let usable = d.bounds.width > 0
+            && d.bounds.height > 0
+            && d.scale_factor.is_finite()
+            && d.scale_factor > 0.0
+            && d.scale_factor <= MAX_SCALE_FACTOR
+            && !out.iter().any(|o| o.id == d.id.as_str());
+        if usable {
+            out.push(Display {
+                id: d.id.as_str().to_owned(),
+                bounds: Rect {
+                    x: d.bounds.x,
+                    y: d.bounds.y,
+                    width: d.bounds.width,
+                    height: d.bounds.height,
+                },
+                scale_factor: d.scale_factor,
+                primary: d.primary,
+            });
+        }
+    }
+    out
+}
 
 /// The body of `computer.device.attach` (`AttachRequest`).
 #[derive(Debug, Serialize)]
@@ -188,7 +248,7 @@ pub struct AttachRequest<'a> {
     pub broker_version: &'a str,
     /// What this provider supports.
     pub actions: &'a [String],
-    /// The displays; none yet.
+    /// The displays, as the provider listed them when the relay last refreshed them.
     pub displays: &'a [Display],
 }
 
@@ -378,11 +438,19 @@ mod tests {
             platform: "macos",
             broker_version: "0.1.0",
             actions: &actions,
-            displays: &[],
+            displays: &[Display {
+                id: "1".into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1512,
+                    height: 982,
+                },
+                scale_factor: 2.0,
+                primary: true,
+            }],
         };
-        let mut want = attach.clone();
-        want["displays"] = json!([]);
-        assert_eq!(serde_json::to_value(ours).unwrap(), want);
+        assert_eq!(serde_json::to_value(ours).unwrap(), attach);
     }
 
     #[test]
@@ -396,41 +464,109 @@ mod tests {
         assert_eq!(fenced.lease_generation, 4);
     }
 
-    /// The upstream fixtures not yet pinned here, as the Gateway's tests pin them.
     #[test]
-    fn responses_and_events_read_the_upstream_shapes() {
-        let grant = json!({
-            "grant_id": "g-1", "device_id": "dev-1", "agent_id": "agent-1",
-            "session_id": "sess-1", "mode": {"access": "control", "presence": "foreground"},
-            "resource": "desktop:dev-1", "actions": ["screen.capture", "pointer.click"],
-            "consent_id": "cns-1", "policy_epoch": 7, "lease_generation": 3,
-            "issued_at_ms": 1_764_921_500_000_u64, "expires_at_ms": 1_764_925_100_000_u64,
-        });
-        let attach = json!({
-            "device_id": "dev-1", "policy_epoch": 7,
-            "lease": {"generation": 3, "state": "running"},
-            "grants": [grant.clone()], "server_time_ms": 1_764_921_600_000_u64,
-        });
-        let a: AttachResponse = body(attach.to_string().as_bytes()).unwrap();
-        assert_eq!(a.lease.generation, 3);
+    fn attach_reports_the_displays_the_gateway_accepts() {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        let info = |id: &str, width: u32, scale_factor: f64| DisplayInfo {
+            id: DisplayId::new(id).unwrap(),
+            bounds: Bounds {
+                x: -10,
+                y: 20,
+                width,
+                height: 900,
+            },
+            scale_factor,
+            primary: id == "1",
+        };
+        let list = [
+            info("1", 1440, 2.0),
+            info("1", 800, 1.0),
+            info("2", 0, 1.0),
+            info("3", 800, 0.0),
+            info("4", 800, f64::NAN),
+            info("5", 800, f64::INFINITY),
+            info("7", 800, 16.5),
+            info("8", 800, MAX_SCALE_FACTOR),
+            info("6", 1920, 1.25),
+        ];
+        let out = displays(&list);
+        let ids: Vec<&str> = out.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["1", "8", "6"]);
+        assert_eq!(
+            serde_json::to_value(&out[0]).unwrap(),
+            json!({
+                "id": "1",
+                "bounds": {"x": -10, "y": 20, "width": 1440, "height": 900},
+                "scale_factor": 2.0,
+                "primary": true,
+            })
+        );
+        let many: Vec<DisplayInfo> = (0..MAX_DISPLAYS + 4)
+            .map(|i| info(&format!("d{i}"), 800, 1.0))
+            .collect();
+        let out = displays(&many);
+        assert_eq!(out.len(), MAX_DISPLAYS);
+        assert_eq!(out[MAX_DISPLAYS - 1].id, format!("d{}", MAX_DISPLAYS - 1));
+        assert!(displays(&[]).is_empty());
+    }
+
+    /// The same body with one member the contract does not define.
+    fn with_extra_member(bytes: &[u8]) -> Vec<u8> {
+        let mut v: Value = serde_json::from_slice(bytes).unwrap();
+        v["extra"] = json!(1);
+        v.to_string().into_bytes()
+    }
+
+    #[test]
+    fn responses_and_events_read_the_pinned_fixtures() {
+        let challenge = fixture("response.computer.device.challenge.json");
+        let c: ChallengeResponse = body(&challenge).unwrap();
+        assert!(dewee_device_protocol::is_valid_nonce(&c.nonce));
+        assert!(body::<ChallengeResponse>(&with_extra_member(&challenge)).is_none());
+
+        let attach = fixture("response.computer.device.attach.json");
+        let a: AttachResponse = body(&attach).unwrap();
+        assert_eq!((a.policy_epoch, a.lease.generation), (7, 3));
         assert_eq!(a.lease.state, LaneReport::Running);
+        assert_eq!(a.grants.len(), 1);
         assert_eq!(a.grants[0].lease_generation, 3);
-        let created: GrantCreateResponse =
-            body(json!({ "grant": grant }).to_string().as_bytes()).unwrap();
-        assert_eq!(created.grant.consent_id, "cns-1");
-        let challenge: ChallengeResponse = body(
-            br#"{"nonce":"n-6f1c2a9e4b7d0a5c3e8f1b2d4a6c8e0f","expires_at_ms":1764921660000}"#,
-        )
-        .unwrap();
-        assert!(dewee_device_protocol::is_valid_nonce(&challenge.nonce));
-        let revoked: GrantRevokedEvent =
-            body(br#"{"grant_id":"g-1","device_id":"dev-1","reason":"grant_revoked"}"#).unwrap();
-        assert_eq!(revoked.grant_id.as_str(), "g-1");
-        let epoch: PolicyEpochEvent = body(br#"{"device_id":"dev-1","policy_epoch":8}"#).unwrap();
-        assert_eq!(epoch.policy_epoch, 8);
+        assert!(body::<AttachResponse>(&with_extra_member(&attach)).is_none());
+
+        let created = fixture("response.computer.grant.create.json");
+        let g: GrantCreateResponse = body(&created).unwrap();
+        assert_eq!(
+            g.grant.consent_id,
+            "cns-0193a5b0-7000-4000-8000-0000000000f1"
+        );
+        assert!(body::<GrantCreateResponse>(&with_extra_member(&created)).is_none());
+
+        let revoked = fixture("event.computer.grant.revoked.json");
+        let r: GrantRevokedEvent = body(&revoked).unwrap();
+        assert_eq!(r.grant_id.as_str(), "0193a5b0-7000-4000-8000-0000000000a1");
+        assert!(body::<GrantRevokedEvent>(&with_extra_member(&revoked)).is_none());
+
+        let epoch = fixture("event.computer.policy.epoch.json");
+        let e: PolicyEpochEvent = body(&epoch).unwrap();
+        assert_eq!(e.policy_epoch, 8);
+        assert!(body::<PolicyEpochEvent>(&with_extra_member(&epoch)).is_none());
+
+        // Not pinned as a fixture upstream; the shape the Gateway's handler answers.
         let state: ControlStateResponse =
             body(br#"{"lease":{"generation":4,"state":"stopped"}}"#).unwrap();
         assert_eq!(state.lease.state, LaneReport::Stopped);
+    }
+
+    /// `connect` is the Gateway's general first request; its answer carries members for
+    /// other clients that come and go, so the relay reads only the two it needs.
+    #[test]
+    fn the_connect_answer_reads_the_local_fixture() {
+        let path = format!(
+            "{}/../protocol/fixtures/local/response.connect.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let ok: ConnectOk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(ok.tenant_id, "0193a5b0-7000-7000-8000-000000000223");
+        assert_eq!(ok.user_id, "usr_0123456789abcdef0123456789abcdef");
     }
 
     #[test]
