@@ -36,8 +36,18 @@ Owner test on the macOS beta:
 2. The broker session runs off the main thread: the app stays responsive while the agent captures and types.
 3. No Dock icon appears for the broker.
 4. An unsigned beta may ask again for Screen Recording and Accessibility after each update ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
+5. The consent prompt is a system alert. Ask for consent from an agent and check that the alert appears, that it comes to the front over other apps, that Allow and Don't allow each give the expected answer, and that an unanswered alert closes by itself after 2 minutes and counts as a refusal.
 
 Owner test on the Linux beta: start the AppImage on a real Ubuntu 22.04 desktop. The app works as before, and Computer Use shows as unavailable because PipeWire is older than 1.0. On Ubuntu 24.04, Computer Use can be opted in ([#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315)).
+
+Owner test of the consent prompt on Linux: the prompt is a GTK dialog that does not block Dewee's window. On Ubuntu 24.04 with GNOME, under both Wayland and X11, ask for consent from an agent and check:
+
+1. The dialog appears.
+2. Whether it comes to the front. On Wayland it may open behind other windows.
+3. Stop in Dewee still works while the dialog is open.
+4. An unanswered dialog closes by itself after 2 minutes and counts as a refusal.
+
+Record the results of both consent prompt tests on [#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315).
 
 Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI and the existing Browser Relay where they fit; otherwise capture plus pointer and keyboard within the grant, with semantic accessibility actions where useful; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
 
