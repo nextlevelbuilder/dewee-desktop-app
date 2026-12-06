@@ -6,13 +6,12 @@
 //! `{type: "res", id, ok, payload?, error?}` and `{type: "event", event, payload?}`. The
 //! first request is `connect` with the relay key as `params.token`.
 //!
-//! The bodies follow the upstream Gateway's Computer Use messages
-//! (`internal/computeruse/protocol/messages.go` in the Dewee repository) and its
-//! decision record (`docs/adr/adr-039-computer-use-device-protocol.md`, section 3). The
-//! pinned fixtures in `protocol/fixtures/v1` cover the requests; the responses and the
-//! revoked and policy-epoch events are pinned upstream only, so they are read here, strictly,
-//! with the shapes of those types. Every body is read through the protocol's strict reader
-//! and refuses unknown members, as the Gateway does on its side.
+//! The bodies follow the upstream Gateway's Computer Use protocol messages and its decision
+//! record (ADR-039, section 3). The fixtures pinned in `protocol/fixtures/v1` cover the
+//! requests, the responses and the events the relay reads, and `protocol/fixtures/local`
+//! the answer to `connect`; the tests decode every one of them. Every body is read through
+//! the protocol's strict reader and refuses unknown members, as the Gateway does on its
+//! side.
 
 use dewee_device_protocol::{
     strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, ResourceRef, SessionId,
@@ -20,7 +19,7 @@ use dewee_device_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-/// The Gateway's method and event names (`pkg/protocol/methods.go` and `events.go`).
+/// The Gateway's method and event names.
 pub mod names {
     /// The first request on a socket.
     pub const CONNECT: &str = "connect";
@@ -54,7 +53,7 @@ pub mod names {
     pub const LEASE_FENCED: &str = "computer.lease.fenced";
 }
 
-/// The Gateway's error codes the relay acts on (`pkg/protocol/errors.go`).
+/// The Gateway's error codes the relay acts on.
 pub mod codes {
     /// The credential is refused: the relay key expired, was revoked or was replaced, or
     /// the attach proof failed.
@@ -140,7 +139,7 @@ pub fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 }
 
 /// What `connect` answers that the relay reads: the verified tenant and member the relay
-/// key belongs to (`internal/gateway/router.go`, `sendConnectResponse`). The rest of the
+/// key belongs to (`protocol/fixtures/local/response.connect.json`). The rest of the
 /// answer is not the relay's, so other members are ignored.
 #[derive(Debug, Deserialize)]
 pub struct ConnectOk {
@@ -396,41 +395,63 @@ mod tests {
         assert_eq!(fenced.lease_generation, 4);
     }
 
-    /// The upstream fixtures not yet pinned here, as the Gateway's tests pin them.
+    /// The same body with one member the contract does not define.
+    fn with_extra_member(bytes: &[u8]) -> Vec<u8> {
+        let mut v: Value = serde_json::from_slice(bytes).unwrap();
+        v["extra"] = json!(1);
+        v.to_string().into_bytes()
+    }
+
     #[test]
-    fn responses_and_events_read_the_upstream_shapes() {
-        let grant = json!({
-            "grant_id": "g-1", "device_id": "dev-1", "agent_id": "agent-1",
-            "session_id": "sess-1", "mode": {"access": "control", "presence": "foreground"},
-            "resource": "desktop:dev-1", "actions": ["screen.capture", "pointer.click"],
-            "consent_id": "cns-1", "policy_epoch": 7, "lease_generation": 3,
-            "issued_at_ms": 1_764_921_500_000_u64, "expires_at_ms": 1_764_925_100_000_u64,
-        });
-        let attach = json!({
-            "device_id": "dev-1", "policy_epoch": 7,
-            "lease": {"generation": 3, "state": "running"},
-            "grants": [grant.clone()], "server_time_ms": 1_764_921_600_000_u64,
-        });
-        let a: AttachResponse = body(attach.to_string().as_bytes()).unwrap();
-        assert_eq!(a.lease.generation, 3);
+    fn responses_and_events_read_the_pinned_fixtures() {
+        let challenge = fixture("response.computer.device.challenge.json");
+        let c: ChallengeResponse = body(&challenge).unwrap();
+        assert!(dewee_device_protocol::is_valid_nonce(&c.nonce));
+        assert!(body::<ChallengeResponse>(&with_extra_member(&challenge)).is_none());
+
+        let attach = fixture("response.computer.device.attach.json");
+        let a: AttachResponse = body(&attach).unwrap();
+        assert_eq!((a.policy_epoch, a.lease.generation), (7, 3));
         assert_eq!(a.lease.state, LaneReport::Running);
+        assert_eq!(a.grants.len(), 1);
         assert_eq!(a.grants[0].lease_generation, 3);
-        let created: GrantCreateResponse =
-            body(json!({ "grant": grant }).to_string().as_bytes()).unwrap();
-        assert_eq!(created.grant.consent_id, "cns-1");
-        let challenge: ChallengeResponse = body(
-            br#"{"nonce":"n-6f1c2a9e4b7d0a5c3e8f1b2d4a6c8e0f","expires_at_ms":1764921660000}"#,
-        )
-        .unwrap();
-        assert!(dewee_device_protocol::is_valid_nonce(&challenge.nonce));
-        let revoked: GrantRevokedEvent =
-            body(br#"{"grant_id":"g-1","device_id":"dev-1","reason":"grant_revoked"}"#).unwrap();
-        assert_eq!(revoked.grant_id.as_str(), "g-1");
-        let epoch: PolicyEpochEvent = body(br#"{"device_id":"dev-1","policy_epoch":8}"#).unwrap();
-        assert_eq!(epoch.policy_epoch, 8);
+        assert!(body::<AttachResponse>(&with_extra_member(&attach)).is_none());
+
+        let created = fixture("response.computer.grant.create.json");
+        let g: GrantCreateResponse = body(&created).unwrap();
+        assert_eq!(
+            g.grant.consent_id,
+            "cns-0193a5b0-7000-4000-8000-0000000000f1"
+        );
+        assert!(body::<GrantCreateResponse>(&with_extra_member(&created)).is_none());
+
+        let revoked = fixture("event.computer.grant.revoked.json");
+        let r: GrantRevokedEvent = body(&revoked).unwrap();
+        assert_eq!(r.grant_id.as_str(), "0193a5b0-7000-4000-8000-0000000000a1");
+        assert!(body::<GrantRevokedEvent>(&with_extra_member(&revoked)).is_none());
+
+        let epoch = fixture("event.computer.policy.epoch.json");
+        let e: PolicyEpochEvent = body(&epoch).unwrap();
+        assert_eq!(e.policy_epoch, 8);
+        assert!(body::<PolicyEpochEvent>(&with_extra_member(&epoch)).is_none());
+
+        // Not pinned as a fixture upstream; the shape the Gateway's handler answers.
         let state: ControlStateResponse =
             body(br#"{"lease":{"generation":4,"state":"stopped"}}"#).unwrap();
         assert_eq!(state.lease.state, LaneReport::Stopped);
+    }
+
+    /// `connect` is the Gateway's general first request; its answer carries members for
+    /// other clients that come and go, so the relay reads only the two it needs.
+    #[test]
+    fn the_connect_answer_reads_the_local_fixture() {
+        let path = format!(
+            "{}/../protocol/fixtures/local/response.connect.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let ok: ConnectOk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(ok.tenant_id, "0193a5b0-7000-7000-8000-000000000223");
+        assert_eq!(ok.user_id, "usr_0123456789abcdef0123456789abcdef");
     }
 
     #[test]

@@ -144,8 +144,16 @@
       "sha256": "83e156c052b67ecf584aa6e482aa2080f408f34f5738d8202989dd4dc0c5e2a6"
     },
     {
+      "file": "event.computer.grant.revoked.json",
+      "sha256": "4e33850c97b00aafa925990939ba89937ebd0f9f3c0ccd033f6183565c37a329"
+    },
+    {
       "file": "event.computer.lease.fenced.json",
       "sha256": "fa7996205dfde037811f11acb79dc0543ca0a4393244da7aeadc15ce823cf76d"
+    },
+    {
+      "file": "event.computer.policy.epoch.json",
+      "sha256": "03b052a05c98155b35885a86aa0f0a343781a3ba153c6235b94f60ddbd988456"
     },
     {
       "file": "failure-codes.json",
@@ -726,6 +734,18 @@
     {
       "file": "request.computer.grant.create.json",
       "sha256": "806d4dcf2dbfb6cfe5694dfd1a1f9ce52371110e1b4aee71b4419585fe9b45c2"
+    },
+    {
+      "file": "response.computer.device.attach.json",
+      "sha256": "9d959fc4dff16a8021e285e6c24cc1ac24bb6899271c85b52b7056b0a4ff5d44"
+    },
+    {
+      "file": "response.computer.device.challenge.json",
+      "sha256": "6ec3f3eaac82a42b521c3b360652d1c0c090ca0341fdeb033a5b19010f7b96f4"
+    },
+    {
+      "file": "response.computer.grant.create.json",
+      "sha256": "15a372cf42cf1bb417ef312e2462f53bd6d6662cb657ae471007d32c07c595ba"
     }
   ]
 }
