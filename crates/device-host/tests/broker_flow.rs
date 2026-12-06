@@ -152,7 +152,7 @@ impl Env {
             "session_id": "sess-1",
             "mode": {"access": "control", "presence": "foreground"},
             "resource": format!("desktop:{device}"),
-            "actions": ["displays.list", "pointer.click"],
+            "actions": ["displays.list", "screen.capture", "keyboard.type"],
             "reason": "Fill in the form",
         })
         .to_string()
@@ -255,13 +255,37 @@ fn consent_then_a_command_is_allowed() {
     let activity = outcome.activity.unwrap();
     assert_eq!(activity.action.as_str(), "displays.list");
     assert_eq!(env.broker.session().provider().performed, ["displays.list"]);
+}
 
-    // The same command again is answered, not run.
+#[test]
+fn a_control_command_sent_again_is_answered_not_run_again() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let bytes = env.command_bytes(&grant, "keyboard.type", json!({"text": "hi"}));
+    let first = env.run_bytes(&bytes);
+    assert!(failure(&first).is_none(), "{:?}", value(&first));
     let Inbound::Repeat(again) = env.broker.receive_command(&bytes).unwrap() else {
         panic!("a repeat")
     };
-    assert_eq!(again, outcome.message);
-    assert_eq!(env.broker.session().provider().performed.len(), 1);
+    assert_eq!(again, first);
+    assert_eq!(env.broker.session().provider().performed, ["keyboard.type"]);
+}
+
+#[test]
+fn an_observation_sent_again_runs_again_and_no_capture_is_kept() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let bytes = env.command_bytes(&grant, "screen.capture", json!({"target": "screen"}));
+    for _ in 0..2 {
+        let result = env.run_bytes(&bytes);
+        let v = value(&result);
+        assert_eq!(v["outcome"]["status"], "succeeded", "{v}");
+        assert!(v["outcome"]["output"]["image"]["data_base64"].is_string());
+    }
+    assert_eq!(
+        env.broker.session().provider().performed,
+        ["screen.capture", "screen.capture"]
+    );
 }
 
 #[test]
@@ -364,7 +388,12 @@ fn a_grant_consented_before_a_stop_is_refused_after_resume() {
         policy_epoch: 3,
         lease_generation: generation,
     };
-    assert!(env.broker.accept_grant(late, &create.consent_id).is_err());
+    // The store opened at resume forgot every consent from before the stop.
+    let refused = env
+        .broker
+        .accept_grant(late, &create.consent_id)
+        .unwrap_err();
+    assert_eq!(refused.code(), FailureCode::InvalidCommand, "{refused}");
     let refused = env.run("g-late", "displays.list");
     assert_eq!(failure(&refused).as_deref(), Some("grant_unknown"));
 }

@@ -11,8 +11,8 @@
 use crate::ipc::{ActiveGrant, Answer, ConsentAnswer, ConsentRequest};
 use crate::output::encode_output;
 use dewee_desktop_control::{
-    parse_grant_request, Clock, ControlSession, DesktopProvider, Enablement, GrantCreate,
-    GrantRequest, Received, Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS,
+    parse_grant_request, Clock, ControlSession, DesktopAction, DesktopProvider, Enablement,
+    GrantCreate, GrantRequest, Received, Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS,
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
@@ -33,8 +33,9 @@ use std::sync::{Arc, Mutex};
 /// The most grant requests waiting for the person's answer. A new one beyond it replaces
 /// the oldest, whose prompt the host then no longer can answer.
 pub const MAX_PENDING_CONSENTS: usize = 8;
-/// How many answered commands are remembered, so a command sent again is answered with
-/// its first outcome instead of running twice.
+/// How many answered control commands are remembered, so one sent again is answered with
+/// its first outcome instead of acting twice. Observe commands are not remembered: they
+/// have no effect, so one sent again runs again, and no capture is kept in memory.
 pub const ANSWERED_COMMANDS: usize = 256;
 /// The grant lifetime used when the person picked none: one hour, the longest a
 /// foreground control grant may have.
@@ -156,7 +157,8 @@ impl PendingCommand {
 pub enum Inbound {
     /// A new command: send its ACK, then run it.
     Fresh(Box<PendingCommand>),
-    /// A command answered before: send this, its first outcome, again. It does not run.
+    /// A control command answered before: send this, its first outcome, again. It does
+    /// not run.
     Repeat(OutgoingMessage),
 }
 
@@ -563,6 +565,8 @@ impl<P: DesktopProvider> Broker<P> {
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
         let at_ms = self.clock.now_ms();
+        // An unknown action is refused before any effect, like an observation.
+        let control = DesktopAction::access_of(parsed.action.as_str()) == Some(Access::Control);
         let activity =
             matches!(result, Ok(_) | Err(RunError::OutcomeUnknown)).then(|| crate::ipc::Activity {
                 command_id: parsed.command_id.as_str().to_owned(),
@@ -577,7 +581,7 @@ impl<P: DesktopProvider> Broker<P> {
                 Ok(message) => message,
                 // An observation that cannot be encoded had no effect; anything else may
                 // have, so its outcome is unknown.
-                Err(()) if parsed.mode.access == Access::Observe => {
+                Err(()) if !control => {
                     OutgoingMessage::failed(&parsed, FailureCode::ProviderFailed)
                 }
                 Err(()) => OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost),
@@ -587,11 +591,13 @@ impl<P: DesktopProvider> Broker<P> {
                 OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost)
             }
         };
-        if self.answered.len() >= ANSWERED_COMMANDS {
-            self.answered.pop_front();
+        if control {
+            if self.answered.len() >= ANSWERED_COMMANDS {
+                self.answered.pop_front();
+            }
+            self.answered
+                .push_back((parsed.command_id.clone(), message.clone()));
         }
-        self.answered
-            .push_back((parsed.command_id.clone(), message.clone()));
         CommandOutcome { message, activity }
     }
 
