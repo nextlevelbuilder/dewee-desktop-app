@@ -30,7 +30,7 @@ pub use grants::{
 pub use in_flight::{ControlSlot, ControlTicket};
 pub use journal::{
     JournalError, JournalRecord, LaneScope, LoadError, LoadOutcome, MemoryJournal, PersistedLane,
-    StoreJournal,
+    StoreJournal, JOURNAL_FORMAT_VERSION,
 };
 pub use lease::LeaseTable;
 pub use policy::{

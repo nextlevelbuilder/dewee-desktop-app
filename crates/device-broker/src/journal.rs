@@ -124,8 +124,16 @@ pub enum JournalRecord {
     },
 }
 
+/// The journal format version this broker writes and reads.
+pub const JOURNAL_FORMAT_VERSION: u64 = 1;
+
 /// Why a journal could not be read.
+///
+/// A host shows [`LoadError::UnsupportedVersion`] apart from the others: the journal is
+/// intact but this Dewee cannot read it, so the person is asked to update Dewee rather than
+/// told it is damaged, and the journal must not be deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LoadError {
     /// There is no journal: the first run, or it was deleted.
     Missing,
@@ -136,8 +144,9 @@ pub enum LoadError {
     },
     /// The journal could not be read.
     Io(String),
-    /// The journal was written in a format version this broker does not know, by a newer
-    /// one. It is neither read nor written over.
+    /// The journal names a format version other than the one this broker reads: one
+    /// written by a newer broker, or a version no broker writes, such as 0. It is neither
+    /// read nor written over.
     UnsupportedVersion {
         /// The version the journal names.
         version: u64,
@@ -151,7 +160,11 @@ impl fmt::Display for LoadError {
             Self::Corrupt { line } => write!(f, "journal corrupt at line {line}"),
             Self::Io(e) => write!(f, "journal unreadable: {e}"),
             Self::UnsupportedVersion { version } => {
-                write!(f, "journal format version {version} is not supported")
+                write!(
+                    f,
+                    "journal format version {version} is not supported; this broker reads version {}",
+                    JOURNAL_FORMAT_VERSION
+                )
             }
         }
     }
