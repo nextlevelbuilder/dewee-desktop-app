@@ -122,10 +122,42 @@ pub fn require(what: &str, version: Version) -> Result<(), String> {
     }
 }
 
-/// Refuses a service version that is below [`MINIMUM`] or cannot be read.
-pub fn require_reported(what: &str, reported: &str) -> Result<(), String> {
-    let version = parse(reported).ok_or_else(|| format!("{what} reports an unreadable version"))?;
-    require(what, version)
+/// What the PipeWire service said about its version in the round trip after the
+/// provider connected to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceVersion {
+    /// It reported this version.
+    Ok(Version),
+    /// It reported a version that is not `major.minor.micro`.
+    Unreadable,
+    /// It answered the round trip without reporting a version.
+    NotReported,
+    /// It did not answer the round trip in time.
+    TimedOut,
+}
+
+impl ServiceVersion {
+    /// Classifies one round trip: `reported` is the version text from the service's
+    /// info, if it sent any, and `answered` whether it answered before the time ran out.
+    pub fn from_round_trip(reported: Option<&str>, answered: bool) -> Self {
+        match (reported, answered) {
+            (Some(text), _) => parse(text).map_or(Self::Unreadable, Self::Ok),
+            (None, true) => Self::NotReported,
+            (None, false) => Self::TimedOut,
+        }
+    }
+
+    /// Accepts only a reported version of [`MINIMUM`] or later; anything else says why
+    /// the service is refused.
+    pub fn require(self) -> Result<(), String> {
+        const WHAT: &str = "the PipeWire service";
+        match self {
+            Self::Ok(version) => require(WHAT, version),
+            Self::Unreadable => Err(format!("{WHAT} reports an unreadable version")),
+            Self::NotReported => Err(format!("{WHAT} answered without reporting its version")),
+            Self::TimedOut => Err(format!("{WHAT} did not answer in time")),
+        }
+    }
 }
 
 /// Checks the PipeWire library this process loaded.
@@ -200,12 +232,39 @@ mod tests {
     }
 
     #[test]
-    fn a_reported_version_must_be_readable_and_new_enough() {
-        assert!(require_reported("the PipeWire service", "1.0.5").is_ok());
-        assert!(require_reported("the PipeWire service", "1.2.7").is_ok());
-        assert!(require_reported("the PipeWire service", "0.3.48").is_err());
-        assert!(require_reported("the PipeWire service", "").is_err());
-        assert!(require_reported("the PipeWire service", "garbage").is_err());
+    fn a_round_trip_is_classified_by_what_the_service_sent() {
+        use ServiceVersion as S;
+        assert_eq!(S::from_round_trip(Some("1.0.5"), true), S::Ok(v(1, 0, 5)));
+        // Info that came before the time ran out still counts.
+        assert_eq!(S::from_round_trip(Some("1.2.7"), false), S::Ok(v(1, 2, 7)));
+        assert_eq!(S::from_round_trip(Some("0.3.48"), true), S::Ok(v(0, 3, 48)));
+        assert_eq!(S::from_round_trip(Some(""), true), S::Unreadable);
+        assert_eq!(S::from_round_trip(Some("garbage"), true), S::Unreadable);
+        assert_eq!(S::from_round_trip(None, true), S::NotReported);
+        assert_eq!(S::from_round_trip(None, false), S::TimedOut);
+    }
+
+    #[test]
+    fn a_service_is_accepted_only_with_a_reported_current_version() {
+        use ServiceVersion as S;
+        assert!(S::Ok(v(1, 0, 0)).require().is_ok());
+        assert!(S::Ok(v(1, 2, 7)).require().is_ok());
+        assert_eq!(
+            S::Ok(v(0, 3, 48)).require(),
+            Err("the PipeWire service is version 0.3.48; 1.0.0 or later is needed".into())
+        );
+        assert_eq!(
+            S::Unreadable.require(),
+            Err("the PipeWire service reports an unreadable version".into())
+        );
+        assert_eq!(
+            S::NotReported.require(),
+            Err("the PipeWire service answered without reporting its version".into())
+        );
+        assert_eq!(
+            S::TimedOut.require(),
+            Err("the PipeWire service did not answer in time".into())
+        );
     }
 
     const MAP_LINE: &str =

@@ -5,6 +5,7 @@
 
 use super::{NewerThan, RawFrame};
 use crate::image::PixelLayout;
+use crate::pipewire_version::ServiceVersion;
 use pipewire as pw;
 use pw::spa;
 use pw::spa::buffer::{ChunkFlags, DataType};
@@ -227,8 +228,57 @@ pub(crate) struct Capturer {
     shared: Arc<Shared>,
     control: pw::channel::Sender<Control>,
     thread: Option<JoinHandle<()>>,
-    /// The version the PipeWire service reported; empty when it reported none in time.
-    service: String,
+}
+
+/// What the reading thread tells [`Capturer::start`], in this order.
+#[derive(Debug)]
+enum Step {
+    /// The PipeWire service's version was checked; `Err` says why it is refused. Sent
+    /// before any stream is set up.
+    Service(Result<(), String>),
+    /// The streams are set up and being read.
+    Ready,
+    /// Starting failed.
+    Failed(String),
+}
+
+/// Why the streams did not start.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StartError {
+    /// The PipeWire service is older than the provider runs with, or its version could
+    /// not be read: no session may go on, not even one without captures.
+    Refused(String),
+    /// The service was accepted, but its streams could not be read.
+    Failed(String),
+}
+
+/// The first step decides on the service: only its accepted version lets the start go
+/// on. `None` is no step in time.
+fn service_outcome(first: Option<Step>) -> Result<(), StartError> {
+    match first {
+        Some(Step::Service(Ok(()))) => Ok(()),
+        Some(Step::Service(Err(why))) => Err(StartError::Refused(why)),
+        Some(Step::Failed(why)) => Err(StartError::Refused(format!(
+            "the PipeWire service's version cannot be read: {why}"
+        ))),
+        Some(Step::Ready) => Err(StartError::Refused(
+            "the PipeWire service's version was not checked".into(),
+        )),
+        None => Err(StartError::Refused(
+            "the PipeWire service did not answer in time".into(),
+        )),
+    }
+}
+
+/// The step after an accepted service: the streams are read, or they cannot be.
+/// `None` is no step in time.
+fn stream_outcome(second: Option<Step>) -> Result<(), StartError> {
+    match second {
+        Some(Step::Ready) => Ok(()),
+        Some(Step::Failed(why)) => Err(StartError::Failed(why)),
+        Some(Step::Service(_)) => Err(StartError::Failed("PipeWire answered out of order".into())),
+        None => Err(StartError::Failed("PipeWire did not start in time".into())),
+    }
 }
 
 impl std::fmt::Debug for Capturer {
@@ -238,43 +288,52 @@ impl std::fmt::Debug for Capturer {
 }
 
 impl Capturer {
-    /// Starts reading the streams `nodes` from `remote`.
-    pub(crate) fn start(remote: Remote, nodes: Vec<u32>) -> Result<Self, String> {
+    /// Starts reading the streams `nodes` from `remote`, once the PipeWire service is
+    /// accepted.
+    pub(crate) fn start(remote: Remote, nodes: Vec<u32>) -> Result<Self, StartError> {
         let shared = Arc::new(Shared::new(Instant::now()));
         let (control, control_rx) = pw::channel::channel::<Control>();
-        let (ready, started) = mpsc::channel::<Result<String, String>>();
+        let (ready, started) = mpsc::channel::<Step>();
         let reader = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("dewee-pipewire".into())
             .spawn(move || {
                 if let Err(e) = run(remote, &nodes, &reader, control_rx, &ready) {
-                    let _ = ready.send(Err(e));
+                    let _ = ready.send(Step::Failed(e));
                 }
             })
-            .map_err(|e| e.to_string())?;
-        match started.recv_timeout(START) {
-            Ok(Ok(service)) => Ok(Self {
+            .map_err(|e| StartError::Refused(e.to_string()))?;
+        let deadline = Instant::now() + START;
+        // A thread that answered is waited for; one that did not quits as soon as its
+        // loop runs, and is not waited for.
+        let end = |answered: bool, thread: JoinHandle<()>| {
+            if answered {
+                let _ = thread.join();
+            } else {
+                let _ = control.send(Control::Quit);
+            }
+        };
+        let first = started.recv_timeout(START).ok();
+        let answered = first.is_some();
+        if let Err(e) = service_outcome(first) {
+            end(answered, thread);
+            return Err(e);
+        }
+        let second = started
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok();
+        let answered = second.is_some();
+        match stream_outcome(second) {
+            Ok(()) => Ok(Self {
                 shared,
                 control,
                 thread: Some(thread),
-                service,
             }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
+            Err(e) => {
+                end(answered, thread);
                 Err(e)
             }
-            Err(_) => {
-                // The loop quits as soon as it runs; the thread is not waited for.
-                let _ = control.send(Control::Quit);
-                Err("PipeWire did not start in time".into())
-            }
         }
-    }
-
-    /// The version the PipeWire service reported when the streams started; empty when it
-    /// reported none in time.
-    pub(crate) fn service_version(&self) -> &str {
-        &self.service
     }
 
     /// Notes a capture or input, resuming the streams if they were paused.
@@ -576,26 +635,34 @@ fn error(e: pw::Error) -> String {
     e.to_string()
 }
 
-/// What the PipeWire service reports as its version, read in one round trip, or an empty
-/// string when it does not answer within [`SERVICE_ANSWER`].
+/// What the PipeWire service says about its version, read in one round trip that
+/// waits at most [`SERVICE_ANSWER`].
 fn service_version(
     main_loop: &pw::main_loop::MainLoopRc,
     core: &pw::core::CoreRc,
-) -> Result<String, String> {
-    let version = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+) -> Result<ServiceVersion, String> {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let reported: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let answered = Rc::new(Cell::new(false));
     let pending = core.sync(0).map_err(error)?;
-    let (seen, answered) = (std::rc::Rc::clone(&version), main_loop.clone());
+    let (seen, done, done_loop) = (
+        Rc::clone(&reported),
+        Rc::clone(&answered),
+        main_loop.clone(),
+    );
     // The service sends its info as soon as the client connects, so it arrives before
     // the answer to the sync sent after that.
     let _listener = core
         .add_listener_local()
         .info(move |info| {
-            guarded(|| *seen.borrow_mut() = info.version().to_owned());
+            guarded(|| *seen.borrow_mut() = Some(info.version().to_owned()));
         })
         .done(move |id, seq| {
             guarded(|| {
                 if id == pw::core::PW_ID_CORE && seq == pending {
-                    answered.quit();
+                    done.set(true);
+                    done_loop.quit();
                 }
             });
         })
@@ -607,8 +674,11 @@ fn service_version(
         .into_sync_result()
         .map_err(|e| e.to_string())?;
     main_loop.run();
-    let reported = version.borrow().clone();
-    Ok(reported)
+    let text = reported.borrow();
+    Ok(ServiceVersion::from_round_trip(
+        text.as_deref(),
+        answered.get(),
+    ))
 }
 
 /// The reading thread: connects, starts one stream per node and runs until told to quit.
@@ -617,7 +687,7 @@ fn run(
     nodes: &[u32],
     shared: &Arc<Shared>,
     control: pw::channel::Receiver<Control>,
-    ready: &mpsc::Sender<Result<String, String>>,
+    ready: &mpsc::Sender<Step>,
 ) -> Result<(), String> {
     pw::init();
     let main_loop = pw::main_loop::MainLoopRc::new(None).map_err(error)?;
@@ -637,7 +707,13 @@ fn run(
         Remote::Default => context.connect_rc(None),
     }
     .map_err(error)?;
-    let service = service_version(&main_loop, &core)?;
+    // Decided before any stream is set up, so nothing is read from a refused service.
+    let verdict = service_version(&main_loop, &core)?.require();
+    let refused = verdict.is_err();
+    let _ = ready.send(Step::Service(verdict));
+    if refused {
+        return Ok(());
+    }
     let capped = format_param(true)?;
     let any_rate = format_param(false)?;
     let buffers = buffers_param()?;
@@ -735,7 +811,7 @@ fn run(
         .update_timer(Some(IDLE_CHECK), Some(IDLE_CHECK))
         .into_sync_result()
         .map_err(|e| e.to_string())?;
-    let _ = ready.send(Ok(service));
+    let _ = ready.send(Step::Ready);
     main_loop.run();
     for (stream, _) in &streams {
         let _ = stream.disconnect();
@@ -746,6 +822,57 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refused(outcome: Result<(), StartError>) -> String {
+        match outcome {
+            Err(StartError::Refused(why)) => why,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_an_accepted_service_lets_the_start_go_on() {
+        assert_eq!(service_outcome(Some(Step::Service(Ok(())))), Ok(()));
+        assert_eq!(
+            refused(service_outcome(Some(Step::Service(Err("too old".into()))))),
+            "too old"
+        );
+    }
+
+    #[test]
+    fn a_capture_that_fails_before_the_service_is_checked_is_refused() {
+        assert_eq!(
+            refused(service_outcome(Some(Step::Failed(
+                "connection refused".into()
+            )))),
+            "the PipeWire service's version cannot be read: connection refused"
+        );
+        assert_eq!(
+            refused(service_outcome(None)),
+            "the PipeWire service did not answer in time"
+        );
+        assert_eq!(
+            refused(service_outcome(Some(Step::Ready))),
+            "the PipeWire service's version was not checked"
+        );
+    }
+
+    #[test]
+    fn streams_that_fail_after_an_accepted_service_only_lose_captures() {
+        assert_eq!(stream_outcome(Some(Step::Ready)), Ok(()));
+        assert_eq!(
+            stream_outcome(Some(Step::Failed("no format".into()))),
+            Err(StartError::Failed("no format".into()))
+        );
+        assert_eq!(
+            stream_outcome(None),
+            Err(StartError::Failed("PipeWire did not start in time".into()))
+        );
+        assert!(matches!(
+            stream_outcome(Some(Step::Service(Ok(())))),
+            Err(StartError::Failed(_))
+        ));
+    }
 
     fn pixel(value: u8) -> RawFrame {
         RawFrame {
@@ -999,12 +1126,8 @@ mod tests {
             .expect("DEWEE_PIPEWIRE_NODE")
             .parse()
             .unwrap();
+        // Starting at all means the service reported a version of 1.0 or later.
         let capturer = Capturer::start(Remote::Default, vec![node]).unwrap();
-        crate::pipewire_version::require_reported(
-            "the PipeWire service",
-            capturer.service_version(),
-        )
-        .unwrap();
         let frame = capturer.frame(node, None).unwrap();
         // With `DEWEE_PIPEWIRE_FLOWING` set, the source sends frames all the time: once
         // the streams are paused, they stop (one already under way may still land).
