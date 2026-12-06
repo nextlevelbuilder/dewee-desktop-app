@@ -20,7 +20,7 @@ pub use dbus::{connect, ConnectError, DbusPortal, WaylandProvider, STOP_SHORTCUT
 
 use crate::backend::{
     Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
-    MouseButton, SessionKind,
+    MouseButton, OsRect, SessionKind,
 };
 use crate::image::{PixelLayout, Rgb};
 use crate::keys::char_keysym;
@@ -173,6 +173,25 @@ pub trait Portal {
     fn frame_size(&self, node: u32) -> Option<(u32, u32)>;
 }
 
+/// The whole pixels `rect` touches once scaled by `kx` and `ky`: scaled as real numbers,
+/// the top left corner rounded down and the bottom right one up. `None` when the area is
+/// empty or not a finite size.
+fn pixel_area(rect: OsRect, kx: f64, ky: f64) -> Option<Bounds> {
+    let (x0, y0) = ((rect.x * kx).floor(), (rect.y * ky).floor());
+    let x1 = ((rect.x + rect.width) * kx).ceil();
+    let y1 = ((rect.y + rect.height) * ky).ceil();
+    let finite = [x0, y0, x1, y1].iter().all(|v| v.is_finite());
+    if !finite || x1 <= x0 || y1 <= y0 || rect.width <= 0.0 || rect.height <= 0.0 {
+        return None;
+    }
+    Some(Bounds {
+        x: x0 as i64,
+        y: y0 as i64,
+        width: u32::try_from((x1 - x0) as i64).ok()?,
+        height: u32::try_from((y1 - y0) as i64).ok()?,
+    })
+}
+
 /// Linux evdev codes for the mouse buttons (`BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`).
 fn evdev_button(b: MouseButton) -> i32 {
     match b {
@@ -270,7 +289,7 @@ impl<P: Portal> WaylandSystem<P> {
 
     /// The pixels of `area`, in logical points relative to stream `s`, at the resolution
     /// of its frames, black where it lies off the stream.
-    fn read(&self, s: &Stream, area: Bounds) -> Result<Rgb, ProviderError> {
+    fn read(&self, s: &Stream, area: OsRect) -> Result<Rgb, ProviderError> {
         // After an input, a frame that shows it, if the screen changes in time.
         let newer = self.last_input.as_ref().map(|(seqs, at)| NewerThan {
             seq: seqs.get(&s.node).copied().unwrap_or(0),
@@ -287,15 +306,10 @@ impl<P: Portal> WaylandSystem<P> {
         if f.width == 0 || f.height == 0 || s.size.0 <= 0 || s.size.1 <= 0 {
             return Err(ProviderError::TargetGone);
         }
-        // The area in the frame's pixels: scaled as real numbers, then the top left corner
-        // rounded down and the bottom right one up, so every pixel the area touches is in.
         let kx = f64::from(f.width) / f64::from(s.size.0);
         let ky = f64::from(f.height) / f64::from(s.size.1);
-        let x0 = (area.x as f64 * kx).floor() as i64;
-        let y0 = (area.y as f64 * ky).floor() as i64;
-        let x1 = ((area.x + i64::from(area.width)) as f64 * kx).ceil() as i64;
-        let y1 = ((area.y + i64::from(area.height)) as f64 * ky).ceil() as i64;
-        Ok(image.crop(x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32))
+        let p = pixel_area(area, kx, ky).ok_or(ProviderError::TargetGone)?;
+        Ok(image.crop(p.x, p.y, p.width, p.height))
     }
 
     /// Releases every key and button this backend still holds.
@@ -408,16 +422,6 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                 Permission::ScreenCastPortal,
             ));
         }
-        let r = request.rect;
-        let area = Bounds {
-            x: r.x.round() as i64,
-            y: r.y.round() as i64,
-            width: r.width.round() as u32,
-            height: r.height.round() as u32,
-        };
-        if area.width == 0 || area.height == 0 {
-            return Err(ProviderError::TargetGone);
-        }
         let image = match &request.source {
             CaptureSource::Display(node) => {
                 let s = self
@@ -425,11 +429,12 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                     .iter()
                     .find(|s| s.node == *node)
                     .ok_or(ProviderError::TargetGone)?;
-                self.read(s, area)?
+                self.read(s, request.rect)?
             }
             // Every shared screen at one pixel per point, each at its place; black where
             // none is.
             CaptureSource::Screen(_) => {
+                let area = pixel_area(request.rect, 1.0, 1.0).ok_or(ProviderError::TargetGone)?;
                 let mut out = Rgb::black(area.width, area.height);
                 for s in &self.streams {
                     let b = s.bounds();
@@ -441,11 +446,11 @@ impl<P: Portal> Backend for WaylandSystem<P> {
                         continue;
                     }
                     let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
-                    let local = Bounds {
-                        x: x0 - b.x,
-                        y: y0 - b.y,
-                        width: w,
-                        height: h,
+                    let local = OsRect {
+                        x: (x0 - b.x) as f64,
+                        y: (y0 - b.y) as f64,
+                        width: f64::from(w),
+                        height: f64::from(h),
                     };
                     let part = self.read(s, local)?.scaled(w, h);
                     out.paste(&part, (x0 - area.x) as u32, (y0 - area.y) as u32);
