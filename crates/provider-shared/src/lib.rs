@@ -1,15 +1,18 @@
 //! Desktop provider logic shared by the OS providers, with no OS call: where input may land
 //! under a command's `FocusConstraint` (the window under the point, the window with keyboard
-//! focus), how a capture maps to the session's pixels, and the id of an app that has no
-//! stable id of its own.
+//! focus), how a capture maps to the session's pixels, the order of a drag, and the id of
+//! an app that has no stable id of its own.
 
 use dewee_desktop_control::{
     AppId, Bounds, CaptureTarget, CaptureTransform, DisplayInfo, FocusConstraint, OsPoint,
     PixelPoint, ProviderError, Region, WindowId, WindowInfo,
 };
 
+mod drag;
 #[cfg(test)]
 mod tests;
+
+pub use drag::{drag, drag_path, Drag, DRAG_STEPS};
 
 /// One window of the full on-screen stack, any layer: app windows, panels, menus, the
 /// Dock, overlays and the system's own.
