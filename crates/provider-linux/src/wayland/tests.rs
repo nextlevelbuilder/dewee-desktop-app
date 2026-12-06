@@ -762,3 +762,33 @@ fn a_fractional_area_is_scaled_as_real_numbers_before_it_is_rounded() {
     assert_eq!((rgb.width, rgb.height), (2, 2));
     assert_eq!(rgb.data[..3], colour(1, 1, 7));
 }
+
+#[test]
+fn a_capture_of_a_fractional_area_keeps_every_point_it_touches() {
+    let (mut w, _) = screens();
+    // Points (0.5, 0.5) to (1.5, 1.5) of node 7 are its pixels 1.0 to 3.0 each way.
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Display(7),
+            (0.5, 0.5, 1.0, 1.0),
+            (2, 2),
+        ))
+        .unwrap();
+    let (width, height, rgb) = pixels(&png_bytes);
+    assert_eq!((width, height), (2, 2));
+    assert_eq!(rgb[..3], colour(1, 1, 7));
+    assert_eq!(rgb[rgb.len() - 3..], colour(2, 2, 7));
+    // Points 3.5 to 4.5 across the screen touch node 7's last point and node 9's first:
+    // rounded to whole points first, they would have been node 9's alone.
+    let png_bytes = w
+        .capture(&request(
+            CaptureSource::Screen(Vec::new()),
+            (3.5, 0.0, 1.0, 2.0),
+            (2, 2),
+        ))
+        .unwrap();
+    let (width, height, rgb) = pixels(&png_bytes);
+    assert_eq!((width, height), (2, 2));
+    assert_eq!(rgb[2], 7, "node 7 on the left");
+    assert_eq!(rgb[3..6], colour(0, 0, 9));
+}

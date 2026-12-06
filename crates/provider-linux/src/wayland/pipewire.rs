@@ -13,7 +13,7 @@ use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::param::ParamType;
 use pw::spa::pod::Pod;
 use pw::stream::{StreamFlags, StreamRc, StreamState};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::OwnedFd;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -47,9 +47,9 @@ struct Frames {
     /// When the streams were last resumed, with each stream's frame number then: only a
     /// later frame shows the screen as it is now.
     resumed: Option<(Instant, HashMap<u32, u64>)>,
-    /// The last resume brought no frame in time, and none came since: the streams still
-    /// run, and the next use restarts them.
-    resume_failed: bool,
+    /// The streams whose last resume brought no frame in time, and that sent none since:
+    /// the streams still run, and the next use restarts them.
+    resume_failed: HashSet<u32>,
 }
 
 #[derive(Debug)]
@@ -84,7 +84,7 @@ impl Shared {
                 active: true,
                 last_use: now,
                 resumed: None,
-                resume_failed: false,
+                resume_failed: HashSet::new(),
             }),
             arrived: Condvar::new(),
         }
@@ -95,8 +95,8 @@ impl Shared {
         let mut frames = lock(&self.frames);
         frames.latest.insert(node, frame);
         *frames.seq.entry(node).or_insert(0) += 1;
-        // A late frame after a resume: the streams flow, no restart is needed.
-        frames.resume_failed = false;
+        // A late frame after a resume: this stream flows, it needs no restart.
+        frames.resume_failed.remove(&node);
         drop(frames);
         self.arrived.notify_all();
     }
@@ -112,10 +112,10 @@ impl Shared {
     fn used(&self, now: Instant) -> Option<Control> {
         let mut frames = lock(&self.frames);
         frames.last_use = frames.last_use.max(now);
-        if frames.active && !frames.resume_failed {
+        if frames.active && frames.resume_failed.is_empty() {
             return None;
         }
-        let control = if std::mem::take(&mut frames.resume_failed) {
+        let control = if !std::mem::take(&mut frames.resume_failed).is_empty() {
             Control::Restart
         } else {
             Control::Active(true)
@@ -175,7 +175,7 @@ impl Shared {
                         // The streams still run, so they can still go idle, and a frame
                         // arriving later is kept; with none by then, the next capture or
                         // input restarts them.
-                        frames.resume_failed = true;
+                        frames.resume_failed.insert(node);
                         Err("no frame arrived after the stream was resumed".into())
                     }
                     _ => Err("no frame arrived from the stream".into()),
@@ -851,6 +851,31 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(100));
         // Running all along, so the idle timer still pauses them.
         assert!(shared.pause_if_idle(Instant::now() + IDLE));
+    }
+
+    #[test]
+    fn a_failed_resume_restarts_the_running_streams_on_the_next_use() {
+        let shared = shared();
+        shared.store(7, pixel(1));
+        shared.store(9, pixel(1));
+        assert!(shared.pause_if_idle(Instant::now() + IDLE));
+        let past = Instant::now().checked_sub(RESUME).unwrap();
+        assert_eq!(shared.used(past), Some(Control::Active(true)));
+        // Screen 7 sent nothing after the resume while screen 9 goes on painting.
+        assert!(shared.wait(7, Instant::now(), None).is_err());
+        shared.store(9, pixel(2));
+        assert_eq!(got(shared.wait(9, Instant::now(), None)), pixel(2));
+        // Not paused, yet the next use restarts the streams, as screen 7 still sent
+        // nothing, and its capture waits anew instead of failing at once.
+        assert_eq!(shared.used(Instant::now()), Some(Control::Restart));
+        assert_eq!(shared.used(Instant::now()), None);
+        let painter = Arc::clone(&shared);
+        let paint = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            painter.store(7, pixel(3));
+        });
+        assert_eq!(got(shared.wait(7, Instant::now(), None)), pixel(3));
+        paint.join().unwrap();
     }
 
     #[test]
