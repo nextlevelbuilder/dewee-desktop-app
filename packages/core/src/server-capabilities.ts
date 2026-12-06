@@ -99,8 +99,7 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
     out[name] = stateOf(entry);
     for (const [child, state] of childEntries(name, entry)) out[child] = state;
   }
-  // Computer Use is reported beside `features` (`apps/dewee-app/src/pages/api/client/v1/
-  // workspaces/[workspaceId]/capabilities.ts` in the Dewee repository). It wins over any
+  // The server reports Computer Use beside `features`, not inside it. It wins over any
   // `features.computer_use`, which the server does not send. Missing stays unreported (gated).
   if (isRec(raw.computer_use)) out.computer_use = stateOf(raw.computer_use);
   else delete out.computer_use;

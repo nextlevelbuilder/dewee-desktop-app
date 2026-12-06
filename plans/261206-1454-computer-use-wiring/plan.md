@@ -28,14 +28,15 @@ Goal: in a beta build on macOS and Linux, an agent can use the person's computer
 | W3 host integration | `apps/desktop/src-tauri/src/computer_use/**` (new), `apps/desktop/src-tauri/src/lib.rs`, `apps/desktop/src-tauri/Cargo.toml` and lock, `apps/desktop/src-tauri/capabilities/**`, `apps/desktop/src/**`, `packages/app-core/src/features/computer-use/**`, `packages/core/src/server-capabilities.ts` | W1 merged (IPC contract) | W2, W4 |
 | W4 packaging | `apps/desktop/src-tauri/tauri*.conf.json`, macOS `Info.plist` and entitlements (new), `.github/workflows/release.yml`, `.github/scripts/**` | W1 merged (binary name) | W2, W3 |
 
-Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W3 implemented (host module `apps/desktop/src-tauri/src/computer_use`, Settings section and stop bar), draft PR in review. W2 and W4 not started.
+Status: W1 merged (#310) and W4 merged (#309). W2 (the broker's Gateway relay) in review in #313, which also makes the broker take `ws://` to the loopback; it merges before W3. W3 (host module `apps/desktop/src-tauri/src/computer_use`, Settings section and stop bar) in review in #312.
 
-W3 notes, checked against the Dewee repository's `origin/dev`:
-- The server switch is the top-level `computer_use: {state}` of the capability read, beside `features`; the wording `computer.state` above is corrected to `computer_use.state` (`apps/dewee-app/src/pages/api/client/v1/workspaces/[workspaceId]/capabilities.ts:45`, `apps/dewee-app/src/lib/client-api/client-api-features.ts:154`).
-- Enrolment answers `{device: {id, ...}, created}` with no socket URL (`apps/dewee-app/src/lib/client-api/client-api-computer-use.ts:143-153`). Only the ticket may carry `ws_url` (same file, line 171), which the Gateway builds from its public URL (`internal/http/provisioning_computer_use.go:466`, `internal/http/provisioning_browser_relay.go:343-363`).
-- Decision to confirm: the host derives no socket. A ticket without `ws_url` leaves the device not connected (the Gateway has no public URL); the host takes `wss://`, and `ws://` only to `localhost`, `127.0.0.1` or `::1`. The broker's `connect` takes only `wss://` until it gets the same loopback rule.
-- No unenrol route exists; a device stays enrolled until it is removed on the server.
-- The desktop sign-in now asks for `workspaces chat computer`. The server grants `computer` only while the workspace has Computer Use on and drops it otherwise (`apps/dewee-app/src/lib/client-oauth/client-oauth-scope-flags.ts:47-81`). A refresh sends no scope and keeps the original grant, so a sign-in made without it shows "sign in again to use Computer Use" and nothing else changes.
+W3 notes, checked against the upstream client API and ADR-039, and recorded as decisions on #12:
+- The server switch is the top-level `computer_use: {state}` of the capability read, beside `features`; the wording `computer.state` above is corrected to `computer_use.state`. It does not depend on the sign-in's scopes.
+- Enrolment answers `{device: {id, ...}, created}` with no socket URL. Only the relay key (ticket) may carry `ws_url`, which the Gateway builds from its Gateway public URL.
+- Decided: the host derives no socket. A ticket without `ws_url` leaves the device not connected (the Gateway has no public URL). The host and the broker take `wss://`, and `ws://` only to `localhost`, `127.0.0.1` or `::1`. An address the broker refuses anyway stops Computer Use for good until the person tries again.
+- No unenrol route exists yet; a device stays enrolled until it is removed on the server. An upstream issue tracks the route.
+- The desktop sign-in asks for `workspaces chat computer`. The upstream OAuth scope flags grant `computer` only while the workspace has Computer Use on and drop it otherwise; the enrol and relay-key routes require it and answer 403 `scope_required` without it. A refresh sends no scope and keeps the original grant, so a sign-in made without it shows "sign in again to use Computer Use" and nothing else changes.
+- The host reads the switch again every 30 seconds while a workspace is open; a read that fails changes nothing.
 
 ## IPC contract (host to broker, set by W1)
 

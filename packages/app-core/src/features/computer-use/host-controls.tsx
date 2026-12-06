@@ -7,6 +7,8 @@ import { STOP_SHORTCUT } from "../../shell/device-control";
 import { useLaneStopShortcut } from "./controls";
 import { type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
 import { computerUseMessages } from "./messages";
+// The bar shares the sharing feature's status bar look, whichever screen loaded first.
+import "../sharing/sharing.css";
 import "./computer-use.css";
 
 /**
