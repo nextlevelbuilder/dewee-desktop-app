@@ -7,6 +7,7 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
+use crate::relay::url::RelayUrl;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
 };
@@ -135,7 +136,8 @@ pub struct Hello {
 /// `connect`: where and how the relay attaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connect {
-    /// The Gateway socket, `wss://` only.
+    /// The Gateway socket: `wss://`, or `ws://` to this machine's loopback only
+    /// ([`crate::relay::url::RelayUrl`]).
     pub ws_url: String,
     /// The relay key the host fetched for this installation.
     pub relay_key: RelayKey,
@@ -286,11 +288,7 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
         "public_key" => body::<Empty>(line).map(|_| HostMessage::PublicKey),
         "connect" => {
             let w: ConnectWire = body(line)?;
-            let url_ok = w.ws_url.len() <= MAX_WS_URL_BYTES
-                && w.ws_url
-                    .strip_prefix("wss://")
-                    .is_some_and(|rest| !rest.is_empty())
-                && w.ws_url.bytes().all(|b| b.is_ascii_graphic());
+            let url_ok = w.ws_url.len() <= MAX_WS_URL_BYTES && RelayUrl::parse(&w.ws_url).is_some();
             let key_ok = (1..=MAX_RELAY_KEY_BYTES).contains(&w.relay_key.len())
                 && w.relay_key.bytes().all(|b| b.is_ascii_graphic());
             if !url_ok || !key_ok {
@@ -641,6 +639,18 @@ mod tests {
         assert_eq!(c.ws_url, "wss://gateway.example/ws");
         assert_eq!(c.relay_key.secret(), "rk-secret-value");
         assert_eq!(c.device_id.as_str(), "dev-1");
+        // A self-hosted Gateway in development: plain `ws://` to the loopback only.
+        for url in [
+            "ws://localhost:18790/ws",
+            "ws://127.0.0.1:18790/ws",
+            "ws://[::1]:18790/ws",
+        ] {
+            let HostMessage::Connect(c) = parse(with(connect(), "ws_url", json!(url))).unwrap()
+            else {
+                panic!("{url}")
+            };
+            assert_eq!(c.ws_url, url);
+        }
 
         let consent =
             json!({"type": "consent", "request_id": "req-1", "answer": "allow", "lifetime_s": 600});
@@ -693,6 +703,12 @@ mod tests {
             with(hello(), "server_switch_on", json!("yes")),
             without(hello(), "device_opt_in"),
             with(connect(), "ws_url", json!("ws://gateway.example/ws")),
+            with(connect(), "ws_url", json!("ws://localhost.example/ws")),
+            with(
+                connect(),
+                "ws_url",
+                json!("ws://localhost@gateway.example/ws"),
+            ),
             with(connect(), "ws_url", json!("https://gateway.example/ws")),
             with(connect(), "ws_url", json!("wss://")),
             with(connect(), "ws_url", json!("wss://a b")),

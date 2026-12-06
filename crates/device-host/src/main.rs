@@ -17,28 +17,35 @@ mod common {
     use dewee_device_host::broker::StopSwitch;
     use dewee_device_host::host::{spawn_reader, Event, Exit, HostOptions};
     use dewee_device_host::install_key::KeyringStore;
+    use dewee_device_host::relay::{RelayOptions, RelaySetup};
     use dewee_device_host::STAGING_BUILD;
     use std::io;
     use std::process::ExitCode;
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc::{self, Receiver, Sender};
 
-    /// The event queue, fed by a stdin reader, and the stop switch that wakes it.
-    pub fn events() -> io::Result<(Receiver<Event>, StopSwitch)> {
+    /// The event queue, fed by a stdin reader; the stop switch that wakes it; and a sender
+    /// for the Gateway relay.
+    pub fn events() -> io::Result<(Receiver<Event>, StopSwitch, Sender<Event>)> {
         let (tx, rx) = mpsc::channel();
         let stop = tx.clone();
         let switch = StopSwitch::new(move || {
             let _ = stop.send(Event::Stop);
         });
+        let relay = tx.clone();
         spawn_reader(io::BufReader::new(io::stdin()), tx)?;
-        Ok((rx, switch))
+        Ok((rx, switch, relay))
     }
 
-    pub fn options(platform: &'static str) -> HostOptions {
+    pub fn options(platform: &'static str, relay: Sender<Event>) -> HostOptions {
         HostOptions {
             platform,
             staging_build: STAGING_BUILD,
             clock: Clock::system(),
             secrets: Box::new(|build| Box::new(KeyringStore::new(build))),
+            relay: Some(RelaySetup {
+                events: relay,
+                options: RelayOptions::default(),
+            }),
         }
     }
 
@@ -79,7 +86,7 @@ mod platform {
             eprintln!("dewee-device-broker: must start on the main thread");
             return ExitCode::FAILURE;
         };
-        let (events, switch) = match events() {
+        let (events, switch, relay) = match events() {
             Ok(started) => started,
             Err(e) => {
                 eprintln!("dewee-device-broker: stdin reader: {e}");
@@ -92,7 +99,13 @@ mod platform {
         let worker = std::thread::Builder::new()
             .name("broker".into())
             .spawn(move || {
-                let exit = run(&events, io::stdout(), switch, options("macos"), provider);
+                let exit = run(
+                    &events,
+                    io::stdout(),
+                    switch,
+                    options("macos", relay),
+                    provider,
+                );
                 finished.store(true, Ordering::SeqCst);
                 exit
             });
@@ -238,7 +251,7 @@ mod platform {
     }
 
     pub fn main() -> ExitCode {
-        let (events, switch) = match events() {
+        let (events, switch, relay) = match events() {
             Ok(started) => started,
             Err(e) => {
                 eprintln!("dewee-device-broker: stdin reader: {e}");
@@ -249,7 +262,7 @@ mod platform {
             &events,
             io::stdout(),
             switch,
-            options("linux"),
+            options("linux", relay),
             provider,
         ))
     }
