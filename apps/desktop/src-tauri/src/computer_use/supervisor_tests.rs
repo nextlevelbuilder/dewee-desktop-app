@@ -15,7 +15,7 @@ use super::gateway::{Gateway, GatewayFailure, Pending};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
 use super::supervisor::{start, Backoff, Command, Config, Deps, Handle, MAX_SWITCH_FAILURES};
-use super::view::{ComputerUseView, NotConnected, ServerSwitch, Status, Unavailable};
+use super::view::{ComputerUseView, GrantFailed, NotConnected, ServerSwitch, Status, Unavailable};
 use crate::auth::secret::Secret;
 use crate::auth::session::ComputerTicket;
 
@@ -1036,6 +1036,123 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
         .await;
     let view = h.wait("activity", |v| v.last_activity.is_some()).await;
     assert_eq!(view.last_activity.unwrap().action, "pointer.click");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_that_did_not_take_effect_is_shown_until_dismissed() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.prompter.answer_first(true);
+    assert_eq!(broker.recv().await["answer"], "allow");
+    broker
+        .send(
+            json!({"type": "grant_failed", "request_id": "req-1", "code": "grant_not_created",
+            "message": "text from the gateway"}),
+        )
+        .await;
+    h.wait("not created", |v| {
+        v.grant_failed == Some(GrantFailed::NotCreated)
+    })
+    .await;
+    // A state that follows keeps it: only the person, a new prompt or the broker ending
+    // clears it.
+    broker
+        .send(json!({"type": "state", "relay": "attached", "stopped": false, "paused": false}))
+        .await;
+    let view = h
+        .wait("state", |v| v.relay == Some(super::wire::Relay::Attached))
+        .await;
+    assert_eq!(view.grant_failed, Some(GrantFailed::NotCreated));
+    // Only the host's own code reaches the WebView: no request id, no Gateway text.
+    let shown = serde_json::to_value(&view).unwrap();
+    assert_eq!(shown["grantFailed"], "not-created");
+    let text = shown.to_string();
+    assert!(
+        !text.contains("req-1") && !text.contains("gateway"),
+        "{text}"
+    );
+    h.handle.send(Command::DismissGrantFailed);
+    h.wait("dismissed", |v| v.grant_failed.is_none()).await;
+    assert_eq!(h.handle.view().status, Status::Running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn access_that_needs_approving_again_is_shown_until_the_next_prompt() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker
+        .send(json!({"type": "grant_failed", "code": "lease_behind"}))
+        .await;
+    h.wait("approve again", |v| {
+        v.grant_failed == Some(GrantFailed::ApproveAgain)
+    })
+    .await;
+    broker.send(consent_request("req-2")).await;
+    h.wait("cleared by the prompt", |v| v.grant_failed.is_none())
+        .await;
+    assert_eq!(h.prompter.events(), ["show 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_failure_reported_on_each_attach_shows_once() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let attached = json!({"type": "state", "relay": "attached", "stopped": false, "paused": false});
+    let lease_behind = json!({"type": "grant_failed", "code": "lease_behind"});
+    for _ in 0..3 {
+        broker.send(attached.clone()).await;
+        broker.send(lease_behind.clone()).await;
+    }
+    broker
+        .send(
+            json!({"type": "activity", "command_id": "c-1", "action": "pointer.click", "at_ms": 1}),
+        )
+        .await;
+    let view = h.wait("all read", |v| v.last_activity.is_some()).await;
+    assert_eq!(view.grant_failed, Some(GrantFailed::ApproveAgain));
+    // One notice: it appeared once and was never shown again while it showed.
+    let appeared = |h: &Harness| {
+        let seen = h.events.lock().unwrap();
+        seen.windows(2)
+            .filter(|w| w[0].grant_failed.is_none() && w[1].grant_failed.is_some())
+            .count()
+            + usize::from(seen.first().is_some_and(|v| v.grant_failed.is_some()))
+    };
+    assert_eq!(appeared(&h), 1);
+    // Once dismissed, the next report is a new notice.
+    h.handle.send(Command::DismissGrantFailed);
+    h.wait("dismissed", |v| v.grant_failed.is_none()).await;
+    broker.send(attached).await;
+    broker.send(lease_behind).await;
+    h.wait("shown again", |v| v.grant_failed.is_some()).await;
+    assert_eq!(appeared(&h), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_failure_this_app_does_not_know_changes_nothing() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    for line in [
+        json!({"type": "grant_failed", "code": "grant_later"}),
+        json!({"type": "grant_failed", "code": "Not A Code"}),
+        json!({"type": "grant_failed"}),
+    ] {
+        broker.send(line).await;
+    }
+    broker
+        .send(json!({"type": "state", "relay": "attached", "stopped": false, "paused": false}))
+        .await;
+    let view = h
+        .wait("state", |v| v.relay == Some(super::wire::Relay::Attached))
+        .await;
+    assert_eq!(view.grant_failed, None);
+    assert_eq!(view.status, Status::Running);
+    assert!(broker.quiet().await, "the host answered an unknown failure");
+    h.still_answers().await;
+    assert_eq!(h.launches(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

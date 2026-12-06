@@ -25,7 +25,9 @@ use super::gateway::{Gateway, GatewayFailure};
 use super::opt_in::OptInStore;
 use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
 use super::relay_url::{self, SocketRefused};
-use super::view::{ComputerUseView, LastActivity, NotConnected, ServerSwitch, Status, Unavailable};
+use super::view::{
+    ComputerUseView, GrantFailed, LastActivity, NotConnected, ServerSwitch, Status, Unavailable,
+};
 use super::wire::{self, Answer, BrokerEvent, ConsentRequest, HostLine};
 use crate::auth::session::ComputerTicket;
 
@@ -131,6 +133,8 @@ pub enum Command {
     Resume,
     /// Try again after Computer Use showed as unavailable.
     Retry,
+    /// The person has read that an approval did not take effect.
+    DismissGrantFailed,
 }
 
 /// The handle the app keeps.
@@ -462,6 +466,7 @@ impl Actor {
                 self.reset();
                 self.read_switch();
             }
+            Command::DismissGrantFailed => self.view.grant_failed = None,
         }
     }
 
@@ -737,6 +742,16 @@ impl Actor {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
             }
             BrokerEvent::NeedTicket => self.fetch_ticket(run),
+            BrokerEvent::GrantFailed { code } => match GrantFailed::from_code(&code) {
+                Some(failed) => {
+                    eprintln!("Computer Use: an approval did not take effect ({code})");
+                    self.view.grant_failed = Some(failed);
+                }
+                None => eprintln!(
+                    "Computer Use: the broker reported an approval failure this app does not know ({})",
+                    code_text(&code)
+                ),
+            },
             BrokerEvent::Ready { .. } | BrokerEvent::Unknown => {}
         }
     }
@@ -970,6 +985,8 @@ impl Actor {
     }
 
     fn show_consent(&mut self, run: u64, request: ConsentRequest) {
+        // A new request supersedes the notice that an earlier approval did not take effect.
+        self.view.grant_failed = None;
         let prompt = consent::prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
         let request_id = request.request_id.clone();
         let tx = self.tx.clone();

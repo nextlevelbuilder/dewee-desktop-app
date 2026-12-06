@@ -32,6 +32,12 @@ export type ComputerUseNotConnected =
   | "server-unavailable"
   | "server-refused";
 
+/**
+ * An approval the person gave that did not take effect: `not-created` (the agent has to ask
+ * again) or `approve-again` (access has to be approved again).
+ */
+export type ComputerUseGrantFailed = "not-created" | "approve-again";
+
 /** The system the host runs on, for the words that differ between them. */
 export type ComputerUsePlatform = "macos" | "linux" | "other";
 
@@ -57,6 +63,7 @@ export interface ComputerUseView {
   paused: boolean;
   activeGrant?: ComputerUseGrant;
   lastActivity?: { action: string; atMs: number };
+  grantFailed?: ComputerUseGrantFailed;
 }
 
 /** The desktop host's Computer Use, as the app uses it. */
@@ -70,6 +77,8 @@ export interface ComputerUseHost {
   resume(): void;
   /** Try again after Computer Use showed as unavailable. */
   retry(): void;
+  /** The person has read that an approval did not take effect. */
+  dismissGrantFailed(): void;
 }
 
 export const COMPUTER_USE_OFF: ComputerUseView = {
@@ -108,6 +117,7 @@ const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
 const PLATFORMS: ReadonlySet<string> = new Set<ComputerUsePlatform>(["macos", "linux", "other"]);
 const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off", "unconfirmed"]);
 const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"]);
+const GRANT_FAILED: ReadonlySet<string> = new Set<ComputerUseGrantFailed>(["not-created", "approve-again"]);
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
@@ -141,6 +151,7 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
   if (isRec(raw.lastActivity) && str(raw.lastActivity.action) && typeof raw.lastActivity.atMs === "number") {
     view.lastActivity = { action: raw.lastActivity.action, atMs: raw.lastActivity.atMs };
   }
+  if (str(raw.grantFailed) && GRANT_FAILED.has(raw.grantFailed)) view.grantFailed = raw.grantFailed as ComputerUseGrantFailed;
   return view;
 }
 

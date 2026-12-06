@@ -27,6 +27,7 @@ class TestHost implements ComputerUseHost {
   stop = vi.fn();
   resume = vi.fn();
   retry = vi.fn();
+  dismissGrantFailed = vi.fn(() => this.set({ grantFailed: undefined }));
 }
 
 function mount(
@@ -224,6 +225,28 @@ describe("the stop bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(2);
   });
+
+  it("says when an approval did not take effect, until it is dismissed", () => {
+    const host = new TestHost({ ...RUNNING, grantFailed: "not-created" });
+    mount(<ComputerUseBar host={host} />, { host });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Your approval didn’t take effect, so the agent can’t use this computer yet. Ask the agent to try again.",
+    );
+    expect(screen.getByRole("status").textContent).toContain("An agent can ask to use this computer.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(host.dismissGrantFailed).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says when access needs approving again, in either language", () => {
+    const host = new TestHost({ ...RUNNING, grantFailed: "approve-again" });
+    const en = mount(<ComputerUseBar host={host} />, { host });
+    expect(screen.getByRole("alert").textContent).toBe("Computer Use access needs approving again. Ask the agent to try again.");
+    en.unmount();
+    mount(<ComputerUseBar host={host} />, { host, locale: "vi" });
+    expect(screen.getByRole("alert").textContent).toBe("Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại.");
+    expect(screen.getByRole("button", { name: "Đóng" })).toBeTruthy();
+  });
 });
 
 describe("reading the host's view", () => {
@@ -259,5 +282,14 @@ describe("reading the host's view", () => {
       activeGrant: { agentId: "a", mode: { access: "observe", presence: "background" }, resource: "r", actions: ["x"], expiresAtMs: 5 },
       lastActivity: { action: "pointer.click", atMs: 4 },
     });
+  });
+
+  it("keeps only the approval failures it knows", () => {
+    const base = { optIn: true, status: "running", stopped: false, paused: false };
+    expect(parseComputerUseView({ ...base, grantFailed: "not-created" })?.grantFailed).toBe("not-created");
+    expect(parseComputerUseView({ ...base, grantFailed: "approve-again" })?.grantFailed).toBe("approve-again");
+    const unknown = parseComputerUseView({ ...base, grantFailed: "something-new" });
+    expect(unknown?.status).toBe("running");
+    expect(unknown && "grantFailed" in unknown).toBe(false);
   });
 });

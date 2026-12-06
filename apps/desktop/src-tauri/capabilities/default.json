@@ -31,6 +31,7 @@
     "allow-computer-use-set-opt-in",
     "allow-computer-use-stop",
     "allow-computer-use-resume",
-    "allow-computer-use-retry"
+    "allow-computer-use-retry",
+    "allow-computer-use-dismiss-grant-failed"
   ]
 }
