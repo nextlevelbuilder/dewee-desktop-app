@@ -47,7 +47,8 @@ export interface ComputerUseGrant {
 export interface ComputerUseView {
   platform: ComputerUsePlatform;
   optIn: boolean;
-  serverSwitch: "unknown" | "on" | "off";
+  /** `unconfirmed`: reads of the switch have failed for a while, so Computer Use is stopped. */
+  serverSwitch: "unknown" | "on" | "off" | "unconfirmed";
   status: ComputerUseStatus;
   unavailable?: ComputerUseUnavailable;
   relay?: "connecting" | "attached" | "offline";
@@ -105,7 +106,7 @@ const NOT_CONNECTED: ReadonlySet<string> = new Set<ComputerUseNotConnected>([
   "server-refused",
 ]);
 const PLATFORMS: ReadonlySet<string> = new Set<ComputerUsePlatform>(["macos", "linux", "other"]);
-const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off"]);
+const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off", "unconfirmed"]);
 const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"]);
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

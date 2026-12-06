@@ -42,6 +42,7 @@ function statusLine(view: ComputerUseView, t: T): string {
   if (view.status === "unavailable") return unavailableLine(view, t);
   if (!view.optIn) return t("statusOff");
   if (view.serverSwitch === "off") return t("serverOff");
+  if (view.serverSwitch === "unconfirmed") return t("serverUnconfirmed");
   if (view.serverSwitch === "unknown") return t("serverUnknown");
   if (view.status === "starting") return t("statusStarting");
   if (view.status === "running") {

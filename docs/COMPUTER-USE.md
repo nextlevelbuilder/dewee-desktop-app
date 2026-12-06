@@ -47,6 +47,8 @@ Owner test of the consent prompt on Linux: the prompt is a GTK dialog that does 
 3. Stop in Dewee still works while the dialog is open.
 4. An unanswered dialog closes by itself after 2 minutes and counts as a refusal.
 
+Dewee shows the stop shortcut as the default, Ctrl+Alt+Super+. on Linux. On Wayland the shortcut is bound through the desktop's global shortcuts portal, where the person may be asked to approve it and can change it, so the shortcut in use may differ from the default Dewee shows. Note the shortcut the desktop actually uses in the results.
+
 Record the results of both consent prompt tests on [#315](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/315).
 
 Unified provider-neutral and model-neutral typed protocol. Discover real capabilities per OS/build/app/compositor/provider/version, not inferred parity. Prefer authorized API/MCP/CLI and the existing Browser Relay where they fit; otherwise capture plus pointer and keyboard within the grant, with semantic accessibility actions where useful; no silent target/provider/mode escalation. Global input requires distinct foreground grant. No dependency adoption before pinned version/license/transitive review, packaging/signing, isolation, background/concurrency evidence.
@@ -84,3 +86,5 @@ P1 foundation [#16](https://github.com/nextlevelbuilder/dewee-desktop-app/issues
 ## Self-hosting: the Gateway socket
 
 Dewee Desktop connects Computer Use to the Gateway socket that the server names in each relay key it hands out (`ws_url`). The Gateway names that socket only when its Gateway public URL is configured: an `https` URL gives `wss://<host>/ws`. Dewee Desktop and its broker accept only `wss://`, plus `ws://` to `localhost`, `127.0.0.1` or `::1` for a Gateway run on the same computer during development. With no public URL, or one over plain `http` to another host, Computer Use shows as not connected and the device does nothing. If the broker refuses the address anyway, Computer Use shows as unavailable and is not started again until the person tries again.
+
+Dewee Desktop reads the workspace's Computer Use switch again every 30 seconds while the broker can run. When the switch is turned off on the server, the broker stops within about 30 seconds. One failed read changes nothing. If reads keep failing (4 in a row, about 2 minutes), the broker stops and Settings says Dewee can't confirm that Computer Use is on. When a read answers again with the switch on, the broker starts again on its own. The Gateway checks the switch on its side regardless.

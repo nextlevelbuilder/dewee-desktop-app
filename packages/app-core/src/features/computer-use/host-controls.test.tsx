@@ -71,6 +71,11 @@ describe("the Computer Use setting", () => {
     expect(screen.getByRole("status").textContent).toContain("Your workspace has not turned on Computer Use.");
   });
 
+  it("says Computer Use is stopped while the workspace's switch cannot be confirmed", () => {
+    mount(<ComputerUseSection />, { host: new TestHost({ optIn: true, serverSwitch: "unconfirmed" }) });
+    expect(screen.getByRole("status").textContent).toContain("Can’t confirm that Computer Use is on for your workspace");
+  });
+
   it("shows unavailable with the reason and offers Try again where it can help", () => {
     const host = new TestHost({ optIn: true, serverSwitch: "on", status: "unavailable", unavailable: "ended-early" });
     mount(<ComputerUseSection />, { host });
@@ -167,11 +172,11 @@ describe("the stop bar", () => {
 
   it("names the system's global stop keys, which work from any app", () => {
     const mac = mount(<ComputerUseBar host={new TestHost({ ...RUNNING, platform: "macos" })} />, {});
-    expect(mac.container.textContent).toContain("Stop from any app: ⌃⌥⌘.");
+    expect(mac.container.textContent).toContain("Stop from any app with the stop shortcut (default: ⌃⌥⌘.)");
     expect(mac.container.textContent).toContain("Control+Option+Command+Period");
     mac.unmount();
     const linux = mount(<ComputerUseBar host={new TestHost({ ...RUNNING, platform: "linux" })} />, {});
-    expect(linux.container.textContent).toContain("Stop from any app: Ctrl+Alt+Super+.");
+    expect(linux.container.textContent).toContain("Stop from any app with the stop shortcut (default: Ctrl+Alt+Super+.)");
     expect(linux.container.textContent).toContain("In Dewee:");
   });
 

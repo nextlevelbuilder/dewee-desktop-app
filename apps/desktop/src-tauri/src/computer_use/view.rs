@@ -76,6 +76,9 @@ pub enum Platform {
 pub enum ServerSwitch {
     /// Not read yet, or no workspace is open.
     Unknown,
+    /// Reads have failed for a while, so Computer Use cannot be confirmed on and is stopped
+    /// until a read answers again.
+    Unconfirmed,
     On,
     Off,
 }

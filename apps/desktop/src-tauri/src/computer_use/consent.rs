@@ -24,7 +24,8 @@ impl Locale {
 }
 
 /// The keys that stop Computer Use. The broker's global stop hotkey works from any app; the
-/// app's own shortcut works only while Dewee is in front.
+/// app's own shortcut works only while Dewee is in front. `global` is shown as the default:
+/// on Wayland the person can change it through the desktop's global shortcuts portal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StopKeys {
     pub global: &'static str,
@@ -158,7 +159,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
                 ));
             }
             lines.push(format!(
-                "Stop it at any time from any app with {global}, or with Stop in Dewee ({in_app} while Dewee is in front)."
+                "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
             ));
             lines.push("Without an answer within 2 minutes, this is refused.".to_string());
             Prompt {
@@ -193,7 +194,7 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
                 ));
             }
             lines.push(format!(
-                "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng {global}, hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
+                "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
             ));
             lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
             Prompt {
@@ -286,7 +287,7 @@ mod tests {
             .contains("The agent says (its own words, not checked by Dewee): Fill in the form"));
         assert!(p.message.contains("On: the whole screen."));
         assert!(p.message.contains(
-            "from any app with Ctrl+Alt+Super+., or with Stop in Dewee (Ctrl+Shift+. while Dewee is in front)"
+            "from any app with the stop shortcut (default: Ctrl+Alt+Super+.), or with Stop in Dewee (Ctrl+Shift+. while Dewee is in front)"
         ));
         assert!(p.message.contains("within 2 minutes, this is refused"));
         assert_eq!(
@@ -297,7 +298,7 @@ mod tests {
         assert!(vi.message.contains("Phạm vi: toàn bộ màn hình."));
         assert!(vi
             .message
-            .contains("bằng ⌃⌥⌘., hoặc bằng nút Dừng trong Dewee (⌘⇧."));
+            .contains("bằng phím dừng (mặc định: ⌃⌥⌘.), hoặc bằng nút Dừng trong Dewee (⌘⇧."));
         assert!(vi
             .message
             .starts_with("BillingBot xin sử dụng máy tính này."));

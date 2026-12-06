@@ -38,8 +38,10 @@ pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// How often the server switch is read again while a workspace is open.
 pub const SWITCH_POLL: Duration = Duration::from_secs(30);
-/// How many times in a row a switch read that failed is read again.
-const MAX_SWITCH_RETRIES: u32 = 5;
+/// How many switch reads in a row may fail before the switch counts as unconfirmed and the
+/// broker stops (with the periodic read, about two minutes). The kill switch wins: the host
+/// does not run on a switch it cannot confirm.
+pub const MAX_SWITCH_FAILURES: u32 = 4;
 /// The most consent requests kept waiting behind the one shown; more are denied.
 const MAX_QUEUED_CONSENTS: usize = 8;
 
@@ -167,9 +169,6 @@ enum Input {
         epoch: u64,
         result: Result<bool, GatewayFailure>,
     },
-    SwitchDue {
-        epoch: u64,
-    },
     Enrolled {
         run: u64,
         result: Result<String, GatewayFailure>,
@@ -240,8 +239,8 @@ struct Actor {
     locale: Locale,
     workspace: Option<String>,
     session: Option<String>,
-    /// Failed reads of the switch in a row, for the bounded re-read.
-    switch_retries: u32,
+    /// Failed reads of the switch in a row; a successful read resets it.
+    switch_failures: u32,
     epoch: u64,
     server_on: Option<bool>,
     broker: Option<Broker>,
@@ -267,7 +266,7 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         locale: Locale::En,
         workspace: None,
         session: None,
-        switch_retries: 0,
+        switch_failures: 0,
         epoch: 0,
         server_on: None,
         broker: None,
@@ -363,28 +362,28 @@ impl Actor {
             Input::Switch { epoch, result } => {
                 if epoch == self.epoch {
                     match result {
+                        // A read that answers again starts the broker again if the switch
+                        // is on; nobody has to do anything.
                         Ok(on) => {
                             self.server_on = Some(on);
-                            self.switch_retries = 0;
+                            self.switch_failures = 0;
                         }
                         Err(GatewayFailure::SignedOut) => self.session = None,
-                        Err(failure @ GatewayFailure::Unavailable { .. }) => {
-                            // A failed read changes nothing: the broker keeps running on the
-                            // switch last read. Read again a few times; the periodic read
-                            // follows anyway.
-                            if self.switch_retries < MAX_SWITCH_RETRIES {
-                                self.switch_retries += 1;
-                                let delay = self.retry_delay(failure);
-                                later(&self.tx, delay, Input::SwitchDue { epoch });
+                        // A failed read leaves the broker running on the switch last read,
+                        // until reads have failed `MAX_SWITCH_FAILURES` times in a row: then
+                        // the switch is unconfirmed and the broker stops. The periodic read
+                        // keeps trying.
+                        Err(GatewayFailure::Unavailable { .. }) => {
+                            self.switch_failures = self.switch_failures.saturating_add(1);
+                            if self.switch_failures >= MAX_SWITCH_FAILURES
+                                && self.server_on.is_some()
+                            {
+                                eprintln!("Computer Use: the workspace's switch could not be read, so Computer Use stops until it can");
+                                self.server_on = None;
                             }
                         }
                         Err(_) => self.server_on = Some(false),
                     }
-                }
-            }
-            Input::SwitchDue { epoch } => {
-                if epoch == self.epoch {
-                    self.read_switch();
                 }
             }
             Input::Enrolled { run, result } => self.enrolled(run, result),
@@ -470,7 +469,7 @@ impl Actor {
         self.workspace = workspace;
         self.session = session;
         self.epoch += 1;
-        self.switch_retries = 0;
+        self.switch_failures = 0;
         self.server_on = None;
         self.end_broker();
         self.reset();
@@ -1018,6 +1017,7 @@ impl Actor {
         let mut view = self.view.clone();
         view.opt_in = self.opt_in;
         view.server_switch = match self.server_on {
+            None if self.switch_failures >= MAX_SWITCH_FAILURES => ServerSwitch::Unconfirmed,
             None => ServerSwitch::Unknown,
             Some(true) => ServerSwitch::On,
             Some(false) => ServerSwitch::Off,

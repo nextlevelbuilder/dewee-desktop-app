@@ -14,7 +14,7 @@ use super::consent::{Dismiss, Done, Locale, Prompt, Prompter};
 use super::gateway::{Gateway, GatewayFailure, Pending};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
-use super::supervisor::{start, Backoff, Command, Config, Deps, Handle};
+use super::supervisor::{start, Backoff, Command, Config, Deps, Handle, MAX_SWITCH_FAILURES};
 use super::view::{ComputerUseView, NotConnected, ServerSwitch, Status, Unavailable};
 use crate::auth::secret::Secret;
 use crate::auth::session::ComputerTicket;
@@ -620,8 +620,8 @@ async fn the_server_switch_turning_off_stops_the_broker() {
 async fn a_switch_read_that_fails_leaves_the_broker_running() {
     let mut h = harness(Setup::default());
     let mut broker = h.connected().await;
-    h.server.lock().unwrap().switch_failures = 4;
-    // Several periodic reads fail meanwhile: the broker keeps running on the last answer.
+    h.server.lock().unwrap().switch_failures = MAX_SWITCH_FAILURES - 1;
+    // Fewer reads than the limit fail: the broker keeps running on the last answer.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(broker.quiet().await);
     let view = h.handle.view();
@@ -630,6 +630,68 @@ async fn a_switch_read_that_fails_leaves_the_broker_running() {
         (Status::Running, ServerSwitch::On)
     );
     assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_success_between_failed_switch_reads_starts_the_count_again() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    for _ in 0..2 {
+        h.server.lock().unwrap().switch_failures = MAX_SWITCH_FAILURES - 1;
+        // Wait for those reads to fail and one more to answer.
+        h.wait("read again", |_| {
+            h.server.lock().unwrap().switch_failures == 0
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    assert!(broker.quiet().await);
+    assert_eq!(h.handle.view().status, Status::Running);
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_that_cannot_be_read_for_a_while_stops_the_broker_until_it_can() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_failures = u32::MAX;
+    // The limit's read fails: the switch is unconfirmed and the broker stops.
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    let view = h
+        .wait("unconfirmed", |v| {
+            v.server_switch == ServerSwitch::Unconfirmed && v.status == Status::Off
+        })
+        .await;
+    assert!(view.opt_in);
+    // A read answers again with the switch on: the broker starts again on its own.
+    h.server.lock().unwrap().switch_failures = 0;
+    let mut again = h.next_broker().await;
+    again.start().await;
+    h.wait("running", |v| v.status == Status::Running).await;
+    assert_eq!(h.handle.view().server_switch, ServerSwitch::On);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_again_as_off_keeps_the_broker_stopped() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_failures = u32::MAX;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("unconfirmed", |v| {
+        v.server_switch == ServerSwitch::Unconfirmed
+    })
+    .await;
+    {
+        let mut server = h.server.lock().unwrap();
+        server.switch_on = false;
+        server.switch_failures = 0;
+    }
+    let view = h
+        .wait("off", |v| v.server_switch == ServerSwitch::Off)
+        .await;
+    assert_eq!(view.status, Status::Off);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(h.launches(), 1, "not started again");
 }
 
 #[tokio::test(flavor = "multi_thread")]
