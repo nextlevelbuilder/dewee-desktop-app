@@ -175,6 +175,15 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
           </button>
         )}
       </span>
+      {/* Below Stop, so Stop keeps its place. */}
+      {view.grantFailed && (
+        <span className="row s13" role="alert" style={{ gap: 8, flex: "1 1 100%" }}>
+          <span className="grow">{t(`grantFailed.${view.grantFailed}`)}</span>
+          <Button small onClick={() => host.dismissGrantFailed()}>
+            {t("dismiss")}
+          </Button>
+        </span>
+      )}
     </section>
   );
 }

@@ -61,6 +61,30 @@ pub enum NotConnected {
     ServerRefused,
 }
 
+/// An approval the person gave that did not take effect, as the broker reports it. Shown in
+/// the host's own words until the person dismisses it or the next consent prompt shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GrantFailed {
+    /// The Gateway did not create the grant the person approved (`grant_not_created`): the
+    /// agent has to ask again.
+    NotCreated,
+    /// The grant this device holds is behind the Gateway's (`lease_behind`): access has to
+    /// be approved again.
+    ApproveAgain,
+}
+
+impl GrantFailed {
+    /// The broker's code, or none for a code this host does not know.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "grant_not_created" => Some(Self::NotCreated),
+            "lease_behind" => Some(Self::ApproveAgain),
+            _ => None,
+        }
+    }
+}
+
 /// The system, for the words that differ between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -125,6 +149,8 @@ pub struct ComputerUseView {
     pub active_grant: Option<ActiveGrant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<LastActivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant_failed: Option<GrantFailed>,
 }
 
 impl ComputerUseView {
@@ -141,6 +167,7 @@ impl ComputerUseView {
             paused: false,
             active_grant: None,
             last_activity: None,
+            grant_failed: None,
         }
     }
 
@@ -152,6 +179,7 @@ impl ComputerUseView {
         self.paused = false;
         self.active_grant = None;
         self.last_activity = None;
+        self.grant_failed = None;
     }
 }
 
@@ -170,5 +198,27 @@ mod tests {
             json!({ "platform": "macos", "optIn": true, "serverSwitch": "unknown", "status": "unavailable",
                 "unavailable": "macos-too-old", "stopped": false, "paused": false })
         );
+    }
+
+    #[test]
+    fn reads_only_the_grant_failure_codes_of_the_contract() {
+        assert_eq!(
+            GrantFailed::from_code("grant_not_created"),
+            Some(GrantFailed::NotCreated)
+        );
+        assert_eq!(
+            GrantFailed::from_code("lease_behind"),
+            Some(GrantFailed::ApproveAgain)
+        );
+        assert_eq!(GrantFailed::from_code("lease_ahead"), None);
+        assert_eq!(GrantFailed::from_code(""), None);
+        let mut view = ComputerUseView::off(Platform::Linux, true);
+        view.grant_failed = Some(GrantFailed::ApproveAgain);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["grantFailed"],
+            "approve-again"
+        );
+        view.clear_broker();
+        assert_eq!(view.grant_failed, None);
     }
 }

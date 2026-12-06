@@ -146,6 +146,12 @@ pub fn computer_use_retry(state: State<'_, ComputerUse>) {
     state.0.send(Command::Retry);
 }
 
+/// The person has read that an approval did not take effect.
+#[tauri::command]
+pub fn computer_use_dismiss_grant_failed(state: State<'_, ComputerUse>) {
+    state.0.send(Command::DismissGrantFailed);
+}
+
 #[cfg(test)]
 mod tests {
     use super::valid_workspace_id;

@@ -42,6 +42,7 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
     stop: () => send("computer_use_stop"),
     resume: () => send("computer_use_resume"),
     retry: () => send("computer_use_retry"),
+    dismissGrantFailed: () => send("computer_use_dismiss_grant_failed"),
   };
 }
 
