@@ -1073,8 +1073,13 @@ fn refused_keys_are_spaced_by_the_backoff_until_an_attach() {
     let refused = refuse(&mut broker, &mut peer, true);
     let (mut peer, waited) = next_attempt(&mut broker, refused);
     assert!(waited >= Duration::from_millis(480), "{waited:?}");
-    let refused = refuse(&mut broker, &mut peer, true);
-    let (mut peer, waited) = next_attempt(&mut broker, refused);
+    // A socket that only drops waits on the same backoff, not a fresh one.
+    let connect = peer.expect("connect");
+    assert_eq!(connect["method"], "connect");
+    let dropped = Instant::now();
+    drop(peer);
+    let mut peer = gateway.accept();
+    let waited = dropped.elapsed();
     assert!(waited >= Duration::from_millis(960), "{waited:?}");
     let refused = refuse(&mut broker, &mut peer, false);
     let (mut peer, waited) = next_attempt(&mut broker, refused);

@@ -24,7 +24,7 @@
 
 mod link;
 
-pub(crate) use link::Backoff;
+pub(crate) use link::SharedBackoff;
 pub mod url;
 pub mod wire;
 
@@ -208,8 +208,10 @@ pub struct RelayParams {
     /// The provider's actions.
     pub actions: Vec<String>,
     /// How long to wait before the first attempt: after a refused relay key, the next
-    /// key is tried no sooner than the refusal backoff allows.
+    /// key is tried no sooner than the backoff allows.
     pub first_delay: Duration,
+    /// The backoff every attempt to reach the Gateway shares.
+    pub(crate) backoff: SharedBackoff,
 }
 
 /// A running relay. Dropping it stops its thread, which then closes its socket.
@@ -242,6 +244,7 @@ impl Relay {
             actions: params.actions,
             options: setup.options.clone(),
             first_delay: params.first_delay,
+            backoff: params.backoff,
             clock,
             events: setup.events.clone(),
             link,

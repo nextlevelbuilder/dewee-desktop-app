@@ -21,7 +21,7 @@ use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
@@ -93,6 +93,7 @@ enum Pending {
 
 /// Doubling delays between `min` and `max`, each shortened by up to a fifth at random so
 /// that many installations do not reconnect in step.
+#[derive(Debug)]
 pub(crate) struct Backoff {
     min: Duration,
     max: Duration,
@@ -124,6 +125,34 @@ impl Backoff {
     }
 }
 
+/// One [`Backoff`] for every attempt to reach the Gateway: the relays of successive
+/// `connect`s and their reconnects share it, and only a successful attach resets it.
+#[derive(Debug, Clone)]
+pub(crate) struct SharedBackoff(Arc<Mutex<Backoff>>);
+
+impl SharedBackoff {
+    pub(crate) fn new(options: &RelayOptions) -> Self {
+        Self(Arc::new(Mutex::new(Backoff::new(options))))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Backoff> {
+        // A panic while holding it leaves a valid backoff; keep using it.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The next delay; the one after it doubles.
+    pub(crate) fn next(&self) -> Duration {
+        self.lock().next()
+    }
+
+    /// Back to the shortest delay.
+    pub(crate) fn reset(&self) {
+        self.lock().reset();
+    }
+}
+
 /// Everything one link needs.
 pub(super) struct Link {
     pub url: RelayUrl,
@@ -135,6 +164,7 @@ pub(super) struct Link {
     pub actions: Vec<String>,
     pub options: RelayOptions,
     pub first_delay: Duration,
+    pub backoff: SharedBackoff,
     pub clock: Clock,
     pub events: Sender<Event>,
     pub link: u64,
@@ -182,7 +212,6 @@ fn key_refused(code: &str) -> bool {
 impl Link {
     /// Runs the link until it is stopped or the relay key is refused.
     pub fn run(mut self) {
-        let mut backoff = Backoff::new(&self.options);
         let mut session = 0u64;
         let mut tls = None;
         if !self.wait(self.first_delay) {
@@ -204,9 +233,10 @@ impl Link {
                         return;
                     }
                     if attached {
-                        backoff.reset();
+                        self.backoff.reset();
                     }
-                    if !self.wait(backoff.next()) {
+                    let delay = self.backoff.next();
+                    if !self.wait(delay) {
                         return;
                     }
                 }
