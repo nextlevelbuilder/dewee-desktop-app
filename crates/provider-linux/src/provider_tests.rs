@@ -10,15 +10,17 @@ use std::cell::RefCell;
 
 const FIXTURE: &str = "dev.dewee.fixture";
 const OTHER: &str = "org.example.Other";
+/// The boot every test window lives in.
+const BOOT: &str = "3f0c9a5e71b2";
 
 /// The fixture's window, X id 0x400001 of process 101.
 fn fixture_window() -> WindowId {
-    window_id(0x0040_0001, 101, 1_765_000_000).unwrap()
+    window_id(0x0040_0001, 101, 1_765_000_000, BOOT).unwrap()
 }
 
 /// The other app's window, X id 0x600001 of process 202.
 fn other_window() -> WindowId {
-    window_id(0x0060_0001, 202, 1_765_000_000).unwrap()
+    window_id(0x0060_0001, 202, 1_765_000_000, BOOT).unwrap()
 }
 
 #[derive(Debug)]
@@ -55,6 +57,8 @@ struct TestBackend {
     /// The identified owner of the topmost popup.
     popup: Option<GrabOwner>,
     prompt: bool,
+    /// After this many posted events, an authentication prompt comes up, once.
+    prompt_after: Option<usize>,
     captures: Vec<CaptureRequest>,
     cursor: Option<OsPoint>,
     clipboard: Option<String>,
@@ -144,6 +148,7 @@ impl TestBackend {
             pointer_grab: false,
             popup: None,
             prompt: false,
+            prompt_after: None,
             captures: Vec::new(),
             cursor: None,
             clipboard: None,
@@ -262,6 +267,10 @@ impl Backend for TestBackend {
                 self.overlays.push(w);
             }
         }
+        if self.prompt_after.is_some_and(|after| n >= after) {
+            self.prompt_after = None;
+            self.prompt = true;
+        }
         if let Some((after, lane)) = self.stop_after.clone() {
             if n >= after {
                 self.stop_after = None;
@@ -379,6 +388,8 @@ fn up(k: Keysym) -> InputEvent {
 
 const CONTROL: Keysym = Keysym(0xffe3);
 const SHIFT: Keysym = Keysym(0xffe1);
+const META: Keysym = Keysym(0xffe7);
+const HYPER: Keysym = Keysym(0xffed);
 
 #[test]
 fn text_is_typed_a_character_at_a_time_with_line_breaks_and_tabs_as_keys() {
@@ -538,7 +549,7 @@ fn a_double_click_with_a_modifier_needs_focus_inside_and_releases_everything() {
 
 #[test]
 fn a_click_under_a_menu_or_window_of_unknown_owner_is_refused() {
-    let id = |xid| window_id(xid, 303, 5).unwrap();
+    let id = |xid| window_id(xid, 303, 5, BOOT).unwrap();
     let mut p = provider();
     // A menu of another app over the fixture.
     p.backend.overlays = vec![stacked(id(1), Some(OTHER), bounds(150, 150, 100, 100))];
@@ -569,7 +580,7 @@ fn a_click_under_a_menu_or_window_of_unknown_owner_is_refused() {
 fn a_reused_x_window_id_of_another_app_is_not_the_constrained_window() {
     // The fixture's window closed and the X server gave its id to a window of another
     // process, which now lies under the point and has focus.
-    let reused = window_id(0x0040_0001, 404, 1_765_000_500).unwrap();
+    let reused = window_id(0x0040_0001, 404, 1_765_000_500, BOOT).unwrap();
     let mut p = provider();
     p.backend.windows.borrow_mut()[0].id = reused.clone();
     p.backend.windows.borrow_mut()[0].app = AppId::new(OTHER).unwrap();
@@ -617,7 +628,7 @@ fn a_drag_checks_both_ends_and_releases_where_it_started_if_the_drop_is_covered(
     // Another app's window comes over the drop point once the button is down.
     let mut p = provider();
     let cover = stacked(
-        window_id(9, 303, 5).unwrap(),
+        window_id(9, 303, 5, BOOT).unwrap(),
         Some(OTHER),
         bounds(250, 250, 100, 100),
     );
@@ -912,63 +923,118 @@ fn the_clipboard_is_read_and_written_as_plain_text() {
     assert_eq!(p.backend.clipboard.as_deref(), Some("hi"));
 }
 
-/// A popup holding the keyboard and pointer, owned by process `pid` running `app`.
-fn grab_by(p: &mut LinuxProvider<TestBackend>, pid: i32, app: &str, secure: bool) {
+/// A menu holding the keyboard and pointer, owned by process `pid` running `app`.
+fn grab_by(p: &mut LinuxProvider<TestBackend>, pid: i32, app: &str) {
     p.backend.keyboard_grab = true;
     p.backend.pointer_grab = true;
     p.backend.popup = Some(GrabOwner {
-        window: window_id(0x0090_0001, pid, 1_765_000_000).unwrap(),
+        window: window_id(0x0090_0001, pid, 1_765_000_000, BOOT).unwrap(),
         app: AppId::new(app).unwrap(),
-        secure,
+        menu: true,
+        secure: false,
     });
 }
 
+fn popup(p: &mut LinuxProvider<TestBackend>) -> &mut GrabOwner {
+    p.backend.popup.as_mut().unwrap()
+}
+
 #[test]
-fn under_a_grab_input_goes_only_to_a_popup_of_the_constrained_app_or_window() {
+fn under_a_grab_input_goes_only_to_a_menu_of_the_focused_constrained_app_or_window() {
     let left = click(Button::Left, 1, vec![]);
-    // The fixture's own menu: its process (101) holds the grab.
+    // The fixture's own menu, while the fixture has focus: its process (101) holds the grab.
     let mut p = provider();
-    grab_by(&mut p, 101, FIXTURE, false);
-    for focus in [on_app(FIXTURE), on_window(fixture_window())] {
+    grab_by(&mut p, 101, FIXTURE);
+    for focus in [
+        on_app(FIXTURE),
+        on_window(fixture_window()),
+        FocusConstraint::Device,
+    ] {
         p.perform(&left, &[IN_FIXTURE], &focus).unwrap();
         p.perform(&type_text("x"), &[], &focus).unwrap();
     }
     assert_eq!(p.preflight(&type_text("x")), Ok(()));
     // Even where the window under the point is another app's: the grab takes the click.
     p.perform(&left, &[IN_OTHER], &on_app(FIXTURE)).unwrap();
-    // Another app's menu holds the grab: refused under the fixture's constraints.
+
+    // Another app's menu holds the grab while the fixture has focus: whose grab it is
+    // cannot be told, so it is refused under every constraint, keys as secure input.
     let mut p = provider();
-    grab_by(&mut p, 202, OTHER, false);
-    for focus in [on_app(FIXTURE), on_window(fixture_window())] {
+    grab_by(&mut p, 202, OTHER);
+    for focus in [
+        on_app(FIXTURE),
+        on_window(fixture_window()),
+        FocusConstraint::Device,
+    ] {
         let r = p.perform(&left, &[IN_FIXTURE], &focus);
         assert_eq!(r, Err(ProviderError::TargetGone));
         let r = p.perform(&type_text("x"), &[], &focus);
+        assert_eq!(r, Err(ProviderError::SecureInput));
+    }
+    assert!(p.backend.posted.is_empty());
+    // With that app focused, its menu is allowed on the whole computer only.
+    p.backend.focus(&other_window());
+    for focus in [on_app(FIXTURE), on_window(fixture_window())] {
+        let r = p.perform(&type_text("x"), &[], &focus);
+        assert_eq!(r, Err(ProviderError::SecureInput));
+    }
+    assert!(p.backend.posted.is_empty());
+    p.perform(&type_text("x"), &[], &FocusConstraint::Device)
+        .unwrap();
+
+    // A menu of another process of the same app, while the fixture's process has focus.
+    let mut p = provider();
+    grab_by(&mut p, 303, FIXTURE);
+    for focus in [on_app(FIXTURE), on_window(fixture_window())] {
+        let r = p.perform(&left, &[IN_FIXTURE], &focus);
         assert_eq!(r, Err(ProviderError::TargetGone));
     }
     assert!(p.backend.posted.is_empty());
-    // Under window:, the popup must belong to the very process owning the window: another
-    // process of the same app is allowed under app: only.
-    let mut p = provider();
-    grab_by(&mut p, 303, FIXTURE, false);
-    let r = p.perform(&left, &[IN_FIXTURE], &on_window(fixture_window()));
-    assert_eq!(r, Err(ProviderError::TargetGone));
-    p.perform(&left, &[IN_FIXTURE], &on_app(FIXTURE)).unwrap();
 }
 
 #[test]
-fn under_a_grab_the_whole_computer_allows_any_identified_popup_but_a_secure_one() {
-    let left = click(Button::Left, 1, vec![]);
+fn a_tooltip_of_another_app_on_top_while_another_client_holds_the_keyboard_is_refused() {
+    // Another client holds the keyboard, and the topmost override-redirect window is a
+    // tooltip of another app: no menu says whose grab it is.
     let mut p = provider();
-    grab_by(&mut p, 202, OTHER, false);
-    p.perform(&left, &[IN_FIXTURE], &FocusConstraint::Device)
-        .unwrap();
-    p.perform(&type_text("x"), &[], &FocusConstraint::Device)
-        .unwrap();
-    assert_eq!(p.preflight(&type_text("x")), Ok(()));
+    grab_by(&mut p, 202, OTHER);
+    p.backend.pointer_grab = false;
+    popup(&mut p).menu = false;
+    p.backend.focus(&other_window());
+    assert_eq!(
+        p.preflight(&type_text("x")),
+        Err(ProviderError::SecureInput)
+    );
+    for focus in [on_app(FIXTURE), on_app(OTHER), FocusConstraint::Device] {
+        let r = p.perform(&type_text("x"), &[], &focus);
+        assert_eq!(r, Err(ProviderError::SecureInput));
+        let r = p.perform(&key(&["enter"]), &[], &focus);
+        assert_eq!(r, Err(ProviderError::SecureInput));
+    }
+    assert!(p.backend.posted.is_empty());
+    // Not even the focused app's own tooltip says whose grab it is.
+    let mut p = provider();
+    grab_by(&mut p, 101, FIXTURE);
+    popup(&mut p).menu = false;
+    let r = p.perform(&type_text("x"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::SecureInput));
+    let r = p.perform(
+        &click(Button::Left, 1, vec![]),
+        &[IN_FIXTURE],
+        &on_app(FIXTURE),
+    );
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn under_a_grab_a_secure_popup_is_refused_everywhere() {
     // A lock screen, a polkit agent or a passphrase prompt: refused everywhere, and key
     // input is secure input.
+    let left = click(Button::Left, 1, vec![]);
     let mut p = provider();
-    grab_by(&mut p, 101, FIXTURE, true);
+    grab_by(&mut p, 101, FIXTURE);
+    popup(&mut p).secure = true;
     assert_eq!(
         p.preflight(&type_text("x")),
         Err(ProviderError::SecureInput)
@@ -977,7 +1043,7 @@ fn under_a_grab_the_whole_computer_allows_any_identified_popup_but_a_secure_one(
         let r = p.perform(&left, &[IN_FIXTURE], &focus);
         assert_eq!(r, Err(ProviderError::TargetGone));
         let r = p.perform(&type_text("x"), &[], &focus);
-        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert_eq!(r, Err(ProviderError::SecureInput));
     }
     assert!(p.backend.posted.is_empty());
 }
@@ -996,7 +1062,7 @@ fn a_grab_with_no_popup_or_an_unknown_owner_refuses_as_before() {
         let r = p.perform(&left, &[IN_FIXTURE], &focus);
         assert_eq!(r, Err(ProviderError::TargetGone));
         let r = p.perform(&type_text("x"), &[], &focus);
-        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert_eq!(r, Err(ProviderError::SecureInput));
     }
     assert!(p.backend.posted.is_empty());
     // A grab that appears while typing stops it.
@@ -1004,17 +1070,76 @@ fn a_grab_with_no_popup_or_an_unknown_owner_refuses_as_before() {
     p.perform(&type_text("ab"), &[], &on_app(FIXTURE)).unwrap();
     p.backend.keyboard_grab = true;
     let r = p.perform(&type_text("ab"), &[], &on_app(FIXTURE));
-    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert_eq!(r, Err(ProviderError::SecureInput));
+}
+
+#[test]
+fn a_prompt_that_comes_up_during_an_action_stops_it_before_the_next_event() {
+    // Before anything is sent, even without preflight.
+    let mut p = provider();
+    p.backend.prompt = true;
+    let r = p.perform(&type_text("ab"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::PermissionPrompt));
+    assert!(p.backend.posted.is_empty());
+    // Between two typed characters.
+    let mut p = provider();
+    p.backend.prompt_after = Some(1);
+    let r = p.perform(&type_text("abc"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [ch('a')]);
+    // Between a click's move and its press: nothing is pressed.
+    let mut p = provider();
+    p.backend.prompt_after = Some(1);
+    let r = p.perform(
+        &click(Button::Left, 1, vec![]),
+        &[IN_FIXTURE],
+        &on_app(FIXTURE),
+    );
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(
+        p.backend.posted,
+        [InputEvent::PointerMove { at: IN_FIXTURE }]
+    );
+    assert!(held_nothing(&p));
+    // During a key combination: the modifier already down is released.
+    let mut p = provider();
+    p.backend.prompt_after = Some(1);
+    let r = p.perform(&key(&["ctrl", "c"]), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [down(CONTROL), up(CONTROL)]);
+    assert!(held_nothing(&p));
+    // During a drag: the button goes back to where the drag started and is released
+    // there, not under the prompt.
+    let mut p = provider();
+    p.backend.prompt_after = Some(2);
+    let r = p.perform(&drag(), &[IN_FIXTURE, ALSO_IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(
+        p.backend.posted,
+        [
+            InputEvent::PointerMove { at: IN_FIXTURE },
+            InputEvent::ButtonDown {
+                button: MouseButton::Left
+            },
+            InputEvent::PointerMove { at: IN_FIXTURE },
+            InputEvent::ButtonUp {
+                button: MouseButton::Left
+            }
+        ]
+    );
+    assert!(held_nothing(&p));
 }
 
 #[test]
 fn text_is_not_typed_while_a_shortcut_modifier_is_held_and_it_is_released() {
-    let mut p = provider();
-    p.held_keys.insert(CONTROL);
-    let r = p.perform(&type_text("c"), &[], &on_app(FIXTURE));
-    assert_eq!(r, Err(ProviderError::TargetGone));
-    assert_eq!(p.backend.posted, [up(CONTROL)]);
-    assert!(held_nothing(&p));
+    for held in [CONTROL, META, HYPER] {
+        let mut p = provider();
+        p.held_keys.insert(held);
+        let r = p.perform(&type_text("c"), &[], &on_app(FIXTURE));
+        assert_eq!(r, Err(ProviderError::UnsupportedAction));
+        assert_eq!(p.backend.posted, [up(held)]);
+        assert!(held_nothing(&p));
+    }
     // Shift is no shortcut modifier.
     let mut p = provider();
     p.held_keys.insert(SHIFT);

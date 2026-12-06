@@ -26,7 +26,10 @@ pub use backend::{
     Backend, CaptureRequest, CaptureSource, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym,
     MouseButton, OsRect, SessionKind, StackedWindow,
 };
-pub use ids::{linux_app_id, process_start_ticks, same_host, window_id, window_owner, window_xid};
+pub use ids::{
+    boot_tag, linux_app_id, process_start_ticks, same_host, window_id, window_owner, window_xid,
+    ProcessKey,
+};
 pub use provider::{LinuxProvider, PROVIDER_NAME};
 
 /// The provider over the X11 backend.

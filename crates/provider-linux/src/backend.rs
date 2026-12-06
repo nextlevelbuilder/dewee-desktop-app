@@ -137,6 +137,10 @@ pub struct GrabOwner {
     pub window: WindowId,
     /// The app owning it.
     pub app: AppId,
+    /// The window says it is a menu (`_NET_WM_WINDOW_TYPE`): a dropdown, popup or torn-off
+    /// menu, or a combo box list. A tooltip, notification or OSD on top is not, and then
+    /// the grab's holder is unknown.
+    pub menu: bool,
     /// It is a lock screen, an authentication or passphrase prompt, or covers the whole
     /// screen: input never goes to it.
     pub secure: bool,

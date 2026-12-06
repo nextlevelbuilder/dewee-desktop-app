@@ -60,11 +60,12 @@ struct Progress {
 }
 
 impl Progress {
-    fn fail(&self) -> ProviderError {
+    /// The error for a refusal for `reason`: once input was sent, the outcome is unknown.
+    fn fail(&self, reason: ProviderError) -> ProviderError {
         if self.started {
             ProviderError::FailedAfterStart
         } else {
-            ProviderError::TargetGone
+            reason
         }
     }
 }
@@ -119,40 +120,68 @@ impl<B: Backend> LinuxProvider<B> {
         Ok(Progress { started: false })
     }
 
-    /// Fails the action, releasing everything held first.
-    fn abort(&mut self, progress: &Progress) -> ProviderError {
+    /// Fails the action for `reason`, releasing everything held first.
+    fn abort(&mut self, progress: &Progress, reason: ProviderError) -> ProviderError {
         self.release_all();
-        progress.fail()
+        progress.fail(reason)
     }
 
-    /// While another client holds the keyboard or pointer, input goes to it: allowed only
-    /// when its popup's owner is identified, not a secure prompt, and, under `app:`, that
-    /// app, or under `window:`, the very process owning the window.
+    /// Before every event but a release: no authentication prompt is on screen, read now,
+    /// as one can appear in the middle of an action.
+    fn no_prompt(&self) -> Result<(), ProviderError> {
+        if self.backend.permission_prompt_on_screen() {
+            Err(ProviderError::PermissionPrompt)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// While another client holds the keyboard or pointer, input goes to it. X11 does not
+    /// say which client that is, so it is allowed only when all of these hold:
+    /// - the topmost override-redirect window says it is a menu, its owner is identified,
+    ///   and it is no lock screen or authentication prompt;
+    /// - the window with keyboard focus belongs to the same process as that menu;
+    /// - under `app:`, that is the app, and it has focus; under `window:`, the menu belongs
+    ///   to the process owning the window, and that window has focus.
     fn grab_ok(&self, focus: &FocusConstraint) -> bool {
-        let Some(owner) = self.backend.grab_owner() else {
+        let Some(popup) = self.backend.grab_owner() else {
             return false;
         };
-        if owner.secure {
+        if popup.secure || !popup.menu {
+            return false;
+        }
+        let Some(popup_owner) = window_owner(&popup.window) else {
+            return false;
+        };
+        let Some(focused) = self.backend.keyboard_focus() else {
+            return false;
+        };
+        if focused.window.as_ref().and_then(window_owner) != Some(popup_owner) {
             return false;
         }
         match focus {
             FocusConstraint::Device => true,
-            FocusConstraint::App(app) => owner.app == *app,
+            FocusConstraint::App(app) => popup.app == *app && keys_allowed(focus, &focused),
             FocusConstraint::Window(id) => {
-                window_owner(id).is_some() && window_owner(id) == window_owner(&owner.window)
+                window_owner(id) == Some(popup_owner) && keys_allowed(focus, &focused)
             }
         }
     }
 
-    /// Before a key event: under a keyboard grab, the grab's owner allowed; else the
-    /// focused window allowed, and, for a key press, no other client grabbed that key with
-    /// the held modifiers on the whole screen.
-    fn keys_ok(&self, focus: &FocusConstraint, event: &InputEvent) -> bool {
+    /// Before a key event: under a keyboard grab, the grab's holder allowed, else
+    /// [`ProviderError::SecureInput`]; without one, the focused window allowed, and, for a
+    /// key press, no other client grabbed that key with the held modifiers on the whole
+    /// screen.
+    fn keys_ok(&self, focus: &FocusConstraint, event: &InputEvent) -> Result<(), ProviderError> {
         if self.backend.keyboard_grabbed() {
-            return self.grab_ok(focus);
+            return if self.grab_ok(focus) {
+                Ok(())
+            } else {
+                Err(ProviderError::SecureInput)
+            };
         }
         if *focus == FocusConstraint::Device {
-            return true;
+            return Ok(());
         }
         let pressed = match event {
             InputEvent::KeyDown { key } => Some(*key),
@@ -162,32 +191,37 @@ impl<B: Backend> LinuxProvider<B> {
         if let Some(key) = pressed {
             let held: Vec<Keysym> = self.held_keys.iter().copied().collect();
             if self.backend.key_grabbed_elsewhere(key, &held) {
-                return false;
+                return Err(ProviderError::TargetGone);
             }
         }
-        self.backend
+        let allowed = self
+            .backend
             .keyboard_focus()
-            .is_some_and(|f| keys_allowed(focus, &f))
+            .is_some_and(|f| keys_allowed(focus, &f));
+        allowed.then_some(()).ok_or(ProviderError::TargetGone)
     }
 
-    /// Before a pointer event at `at`: under a pointer grab, the grab's owner allowed; else
-    /// the topmost window under it allowed.
-    fn point_ok(&self, focus: &FocusConstraint, at: OsPoint) -> bool {
-        if self.backend.pointer_grabbed() {
-            return self.grab_ok(focus);
-        }
-        match focus {
-            FocusConstraint::Device => true,
-            _ => match self.backend.window_at(at) {
-                Hit::Unreadable => false,
-                Hit::Nothing => hit_allowed(focus, None),
-                Hit::Window(w) => hit_allowed(focus, Some(&w)),
-            },
-        }
+    /// Before a pointer event at `at`: under a pointer grab, the grab's holder allowed;
+    /// else the topmost window under it allowed.
+    fn point_ok(&self, focus: &FocusConstraint, at: OsPoint) -> Result<(), ProviderError> {
+        let allowed = if self.backend.pointer_grabbed() {
+            self.grab_ok(focus)
+        } else {
+            match focus {
+                FocusConstraint::Device => true,
+                _ => match self.backend.window_at(at) {
+                    Hit::Unreadable => false,
+                    Hit::Nothing => hit_allowed(focus, None),
+                    Hit::Window(w) => hit_allowed(focus, Some(&w)),
+                },
+            }
+        };
+        allowed.then_some(()).ok_or(ProviderError::TargetGone)
     }
 
-    /// Checks `check` (and, once input was sent, that no stop came), then sends one event
-    /// and tracks what it holds. A refusal or failure after any input was sent is an
+    /// Checks `check`, that no authentication prompt is on screen unless the event only
+    /// releases something, and, once input was sent, that no stop came; then sends one
+    /// event and tracks what it holds. A refusal or failure after any input was sent is an
     /// unknown outcome.
     fn send(
         &mut self,
@@ -196,20 +230,27 @@ impl<B: Backend> LinuxProvider<B> {
         focus: &FocusConstraint,
         progress: &mut Progress,
     ) -> Result<(), ProviderError> {
-        let allowed = match check {
-            None => true,
+        if progress.started && self.interrupted() {
+            return Err(self.abort(progress, ProviderError::TargetGone));
+        }
+        let release = matches!(
+            event,
+            InputEvent::KeyUp { .. } | InputEvent::ButtonUp { .. }
+        );
+        let verdict = if release { Ok(()) } else { self.no_prompt() }.and_then(|()| match check {
+            None => Ok(()),
             Some(Check::Keys) => self.keys_ok(focus, &event),
             Some(Check::Point(at)) => self.point_ok(focus, at),
-            Some(Check::KeysAndPoint(at)) => {
-                self.keys_ok(focus, &event) && self.point_ok(focus, at)
-            }
-        };
-        if (progress.started && self.interrupted()) || !allowed {
-            return Err(self.abort(progress));
+            Some(Check::KeysAndPoint(at)) => self
+                .keys_ok(focus, &event)
+                .and_then(|()| self.point_ok(focus, at)),
+        });
+        if let Err(reason) = verdict {
+            return Err(self.abort(progress, reason));
         }
         if let Err(e) = self.backend.post(&event) {
             if progress.started {
-                return Err(self.abort(progress));
+                return Err(self.abort(progress, ProviderError::FailedAfterStart));
             }
             self.release_all();
             return Err(e);
@@ -268,13 +309,14 @@ impl<B: Backend> LinuxProvider<B> {
 
     fn type_text(&mut self, text: &str, focus: &FocusConstraint) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
-        // With Control, Alt or Super held, typed characters would be shortcuts.
+        // With Control, Meta, Alt, Super or Hyper held, typed characters would be
+        // shortcuts: typing then is not supported.
         if self
             .held_keys
             .iter()
             .any(|k| keys::is_shortcut_modifier(*k))
         {
-            return Err(self.abort(&progress));
+            return Err(self.abort(&progress, ProviderError::UnsupportedAction));
         }
         for c in text.chars() {
             let key = match c {
@@ -366,8 +408,8 @@ impl<B: Backend> LinuxProvider<B> {
     ) -> Result<(), ProviderError> {
         let mut progress = self.start(focus)?;
         // Both ends first: a drop on another app's window is input there.
-        if !self.point_ok(focus, to) {
-            return Err(self.abort(&progress));
+        if let Err(reason) = self.point_ok(focus, to) {
+            return Err(self.abort(&progress, reason));
         }
         let at_from = Some(Check::Point(from));
         self.send(
@@ -388,20 +430,35 @@ impl<B: Backend> LinuxProvider<B> {
             };
             self.backend.sleep_ms(DRAG_STEP_MS);
             // With the button held, the pointer is grabbed by the window the drag started
-            // in, so the steps between the ends go there; only a stop is checked.
+            // in, so the steps between the ends go there; only a stop and a prompt are
+            // checked. A prompt ends the drag where it started, not under the prompt.
+            if let Err(reason) = self.no_prompt() {
+                return Err(self.drop_back(from, &progress, reason));
+            }
             self.send(InputEvent::PointerMove { at }, None, focus, &mut progress)?;
         }
         let up = InputEvent::ButtonUp {
             button: MouseButton::Left,
         };
-        if !self.point_ok(focus, to) {
-            // Another window came under the drop point during the drag: the button goes
-            // back to where the drag started, which was allowed, and is released there.
-            let back = InputEvent::PointerMove { at: from };
-            let _ = self.send(back, None, focus, &mut progress);
-            return Err(self.abort(&progress));
+        if let Err(reason) = self.no_prompt().and_then(|()| self.point_ok(focus, to)) {
+            // Another window came under the drop point during the drag, or a prompt came
+            // up.
+            return Err(self.drop_back(from, &progress, reason));
         }
         self.send(up, Some(Check::Point(to)), focus, &mut progress)
+    }
+
+    /// Ends a started drag that may not drop: the pointer goes back to where the drag
+    /// started, which was allowed, and the button is released there. The move is not
+    /// checked: with the button held, it goes to the window the drag holds.
+    fn drop_back(
+        &mut self,
+        from: OsPoint,
+        progress: &Progress,
+        reason: ProviderError,
+    ) -> ProviderError {
+        let _ = self.backend.post(&InputEvent::PointerMove { at: from });
+        self.abort(progress, reason)
     }
 
     fn pointer(
@@ -564,7 +621,13 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
                 action,
                 DesktopAction::TypeText { .. } | DesktopAction::KeyPress { .. }
             );
-            let safe_grab = || self.backend.grab_owner().is_some_and(|o| !o.secure);
+            // Whose grab it is can be told only from a menu on top; the focus and the
+            // constraint are checked before each event.
+            let safe_grab = || {
+                self.backend
+                    .grab_owner()
+                    .is_some_and(|o| o.menu && !o.secure)
+            };
             if keyboard && self.backend.keyboard_grabbed() && !safe_grab() {
                 return Err(ProviderError::SecureInput);
             }

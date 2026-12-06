@@ -40,6 +40,11 @@ x11rb::atom_manager! {
         _NET_WM_NAME,
         _NET_WM_STATE,
         _NET_WM_STATE_HIDDEN,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+        _NET_WM_WINDOW_TYPE_POPUP_MENU,
+        _NET_WM_WINDOW_TYPE_MENU,
+        _NET_WM_WINDOW_TYPE_COMBO,
         UTF8_STRING,
         CLIPBOARD,
         TARGETS,
@@ -81,6 +86,8 @@ pub(crate) struct Conn {
     atoms: Atoms,
     /// This machine's name, to tell local windows from remote ones.
     hostname: String,
+    /// This boot's tag ([`crate::ids::boot_tag`]); without it no owner is identified.
+    boot: Option<String>,
     has_shape: bool,
     has_res: bool,
     has_screensaver: bool,
@@ -120,12 +127,16 @@ impl Conn {
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|h| h.trim().to_owned())
             .unwrap_or_default();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .and_then(|b| crate::ids::boot_tag(&b));
         Ok(Self {
             conn,
             screen,
             root,
             atoms,
             hostname,
+            boot,
             has_shape,
             has_res,
             has_screensaver,

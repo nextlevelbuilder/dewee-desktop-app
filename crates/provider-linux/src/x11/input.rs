@@ -3,7 +3,7 @@
 
 use super::Conn;
 use crate::backend::{InputEvent, Keysym, MouseButton};
-use crate::keys::char_keysym;
+use crate::keys::{char_keysym, SHORTCUT_MODIFIERS};
 use dewee_desktop_control::{OsPoint, ProviderError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -19,9 +19,6 @@ use x11rb::CURRENT_TIME;
 
 /// `Shift_L`.
 const SHIFT_L: u32 = 0xffe1;
-/// `Alt_L` and `Super_L`.
-const ALT_L: u32 = 0xffe9;
-const SUPER_L: u32 = 0xffeb;
 /// `Num_Lock`.
 const NUM_LOCK: u32 = 0xff7f;
 /// `NoSymbol`.
@@ -128,27 +125,30 @@ impl Conn {
         let locks = self.state()?
             & (u16::from(KeyButMask::LOCK) | self.modifier_bits(&map, &[NUM_LOCK])?);
         let state = ModMask::from(self.modifier_bits(&map, &held)? | locks);
-        let grab = self
+        let grab = match self.conn.grab_key(
+            false,
+            self.root,
+            state,
+            code,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+        ) {
+            Ok(cookie) => match cookie.check() {
+                Ok(()) => Probe::Free,
+                Err(ReplyError::X11Error(e)) if e.error_kind == ErrorKind::Access => Probe::Taken,
+                Err(_) => Probe::Failed,
+            },
+            Err(_) => Probe::Failed,
+        };
+        // Let go whatever the grab answered: `UngrabKey` drops only this client's own
+        // grab, so it is harmless when there was none, and a grab this client might still
+        // hold must not stay.
+        let ungrabbed = self
             .conn
-            .grab_key(
-                false,
-                self.root,
-                state,
-                code,
-                GrabMode::ASYNC,
-                GrabMode::ASYNC,
-            )
-            .ok()?
-            .check();
-        match grab {
-            Ok(()) => {
-                self.conn.ungrab_key(code, self.root, state).ok()?;
-                self.conn.flush().ok()?;
-                Some(true)
-            }
-            Err(ReplyError::X11Error(e)) if e.error_kind == ErrorKind::Access => Some(false),
-            Err(_) => None,
-        }
+            .ungrab_key(code, self.root, state)
+            .ok()
+            .is_some_and(|c| c.check().is_ok());
+        key_probe(grab, ungrabbed)
     }
 
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<(), ProviderError> {
@@ -185,17 +185,19 @@ impl Conn {
     }
 
     /// Types `c`: on its key, with Shift when it is the shifted symbol, in the first
-    /// layout group; otherwise on a spare key code mapped for this press only.
+    /// layout group; otherwise on a spare key code mapped for this press only. Refused as
+    /// [`ProviderError::UnsupportedAction`] while Control, Meta, Alt, Super or Hyper is
+    /// down, whoever holds it: the character would be a shortcut instead.
     fn char(&self, c: char) -> Result<(), ProviderError> {
         let ks = char_keysym(c).ok_or(ProviderError::UnsupportedAction)?.0;
         let map = self.keymap().ok_or(ProviderError::TargetGone)?;
         let state = self.state().ok_or(ProviderError::TargetGone)?;
-        // With Control, Alt or Super down, a character would be a shortcut instead.
-        let alt_super = self
-            .modifier_bits(&map, &[ALT_L, SUPER_L])
+        let syms: Vec<u32> = SHORTCUT_MODIFIERS.iter().map(|k| k.0).collect();
+        let shortcut_bits = self
+            .modifier_bits(&map, &syms)
             .ok_or(ProviderError::TargetGone)?;
-        if shortcut_held(state, alt_super) {
-            return Err(ProviderError::TargetGone);
+        if shortcut_held(state, shortcut_bits) {
+            return Err(ProviderError::UnsupportedAction);
         }
         let group = (state >> 13) & 3;
         let caps = state & u16::from(KeyButMask::LOCK) != 0;
@@ -245,10 +247,31 @@ impl Conn {
     }
 }
 
-/// True when the server's modifier `state` has Control, or a modifier in `alt_super` (the
-/// bits Alt and Super are on), down.
-fn shortcut_held(state: u16, alt_super: u16) -> bool {
-    state & (u16::from(KeyButMask::CONTROL) | alt_super) != 0
+/// True when the server's modifier `state` has Control, or a modifier in `shortcut_bits`
+/// (the bits Control, Meta, Alt, Super and Hyper are on), down.
+fn shortcut_held(state: u16, shortcut_bits: u16) -> bool {
+    state & (u16::from(KeyButMask::CONTROL) | shortcut_bits) != 0
+}
+
+/// What a test grab of a key answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// The grab succeeded: no other client holds the key.
+    Free,
+    /// `BadAccess`: another client holds it.
+    Taken,
+    /// Any other error, or no answer.
+    Failed,
+}
+
+/// `Some(true)` only when the test grab succeeded and was dropped again; `None` (counted
+/// as grabbed) when either failed.
+fn key_probe(grab: Probe, ungrabbed: bool) -> Option<bool> {
+    match (grab, ungrabbed) {
+        (_, false) | (Probe::Failed, _) => None,
+        (Probe::Taken, true) => Some(false),
+        (Probe::Free, true) => Some(true),
+    }
 }
 
 fn button(b: MouseButton) -> u8 {
@@ -379,6 +402,20 @@ mod tests {
         assert!(!shortcut_held(shift_caps, mod1 | mod4));
         // Num Lock (usually Mod2) is no shortcut modifier.
         assert!(!shortcut_held(u16::from(KeyButMask::MOD2), mod1 | mod4));
+        // Hyper, where a layout puts it on Mod3, counts once the map names that bit.
+        let mod3 = u16::from(KeyButMask::MOD3);
+        assert!(shortcut_held(mod3, mod1 | mod3 | mod4));
+        assert!(!shortcut_held(mod3, mod1 | mod4));
+    }
+
+    #[test]
+    fn a_key_counts_as_free_only_when_the_test_grab_succeeded_and_was_dropped() {
+        assert_eq!(key_probe(Probe::Free, true), Some(true));
+        assert_eq!(key_probe(Probe::Taken, true), Some(false));
+        assert_eq!(key_probe(Probe::Failed, true), None);
+        // A grab that could not be dropped again counts as grabbed.
+        assert_eq!(key_probe(Probe::Free, false), None);
+        assert_eq!(key_probe(Probe::Taken, false), None);
     }
 
     #[test]

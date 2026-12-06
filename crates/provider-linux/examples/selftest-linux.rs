@@ -43,7 +43,7 @@ mod linux {
         PROTOCOL_VERSION,
     };
     use dewee_provider_linux::x11::{X11System, STOP_HOTKEY};
-    use dewee_provider_linux::{window_id, Backend, LinuxProvider, SessionKind};
+    use dewee_provider_linux::{boot_tag, window_id, Backend, LinuxProvider, SessionKind};
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
@@ -89,6 +89,17 @@ mod linux {
         Fail(String),
     }
 
+    /// The kind of window a [`Fixture`] is.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        /// A managed application window.
+        App,
+        /// An override-redirect popup menu.
+        Menu,
+        /// An override-redirect tooltip.
+        Tooltip,
+    }
+
     /// A key or button the fixture received.
     #[derive(Debug, Clone, Copy)]
     enum Got {
@@ -111,9 +122,10 @@ mod linux {
     }
 
     impl Fixture {
-        /// Opens a window at `(x, y)`. `owned` names this process as its owner; without it
-        /// the window has no `_NET_WM_PID`. A `popup` is override-redirect, like a menu.
-        fn open(x: i16, y: i16, owned: bool, popup: bool) -> Result<Self, String> {
+        /// Opens a window of `kind` at `(x, y)`, naming this process as its owner. A menu
+        /// or tooltip is override-redirect and says its type in `_NET_WM_WINDOW_TYPE`.
+        fn open(x: i16, y: i16, kind: Kind) -> Result<Self, String> {
+            let popup = kind != Kind::App;
             let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
             let s = &conn.setup().roots[screen];
             let window = conn.generate_id().map_err(|e| e.to_string())?;
@@ -147,32 +159,40 @@ mod linux {
                 AtomEnum::STRING,
                 b"Dewee selftest fixture",
             )?;
-            if owned {
-                set(
-                    AtomEnum::WM_CLASS,
-                    AtomEnum::STRING,
-                    b"dewee-selftest\0Dewee-selftest\0",
-                )?;
-                set(
-                    AtomEnum::WM_CLIENT_MACHINE,
-                    AtomEnum::STRING,
-                    hostname().as_bytes(),
-                )?;
-                let pid_atom = conn
-                    .intern_atom(false, b"_NET_WM_PID")
+            set(
+                AtomEnum::WM_CLASS,
+                AtomEnum::STRING,
+                b"dewee-selftest\0Dewee-selftest\0",
+            )?;
+            set(
+                AtomEnum::WM_CLIENT_MACHINE,
+                AtomEnum::STRING,
+                hostname().as_bytes(),
+            )?;
+            let atom = |name: &[u8]| -> Result<u32, String> {
+                Ok(conn
+                    .intern_atom(false, name)
                     .map_err(|e| e.to_string())?
                     .reply()
                     .map_err(|e| e.to_string())?
-                    .atom;
-                conn.change_property32(
-                    PropMode::REPLACE,
-                    window,
-                    pid_atom,
-                    AtomEnum::CARDINAL,
-                    &[std::process::id()],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+                    .atom)
+            };
+            let set32 = |prop: u32, ty: AtomEnum, v: &[u32]| {
+                conn.change_property32(PropMode::REPLACE, window, prop, ty, v)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            };
+            set32(
+                atom(b"_NET_WM_PID")?,
+                AtomEnum::CARDINAL,
+                &[std::process::id()],
+            )?;
+            let ty: &[u8] = match kind {
+                Kind::App => b"_NET_WM_WINDOW_TYPE_NORMAL",
+                Kind::Menu => b"_NET_WM_WINDOW_TYPE_POPUP_MENU",
+                Kind::Tooltip => b"_NET_WM_WINDOW_TYPE_TOOLTIP",
+            };
+            set32(atom(b"_NET_WM_WINDOW_TYPE")?, AtomEnum::ATOM, &[atom(ty)?])?;
             conn.map_window(window).map_err(|e| e.to_string())?;
             conn.flush().map_err(|e| e.to_string())?;
             let conn = Arc::new(conn);
@@ -280,18 +300,39 @@ mod linux {
         }
     }
 
+    /// What the other process opens.
+    #[derive(Debug, Clone, Copy)]
+    enum Role {
+        /// A menu that does not grab.
+        Popup,
+        /// A menu holding the pointer and keyboard.
+        GrabbingMenu,
+        /// A tooltip.
+        Tooltip,
+    }
+
+    impl Role {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Popup => "popup",
+                Self::GrabbingMenu => "menu",
+                Self::Tooltip => "tooltip",
+            }
+        }
+    }
+
     /// A popup of another process: this example run again as a child, which opens it and,
-    /// for a menu, takes the pointer and keyboard.
+    /// for a grabbing menu, takes the pointer and keyboard.
     struct OtherProcess {
         child: Child,
         out: BufReader<ChildStdout>,
     }
 
     impl OtherProcess {
-        fn open(grab: bool) -> Result<Self, String> {
+        fn open(role: Role) -> Result<Self, String> {
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let mut child = Command::new(exe)
-                .env(CHILD_ROLE, if grab { "menu" } else { "popup" })
+                .env(CHILD_ROLE, role.name())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -321,14 +362,19 @@ mod linux {
     /// The child run: opens the popup, says `ready`, waits for its input to close, then
     /// prints how many keys and buttons the popup received.
     fn child(role: &str) -> ExitCode {
-        let popup = match Fixture::open(150, 150, true, true) {
+        let kind = if role == Role::Tooltip.name() {
+            Kind::Tooltip
+        } else {
+            Kind::Menu
+        };
+        let popup = match Fixture::open(150, 150, kind) {
             Ok(p) => p,
             Err(e) => {
                 println!("error: {e}");
                 return ExitCode::FAILURE;
             }
         };
-        if role == "menu" {
+        if role == Role::GrabbingMenu.name() {
             if let Err(e) = popup.grab() {
                 println!("error: {e}");
                 return ExitCode::FAILURE;
@@ -339,6 +385,21 @@ mod linux {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         println!("{}", popup.take().len());
         ExitCode::SUCCESS
+    }
+
+    /// The share of a PNG's samples that are near white.
+    fn white_share(data: &[u8]) -> Result<f64, String> {
+        let mut reader = png::Decoder::new(data)
+            .read_info()
+            .map_err(|e| e.to_string())?;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+        let samples = &buf[..info.buffer_size()];
+        if samples.is_empty() {
+            return Err("no pixels".into());
+        }
+        let white = samples.iter().filter(|b| **b >= 0xf0).count();
+        Ok(white as f64 / samples.len() as f64)
     }
 
     /// Presses and releases the stop hotkey through XTest, as a person would.
@@ -533,8 +594,61 @@ mod linux {
         text
     }
 
+    /// With `DEWEE_SELFTEST_DESKTOP=wm`, a window manager must run; with
+    /// `wm+compositor`, a compositing manager too, so that a run meant to cover them
+    /// cannot pass without them.
+    fn desktop() -> Option<Outcome> {
+        let wanted = std::env::var("DEWEE_SELFTEST_DESKTOP").ok()?;
+        let compositor = match wanted.as_str() {
+            "wm" => false,
+            "wm+compositor" => true,
+            other => return Some(Outcome::Fail(format!("unknown desktop {other:?}"))),
+        };
+        let check = || -> Result<(bool, bool), String> {
+            let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+            let root = conn.setup().roots[screen].root;
+            let atom = |name: &[u8]| -> Result<u32, String> {
+                Ok(conn
+                    .intern_atom(false, name)
+                    .map_err(|e| e.to_string())?
+                    .reply()
+                    .map_err(|e| e.to_string())?
+                    .atom)
+            };
+            let wm_check = atom(b"_NET_SUPPORTING_WM_CHECK")?;
+            let wm = conn
+                .get_property(false, root, wm_check, AtomEnum::WINDOW, 0, 1)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .value_len
+                > 0;
+            let cm = atom(format!("_NET_WM_CM_S{screen}").as_bytes())?;
+            let cm = conn
+                .get_selection_owner(cm)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .owner
+                != x11rb::NONE;
+            Ok((wm, cm))
+        };
+        Some(match check() {
+            Ok((true, cm)) if cm || !compositor => {
+                Outcome::Pass(format!("window manager running, compositing manager: {cm}"))
+            }
+            Ok((wm, cm)) => Outcome::Fail(format!(
+                "wanted {wanted}: window manager {wm}, compositing manager {cm}"
+            )),
+            Err(e) => Outcome::Fail(e),
+        })
+    }
+
     fn steps(lane: Arc<StopLane>, mut store: GrantStore) -> Vec<(&'static str, Outcome)> {
         let mut out = Vec::new();
+        if let Some(desktop) = desktop() {
+            out.push(("desktop", desktop));
+        }
         let hotkey_lane = Arc::clone(&lane);
         let system = match X11System::connect(move || hotkey_lane.stop()) {
             Ok(s) => s,
@@ -555,7 +669,7 @@ mod linux {
             Outcome::Pass(format!("{:?}", system.takeover_support())),
         ));
 
-        let fixture = match Fixture::open(100, 100, true, false) {
+        let fixture = match Fixture::open(100, 100, Kind::App) {
             Ok(f) => f,
             Err(e) => {
                 out.push(("fixture", Outcome::Fail(e)));
@@ -570,7 +684,11 @@ mod linux {
             return out;
         };
         let app: AppId = owner.app.clone();
-        let window = window_id(fixture.window, owner.pid, owner.start).expect("window id");
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .and_then(|b| boot_tag(&b))
+            .expect("boot id");
+        let window = window_id(fixture.window, owner.pid, owner.start, &boot).expect("window id");
         out.push((
             "fixture owner",
             Outcome::Pass(format!("window {window} of app {app}")),
@@ -628,18 +746,24 @@ mod linux {
         let capture = match capture {
             Ok(ActionOutput::Capture { capture_id, frame }) => {
                 let t = &frame.transform;
-                let png = frame.data.starts_with(b"\x89PNG");
+                // The fixture is white: a capture painted black as covered, by a
+                // compositor overlay counted as covering, shows almost none of it.
+                let white = white_share(&frame.data);
                 out.push((
                     "screen.capture",
-                    if png {
-                        Outcome::Pass(format!(
-                            "{}x{} PNG, {} bytes",
+                    match white {
+                        Ok(share) if share >= 0.9 => Outcome::Pass(format!(
+                            "{}x{} PNG, {} bytes, {:.0}% of it the white fixture",
                             t.width,
                             t.height,
-                            frame.data.len()
-                        ))
-                    } else {
-                        Outcome::Fail(format!("not a PNG: {:?}", frame.format))
+                            frame.data.len(),
+                            share * 100.0
+                        )),
+                        Ok(share) => Outcome::Fail(format!(
+                            "only {:.0}% of the window capture is the white fixture",
+                            share * 100.0
+                        )),
+                        Err(e) => Outcome::Fail(format!("not a readable PNG: {e}")),
                     },
                 ));
                 Some((capture_id, t.width, t.height))
@@ -685,7 +809,7 @@ mod linux {
             // A window of another process over the fixture: the click is refused, and
             // nothing reaches either window.
             let step = "click under another process's window";
-            match OtherProcess::open(false) {
+            match OtherProcess::open(Role::Popup) {
                 Ok(other) => {
                     let click = r.run(
                         "pointer.click",
@@ -714,7 +838,7 @@ mod linux {
             // The fixture's own menu holds the pointer and keyboard: input under the
             // window's constraint goes to it.
             let step = "menu of the granted window holding a grab";
-            match Fixture::open(150, 150, true, true).and_then(|m| m.grab().map(|()| m)) {
+            match Fixture::open(150, 150, Kind::Menu).and_then(|m| m.grab().map(|()| m)) {
                 Ok(menu) => {
                     std::thread::sleep(Duration::from_millis(100));
                     let click = r.run(
@@ -745,10 +869,50 @@ mod linux {
             }
             fixture.take();
 
+            // The fixture's own menu holds the grab, but a tooltip of another process is
+            // the topmost popup: whose grab it is cannot be told, so input is refused.
+            let step = "own menu's grab under another process's tooltip";
+            let menu = Fixture::open(150, 150, Kind::Menu).and_then(|m| m.grab().map(|()| m));
+            match menu.and_then(|m| OtherProcess::open(Role::Tooltip).map(|t| (m, t))) {
+                Ok((menu, tooltip)) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    let typed = r.run("keyboard.type", json!({ "text": "no" }));
+                    std::thread::sleep(Duration::from_millis(200));
+                    let theirs = tooltip.finish();
+                    let reached =
+                        !menu.take().is_empty() || !fixture.take().is_empty() || theirs != Ok(0);
+                    out.push((
+                        step,
+                        match (click, typed) {
+                            (
+                                Err(RunError::Refused(FailureCode::TargetUnavailable)),
+                                Err(RunError::Refused(FailureCode::SecureInput)),
+                            ) if !reached => Outcome::Pass(
+                                "click refused as target_unavailable, typing as secure_input, \
+                                 nothing sent"
+                                    .into(),
+                            ),
+                            (c, t) => Outcome::Fail(format!(
+                                "click {:?}, type {:?}, the tooltip got {theirs:?}",
+                                c.map_err(describe),
+                                t.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
+            }
+            fixture.take();
+
             // Another process's menu holds the grab: refused under the window's
             // constraint, nothing sent.
             let step = "grab by another process's menu";
-            match OtherProcess::open(true) {
+            match OtherProcess::open(Role::GrabbingMenu) {
                 Ok(other) => {
                     let click = r.run(
                         "pointer.click",
@@ -764,9 +928,10 @@ mod linux {
                         match (click, typed) {
                             (
                                 Err(RunError::Refused(FailureCode::TargetUnavailable)),
-                                Err(RunError::Refused(FailureCode::TargetUnavailable)),
+                                Err(RunError::Refused(FailureCode::SecureInput)),
                             ) if !reached => Outcome::Pass(
-                                "click and typing refused as target_unavailable, nothing sent"
+                                "click refused as target_unavailable, typing as secure_input, \
+                                 nothing sent"
                                     .into(),
                             ),
                             (c, t) => Outcome::Fail(format!(

@@ -17,6 +17,48 @@ use x11rb::protocol::xproto::{
 };
 use x11rb::{CURRENT_TIME, NONE};
 
+/// The pid owning a window. `res` is there when the server has X-Resource and gives the
+/// pid of the window's local connection; `claimed` is the window's `_NET_WM_PID`;
+/// `machine` its `WM_CLIENT_MACHINE`. With X-Resource, the server's pid is trusted unless
+/// the window names another machine. Without it, the claimed pid is used only when the
+/// window names this machine.
+fn owner_pid(
+    hostname: &str,
+    machine: Option<&str>,
+    res: Option<impl FnOnce() -> Option<i32>>,
+    claimed: impl FnOnce() -> Option<i32>,
+) -> Option<i32> {
+    let pid = match res {
+        Some(server_pid) => {
+            if machine.is_some_and(|m| !same_host(hostname, m)) {
+                return None;
+            }
+            server_pid()?
+        }
+        None => {
+            if !same_host(hostname, machine?) {
+                return None;
+            }
+            claimed()?
+        }
+    };
+    (pid > 0).then_some(pid)
+}
+
+/// True when the first of a window's `_NET_WM_WINDOW_TYPE` values, the one it prefers, is
+/// one of `menus`.
+fn is_menu(types: &[u32], menus: &[u32]) -> bool {
+    types.first().is_some_and(|t| menus.contains(t))
+}
+
+/// The first of `windows` the X server created itself rather than a client: its id has
+/// no client bits above the setup's `resource_id_mask`. Clients can only make ids inside
+/// their own base, so no client can pass for one. Among root children, only the
+/// compositor overlay is such a window.
+fn server_window(windows: impl IntoIterator<Item = Window>, mask: u32) -> Option<Window> {
+    windows.into_iter().find(|w| *w != NONE && w & !mask == 0)
+}
+
 /// `PointerRoot` as `GetInputFocus` reports it.
 const POINTER_ROOT: Window = 1;
 
@@ -109,28 +151,33 @@ impl Conn {
 
     /// The process owning `window`, when it can be identified. When the server has the
     /// X-Resource extension, the pid it knows for the window's local connection, whatever
-    /// the window claims (a Flatpak app's `_NET_WM_PID` is its pid inside the sandbox);
-    /// a remote connection has none. Without X-Resource, `_NET_WM_PID`, with a
-    /// `WM_CLIENT_MACHINE` naming this machine.
+    /// the window claims (a Flatpak app's `_NET_WM_PID` is its pid inside the sandbox),
+    /// unless the window names another machine in `WM_CLIENT_MACHINE`: a client forwarded
+    /// over `ssh -X` reaches the server through the local `ssh`, whose pid says nothing of
+    /// the app. Without X-Resource, `_NET_WM_PID`, with a `WM_CLIENT_MACHINE` naming this
+    /// machine. Never identified without this boot's id.
     pub fn owner(&self, window: Window) -> Option<Owner> {
-        let pid = if self.has_res {
-            self.server_pid(window)?
-        } else {
+        let boot = self.boot.as_deref()?;
+        let machine = self
+            .property(window, u32::from(AtomEnum::WM_CLIENT_MACHINE))
+            .map(|(_, m)| {
+                String::from_utf8_lossy(&m)
+                    .trim_end_matches('\0')
+                    .to_owned()
+            });
+        let res = self.has_res.then_some(|| self.server_pid(window));
+        let claimed = || {
             let pid = *self.property32(window, self.atoms._NET_WM_PID)?.first()?;
-            let (_, machine) = self.property(window, u32::from(AtomEnum::WM_CLIENT_MACHINE))?;
-            let claimed = String::from_utf8_lossy(&machine);
-            if !same_host(&self.hostname, claimed.trim_end_matches('\0')) {
-                return None;
-            }
-            i32::try_from(pid).ok().filter(|p| *p > 0)?
+            i32::try_from(pid).ok()
         };
+        let pid = owner_pid(&self.hostname, machine.as_deref(), res, claimed)?;
         let start = process_start_ticks(&read(format!("/proc/{pid}/stat"))?)?;
         let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
         let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .or_else(|| read(format!("/proc/{pid}/comm")).map(|c| c.trim().to_owned()));
-        let app = linux_app_id(&environ, exe.as_deref(), pid, || Some(start))?;
+        let app = linux_app_id(&environ, exe.as_deref(), pid, || Some(start), boot)?;
         Some(Owner { pid, start, app })
     }
 
@@ -147,7 +194,7 @@ impl Conn {
 
     /// The id of a client window with an identified owner.
     pub fn window_id(&self, client: Window, owner: &Owner) -> Option<WindowId> {
-        window_id(client, owner.pid, owner.start)
+        window_id(client, owner.pid, owner.start, self.boot.as_deref()?)
     }
 
     /// True when no other client holds the pointer. Taking and dropping a grab is the only
@@ -332,13 +379,25 @@ impl Conn {
     }
 
     /// The owner of the topmost mapped override-redirect window that shows something: the
-    /// popup most likely holding a grab. `secure` names whether input must never go to it:
-    /// its class, instance or app is in `secure_names` (an entry ending in `*` is a prefix),
-    /// or it covers the whole screen, as a lock screen does.
+    /// popup most likely holding a grab. `menu` names whether that window says it is a menu
+    /// (its first `_NET_WM_WINDOW_TYPE` is a dropdown, popup or torn-off menu, or a combo
+    /// box list); a tooltip, notification or OSD is not. `secure` names whether input must
+    /// never go to it: its class, instance or app is in `secure_names` (an entry ending in
+    /// `*` is a prefix), or it covers the whole screen, as a lock screen does.
     pub fn grab_owner(&self, secure_names: &[String]) -> Option<GrabOwner> {
         let tops = self.top_windows()?;
         let popup = tops.iter().find(|t| t.override_redirect && !t.input_only)?;
         let owner = self.owner(popup.id)?;
+        let types = self
+            .property32(popup.id, self.atoms._NET_WM_WINDOW_TYPE)
+            .unwrap_or_default();
+        let a = &self.atoms;
+        let menus = [
+            a._NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+            a._NET_WM_WINDOW_TYPE_POPUP_MENU,
+            a._NET_WM_WINDOW_TYPE_MENU,
+            a._NET_WM_WINDOW_TYPE_COMBO,
+        ];
         let window = self.window_id(popup.id, &owner)?;
         let screen = &self.conn.setup().roots[self.screen];
         let b = popup.bounds;
@@ -352,6 +411,7 @@ impl Conn {
         Some(GrabOwner {
             window,
             app: owner.app,
+            menu: is_menu(&types, &menus),
             secure,
         })
     }
@@ -497,11 +557,16 @@ impl Conn {
         out
     }
 
-    /// The compositing manager's overlay window, when one runs: the only window above
-    /// every other that a capture does not treat as covering, as it shows the composited
-    /// screen itself. Asked only while a compositing manager owns `_NET_WM_CM_S<screen>`,
-    /// which holds the overlay mapped, so asking does not map it.
-    fn compositor_overlay(&self) -> Option<Window> {
+    /// The compositing manager's overlay window, when one runs and already shows it: the
+    /// only window above every other that a capture does not treat as covering, as it
+    /// shows the composited screen itself. `GetOverlayWindow` creates and maps the overlay
+    /// when no client holds it, so it is asked only while a compositing manager owns
+    /// `_NET_WM_CM_S<screen>` and a mapped root child created by the server itself, which
+    /// only the overlay is, is on screen; and the answer counts only when it is that very
+    /// window. Otherwise there is no exception, and every window above counts as covering.
+    fn compositor_overlay(&self, tops: &[TopWindow]) -> Option<Window> {
+        let mask = self.conn.setup().resource_id_mask;
+        let candidate = server_window(tops.iter().map(|t| t.id), mask)?;
         use x11rb::protocol::composite::ConnectionExt as _;
         let name = format!("_NET_WM_CM_S{}", self.screen);
         let atom = self
@@ -526,10 +591,11 @@ impl Conn {
             .composite_get_overlay_window(self.root)
             .ok()?
             .reply()
-            .ok()?
-            .overlay_win;
+            .ok()
+            .map(|r| r.overlay_win);
+        // Only this client's reference is dropped; the compositing manager keeps its own.
         let _ = self.conn.composite_release_overlay_window(self.root);
-        Some(overlay)
+        overlay.filter(|o| *o == candidate)
     }
 
     /// The mapped root children above `client`'s root child that show something, as
@@ -546,7 +612,7 @@ impl Conn {
         }
         let tops = self.top_windows()?;
         let below = tops.iter().position(|t| t.id == top)?;
-        let overlay = self.compositor_overlay();
+        let overlay = self.compositor_overlay(&tops);
         Some(
             tops[..below]
                 .iter()
@@ -646,5 +712,51 @@ mod tests {
         assert!(names_match(&names, "SLOCK"));
         assert!(!names_match(&names, "slocker"));
         assert!(!names_match(&names, "gedit"));
+    }
+
+    #[test]
+    fn only_a_window_whose_preferred_type_is_a_menu_counts_as_a_menu() {
+        let (dropdown, popup, tooltip, notification) = (10, 11, 20, 21);
+        let menus = [dropdown, popup];
+        assert!(is_menu(&[popup], &menus));
+        assert!(is_menu(&[dropdown, tooltip], &menus));
+        // A tooltip, notification or OSD is no menu, even listing one as a fallback.
+        assert!(!is_menu(&[tooltip], &menus));
+        assert!(!is_menu(&[notification, popup], &menus));
+        assert!(!is_menu(&[], &menus));
+    }
+
+    #[test]
+    fn only_a_window_the_server_created_can_be_the_compositor_overlay() {
+        let mask = 0x001f_ffff;
+        // Client windows carry their client's bits above the mask.
+        let clients = [0x0040_0001, 0x0060_0002, 0x0220_0005];
+        assert_eq!(server_window(clients, mask), None);
+        // With no mapped server window, no overlay is asked for, so none gets mapped.
+        assert_eq!(server_window([], mask), None);
+        assert_eq!(
+            server_window([0x0040_0001, 0x0000_0123, 0x0060_0002], mask),
+            Some(0x0000_0123)
+        );
+        assert_eq!(server_window([NONE], mask), None);
+    }
+
+    #[test]
+    fn an_owner_is_the_server_s_pid_unless_the_window_names_another_machine() {
+        let pid = |machine: Option<&str>, res: Option<i32>, claimed: Option<i32>| {
+            let res = res.map(|p| move || Some(p));
+            owner_pid("box", machine, res, || claimed)
+        };
+        // With X-Resource, the server's pid, whatever the window claims.
+        assert_eq!(pid(Some("box"), Some(40), Some(7)), Some(40));
+        assert_eq!(pid(None, Some(40), Some(7)), Some(40));
+        // A client forwarded with `ssh -X` names its own machine: unknown.
+        assert_eq!(pid(Some("remote"), Some(40), Some(7)), None);
+        // Without X-Resource, the claimed pid, only when the window names this machine.
+        assert_eq!(pid(Some("box"), None, Some(7)), Some(7));
+        assert_eq!(pid(None, None, Some(7)), None);
+        assert_eq!(pid(Some("remote"), None, Some(7)), None);
+        assert_eq!(pid(Some("box"), None, Some(0)), None);
+        assert_eq!(pid(Some("box"), None, None), None);
     }
 }

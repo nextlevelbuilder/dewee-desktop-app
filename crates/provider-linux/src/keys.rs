@@ -20,10 +20,25 @@ pub fn modifier(m: Modifier) -> Option<Keysym> {
     }))
 }
 
-/// True for Control, Alt or Super (either side), which turn a typed character into a
-/// shortcut.
+/// The keysyms that turn a typed character into a shortcut, left and right of each:
+/// Control, Meta, Alt, Super and Hyper.
+pub const SHORTCUT_MODIFIERS: [Keysym; 10] = [
+    Keysym(0xffe3), // Control_L
+    Keysym(0xffe4), // Control_R
+    Keysym(0xffe7), // Meta_L
+    Keysym(0xffe8), // Meta_R
+    Keysym(0xffe9), // Alt_L
+    Keysym(0xffea), // Alt_R
+    Keysym(0xffeb), // Super_L
+    Keysym(0xffec), // Super_R
+    Keysym(0xffed), // Hyper_L
+    Keysym(0xffee), // Hyper_R
+];
+
+/// True for Control, Meta, Alt, Super or Hyper (either side), which turn a typed
+/// character into a shortcut.
 pub fn is_shortcut_modifier(k: Keysym) -> bool {
-    matches!(k.0, 0xffe3 | 0xffe4 | 0xffe9 | 0xffea | 0xffeb | 0xffec)
+    SHORTCUT_MODIFIERS.contains(&k)
 }
 
 /// The keysym of a key, or `None` when Linux has none.
@@ -82,6 +97,18 @@ mod tests {
         assert_eq!(modifier(Modifier::Cmd), Some(Keysym(0xffe3)));
         assert_eq!(modifier(Modifier::Super), Some(Keysym(0xffeb)));
         assert_eq!(modifier(Modifier::Fn), None);
+    }
+
+    #[test]
+    fn control_meta_alt_super_and_hyper_are_shortcut_modifiers_and_shift_is_not() {
+        for k in [
+            0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xffed, 0xffee,
+        ] {
+            assert!(is_shortcut_modifier(Keysym(k)), "{k:#x}");
+        }
+        for k in [0xffe1, 0xffe2, 0xffe5, 0xff7f, 0x61] {
+            assert!(!is_shortcut_modifier(Keysym(k)), "{k:#x}");
+        }
     }
 
     #[test]
