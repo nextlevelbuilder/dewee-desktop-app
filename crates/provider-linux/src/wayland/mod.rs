@@ -255,8 +255,9 @@ impl<P: Portal> Backend for WaylandSystem<P> {
     }
 
     fn permission_prompt_on_screen(&self) -> bool {
-        // The portal does not show other windows. A compositor shows its own prompts on
-        // top and does not route remote input into them.
+        // The portal shows no other window, so a prompt the compositor draws (polkit, a
+        // keyring) cannot be detected, and under `desktop:` input can reach it. This is a
+        // known limit: a host granting `desktop:` on Wayland must tell the person so.
         false
     }
 
