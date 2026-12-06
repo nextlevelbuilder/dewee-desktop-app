@@ -16,9 +16,9 @@ use dewee_desktop_control::{
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
-    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, Grant, GrantError,
-    GrantStore, JournalError, LaneState, LoadOutcome, Policy, Resolved, Risk, StopLane,
-    StoreJournal, TargetState,
+    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, GenerationWentBack,
+    Grant, GrantError, GrantStore, JournalError, LaneState, LoadOutcome, Policy, Resolved, Risk,
+    StopLane, StoreJournal, TargetState,
 };
 use dewee_device_protocol::{
     parse_command, Access, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
@@ -213,6 +213,9 @@ pub struct Broker<P: DesktopProvider> {
     pending: VecDeque<GrantRequest>,
     grants: Vec<Grant>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
+    /// The installation's lease generation last adopted from the Gateway, adopted again
+    /// when a resume opens the store afresh.
+    installation_generation: Option<u64>,
     /// The target of an authority context outside a command run; the session replaces it
     /// with the command's own target at the effect.
     no_target: TargetState,
@@ -272,6 +275,7 @@ impl<P: DesktopProvider> Broker<P> {
             pending: VecDeque::new(),
             grants: Vec::new(),
             answered: VecDeque::new(),
+            installation_generation: None,
             no_target,
         };
         Ok((broker, outcome))
@@ -338,6 +342,10 @@ impl<P: DesktopProvider> Broker<P> {
                 self.store = store;
                 self.window = window;
                 self.switch.set_device_lane(self.store.device_lane());
+                if let Some(generation) = self.installation_generation {
+                    // The new store starts below it; it cannot be lower.
+                    let _ = self.store.adopt_generation(generation);
+                }
             }
             LaneState::Paused => {
                 self.store.device_lane().resume();
@@ -510,6 +518,38 @@ impl<P: DesktopProvider> Broker<P> {
         self.store.generation(resource)
     }
 
+    /// Adopts the installation's lease generation the Gateway reported, on attach or in a
+    /// fence. Every grant issued under an earlier generation stops authorizing. A lower
+    /// generation than the one adopted is refused and changes nothing.
+    pub fn adopt_lease_generation(&mut self, generation: u64) -> Result<(), GenerationWentBack> {
+        self.store.adopt_generation(generation)?;
+        self.installation_generation = Some(generation);
+        let store = &self.store;
+        self.grants
+            .retain(|g| g.lease_generation == store.generation(&g.resource));
+        Ok(())
+    }
+
+    /// Revokes every held grant not in `live`, the grants the Gateway says still
+    /// authorize after an attach. Returns how many it revoked.
+    pub fn retain_grants(&mut self, live: &[GrantId]) -> usize {
+        let ended: Vec<GrantId> = self
+            .grants
+            .iter()
+            .map(|g| g.grant_id.clone())
+            .filter(|id| !live.contains(id))
+            .collect();
+        for id in &ended {
+            self.revoke_grant(id);
+        }
+        ended.len()
+    }
+
+    /// The broker's clock, Unix milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
     /// Revokes a grant, as the Gateway asked. Returns whether it was held.
     pub fn revoke_grant(&mut self, grant_id: &GrantId) -> bool {
         self.grants.retain(|g| &g.grant_id != grant_id);
@@ -535,6 +575,26 @@ impl<P: DesktopProvider> Broker<P> {
             received,
             ack,
         })))
+    }
+
+    /// Refuses a received command the Gateway cancelled before it started: it never runs,
+    /// and its result is `failed` with `cancelled`. A control command's answer is
+    /// remembered like any other, so one sent again gets the same answer.
+    pub fn cancel_command(&mut self, pending: Box<PendingCommand>) -> OutgoingMessage {
+        let message = OutgoingMessage::failed(&pending.parsed, FailureCode::Cancelled);
+        self.remember(&pending.parsed, &message);
+        message
+    }
+
+    fn remember(&mut self, parsed: &ParsedCommand, message: &OutgoingMessage) {
+        if DesktopAction::access_of(parsed.action.as_str()) != Some(Access::Control) {
+            return;
+        }
+        if self.answered.len() >= ANSWERED_COMMANDS {
+            self.answered.pop_front();
+        }
+        self.answered
+            .push_back((parsed.command_id.clone(), message.clone()));
     }
 
     /// Runs a received command through the control session and returns its result or
@@ -591,13 +651,7 @@ impl<P: DesktopProvider> Broker<P> {
                 OutgoingMessage::outcome_unknown(&parsed, UnknownReason::ResultLost)
             }
         };
-        if control {
-            if self.answered.len() >= ANSWERED_COMMANDS {
-                self.answered.pop_front();
-            }
-            self.answered
-                .push_back((parsed.command_id.clone(), message.clone()));
-        }
+        self.remember(&parsed, &message);
         CommandOutcome { message, activity }
     }
 

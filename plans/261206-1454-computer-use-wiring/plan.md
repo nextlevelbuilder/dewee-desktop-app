@@ -28,7 +28,7 @@ Goal: in a beta build on macOS and Linux, an agent can use the person's computer
 | W3 host integration | `apps/desktop/src-tauri/src/computer_use/**` (new), `apps/desktop/src-tauri/src/lib.rs`, `apps/desktop/src-tauri/Cargo.toml` and lock, `apps/desktop/src-tauri/capabilities/**`, `apps/desktop/src/**`, `packages/app-core/src/features/computer-use/**`, `packages/core/src/server-capabilities.ts` | W1 merged (IPC contract) | W2, W4 |
 | W4 packaging | `apps/desktop/src-tauri/tauri*.conf.json`, macOS `Info.plist` and entitlements (new), `.github/workflows/release.yml`, `.github/scripts/**` | W1 merged (binary name) | W2, W3 |
 
-Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W2, W3 and W4 not started.
+Status: W1 implemented (crate `dewee-device-host`, binary `dewee-device-broker`), in review. W2 implemented (module `relay` in `dewee-device-host`), in review. W3 and W4 not started.
 
 ## IPC contract (host to broker, set by W1)
 
@@ -37,7 +37,7 @@ Each line is one JSON object with a `type` field, at most 64 KiB. Unknown types,
 Host to broker:
 - `hello {build, platform, data_dir, server_switch_on, device_opt_in}`: first and once. `build` also names the secure-store service holding this build's install key; `platform` is `macos` or `linux` and must be the broker's own; `data_dir` is an absolute directory for the grant journal; in a build without the `staging-build` feature (a beta against a non-production issuer; off by default), or with either switch off, the broker answers `error` `capability_off` and ends before it opens the journal, starts the provider or registers the stop hotkey, and sends no `ready`. The platform check comes first: on an unsupported platform such as Windows the answer is `unsupported_platform` even without the feature, since both refuse everything and that reason is the more precise one
 - `public_key {}`
-- `connect {ws_url, relay_key, device_id}`: `ws_url` is `wss://` only
+- `connect {ws_url, relay_key, device_id}`: `ws_url` is `wss://`, or `ws://` only to a loopback host (`localhost`, `127.0.0.1` or `[::1]`, compared exactly after parsing; no user info) for a self-hosted Gateway in development. A later `connect` replaces the running relay (the relay key rotates at least every 10 minutes)
 - `consent {request_id, answer: "allow"|"deny", lifetime_s?}`: `lifetime_s` from 60 to 3600 (control) or 28800 (observe), default 3600
 - `stop {scope: "all"}`
 - `resume {}`
@@ -49,7 +49,7 @@ Broker to host:
 - `state {relay: "connecting"|"attached"|"offline", stopped, paused, active_grant?}`: `paused` is a takeover pause that `resume` clears; `active_grant` is `{grant_id, agent_id, mode, resource, actions, expires_at_ms}`. After `stop`, `resume` opens the grant store afresh: no grant from before the stop runs again, only new consent
 - `consent_request {request_id, agent_name, reason?, mode, resource, actions[]}`
 - `activity {command_id, action, at_ms}`
-- `need_ticket {}` (relay key expired or socket closed)
+- `need_ticket {}`: the Gateway refused the relay key (expired, revoked or replaced) at `connect`, during the attach or on a heartbeat. The relay then stops until the next `connect`. A socket that only closed is opened again with the same key after a bounded backoff (1 s doubling to 30 s), reported as `state{relay: offline}` and then `connecting`; if the key expired meanwhile, that attempt ends in `need_ticket`
 - `error {code, message}`: `code` is one of `malformed`, `unknown_type`, `line_too_long`, `unexpected`, `unsupported_platform`, `capability_off`, `state_unavailable`, `provider_unavailable`, `secure_store`, `unknown_request`, `consent_failed`, `stopped`; `message` is fixed text
 
 Secrets (`relay_key`) are never logged by either side.
@@ -57,7 +57,16 @@ Secrets (`relay_key`) are never logged by either side.
 ## Done when
 
 - **W1:** the broker binary reads and writes the contract above. It holds the install key in the OS secure store and runs `ControlSession` over the OS provider. Stop and resume go through the stop lane. Tests cover the contract and a command through a fake provider. CI is green.
-- **W2:** the broker opens `/ws` and connects with the relay key. It then runs challenge and attach (Ed25519 over the attach message), heartbeats, and the command loop (ack, result, outcome_unknown), and it relays the grant request to the host and sends `computer.grant.create` after consent. Tests run against a fake Gateway socket. Lease generation: the broker reports its current lease generation in challenge/attach; the Gateway stores it per device and issues grants at that generation. A device stop advances the generation locally, so a grant at an older generation is still refused as `stale_generation` (fail closed).
+- **W2:** the broker opens `/ws` and connects with the relay key. It then runs challenge and attach (Ed25519 over the attach message), heartbeats, and the command loop (ack, result, outcome_unknown), and it relays the grant request to the host and sends `computer.grant.create` after consent. Tests run against a fake Gateway socket. Lease generation (coordinator decision, replacing the earlier direction that the broker reports its generation): the Gateway owns the installation's lease generation, as the upstream contract has it (ADR-039, sections 3 and 5). The broker's store adopts it from the attach answer (`lease.generation`) and from every `computer.lease.fenced` and `computer.control.state` answer, and it only goes up: a lower one is refused and changes nothing. A grant or command at any other generation is refused as `stale_generation` (fail closed). The broker reports its local stop lane with `computer.control.state {device_id, state: running|paused|stopped, reason?}` on stop, takeover pause (`reason: taken_over`) and resume, and once after an attach when the Gateway's recorded state differs; a stop and a takeover fence the lease there.
+
+  W2 contract notes:
+  - The relay key is sent once, as `connect`'s `params.token`. The tenant and member come from the Gateway's answer to `connect` (`tenant_id`, `user_id`).
+  - Attach sends `platform`, `broker_version`, the provider's `actions` and `displays: []`: the providers do not list displays outside a command yet.
+  - Heartbeat every 20 s (ADR-039, section 3). Three intervals with nothing from the Gateway end the socket.
+  - The device checks policy as the Gateway decided it (ADR-039, section 5): a command runs only under a live consented grant whose actions include it, in a mode that covers it (observe never covers a control action), at the current policy epoch and lease generation, with a matching approval digest when it carries an approval. Risk never allows anything extra; the action table's local risk floor can only refuse.
+  - A `computer.command.cancel` that arrives before its command starts answers it `failed: cancelled`, with no ACK.
+  - An attach lists the grants that still authorize; every other held grant is revoked locally.
+  - The responses to `computer.device.challenge`, `computer.device.attach`, `computer.grant.create` and `computer.control.state`, and the `computer.grant.revoked` and `computer.policy.epoch` events, are read with upstream's shapes. Their fixtures are pinned upstream but not yet in `crates/protocol/fixtures/v1`.
 - **W3:** the host shows the opt-in in settings, starts and supervises the broker under decision 2, enrolls the device and fetches tickets, shows the native consent prompt and the stop control, and stops the broker when it should. UI and host tests pass. Required: when the broker never sends `ready`, Computer Use shows as unavailable and the rest of the app keeps working. That covers a missing binary, a binary the loader refuses (glibc below 2.39 on Linux), an early exit, macOS below 12.3, and `unsupported_platform`. A host test covers each case.
 - **W4:** release builds include the sidecar on macOS and Linux. macOS has its usage strings and entitlements. The Linux packages depend on libpipewire and on libdbus, which the broker links dynamically for the Secret Service: the `.deb` Depends `libdbus-1-3`, the `.rpm` requires `dbus-libs`, and the release build installs `libdbus-1-dev`. The Linux sidecar is built on Ubuntu 24.04, so Computer Use on Linux needs glibc 2.39 and PipeWire 1.0. The docs and release notes state this, and #311 tracks Ubuntu 22.04. A beta build installs and starts on a Mac. The owner's test guide checks on the Mac that the stop hotkey (Control-Option-Command-Period) registers, that the control session runs off the main thread, and that the broker shows no Dock icon when it runs from inside the app bundle.
 

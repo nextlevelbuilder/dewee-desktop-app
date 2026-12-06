@@ -1,0 +1,689 @@
+//! One relay link: the thread that owns the Gateway socket for one `connect`. It opens the
+//! socket, connects with the relay key, attaches with the install key's proof, heartbeats,
+//! turns the Gateway's events into [`RelayEvent`]s for the broker's loop and sends what the
+//! broker queues. When the socket ends it reports `offline` and opens a new one after a
+//! bounded backoff; when the Gateway refuses the relay key it asks for a new one and ends.
+
+use super::url::RelayUrl;
+use super::wire::{self, codes, names, InFrame, LaneReport};
+use super::{Attached, CancelledCommands, Outbound, Queued, RelayEvent, RelayNote, RelayOptions};
+use crate::host::Event;
+use crate::install_key::InstallKey;
+use crate::ipc::RelayKey;
+use dewee_desktop_control::Clock;
+use dewee_device_protocol::{parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId};
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use rustls_platform_verifier::BuilderVerifierExt;
+use serde_json::value::RawValue;
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tungstenite::protocol::WebSocketConfig;
+use tungstenite::{Message, WebSocket};
+use zeroize::Zeroizing;
+
+/// The largest frame the Gateway sends the broker: a command is at most 64 KiB, plus the
+/// frame around it.
+const MAX_INBOUND_BYTES: usize = 256 * 1024;
+
+/// The socket under the WebSocket: plain TCP to the loopback, or TLS.
+enum Stream {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl Stream {
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Self::Plain(s) => s,
+            Self::Tls(s) => &s.sock,
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+type Socket = WebSocket<Stream>;
+
+/// Why a socket ended.
+enum End {
+    /// The link was replaced or the broker ended.
+    Stopped,
+    /// The Gateway refused the relay key: the host must fetch a new one.
+    NeedTicket,
+    /// Anything else: try again after a backoff. `attached` resets the backoff.
+    Retry { attached: bool },
+}
+
+/// What a request the link sent is waiting for.
+enum Pending {
+    Heartbeat,
+    GrantCreate { consent_id: String },
+    DeviceMessage,
+    ControlState,
+}
+
+/// Doubling delays between `min` and `max`, each shortened by up to a fifth at random so
+/// that many installations do not reconnect in step.
+struct Backoff {
+    min: Duration,
+    max: Duration,
+    next: Duration,
+}
+
+impl Backoff {
+    fn new(options: &RelayOptions) -> Self {
+        Self {
+            min: options.backoff_min,
+            max: options.backoff_max.max(options.backoff_min),
+            next: options.backoff_min,
+        }
+    }
+
+    fn next(&mut self) -> Duration {
+        let delay = self.next;
+        self.next = (self.next * 2).min(self.max);
+        let mut byte = [0u8];
+        let percent = match getrandom::getrandom(&mut byte) {
+            Ok(()) => u32::from(byte[0] % 21),
+            Err(_) => 0,
+        };
+        delay - delay * percent / 100
+    }
+
+    fn reset(&mut self) {
+        self.next = self.min;
+    }
+}
+
+/// Everything one link needs.
+pub(super) struct Link {
+    pub url: RelayUrl,
+    pub key: RelayKey,
+    pub device_id: DeviceId,
+    pub install_key: InstallKey,
+    pub platform: String,
+    pub broker_version: String,
+    pub actions: Vec<String>,
+    pub options: RelayOptions,
+    pub clock: Clock,
+    pub events: Sender<Event>,
+    pub link: u64,
+    pub outbound: Receiver<Queued>,
+    pub stop: Arc<AtomicBool>,
+    pub cancelled: Arc<CancelledCommands>,
+}
+
+fn log(what: &str) {
+    eprintln!("dewee-device-broker: relay: {what}");
+}
+
+/// The code of a failed response, if it is one of the Gateway's codes the relay knows; any
+/// other text is not repeated.
+fn refusal(frame: &InFrame) -> &str {
+    let code = frame.error.as_ref().map_or("", |e| e.code.as_str());
+    if !code.is_empty() && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+        code
+    } else {
+        "unknown"
+    }
+}
+
+fn key_refused(code: &str) -> bool {
+    code == codes::UNAUTHORIZED || code == codes::TENANT_ACCESS_REVOKED
+}
+
+impl Link {
+    /// Runs the link until it is stopped or the relay key is refused.
+    pub fn run(mut self) {
+        let mut backoff = Backoff::new(&self.options);
+        let mut session = 0u64;
+        let mut tls = None;
+        loop {
+            if self.stopped() || !self.post(0, RelayEvent::Connecting) {
+                return;
+            }
+            match self.session(&mut session, &mut tls) {
+                End::Stopped => return,
+                End::NeedTicket => {
+                    log("the Gateway refused the relay key");
+                    self.post(0, RelayEvent::NeedTicket);
+                    return;
+                }
+                End::Retry { attached } => {
+                    if !self.post(0, RelayEvent::Offline) {
+                        return;
+                    }
+                    if attached {
+                        backoff.reset();
+                    }
+                    if !self.wait(backoff.next()) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Sends `event` to the broker's loop; false once the loop is gone.
+    fn post(&self, session: u64, event: RelayEvent) -> bool {
+        self.events
+            .send(Event::Relay(RelayNote {
+                link: self.link,
+                session,
+                event,
+            }))
+            .is_ok()
+    }
+
+    /// Waits `delay`, dropping anything queued for a socket that ended. False when stopped.
+    fn wait(&self, delay: Duration) -> bool {
+        let until = Instant::now() + delay;
+        loop {
+            while self.outbound.try_recv().is_ok() {}
+            if self.stopped() {
+                return false;
+            }
+            let now = Instant::now();
+            if now >= until {
+                return true;
+            }
+            std::thread::sleep((until - now).min(self.options.poll));
+        }
+    }
+
+    fn tls_config(slot: &mut Option<Arc<ClientConfig>>) -> Option<Arc<ClientConfig>> {
+        if slot.is_none() {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let config = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .and_then(|b| b.with_platform_verifier())
+                .map(|b| b.with_no_client_auth());
+            match config {
+                Ok(c) => *slot = Some(Arc::new(c)),
+                Err(e) => {
+                    log(&format!("TLS unavailable: {e}"));
+                    return None;
+                }
+            }
+        }
+        slot.clone()
+    }
+
+    /// Opens the socket: TCP, TLS for `wss://`, and the WebSocket handshake.
+    fn open(&self, tls: &mut Option<Arc<ClientConfig>>) -> Option<Socket> {
+        let timeout = self.options.io_timeout;
+        let addrs = (self.url.host(), self.url.port()).to_socket_addrs().ok()?;
+        let tcp = addrs
+            .into_iter()
+            .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())?;
+        tcp.set_read_timeout(Some(timeout)).ok()?;
+        tcp.set_write_timeout(Some(timeout)).ok()?;
+        let _ = tcp.set_nodelay(true);
+        let stream = if self.url.tls() {
+            let config = Self::tls_config(tls)?;
+            let name = ServerName::try_from(self.url.host().to_owned()).ok()?;
+            let conn = ClientConnection::new(config, name).ok()?;
+            Stream::Tls(Box::new(StreamOwned::new(conn, tcp)))
+        } else {
+            Stream::Plain(tcp)
+        };
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_INBOUND_BYTES))
+            .max_frame_size(Some(MAX_INBOUND_BYTES));
+        match tungstenite::client::client_with_config(self.url.as_str(), stream, Some(config)) {
+            Ok((socket, _)) => Some(socket),
+            Err(_) => None,
+        }
+    }
+
+    /// Sends one request frame.
+    fn send(socket: &mut Socket, frame: &str) -> bool {
+        socket.send(Message::text(frame)).is_ok()
+    }
+
+    /// Sends a request and waits for its answer, within the I/O timeout. Anything else
+    /// that arrives first is ignored: nothing is attached yet.
+    fn call(&self, socket: &mut Socket, id: u64, frame: &str) -> Result<Vec<u8>, End> {
+        if !Self::send(socket, frame) {
+            return Err(End::Retry { attached: false });
+        }
+        let until = Instant::now() + self.options.io_timeout;
+        loop {
+            if self.stopped() {
+                return Err(End::Stopped);
+            }
+            if Instant::now() >= until {
+                return Err(End::Retry { attached: false });
+            }
+            match socket.read() {
+                Ok(Message::Text(text)) => {
+                    let Some(frame) = InFrame::parse(text.as_bytes()) else {
+                        continue;
+                    };
+                    if frame.kind != "res" || frame.id.as_deref() != Some(&id.to_string()) {
+                        continue;
+                    }
+                    if frame.ok == Some(true) {
+                        return Ok(frame.payload_bytes().to_vec());
+                    }
+                    let code = refusal(&frame);
+                    if key_refused(code) {
+                        return Err(End::NeedTicket);
+                    }
+                    log(&format!("attach step refused: {code}"));
+                    return Err(End::Retry { attached: false });
+                }
+                Ok(Message::Close(_)) => return Err(End::Retry { attached: false }),
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => return Err(End::Retry { attached: false }),
+            }
+        }
+    }
+
+    /// Connects, challenges and attaches on a new socket, then serves it until it ends.
+    fn session(&mut self, session: &mut u64, tls: &mut Option<Arc<ClientConfig>>) -> End {
+        let Some(mut socket) = self.open(tls) else {
+            return End::Retry { attached: false };
+        };
+        let mut ids = 0u64;
+        let attached = match self.attach(&mut socket, &mut ids) {
+            Ok(a) => a,
+            Err(end) => return end,
+        };
+        *session += 1;
+        let _ = socket
+            .get_ref()
+            .tcp()
+            .set_read_timeout(Some(self.options.poll));
+        if !self.post(*session, RelayEvent::Attached(Box::new(attached))) {
+            return End::Stopped;
+        }
+        self.serve(&mut socket, *session, &mut ids)
+    }
+
+    fn attach(&self, socket: &mut Socket, ids: &mut u64) -> Result<Attached, End> {
+        // The relay key is never logged; the frame that carries it is cleared once sent.
+        *ids += 1;
+        let token =
+            Zeroizing::new(serde_json::to_string(self.key.secret()).map_err(|_| End::NeedTicket)?);
+        let frame = Zeroizing::new(format!(
+            r#"{{"type":"req","id":"{}","method":"{}","params":{{"token":{}}}}}"#,
+            ids,
+            names::CONNECT,
+            token.as_str()
+        ));
+        let ok = self.call(socket, *ids, &frame)?;
+        drop(frame);
+        // The tenant and member come from the Gateway's answer to the verified key.
+        let identity = serde_json::from_slice::<wire::ConnectOk>(&ok)
+            .ok()
+            .and_then(|ok| {
+                Some((
+                    TenantId::new(&ok.tenant_id).ok()?,
+                    PrincipalId::new(&ok.user_id).ok()?,
+                ))
+            });
+        let Some((tenant_id, principal_id)) = identity else {
+            log("the connect answer names no tenant and member");
+            return Err(End::Retry { attached: false });
+        };
+
+        *ids += 1;
+        let params = wire::raw(&wire::DeviceRequest {
+            device_id: &self.device_id,
+        })
+        .ok_or(End::Stopped)?;
+        let answer = self.call(
+            socket,
+            *ids,
+            &wire::request(*ids, names::CHALLENGE, &params),
+        )?;
+        let challenge: wire::ChallengeResponse =
+            wire::body(&answer).ok_or(End::Retry { attached: false })?;
+        // A nonce without the Gateway's shape is never signed.
+        let Some(signature) = self
+            .install_key
+            .sign_attach(&self.device_id, &challenge.nonce)
+        else {
+            log("the challenge nonce has the wrong shape");
+            return Err(End::Retry { attached: false });
+        };
+
+        *ids += 1;
+        let params = wire::raw(&wire::AttachRequest {
+            device_id: &self.device_id,
+            nonce: &challenge.nonce,
+            signature: &signature,
+            platform: &self.platform,
+            broker_version: &self.broker_version,
+            actions: &self.actions,
+            displays: &[],
+        })
+        .ok_or(End::Stopped)?;
+        let answer = self.call(socket, *ids, &wire::request(*ids, names::ATTACH, &params))?;
+        let at_ms = self.clock.now_ms();
+        let response: wire::AttachResponse =
+            wire::body(&answer).ok_or(End::Retry { attached: false })?;
+        if response.device_id != self.device_id {
+            log("the Gateway attached another installation");
+            return Err(End::Retry { attached: false });
+        }
+        Ok(Attached {
+            tenant_id,
+            principal_id,
+            policy_epoch: response.policy_epoch,
+            lease: response.lease,
+            grants: response.grants.into_iter().map(|g| g.grant_id).collect(),
+            clock_offset_ms: i128::from(response.server_time_ms) - i128::from(at_ms),
+        })
+    }
+
+    /// The frame and the answer awaited for one queued message.
+    fn encode(&self, id: u64, body: Outbound) -> Option<(String, Pending)> {
+        match body {
+            Outbound::Device(message) => {
+                let method = match parse_device_message(message.as_bytes()).ok()? {
+                    DeviceMessage::Ack(_) => names::ACK,
+                    DeviceMessage::Result(_) => names::RESULT,
+                    DeviceMessage::OutcomeUnknown(_) => names::OUTCOME_UNKNOWN,
+                };
+                let text = String::from_utf8(message.into_bytes()).ok()?;
+                let params = RawValue::from_string(text).ok()?;
+                Some((wire::request(id, method, &params), Pending::DeviceMessage))
+            }
+            Outbound::GrantCreate(create) => {
+                let params = wire::raw(&create)?;
+                Some((
+                    wire::request(id, names::GRANT_CREATE, &params),
+                    Pending::GrantCreate {
+                        consent_id: create.consent_id,
+                    },
+                ))
+            }
+            Outbound::ControlState(state) => {
+                let params = wire::raw(&wire::ControlState {
+                    device_id: &self.device_id,
+                    state,
+                    reason: (state == LaneReport::Paused).then_some(wire::REASON_TAKEN_OVER),
+                })?;
+                Some((
+                    wire::request(id, names::CONTROL_STATE, &params),
+                    Pending::ControlState,
+                ))
+            }
+        }
+    }
+
+    /// Serves an attached socket until it ends.
+    fn serve(&mut self, socket: &mut Socket, session: u64, ids: &mut u64) -> End {
+        let lost = End::Retry { attached: true };
+        let mut pending: HashMap<u64, Pending> = HashMap::new();
+        let heartbeat = self.options.heartbeat;
+        let mut next_heartbeat = Instant::now() + heartbeat;
+        let mut last_inbound = Instant::now();
+        loop {
+            if self.stopped() {
+                let _ = socket.close(None);
+                let _ = socket.flush();
+                return End::Stopped;
+            }
+            while let Ok(queued) = self.outbound.try_recv() {
+                // Nothing queued for an earlier socket is sent on this one.
+                if queued.session != session {
+                    continue;
+                }
+                *ids += 1;
+                let Some((frame, awaited)) = self.encode(*ids, queued.body) else {
+                    log("a queued message could not be encoded");
+                    continue;
+                };
+                if !Self::send(socket, &frame) {
+                    return lost;
+                }
+                pending.insert(*ids, awaited);
+            }
+            let now = Instant::now();
+            if now >= next_heartbeat {
+                next_heartbeat = now + heartbeat;
+                *ids += 1;
+                let Some(params) = wire::raw(&wire::DeviceRequest {
+                    device_id: &self.device_id,
+                }) else {
+                    return End::Stopped;
+                };
+                if !Self::send(socket, &wire::request(*ids, names::HEARTBEAT, &params)) {
+                    return lost;
+                }
+                pending.insert(*ids, Pending::Heartbeat);
+            }
+            match socket.read() {
+                Ok(Message::Text(text)) => {
+                    last_inbound = Instant::now();
+                    if let Err(end) = self.frame(text.as_bytes(), session, &mut pending) {
+                        return end;
+                    }
+                }
+                Ok(Message::Close(_)) => return lost,
+                Ok(_) => last_inbound = Instant::now(),
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if socket.flush().is_err() {
+                        return lost;
+                    }
+                }
+                Err(_) => return lost,
+            }
+            // Three missed heartbeat answers and no ping: the socket is gone.
+            if last_inbound.elapsed() > heartbeat * 3 {
+                log("the Gateway stopped answering");
+                return lost;
+            }
+        }
+    }
+
+    /// Handles one frame from an attached socket.
+    fn frame(
+        &self,
+        bytes: &[u8],
+        session: u64,
+        pending: &mut HashMap<u64, Pending>,
+    ) -> Result<(), End> {
+        let Some(frame) = InFrame::parse(bytes) else {
+            log("a frame that does not parse was ignored");
+            return Ok(());
+        };
+        let posted = match frame.kind.as_str() {
+            "event" => self.event(&frame, session),
+            "res" => {
+                let Some(awaited) = frame
+                    .id
+                    .as_deref()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .and_then(|id| pending.remove(&id))
+                else {
+                    return Ok(());
+                };
+                self.answer(&frame, awaited, session)?
+            }
+            _ => true,
+        };
+        if posted {
+            Ok(())
+        } else {
+            Err(End::Stopped)
+        }
+    }
+
+    /// Handles the answer to a request sent on the attached socket.
+    fn answer(&self, frame: &InFrame, awaited: Pending, session: u64) -> Result<bool, End> {
+        if frame.ok != Some(true) {
+            let code = refusal(frame);
+            return match awaited {
+                Pending::Heartbeat if key_refused(code) => Err(End::NeedTicket),
+                Pending::Heartbeat => {
+                    log(&format!("heartbeat refused: {code}"));
+                    Err(End::Retry { attached: true })
+                }
+                Pending::GrantCreate { .. } => {
+                    log(&format!("grant creation refused: {code}"));
+                    Ok(true)
+                }
+                Pending::DeviceMessage => {
+                    log(&format!("device message refused: {code}"));
+                    Ok(true)
+                }
+                Pending::ControlState => {
+                    log(&format!("control state refused: {code}"));
+                    Ok(true)
+                }
+            };
+        }
+        let payload = frame.payload_bytes();
+        Ok(match awaited {
+            Pending::Heartbeat | Pending::DeviceMessage => true,
+            Pending::GrantCreate { consent_id } => {
+                match wire::body::<wire::GrantCreateResponse>(payload) {
+                    Some(r)
+                        if r.grant.consent_id == consent_id
+                            && r.grant.device_id == self.device_id =>
+                    {
+                        self.post(session, RelayEvent::GrantCreated(Box::new(r.grant)))
+                    }
+                    _ => {
+                        log("the created grant does not answer the consent");
+                        true
+                    }
+                }
+            }
+            Pending::ControlState => match wire::body::<wire::ControlStateResponse>(payload) {
+                Some(r) => self.post(session, RelayEvent::Generation(r.lease.generation)),
+                None => {
+                    log("the control state answer does not parse");
+                    true
+                }
+            },
+        })
+    }
+
+    /// Handles one Gateway event. False once the broker's loop is gone.
+    fn event(&self, frame: &InFrame, session: u64) -> bool {
+        let payload = frame.payload_bytes();
+        let ours = |device: &DeviceId| device == &self.device_id;
+        match frame.event.as_deref() {
+            Some(names::COMMAND) => self.post(session, RelayEvent::Command(payload.to_vec())),
+            Some(names::GRANT_REQUEST) => {
+                self.post(session, RelayEvent::GrantRequest(payload.to_vec()))
+            }
+            Some(names::CANCEL) => {
+                // Recorded here, at once, so a command still queued behind the one running
+                // never starts.
+                if let Some(e) = wire::body::<wire::CancelEvent>(payload) {
+                    self.cancelled.insert(e.command_id);
+                }
+                true
+            }
+            Some(names::GRANT_REVOKED) => match wire::body::<wire::GrantRevokedEvent>(payload) {
+                Some(e) if ours(&e.device_id) => {
+                    self.post(session, RelayEvent::GrantRevoked(e.grant_id))
+                }
+                _ => true,
+            },
+            Some(names::POLICY_EPOCH) => match wire::body::<wire::PolicyEpochEvent>(payload) {
+                Some(e) if ours(&e.device_id) => {
+                    self.post(session, RelayEvent::PolicyEpoch(e.policy_epoch))
+                }
+                _ => true,
+            },
+            Some(names::LEASE_FENCED) => match wire::body::<wire::LeaseFencedEvent>(payload) {
+                Some(e) if ours(&e.device_id) => {
+                    self.post(session, RelayEvent::Generation(e.lease_generation))
+                }
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_to_its_bound_and_resets() {
+        let options = RelayOptions {
+            backoff_min: Duration::from_millis(1000),
+            backoff_max: Duration::from_millis(8000),
+            ..RelayOptions::default()
+        };
+        let mut b = Backoff::new(&options);
+        let mut delays = Vec::new();
+        for _ in 0..6 {
+            delays.push(b.next());
+        }
+        for (delay, nominal) in delays.iter().zip([1000u64, 2000, 4000, 8000, 8000, 8000]) {
+            let ms = delay.as_millis() as u64;
+            assert!(
+                ms <= nominal && ms >= nominal * 80 / 100,
+                "{ms} for {nominal}"
+            );
+        }
+        b.reset();
+        assert!(b.next() <= Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn only_known_codes_are_repeated() {
+        let frame = InFrame::parse(
+            br#"{"type":"res","id":"1","ok":false,"error":{"code":"UNAUTHORIZED","message":"x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(refusal(&frame), "UNAUTHORIZED");
+        let frame =
+            InFrame::parse(br#"{"type":"res","id":"1","ok":false,"error":{"code":"rk-secret"}}"#)
+                .unwrap();
+        assert_eq!(refusal(&frame), "unknown");
+    }
+}
