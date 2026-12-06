@@ -1,0 +1,1153 @@
+//! A self-test of the Linux provider on a real X11 display, through the control session
+//! with a real grant store, consent, grant and policy. It opens its own fixture window and
+//! drives only that window: every command is granted on this process's own app and targets
+//! the fixture window, so input goes to this process alone.
+//!
+//! Run it in an X11 session, or under Xvfb, where it needs no window manager:
+//!
+//! ```text
+//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-linux --example selftest-linux
+//! DEWEE_SELFTEST=1 xvfb-run -a cargo run -p dewee-provider-linux --example selftest-linux
+//! ```
+//!
+//! It presses the stop hotkey itself through XTest, so it needs no one at the keyboard.
+//! Without `DEWEE_SELFTEST=1`, on another OS or in a Wayland session, it records why it
+//! skipped and exits 0. It exits 1 when a step fails.
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    println!(
+        "selftest: skipped: it drives a Linux desktop, and this is {}",
+        std::env::consts::OS
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    linux::main()
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use dewee_desktop_control::{
+        ActionOutput, AppId, Clock, ControlSession, DesktopAction, DesktopProvider, Enablement,
+        OsPoint, ProviderError, Request, RunError, WindowId,
+    };
+    use dewee_device_broker::{
+        AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant, GrantStore,
+        LaneState, Policy, PolicyLayer, Resolved, Risk, StopLane, TargetState,
+    };
+    use dewee_device_protocol::{
+        Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
+        Mode, Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId, TraceId,
+        PROTOCOL_VERSION,
+    };
+    use dewee_provider_linux::x11::{X11System, STOP_HOTKEY};
+    use dewee_provider_linux::{boot_tag, window_id, Backend, LinuxProvider, SessionKind};
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{
+        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
+        StackMode, Window, WindowClass, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    };
+    use x11rb::protocol::xtest::ConnectionExt as _;
+    use x11rb::protocol::Event;
+    use x11rb::rust_connection::RustConnection;
+    use x11rb::wrapper::ConnectionExt as _;
+    use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME};
+
+    /// What the self-test types into the fixture window: what every US-like layout has.
+    const TYPED: &str = "Dewee selftest: typed through the control session.\n";
+    const EPOCH: u64 = 3;
+    const ON: Enablement = Enablement {
+        staging_build: true,
+        server_switch_on: true,
+        device_consent: true,
+    };
+    const ACTIONS: &[&str] = &[
+        "windows.focus",
+        "screen.capture",
+        "pointer.click",
+        "keyboard.type",
+        "keyboard.key",
+        "observe.wait",
+    ];
+
+    const INPUT_GRANT: &str = "selftest-grant";
+    const CLIPBOARD_GRANT: &str = "selftest-clipboard";
+    const CLIPBOARD_ACTIONS: &[&str] = &["clipboard.read", "clipboard.write"];
+    /// Set in the child run that opens another process's window.
+    const CHILD_ROLE: &str = "DEWEE_SELFTEST_CHILD";
+    /// Where the child opens its popup: `x,y` on the root window.
+    const CHILD_AT: &str = "DEWEE_SELFTEST_CHILD_AT";
+
+    enum Outcome {
+        Pass(String),
+        Skip(String),
+        Fail(String),
+    }
+
+    /// The kind of window a [`Fixture`] is.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        /// A managed application window.
+        App,
+        /// An override-redirect popup menu.
+        Menu,
+        /// An override-redirect tooltip.
+        Tooltip,
+    }
+
+    /// A key or button the fixture received.
+    #[derive(Debug, Clone, Copy)]
+    enum Got {
+        Key { code: u8, state: u16 },
+        Button,
+    }
+
+    /// A window of this process, on a connection of its own, recording the keys and
+    /// buttons it receives.
+    struct Fixture {
+        conn: Arc<RustConnection>,
+        window: Window,
+        got: Arc<Mutex<Vec<Got>>>,
+    }
+
+    fn hostname() -> String {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    impl Fixture {
+        /// Opens a window of `kind` at `(x, y)`, naming this process as its owner. A menu
+        /// or tooltip is override-redirect and says its type in `_NET_WM_WINDOW_TYPE`.
+        fn open(x: i16, y: i16, kind: Kind) -> Result<Self, String> {
+            let popup = kind != Kind::App;
+            let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+            let s = &conn.setup().roots[screen];
+            let window = conn.generate_id().map_err(|e| e.to_string())?;
+            let aux = CreateWindowAux::new()
+                .background_pixel(s.white_pixel)
+                .override_redirect(u32::from(popup))
+                .event_mask(
+                    EventMask::KEY_PRESS | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY,
+                );
+            conn.create_window(
+                COPY_DEPTH_FROM_PARENT,
+                window,
+                s.root,
+                x,
+                y,
+                400,
+                300,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &aux,
+            )
+            .map_err(|e| e.to_string())?;
+            let set = |prop: AtomEnum, ty: AtomEnum, v: &[u8]| {
+                conn.change_property8(PropMode::REPLACE, window, prop, ty, v)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            };
+            set(
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                b"Dewee selftest fixture",
+            )?;
+            set(
+                AtomEnum::WM_CLASS,
+                AtomEnum::STRING,
+                b"dewee-selftest\0Dewee-selftest\0",
+            )?;
+            set(
+                AtomEnum::WM_CLIENT_MACHINE,
+                AtomEnum::STRING,
+                hostname().as_bytes(),
+            )?;
+            let atom = |name: &[u8]| -> Result<u32, String> {
+                Ok(conn
+                    .intern_atom(false, name)
+                    .map_err(|e| e.to_string())?
+                    .reply()
+                    .map_err(|e| e.to_string())?
+                    .atom)
+            };
+            let set32 = |prop: u32, ty: AtomEnum, v: &[u32]| {
+                conn.change_property32(PropMode::REPLACE, window, prop, ty, v)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            };
+            set32(
+                atom(b"_NET_WM_PID")?,
+                AtomEnum::CARDINAL,
+                &[std::process::id()],
+            )?;
+            let ty: &[u8] = match kind {
+                Kind::App => b"_NET_WM_WINDOW_TYPE_NORMAL",
+                Kind::Menu => b"_NET_WM_WINDOW_TYPE_POPUP_MENU",
+                Kind::Tooltip => b"_NET_WM_WINDOW_TYPE_TOOLTIP",
+            };
+            set32(atom(b"_NET_WM_WINDOW_TYPE")?, AtomEnum::ATOM, &[atom(ty)?])?;
+            conn.map_window(window).map_err(|e| e.to_string())?;
+            if popup {
+                // On top of every window, as a toolkit puts its menus: a window manager may
+                // have stacked its own frames above the place a new window maps at.
+                let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+                conn.configure_window(window, &above)
+                    .map_err(|e| e.to_string())?;
+            }
+            conn.flush().map_err(|e| e.to_string())?;
+            let conn = Arc::new(conn);
+            let got = Arc::new(Mutex::new(Vec::new()));
+            let (c, g) = (Arc::clone(&conn), Arc::clone(&got));
+            std::thread::spawn(move || {
+                while let Ok(e) = c.wait_for_event() {
+                    let event = match e {
+                        Event::KeyPress(k) => Got::Key {
+                            code: k.detail,
+                            state: u16::from(k.state),
+                        },
+                        Event::ButtonPress(_) => Got::Button,
+                        _ => continue,
+                    };
+                    if let Ok(mut g) = g.lock() {
+                        g.push(event);
+                    }
+                }
+            });
+            // Let the server map it.
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(Self { conn, window, got })
+        }
+
+        /// Takes the pointer and keyboard, as an open menu does, reporting events on this
+        /// client's own windows as usual.
+        fn grab(&self) -> Result<(), String> {
+            use x11rb::protocol::xproto::{GrabMode, GrabStatus};
+            let p = self
+                .conn
+                .grab_pointer(
+                    true,
+                    self.window,
+                    EventMask::BUTTON_PRESS,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                    x11rb::NONE,
+                    x11rb::NONE,
+                    CURRENT_TIME,
+                )
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            let k = self
+                .conn
+                .grab_keyboard(
+                    true,
+                    self.window,
+                    CURRENT_TIME,
+                    GrabMode::ASYNC,
+                    GrabMode::ASYNC,
+                )
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            if p.status == GrabStatus::SUCCESS && k.status == GrabStatus::SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("grab refused: {:?} {:?}", p.status, k.status))
+            }
+        }
+
+        /// Where the window's top-left corner is on the root window now; a window manager
+        /// places a window where it wants, not where it asked.
+        fn origin(&self) -> Result<(i16, i16), String> {
+            let root = self
+                .conn
+                .query_tree(self.window)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .root;
+            let t = self
+                .conn
+                .translate_coordinates(self.window, root, 0, 0)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            Ok((t.dst_x, t.dst_y))
+        }
+
+        fn take(&self) -> Vec<Got> {
+            self.got
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default()
+        }
+
+        /// The text the keys received type, read with the current key map.
+        fn typed(&self, got: &[Got]) -> String {
+            let setup = self.conn.setup();
+            let (min, max) = (setup.min_keycode, setup.max_keycode);
+            let Some(map) = self
+                .conn
+                .get_keyboard_mapping(min, max - min + 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+            else {
+                return String::new();
+            };
+            let per = usize::from(map.keysyms_per_keycode);
+            got.iter()
+                .filter_map(|g| match g {
+                    Got::Key { code, state } => {
+                        let shift = usize::from(state & 1 != 0);
+                        let i = usize::from(code.checked_sub(min)?) * per + shift;
+                        match *map.keysyms.get(i)? {
+                            0xff0d => Some('\n'),
+                            ks @ 0x20..=0x7e => char::from_u32(ks),
+                            _ => None,
+                        }
+                    }
+                    Got::Button => None,
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.conn.destroy_window(self.window);
+            let _ = self.conn.flush();
+        }
+    }
+
+    /// What the other process opens.
+    #[derive(Debug, Clone, Copy)]
+    enum Role {
+        /// A menu that does not grab.
+        Popup,
+        /// A menu holding the pointer and keyboard.
+        GrabbingMenu,
+        /// A tooltip.
+        Tooltip,
+    }
+
+    impl Role {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Popup => "popup",
+                Self::GrabbingMenu => "menu",
+                Self::Tooltip => "tooltip",
+            }
+        }
+    }
+
+    /// A popup of another process: this example run again as a child, which opens it and,
+    /// for a grabbing menu, takes the pointer and keyboard.
+    struct OtherProcess {
+        child: Child,
+        out: BufReader<ChildStdout>,
+    }
+
+    impl OtherProcess {
+        /// Opens a popup of `role` with its top-left corner at `at` on the root window.
+        fn open(role: Role, at: (i16, i16)) -> Result<Self, String> {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut child = Command::new(exe)
+                .env(CHILD_ROLE, role.name())
+                .env(CHILD_AT, format!("{},{}", at.0, at.1))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let mut out = BufReader::new(child.stdout.take().ok_or("no child output")?);
+            let mut line = String::new();
+            out.read_line(&mut line).map_err(|e| e.to_string())?;
+            if line.trim() != "ready" {
+                let _ = child.kill();
+                return Err(format!("the other process said {line:?}"));
+            }
+            Ok(Self { child, out })
+        }
+
+        /// Closes the other window; how many keys and buttons it received.
+        fn finish(mut self) -> Result<usize, String> {
+            drop(self.child.stdin.take());
+            let mut line = String::new();
+            self.out.read_line(&mut line).map_err(|e| e.to_string())?;
+            let _ = self.child.wait();
+            line.trim()
+                .parse()
+                .map_err(|_| format!("the other process said {line:?}"))
+        }
+    }
+
+    /// The child run: opens the popup, says `ready`, waits for its input to close, then
+    /// prints how many keys and buttons the popup received.
+    fn child(role: &str) -> ExitCode {
+        let kind = if role == Role::Tooltip.name() {
+            Kind::Tooltip
+        } else {
+            Kind::Menu
+        };
+        let at = std::env::var(CHILD_AT).ok().and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        });
+        let Some((x, y)) = at else {
+            println!("error: no {CHILD_AT}");
+            return ExitCode::FAILURE;
+        };
+        let popup = match Fixture::open(x, y, kind) {
+            Ok(p) => p,
+            Err(e) => {
+                println!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if role == Role::GrabbingMenu.name() {
+            if let Err(e) = popup.grab() {
+                println!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        println!("ready");
+        let _ = std::io::stdout().flush();
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        println!("{}", popup.take().len());
+        ExitCode::SUCCESS
+    }
+
+    /// The share of a PNG's samples that are near white.
+    fn white_share(data: &[u8]) -> Result<f64, String> {
+        let mut reader = png::Decoder::new(data)
+            .read_info()
+            .map_err(|e| e.to_string())?;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+        let samples = &buf[..info.buffer_size()];
+        if samples.is_empty() {
+            return Err("no pixels".into());
+        }
+        let white = samples.iter().filter(|b| **b >= 0xf0).count();
+        Ok(white as f64 / samples.len() as f64)
+    }
+
+    /// Presses and releases the stop hotkey through XTest, as a person would.
+    fn press_hotkey() -> Result<(), String> {
+        let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+        let root = conn.setup().roots[screen].root;
+        let setup = conn.setup();
+        let (min, max) = (setup.min_keycode, setup.max_keycode);
+        let map = conn
+            .get_keyboard_mapping(min, max - min + 1)
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?;
+        let per = usize::from(map.keysyms_per_keycode).max(1);
+        let code = |ks: u32| {
+            map.keysyms
+                .chunks(per)
+                .position(|s| s.contains(&ks))
+                .and_then(|i| u8::try_from(usize::from(min) + i).ok())
+                .ok_or(format!("no key for keysym {ks:#x}"))
+        };
+        let keys = [code(0xffe3)?, code(0xffe9)?, code(0xffeb)?, code(0x2e)?];
+        let fake = |kind: u8, k: u8| {
+            conn.xtest_fake_input(kind, k, CURRENT_TIME, root, 0, 0, 0)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        for k in keys {
+            fake(KEY_PRESS_EVENT, k)?;
+        }
+        for k in keys.iter().rev() {
+            fake(KEY_RELEASE_EVENT, *k)?;
+        }
+        // Wait until the server has handled the presses: a connection closed right after
+        // sending them can lose them.
+        conn.get_input_focus()
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn control() -> Mode {
+        Mode {
+            access: Access::Control,
+            presence: Presence::Foreground,
+        }
+    }
+
+    fn context(now: u64, target: &str) -> AuthorityContext {
+        AuthorityContext {
+            tenant_id: TenantId::new("selftest").expect("tenant id"),
+            principal_id: PrincipalId::new("selftest-user").expect("principal id"),
+            device_id: DeviceId::new("this-machine").expect("device id"),
+            policy_epoch: EPOCH,
+            now_ms: now,
+            received_at_ms: now,
+            target: TargetState {
+                target_id: TargetId::new(target).expect("target id"),
+                resolved: Resolved::Missing,
+            },
+            capability_enabled: ON.allows(),
+        }
+    }
+
+    fn policy() -> Policy {
+        Policy {
+            epoch: EPOCH,
+            layers: vec![PolicyLayer {
+                mode: Some(GovernanceMode::Session),
+                ..Default::default()
+            }],
+        }
+    }
+
+    /// Mints a consent through the store's consent window and accepts the grant with it,
+    /// as the host does after the person approves in the native UI.
+    fn grant(
+        store: &mut GrantStore,
+        consents: &ConsentWindow,
+        id: &str,
+        actions: &[&str],
+        resource: &ResourceRef,
+        now: u64,
+    ) -> Result<(), String> {
+        let grant = Grant {
+            grant_id: GrantId::new(id).expect("grant id"),
+            tenant_id: TenantId::new("selftest").expect("tenant id"),
+            principal_id: PrincipalId::new("selftest-user").expect("principal id"),
+            device_id: DeviceId::new("this-machine").expect("device id"),
+            agent_id: AgentId::new("selftest-agent").expect("agent id"),
+            session_id: SessionId::new("selftest-session").expect("session id"),
+            mode: control(),
+            resource: resource.clone(),
+            actions: actions
+                .iter()
+                .map(|a| ActionName::new(*a).expect("action name"))
+                .collect(),
+            issued_at_ms: now,
+            expires_at_ms: now + 10 * 60_000,
+            policy_epoch: EPOCH,
+            lease_generation: 0,
+        };
+        let scope = ConsentScope {
+            agent: grant.agent_id.clone(),
+            session: grant.session_id.clone(),
+            resource: grant.resource.clone(),
+            mode: grant.mode,
+            actions: grant.actions.clone(),
+            max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+        };
+        let consent = store
+            .mint_consent(consents, scope, now)
+            .map_err(|e| format!("consent refused: {e:?}"))?;
+        store
+            .insert(grant, consent.as_str(), &context(now, "screen"))
+            .map_err(|e| format!("grant refused: {e:?}"))
+    }
+
+    struct Runner {
+        session: ControlSession<LinuxProvider<X11System>>,
+        store: GrantStore,
+        policy: Policy,
+        clock: Clock,
+        resource: ResourceRef,
+        target: String,
+        /// The grant commands run under.
+        grant: &'static str,
+        sent: u32,
+    }
+
+    impl Runner {
+        fn run(&mut self, action: &str, args: Value) -> Result<ActionOutput, RunError> {
+            self.sent += 1;
+            let now = self.clock.now_ms();
+            let Value::Object(args) = args else {
+                unreachable!("args are objects")
+            };
+            let cmd = CommandEnvelope {
+                v: PROTOCOL_VERSION,
+                command_id: CommandId::new(format!("selftest-{}", self.sent)).expect("command id"),
+                trace_id: TraceId::new("selftest").expect("trace id"),
+                tenant_id: TenantId::new("selftest").expect("tenant id"),
+                principal_id: PrincipalId::new("selftest-user").expect("principal id"),
+                device_id: DeviceId::new("this-machine").expect("device id"),
+                target_id: TargetId::new(self.target.as_str()).expect("target id"),
+                grant_id: GrantId::new(self.grant).expect("grant id"),
+                agent_id: AgentId::new("selftest-agent").expect("agent id"),
+                session_id: SessionId::new("selftest-session").expect("session id"),
+                mode: control(),
+                resource: self.resource.clone(),
+                action: ActionName::new(action).expect("action name"),
+                args,
+                policy_epoch: EPOCH,
+                lease_generation: 0,
+                issued_at_ms: now,
+                deadline_ms: now + 30_000,
+                approval: None,
+            };
+            let received = self.clock.receive();
+            let ctx = context(received.at_ms(), &self.target);
+            self.session.run(Request {
+                cmd: &cmd,
+                received: &received,
+                ctx: &ctx,
+                store: &self.store,
+                policy: &self.policy,
+                approval: None,
+                gateway_risk: Risk::Low,
+                within_session_grant: true,
+            })
+        }
+    }
+
+    fn describe(e: RunError) -> String {
+        match e {
+            RunError::Refused(code) => format!("refused: {}", code.as_str()),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// What the provider sees, for a failed step: the fixture listed and focused, and the
+    /// window under `at`.
+    fn diagnose(r: &Runner, window: &WindowId, at: Option<OsPoint>) -> String {
+        let provider = r.session.provider();
+        let backend = provider.backend();
+        let windows = backend.windows();
+        let fixture = windows.iter().find(|w| w.id == *window);
+        let mut text = format!(
+            "fixture listed: {}, focused: {}, keyboard focus: {:?}",
+            fixture.is_some(),
+            fixture.is_some_and(|w| w.focused),
+            backend.keyboard_focus()
+        );
+        if let Some(at) = at {
+            text.push_str(&format!(", under the point: {:?}", backend.window_at(at)));
+        }
+        text
+    }
+
+    /// With `DEWEE_SELFTEST_DESKTOP=wm`, a window manager must run; with
+    /// `wm+compositor`, a compositing manager too, so that a run meant to cover them
+    /// cannot pass without them.
+    fn desktop() -> Option<Outcome> {
+        let wanted = std::env::var("DEWEE_SELFTEST_DESKTOP").ok()?;
+        let compositor = match wanted.as_str() {
+            "wm" => false,
+            "wm+compositor" => true,
+            other => return Some(Outcome::Fail(format!("unknown desktop {other:?}"))),
+        };
+        let check = || -> Result<(bool, bool), String> {
+            let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+            let root = conn.setup().roots[screen].root;
+            let atom = |name: &[u8]| -> Result<u32, String> {
+                Ok(conn
+                    .intern_atom(false, name)
+                    .map_err(|e| e.to_string())?
+                    .reply()
+                    .map_err(|e| e.to_string())?
+                    .atom)
+            };
+            let wm_check = atom(b"_NET_SUPPORTING_WM_CHECK")?;
+            let wm = conn
+                .get_property(false, root, wm_check, AtomEnum::WINDOW, 0, 1)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .value_len
+                > 0;
+            let cm = atom(format!("_NET_WM_CM_S{screen}").as_bytes())?;
+            let cm = conn
+                .get_selection_owner(cm)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .owner
+                != x11rb::NONE;
+            Ok((wm, cm))
+        };
+        Some(match check() {
+            Ok((true, cm)) if cm || !compositor => {
+                Outcome::Pass(format!("window manager running, compositing manager: {cm}"))
+            }
+            Ok((wm, cm)) => Outcome::Fail(format!(
+                "wanted {wanted}: window manager {wm}, compositing manager {cm}"
+            )),
+            Err(e) => Outcome::Fail(e),
+        })
+    }
+
+    fn steps(lane: Arc<StopLane>, mut store: GrantStore) -> Vec<(&'static str, Outcome)> {
+        let mut out = Vec::new();
+        if let Some(desktop) = desktop() {
+            out.push(("desktop", desktop));
+        }
+        let hotkey_lane = Arc::clone(&lane);
+        let system = match X11System::connect(move || hotkey_lane.stop()) {
+            Ok(s) => s,
+            Err(e) => {
+                out.push(("backend", Outcome::Fail(e.to_string())));
+                return out;
+            }
+        };
+        out.push((
+            "stop hotkey registered",
+            match system.hotkey_problem() {
+                None => Outcome::Pass(format!("{STOP_HOTKEY} grabbed")),
+                Some(p) => Outcome::Fail(p),
+            },
+        ));
+        out.push((
+            "takeover",
+            Outcome::Pass(format!("{:?}", system.takeover_support())),
+        ));
+
+        let fixture = match Fixture::open(100, 100, Kind::App) {
+            Ok(f) => f,
+            Err(e) => {
+                out.push(("fixture", Outcome::Fail(e)));
+                return out;
+            }
+        };
+        let Some(owner) = system.owner_of(fixture.window) else {
+            out.push((
+                "fixture owner",
+                Outcome::Fail("the fixture window's owner is not identified".into()),
+            ));
+            return out;
+        };
+        let app: AppId = owner.app.clone();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .and_then(|b| boot_tag(&b))
+            .expect("boot id");
+        let window = window_id(fixture.window, owner.pid, owner.start, &boot).expect("window id");
+        out.push((
+            "fixture owner",
+            Outcome::Pass(format!("window {window} of app {app}")),
+        ));
+
+        let clock = Clock::system();
+        let resource = ResourceRef::new(format!("app:{app}")).expect("app resource");
+        // The store issues its consent window once, as the host takes it at startup.
+        let Some(consents) = store.consent_window() else {
+            out.push(("grant", Outcome::Fail("no consent window".into())));
+            return out;
+        };
+        // Clipboard actions are never granted with others: they get a grant of their own.
+        for (id, actions) in [(INPUT_GRANT, ACTIONS), (CLIPBOARD_GRANT, CLIPBOARD_ACTIONS)] {
+            if let Err(e) = grant(
+                &mut store,
+                &consents,
+                id,
+                actions,
+                &resource,
+                clock.now_ms(),
+            ) {
+                out.push(("grant", Outcome::Fail(e)));
+                return out;
+            }
+        }
+        let provider = LinuxProvider::new(system).interrupt_on(Arc::clone(&lane));
+        let mut r = Runner {
+            session: ControlSession::new(provider, ON),
+            store,
+            policy: policy(),
+            clock,
+            resource,
+            target: format!("window:{window}"),
+            grant: INPUT_GRANT,
+            sent: 0,
+        };
+
+        let focus = r.run("windows.focus", json!({ "window_id": window.as_str() }));
+        std::thread::sleep(Duration::from_millis(300));
+        out.push((
+            "windows.focus",
+            match focus {
+                Ok(_) => Outcome::Pass("fixture window raised".into()),
+                Err(e) => {
+                    Outcome::Fail(format!("{}; {}", describe(e), diagnose(&r, &window, None)))
+                }
+            },
+        ));
+
+        let capture = r.run(
+            "screen.capture",
+            json!({ "target": "window", "window_id": window.as_str() }),
+        );
+        let capture = match capture {
+            Ok(ActionOutput::Capture { capture_id, frame }) => {
+                let t = &frame.transform;
+                // The fixture is white: a capture painted black as covered, by a
+                // compositor overlay counted as covering, shows almost none of it.
+                let white = white_share(&frame.data);
+                out.push((
+                    "screen.capture",
+                    match white {
+                        Ok(share) if share >= 0.9 => Outcome::Pass(format!(
+                            "{}x{} PNG, {} bytes, {:.0}% of it the white fixture",
+                            t.width,
+                            t.height,
+                            frame.data.len(),
+                            share * 100.0
+                        )),
+                        Ok(share) => Outcome::Fail(format!(
+                            "only {:.0}% of the window capture is the white fixture",
+                            share * 100.0
+                        )),
+                        Err(e) => Outcome::Fail(format!("not a readable PNG: {e}")),
+                    },
+                ));
+                Some((capture_id, t.width, t.height))
+            }
+            Ok(other) => {
+                out.push((
+                    "screen.capture",
+                    Outcome::Fail(format!("unexpected {other:?}")),
+                ));
+                None
+            }
+            Err(e) => {
+                out.push(("screen.capture", Outcome::Fail(describe(e))));
+                None
+            }
+        };
+
+        // A click in the middle lands on the fixture.
+        let at = OsPoint { x: 300.0, y: 250.0 };
+        if let Some((capture_id, w, h)) = &capture {
+            fixture.take();
+            let click = r.run(
+                "pointer.click",
+                json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                        "button": "left", "count": 1 }),
+            );
+            std::thread::sleep(Duration::from_millis(200));
+            let got = fixture.take();
+            let hit = got.iter().any(|g| matches!(g, Got::Button));
+            out.push((
+                "pointer.click",
+                match click {
+                    Ok(_) if hit => Outcome::Pass("the fixture received the click".into()),
+                    Ok(_) => Outcome::Fail("sent, but the fixture received no click".into()),
+                    Err(e) => Outcome::Fail(format!(
+                        "{}; {}",
+                        describe(e),
+                        diagnose(&r, &window, Some(at))
+                    )),
+                },
+            ));
+
+            // A window of another process over the fixture: the click is refused, and
+            // nothing reaches either window.
+            let step = "click under another process's window";
+            // Popups open over the fixture's middle, wherever the window manager put it.
+            let over = fixture
+                .origin()
+                .map(|(x, y)| (x.saturating_add(50), y.saturating_add(50)))
+                .unwrap_or((150, 150));
+            match OtherProcess::open(Role::Popup, over) {
+                Ok(other) => {
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
+                    let theirs = other.finish();
+                    let reached = !fixture.take().is_empty() || theirs != Ok(0);
+                    out.push((
+                        step,
+                        match click {
+                            Err(RunError::Refused(FailureCode::TargetUnavailable)) if !reached => {
+                                Outcome::Pass("refused as target_unavailable, nothing sent".into())
+                            }
+                            other => Outcome::Fail(format!(
+                                "{:?}, the other window got {theirs:?}",
+                                other.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
+            }
+
+            // The fixture's own menu holds the pointer and keyboard: input under the
+            // window's constraint goes to it.
+            let step = "menu of the granted window holding a grab";
+            match Fixture::open(over.0, over.1, Kind::Menu).and_then(|m| m.grab().map(|()| m)) {
+                Ok(menu) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    let typed = r.run("keyboard.type", json!({ "text": "ok" }));
+                    std::thread::sleep(Duration::from_millis(200));
+                    let got = menu.take();
+                    let clicked = got.iter().any(|g| matches!(g, Got::Button));
+                    let keys = got.iter().filter(|g| matches!(g, Got::Key { .. })).count();
+                    out.push((
+                        step,
+                        match (click, typed) {
+                            (Ok(_), Ok(_)) if clicked && keys == 2 => {
+                                Outcome::Pass("the menu received the click and both keys".into())
+                            }
+                            (c, t) => Outcome::Fail(format!(
+                                "click {:?}, type {:?}, menu got {got:?}",
+                                c.map_err(describe),
+                                t.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
+            }
+            fixture.take();
+
+            // The fixture's own menu holds the grab, but a tooltip of another process is
+            // the topmost popup: whose grab it is cannot be told, so input is refused.
+            let step = "own menu's grab under another process's tooltip";
+            let menu = Fixture::open(over.0, over.1, Kind::Menu).and_then(|m| m.grab().map(|()| m));
+            match menu.and_then(|m| OtherProcess::open(Role::Tooltip, over).map(|t| (m, t))) {
+                Ok((menu, tooltip)) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    let typed = r.run("keyboard.type", json!({ "text": "no" }));
+                    std::thread::sleep(Duration::from_millis(200));
+                    let theirs = tooltip.finish();
+                    let reached =
+                        !menu.take().is_empty() || !fixture.take().is_empty() || theirs != Ok(0);
+                    out.push((
+                        step,
+                        match (click, typed) {
+                            (
+                                Err(RunError::Refused(FailureCode::TargetUnavailable)),
+                                Err(RunError::Refused(FailureCode::SecureInput)),
+                            ) if !reached => Outcome::Pass(
+                                "click refused as target_unavailable, typing as secure_input, \
+                                 nothing sent"
+                                    .into(),
+                            ),
+                            (c, t) => Outcome::Fail(format!(
+                                "click {:?}, type {:?}, the tooltip got {theirs:?}",
+                                c.map_err(describe),
+                                t.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
+            }
+            fixture.take();
+
+            // Another process's menu holds the grab: refused under the window's
+            // constraint, nothing sent.
+            let step = "grab by another process's menu";
+            match OtherProcess::open(Role::GrabbingMenu, over) {
+                Ok(other) => {
+                    let click = r.run(
+                        "pointer.click",
+                        json!({ "capture_id": capture_id.as_str(), "x": w / 2, "y": h / 2,
+                                "button": "left", "count": 1 }),
+                    );
+                    let typed = r.run("keyboard.type", json!({ "text": "no" }));
+                    std::thread::sleep(Duration::from_millis(200));
+                    let theirs = other.finish();
+                    let reached = !fixture.take().is_empty() || theirs != Ok(0);
+                    out.push((
+                        step,
+                        match (click, typed) {
+                            (
+                                Err(RunError::Refused(FailureCode::TargetUnavailable)),
+                                Err(RunError::Refused(FailureCode::SecureInput)),
+                            ) if !reached => Outcome::Pass(
+                                "click refused as target_unavailable, typing as secure_input, \
+                                 nothing sent"
+                                    .into(),
+                            ),
+                            (c, t) => Outcome::Fail(format!(
+                                "click {:?}, type {:?}, the other window got {theirs:?}",
+                                c.map_err(describe),
+                                t.map_err(describe)
+                            )),
+                        },
+                    ));
+                }
+                Err(e) => out.push((step, Outcome::Fail(e))),
+            }
+        } else {
+            out.push((
+                "pointer.click",
+                Outcome::Skip("no capture to click in".into()),
+            ));
+        }
+
+        let before = r.session.provider().backend().seconds_since_human_input();
+        fixture.take();
+        let typed = r.run("keyboard.type", json!({ "text": TYPED }));
+        std::thread::sleep(Duration::from_millis(300));
+        let text = fixture.typed(&fixture.take());
+        out.push((
+            "keyboard.type",
+            match typed {
+                Ok(_) if text == TYPED => {
+                    Outcome::Pass("the fixture received exactly the text".into())
+                }
+                Ok(_) => Outcome::Fail(format!("the fixture received {text:?}")),
+                Err(e) => {
+                    Outcome::Fail(format!("{}; {}", describe(e), diagnose(&r, &window, None)))
+                }
+            },
+        ));
+        let after = r.session.provider().backend().seconds_since_human_input();
+        out.push((
+            "own input is not human input",
+            match (before, after) {
+                (Some(b), Some(a)) if a >= b => {
+                    Outcome::Pass(format!("idle {b:.1}s, then {a:.1}s"))
+                }
+                (Some(b), Some(a)) => Outcome::Fail(format!("idle went from {b:.1}s to {a:.1}s")),
+                _ => Outcome::Skip("no XInput 2 on this server".into()),
+            },
+        ));
+
+        // The clipboard, under its own grant.
+        let text = "dewee selftest clipboard";
+        r.grant = CLIPBOARD_GRANT;
+        let wrote = r.run("clipboard.write", json!({ "text": text }));
+        std::thread::sleep(Duration::from_millis(100));
+        let read = r.run("clipboard.read", json!({}));
+        r.grant = INPUT_GRANT;
+        out.push((
+            "clipboard",
+            match (wrote, read) {
+                (Ok(_), Ok(ActionOutput::Text(t))) if t == text => {
+                    Outcome::Pass("written and read back under its own grant".into())
+                }
+                (w, rd) => Outcome::Fail(format!(
+                    "write {:?}, read {:?}",
+                    w.map_err(describe),
+                    rd.map_err(describe)
+                )),
+            },
+        ));
+
+        // A second backend cannot take the hotkey, so it refuses input.
+        match X11System::connect(|| {}) {
+            Ok(second) => {
+                let mut p = LinuxProvider::new(second);
+                let typing = DesktopAction::TypeText { text: "x".into() };
+                out.push((
+                    "input without the stop hotkey",
+                    match (p.backend().stop_hotkey_active(), p.preflight(&typing)) {
+                        (false, Err(ProviderError::UnsupportedEnvironment)) => {
+                            Outcome::Pass("refused as unsupported_environment".into())
+                        }
+                        other => Outcome::Fail(format!("{other:?}")),
+                    },
+                ));
+            }
+            Err(e) => out.push((
+                "input without the stop hotkey",
+                Outcome::Fail(e.to_string()),
+            )),
+        }
+
+        // The hotkey, pressed through XTest, stops the lane during a wait.
+        let started = Instant::now();
+        let presser = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            press_hotkey()
+        });
+        let waited = r.run("observe.wait", json!({ "ms": 5_000 }));
+        let pressed = presser
+            .join()
+            .unwrap_or_else(|_| Err("the presser panicked".into()));
+        let stopped = lane.state() != LaneState::Running;
+        let outcome = match (pressed, stopped) {
+            (Err(e), _) => Outcome::Fail(format!("could not press the hotkey: {e}")),
+            (Ok(()), false) => Outcome::Fail(format!("{STOP_HOTKEY} did not stop the lane")),
+            (Ok(()), true) => {
+                let early = started.elapsed() < Duration::from_millis(4_500);
+                let after = r.run("keyboard.type", json!({ "text": "after stop" }));
+                match (waited.is_ok() && early, after) {
+                    (true, Err(RunError::Refused(FailureCode::Stopped))) => Outcome::Pass(format!(
+                        "the wait ended after {} ms and the next command was refused as stopped",
+                        started.elapsed().as_millis()
+                    )),
+                    (_, after) => Outcome::Fail(format!(
+                        "after the hotkey: wait {waited:?}, next command {:?}",
+                        after.map_err(describe)
+                    )),
+                }
+            }
+        };
+        out.push(("stop hotkey", outcome));
+        out
+    }
+
+    pub fn main() -> ExitCode {
+        if let Ok(role) = std::env::var(CHILD_ROLE) {
+            return child(&role);
+        }
+        if std::env::var("DEWEE_SELFTEST").as_deref() != Ok("1") {
+            println!(
+                "selftest: skipped: set DEWEE_SELFTEST=1 to drive this display (only windows \
+                 the test opens itself)"
+            );
+            return ExitCode::SUCCESS;
+        }
+        match SessionKind::from_env() {
+            Some(SessionKind::X11) => {}
+            Some(SessionKind::Wayland) => {
+                println!(
+                    "selftest: SKIP input: this is a Wayland session, and the Wayland portal \
+                     backend is not built yet"
+                );
+                return ExitCode::SUCCESS;
+            }
+            None => {
+                println!("selftest: skipped: no graphical session (DISPLAY is not set)");
+                return ExitCode::SUCCESS;
+            }
+        }
+        let store = GrantStore::new();
+        let lane = Arc::clone(store.device_lane());
+        let results = steps(lane, store);
+        let mut failed = false;
+        for (name, outcome) in &results {
+            let (label, detail) = match outcome {
+                Outcome::Pass(d) => ("PASS", d),
+                Outcome::Skip(d) => ("SKIP", d),
+                Outcome::Fail(d) => {
+                    failed = true;
+                    ("FAIL", d)
+                }
+            };
+            println!("selftest: {label} {name}: {detail}");
+        }
+        if failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        }
+    }
+}
