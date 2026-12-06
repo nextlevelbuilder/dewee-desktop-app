@@ -301,9 +301,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # ubuntu-22.04 is the Linux release runner (the oldest libpipewire the app is built
-        # against).
-        os: [ubuntu-latest, ubuntu-22.04, macos-latest, windows-latest]
+        # ubuntu-24.04, pinned, is the runner the release builds the Linux broker on.
+        os: [ubuntu-latest, ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -409,7 +408,7 @@ jobs:
           cargo test --locked --all-features
 
   # The device broker sidecar, built and placed by the same script as the release workflow
-  # (which publishes; never dispatch it to test this), on the release's Linux runner and
+  # (which publishes; never dispatch it to test this), on the release's Linux broker runner and
   # for both halves of the universal macOS app.
   device-broker-sidecar:
     needs: changes
@@ -418,7 +417,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          # The release builds the Linux broker on stock Ubuntu 24.04.
+          - os: ubuntu-24.04
             triples: ""
           - os: macos-latest
             triples: aarch64-apple-darwin x86_64-apple-darwin
@@ -437,12 +437,11 @@ jobs:
         with:
           workspaces: crates
           key: device-broker-${{ matrix.os }}
-      # The release job's packages: the WebView's and the broker's (libpipewire, clang).
+      # The release's broker job packages: libpipewire and libdbus from the distribution,
+      # and clang for bindgen.
       - if: runner.os == 'Linux'
         timeout-minutes: 20
-        run: >-
-          .github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev
-          librsvg2-dev patchelf libpipewire-0.3-dev clang pkg-config
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
       # Both channels' names; the second run only copies, as cargo has already built.
       - run: .github/scripts/build-device-broker.sh beta ${{ matrix.triples }}
       - run: .github/scripts/build-device-broker.sh stable ${{ matrix.triples }}
