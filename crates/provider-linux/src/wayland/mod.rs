@@ -177,9 +177,9 @@ pub trait Portal {
 /// the top left corner rounded down and the bottom right one up. `None` when the area is
 /// empty or not a finite size.
 fn pixel_area(rect: OsRect, kx: f64, ky: f64) -> Option<Bounds> {
-    let (x0, y0) = ((rect.x * kx).floor(), (rect.y * ky).floor());
-    let x1 = ((rect.x + rect.width) * kx).ceil();
-    let y1 = ((rect.y + rect.height) * ky).ceil();
+    let (x0, y0) = (snap(rect.x * kx).floor(), snap(rect.y * ky).floor());
+    let x1 = snap((rect.x + rect.width) * kx).ceil();
+    let y1 = snap((rect.y + rect.height) * ky).ceil();
     let finite = [x0, y0, x1, y1].iter().all(|v| v.is_finite());
     if !finite || x1 <= x0 || y1 <= y0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return None;
@@ -190,6 +190,20 @@ fn pixel_area(rect: OsRect, kx: f64, ky: f64) -> Option<Bounds> {
         width: u32::try_from((x1 - x0) as i64).ok()?,
         height: u32::try_from((y1 - y0) as i64).ok()?,
     })
+}
+
+/// How far from a whole pixel an edge may land and still count as on it.
+const PIXEL_EPSILON: f64 = 1e-6;
+
+/// `v`, or the whole number it is within [`PIXEL_EPSILON`] of: an edge that floating point
+/// puts at 7.000000000000001 is on pixel 7, and rounding it out would take one more.
+fn snap(v: f64) -> f64 {
+    let whole = v.round();
+    if (v - whole).abs() < PIXEL_EPSILON {
+        whole
+    } else {
+        v
+    }
 }
 
 /// Linux evdev codes for the mouse buttons (`BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`).
