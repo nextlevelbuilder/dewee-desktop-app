@@ -110,6 +110,8 @@ impl Launcher for FakeLauncher {
 /// The server's switch and answers, and what was asked of it.
 struct ServerState {
     session: Option<String>,
+    /// Bumped by each sign-in or refresh.
+    sign_in_mark: u64,
     switch_on: bool,
     /// Switch reads that fail before one answers.
     switch_failures: u32,
@@ -125,6 +127,10 @@ struct FakeGateway(Arc<Mutex<ServerState>>);
 impl Gateway for FakeGateway {
     fn session(&self) -> Option<String> {
         self.0.lock().unwrap().session.clone()
+    }
+
+    fn sign_in_mark(&self) -> u64 {
+        self.0.lock().unwrap().sign_in_mark
     }
 
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
@@ -262,6 +268,7 @@ fn harness(setup: Setup) -> Harness {
     };
     let server = Arc::new(Mutex::new(ServerState {
         session: Some("acct_lan".into()),
+        sign_in_mark: 1,
         switch_on: true,
         switch_failures: 0,
         ticket_failure: None,
@@ -852,6 +859,28 @@ async fn a_sign_in_without_computer_use_asks_to_sign_in_again_and_keeps_the_app_
         h.server.lock().unwrap().session.as_deref(),
         Some("acct_lan")
     );
+
+    // The same person signs in again, now with Computer Use: the same broker connects.
+    {
+        let mut server = h.server.lock().unwrap();
+        server.sign_in_mark += 1;
+        server.enrol = Ok(());
+    }
+    assert_eq!(broker.recv().await["type"], "connect");
+    let view = h.wait("connected", |v| v.not_connected.is_none()).await;
+    assert_eq!(view.status, Status::Running);
+    assert_eq!(h.launches(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_refresh_of_the_same_account_keeps_the_broker_running() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().sign_in_mark += 1;
+    // The session poll runs and finds the same account: nothing is ended or sent.
+    assert!(broker.quiet().await);
+    assert_eq!(h.handle.view().status, Status::Running);
+    assert_eq!(h.launches(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

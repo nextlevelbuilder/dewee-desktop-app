@@ -50,7 +50,7 @@ async function loadComputerUse(session: DesktopSession | null, locale: () => Loc
     if (session) followWorkspace(hostBridge, session.capabilities, (signal) => session.workspace(signal), locale);
     return host;
   } catch (error) {
-    console.error("Dewee could not load Computer Use", error);
+    console.warn("Dewee went on without Computer Use", error);
     return null;
   }
 }

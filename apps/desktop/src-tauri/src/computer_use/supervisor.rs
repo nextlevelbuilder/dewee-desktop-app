@@ -207,6 +207,9 @@ struct Broker {
     device_id: Option<String>,
     /// The device was enrolled again in this run after the server no longer knew it.
     reenrolled: bool,
+    /// The sign-in lacked Computer Use; this is the sign-in it was seen with, so the next
+    /// one (signing in again) tries once more.
+    sign_in_again: Option<u64>,
     ticket_in_flight: bool,
     ticket_due: bool,
     last_ticket: Option<Instant>,
@@ -397,6 +400,7 @@ impl Actor {
                     // Another account, or signed out: nothing of the previous one runs on.
                     self.change_scope(None, session);
                 }
+                self.after_sign_in_again();
             }
         }
         self.reconcile();
@@ -555,6 +559,7 @@ impl Actor {
             public_key: None,
             device_id: None,
             reenrolled: false,
+            sign_in_again: None,
             ticket_in_flight: false,
             ticket_due: false,
             last_ticket: None,
@@ -729,7 +734,31 @@ impl Actor {
         after.max(self.cfg.ticket_gap.saturating_mul(6))
     }
 
-    fn server_failure(&mut self, failure: GatewayFailure) -> bool {
+    /// Once the person signed in again, enrols or fetches a relay key again.
+    fn after_sign_in_again(&mut self) {
+        let Some(gateway) = self.deps.gateway.clone() else {
+            return;
+        };
+        let Some(b) = self.broker.as_mut() else {
+            return;
+        };
+        let Some(mark) = b.sign_in_again else {
+            return;
+        };
+        if gateway.sign_in_mark() == mark {
+            return;
+        }
+        b.sign_in_again = None;
+        let (run, enrolled) = (b.run, b.device_id.is_some());
+        self.view.not_connected = None;
+        if enrolled {
+            self.fetch_ticket(run);
+        } else {
+            self.enrol(run);
+        }
+    }
+
+    fn server_failure(&mut self, run: u64, failure: GatewayFailure) -> bool {
         match failure {
             GatewayFailure::SignedOut => {
                 self.session = None;
@@ -742,6 +771,10 @@ impl Actor {
             GatewayFailure::SignInAgain => {
                 eprintln!("Computer Use: this sign-in does not include Computer Use");
                 self.view.not_connected = Some(NotConnected::SignInAgain);
+                let mark = self.deps.gateway.as_ref().map(|g| g.sign_in_mark());
+                if let Some(b) = self.current_mut(run) {
+                    b.sign_in_again = mark;
+                }
                 true
             }
             _ => false,
@@ -759,7 +792,7 @@ impl Actor {
                 }
                 self.fetch_ticket(run);
             }
-            Err(failure) if self.server_failure(failure) => {}
+            Err(failure) if self.server_failure(run, failure) => {}
             Err(GatewayFailure::EnrolmentRefused) => {
                 eprintln!("Computer Use: the server refused to enrol this device");
                 self.view.not_connected = Some(NotConnected::EnrolmentRefused);
@@ -815,7 +848,7 @@ impl Actor {
         b.ticket_in_flight = false;
         let ticket = match result {
             Ok(ticket) => ticket,
-            Err(failure) if self.server_failure(failure) => return,
+            Err(failure) if self.server_failure(run, failure) => return,
             Err(GatewayFailure::DeviceUnknown) => {
                 // The installation was removed: enrol the same key again, once per run.
                 let again = self.current_mut(run).is_some_and(|b| {

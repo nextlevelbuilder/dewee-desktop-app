@@ -39,6 +39,9 @@ pub enum GatewayFailure {
 pub trait Gateway: Send + Sync {
     /// The signed-in account, while someone is signed in.
     fn session(&self) -> Option<String>;
+    /// Changes whenever the session does, a token refresh included: tells a new sign-in of
+    /// the same account apart from the one before.
+    fn sign_in_mark(&self) -> u64;
     /// Whether the workspace reports Computer Use `on`.
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>>;
     /// Enrols the install key and answers the device id.
@@ -109,6 +112,10 @@ impl Gateway for SessionGateway {
             SessionView::SignedIn { account } => Some(account.id),
             SessionView::SignedOut { .. } => None,
         }
+    }
+
+    fn sign_in_mark(&self) -> u64 {
+        self.0.snapshot().generation
     }
 
     fn server_switch(&self, workspace_id: String) -> Pending<Result<bool, GatewayFailure>> {
