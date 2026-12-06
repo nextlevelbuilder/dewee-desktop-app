@@ -2,9 +2,12 @@
 //!
 //! Only the ticket names the socket (`ws_url`), and only when the Gateway has a public URL
 //! configured: the server builds it from that URL, `https` giving `wss://<host>/ws` and
-//! `http` giving `ws://`. The host never derives a socket from anything else. It takes
-//! `wss://`, and `ws://` only to this computer itself (`localhost`, `127.0.0.1`, `::1`), for a
-//! Gateway run locally in development.
+//! `http` giving `ws://`. The host never derives a socket from anything else. The address
+//! rule is the broker's own (`dewee-relay-url`), so the host refuses exactly what the broker
+//! would: `wss://`, and `ws://` only to this computer itself (`localhost`, `127.0.0.1`,
+//! `[::1]`), for a Gateway run locally in development.
+
+use dewee_relay_url::RelayUrl;
 
 use super::wire::MAX_WS_URL_BYTES;
 
@@ -23,33 +26,12 @@ pub fn check(ws_url: Option<&str>) -> Result<String, SocketRefused> {
         None | Some("") => return Err(SocketRefused::NotConfigured),
         Some(raw) => raw,
     };
-    if raw.len() > MAX_WS_URL_BYTES || !raw.bytes().all(|b| b.is_ascii_graphic()) {
+    if raw.len() > MAX_WS_URL_BYTES {
         return Err(SocketRefused::Insecure);
     }
-    let url = url::Url::parse(raw).map_err(|_| SocketRefused::Insecure)?;
-    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
-        return Err(SocketRefused::Insecure);
-    }
-    let host = url.host().ok_or(SocketRefused::Insecure)?;
-    let allowed = match url.scheme() {
-        "wss" => true,
-        "ws" => is_loopback(&host),
-        _ => false,
-    };
-    if allowed {
-        Ok(raw.to_string())
-    } else {
-        Err(SocketRefused::Insecure)
-    }
-}
-
-/// This computer itself, named exactly.
-fn is_loopback(host: &url::Host<&str>) -> bool {
-    match host {
-        url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
-        url::Host::Ipv4(ip) => *ip == std::net::Ipv4Addr::LOCALHOST,
-        url::Host::Ipv6(ip) => *ip == std::net::Ipv6Addr::LOCALHOST,
-    }
+    RelayUrl::parse(raw)
+        .map(|url| url.as_str().to_string())
+        .ok_or(SocketRefused::Insecure)
 }
 
 #[cfg(test)]
@@ -96,6 +78,23 @@ mod tests {
         }
         let long = format!("wss://gateway.example/{}", "a".repeat(MAX_WS_URL_BYTES));
         assert_eq!(check(Some(&long)), Err(SocketRefused::Insecure));
+    }
+
+    /// Spellings a general URL parser would read as this computer or as `wss://`, which the
+    /// broker refuses: the host refuses them too, so they never reach the broker.
+    #[test]
+    fn refuses_every_spelling_the_broker_refuses() {
+        for url in [
+            "ws://127.1/ws",
+            "ws://0x7f000001/ws",
+            "WSS://gateway.example/ws",
+            "Ws://localhost/ws",
+            "ws://localhost:/ws",
+            "wss://gateway.example:/ws",
+        ] {
+            assert_eq!(check(Some(url)), Err(SocketRefused::Insecure), "{url}");
+            assert_eq!(RelayUrl::parse(url), None, "{url}");
+        }
     }
 
     #[test]
