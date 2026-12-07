@@ -1164,7 +1164,7 @@ async fn an_approval_waits_only_for_the_time_the_broker_gives_it() {
     let mut h = harness(Setup::default());
     let mut broker = h.connected().await;
     let mut first = approval_request("apr-1");
-    first["wait_ms"] = json!(200);
+    first["wait_ms"] = json!(400);
     let mut second = approval_request("apr-2");
     second["wait_ms"] = json!(100);
     broker.send(first).await;

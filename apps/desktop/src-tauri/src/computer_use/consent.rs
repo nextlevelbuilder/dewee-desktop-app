@@ -349,6 +349,19 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
 /// language: who asks, on what, and for a write where it goes, how, how much and the start
 /// of what it writes, escaped and apart from the trusted text. The approval is for that one
 /// command, once.
+/// How long an approval prompt waits, as the person reads it: the broker's `wait_ms`, at
+/// most 5 minutes; whole minutes from 2 minutes up, seconds below.
+fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
+    let secs = wait_ms.map_or(300, |ms| ms.min(300_000) / 1000);
+    match (secs >= 120, locale) {
+        (true, Locale::En) => format!("{} minutes", (secs + 30) / 60),
+        (true, Locale::Vi) => format!("{} phút", (secs + 30) / 60),
+        (false, Locale::En) if secs == 1 => "1 second".to_string(),
+        (false, Locale::En) => format!("{secs} seconds"),
+        (false, Locale::Vi) => format!("{secs} giây"),
+    }
+}
+
 pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
     let agent = plain(&request.agent_name, MAX_NAME_CHARS);
     let agent = if agent.is_empty() {
@@ -381,7 +394,10 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             lines.push(format!(
                 "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
             ));
-            lines.push("Without an answer within 5 minutes, this is refused.".to_string());
+            lines.push(format!(
+                "Without an answer within {}, this is refused.",
+                wait_text(request.wait_ms, locale)
+            ));
             Prompt {
                 title: "Allow this change?".into(),
                 message: lines.join("\n\n"),
@@ -400,7 +416,10 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             lines.push(format!(
                 "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
             ));
-            lines.push("Nếu bạn không trả lời trong 5 phút, yêu cầu sẽ bị từ chối.".to_string());
+            lines.push(format!(
+                "Nếu bạn không trả lời trong {}, yêu cầu sẽ bị từ chối.",
+                wait_text(request.wait_ms, locale)
+            ));
             Prompt {
                 title: "Cho phép thay đổi này?".into(),
                 message: lines.join("\n\n"),
@@ -680,6 +699,18 @@ mod tests {
             .chars()
             .any(|c| (c.is_control() && c != '\n') || is_format(c)));
         assert!(p.message.contains("within 5 minutes"));
+        let mut soon = request.clone();
+        soon.wait_ms = Some(299_400);
+        assert!(approval_prompt(&soon, Locale::En, stop_keys(Os::Linux))
+            .message
+            .contains("within 5 minutes"));
+        soon.wait_ms = Some(60_000);
+        assert!(approval_prompt(&soon, Locale::En, stop_keys(Os::Linux))
+            .message
+            .contains("within 60 seconds"));
+        assert!(approval_prompt(&soon, Locale::Vi, stop_keys(Os::Linux))
+            .message
+            .contains("trong 60 giây"));
         assert_eq!(p.allow, "Allow once");
         let vi = approval_prompt(&request, Locale::Vi, stop_keys(Os::Linux));
         assert!(vi

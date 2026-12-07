@@ -75,7 +75,7 @@ Owner test on the macOS and Linux beta, against staging:
 
 1. Ask for a folder from an agent. The consent prompt names no path; Allow opens the system folder picker; the granted folder shows by its base name only.
 2. Cancel the picker, and separately press Don't allow: no grant either way.
-3. Ask the agent to write a text file. The approval prompt shows the path, create or replace, the size and the start of the content between rules, with any hidden character shown as a marker. Allow once writes it; Don't allow, or no answer for 5 minutes, writes nothing. A file of more than 20 lines shows only its first 20, marked as its start. A binary file shows "binary" and its size.
+3. Ask the agent to write a text file. The approval prompt shows the path, create or replace, the size and the start of the content between rules, with any hidden character shown as a marker. Allow once writes it; Don't allow, or no answer within the time the prompt states (at most 5 minutes), writes nothing. A file of more than 20 lines shows only its first 20, marked as its start. A binary file shows "binary" and its size.
 4. Press stop while a prompt is open: the prompt closes and nothing is written.
 5. With an approval prompt open, ask the agent to click or type into it: nothing reaches the prompt.
 6. Ask the agent to write a file of many short lines: the approval prompt stays usable, with its buttons on screen.
