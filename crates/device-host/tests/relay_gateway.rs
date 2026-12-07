@@ -1901,6 +1901,10 @@ fn a_takeover_pause_closes_approval_prompts_and_opens_none() {
         "computer.approval.request",
         approval_request("apr-2", &resource),
     );
+    // The relay handles its events in order: once this command is answered, the request
+    // before it was handled while paused.
+    let outcome = run_command(&mut peer, typed("cmd-3"));
+    assert_eq!(outcome["status"], "failed", "{outcome}");
     broker.host(json!({"type": "resume"}));
     let state = peer.expect("computer.control.state");
     peer.ok(

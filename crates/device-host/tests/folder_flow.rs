@@ -621,6 +621,9 @@ fn a_write_runs_only_with_an_approval_given_here_once_for_those_parameters() {
     env.assert_no_path_sent();
 }
 
+/// A change to the preview the person sees.
+type Forge = fn(&mut Value);
+
 #[test]
 fn an_approval_runs_only_the_command_its_prompt_showed() {
     let mut env = Env::new(true);
@@ -652,7 +655,7 @@ fn an_approval_runs_only_the_command_its_prompt_showed() {
     // Each field of the preview counts.
     let text = draft(b"hello");
     let binary = draft(b"\0\x01");
-    let cases: [(Value, fn(&mut Value)); 5] = [
+    let cases: [(Value, Forge); 5] = [
         (text.clone(), |p| p["path"] = json!("other.md")),
         (text.clone(), |p| p["mode"] = json!("replace")),
         (text.clone(), |p| {
