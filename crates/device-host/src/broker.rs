@@ -15,9 +15,9 @@ use crate::output::encode_output;
 use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
-    parse_grant_request, ApprovalRequest, Clock, ControlSession, DesktopAction, DesktopProvider,
-    Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request,
-    RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    parse_grant_request, ApprovalPreview, ApprovalRequest, Clock, ControlSession, DesktopAction,
+    DesktopProvider, Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received,
+    Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
@@ -309,6 +309,19 @@ impl<P: DesktopProvider> fmt::Debug for Broker<P> {
 /// Opens the folder `cmd` names, when it is one the person signed in picked on this
 /// device. A folder that cannot be opened as picked stays closed, and the run refuses the
 /// command. Returns the folder to close after the run.
+/// True when `preview`, what the person approved, is exactly the preview of `cmd`'s own
+/// arguments. Only `files.write` asks for approval; anything else shows nothing it runs.
+fn shows_command(preview: &ApprovalPreview, cmd: &CommandEnvelope) -> bool {
+    match FilesAction::parse(&cmd.action, &cmd.args) {
+        Ok(FilesAction::Write {
+            path,
+            content,
+            mode,
+        }) => ApprovalPreview::of_write(&path, mode, &content) == *preview,
+        _ => false,
+    }
+}
+
 fn open_folder<P: DesktopProvider>(
     session: &mut ControlSession<P>,
     store: &GrantStore,
@@ -852,12 +865,18 @@ impl<P: DesktopProvider> Broker<P> {
     /// command's resource, action and parameters, to the person signed in, and it is
     /// still unused and in time. It is used up here: a command sent again under another
     /// id asks again. Any other approval the command carries counts for nothing.
+    ///
+    /// The person approved what the prompt showed, and the Gateway sent both the preview
+    /// and the digest, so the preview is rebuilt from the command's own arguments: an
+    /// approval whose prompt showed anything else is spent and refused `approval_mismatch`.
     fn take_approval(
         &mut self,
         cmd: &CommandEnvelope,
         connection: &Connection,
-    ) -> Option<Approval> {
-        let carried = cmd.approval.as_ref()?;
+    ) -> Result<Option<Approval>, FailureCode> {
+        let Some(carried) = cmd.approval.as_ref() else {
+            return Ok(None);
+        };
         self.end_unanswered_approvals();
         let owner = FolderOwner {
             tenant_id: connection.tenant_id.clone(),
@@ -874,13 +893,18 @@ impl<P: DesktopProvider> Broker<P> {
                 && r.session_id == cmd.session_id
                 && r.grant_id == cmd.grant_id
                 && g.owner == owner
-        })?;
-        let given = self.given.remove(index)?;
+        });
+        let Some(given) = index.and_then(|i| self.given.remove(i)) else {
+            return Ok(None);
+        };
+        if !shows_command(&given.request.preview, cmd) {
+            return Err(FailureCode::ApprovalMismatch);
+        }
         // Checked here against the prompt's own time; the store records the use, and an
         // approval given after the store opened outlives anything it may refuse from
         // before a restart.
         let expires_at_ms = self.clock.now_ms().saturating_add(MAX_APPROVAL_LIFETIME_MS);
-        Some(Approval {
+        Ok(Some(Approval {
             approver_id: owner.principal_id,
             approver_kind: ApproverKind::Human,
             command_id: cmd.command_id.clone(),
@@ -893,7 +917,7 @@ impl<P: DesktopProvider> Broker<P> {
             params_digest: given.request.params_digest,
             policy_epoch: connection.policy.epoch,
             expires_at_ms,
-        })
+        }))
     }
 
     /// A grant the Gateway created from the consent `consent_id`. The store accepts it
@@ -1020,11 +1044,14 @@ impl<P: DesktopProvider> Broker<P> {
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
                 Err(RunError::Refused(FailureCode::ApprovalMismatch))
             }
-            (Some(connection), Some(device_id)) => {
+            (Some(connection), Some(device_id)) => 'run: {
                 let ctx = self.context(&connection, &device_id);
                 // An approval counts only when this device's own prompt gave it. An action
                 // that needs one is never inside the session grant alone.
-                let local = self.take_approval(parsed.command(), &connection);
+                let local = match self.take_approval(parsed.command(), &connection) {
+                    Ok(local) => local,
+                    Err(code) => break 'run Err(RunError::Refused(code)),
+                };
                 let approval = local.as_ref().or(inputs.approval);
                 let approved_here = is_high_risk(parsed.action.as_str());
                 let within_session_grant = inputs.within_session_grant && !approved_here;

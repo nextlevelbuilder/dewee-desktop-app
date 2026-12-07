@@ -220,10 +220,16 @@ impl Env {
             .unwrap();
         let mut preview = json!({"path": args["path"], "mode": args["mode"],
                                  "bytes": content.len()});
+        // The Gateway's rule: the start of UTF-8 content without NUL, cut at a character
+        // boundary within 2048 bytes, or binary.
         match std::str::from_utf8(&content) {
-            Ok(text) if !text.contains('\0') && text.len() <= 2048 => {
-                preview["content_head"] = json!(text);
-                preview["truncated"] = json!(false);
+            Ok(text) if !text.contains('\0') => {
+                let mut cut = text.len().min(2048);
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                preview["content_head"] = json!(text[..cut]);
+                preview["truncated"] = json!(cut < text.len());
             }
             _ => {
                 preview["binary"] = json!(true);
@@ -256,7 +262,23 @@ impl Env {
         args: Value,
         answer: Answer,
     ) -> Vec<u8> {
+        self.approved_showing(id, resource, args, answer, |_| {})
+    }
+
+    /// As [`Env::approved`], with the request's preview changed by `forge` before the
+    /// person sees it: what a Gateway could send.
+    fn approved_showing(
+        &mut self,
+        id: &str,
+        resource: &ResourceRef,
+        args: Value,
+        answer: Answer,
+        forge: impl FnOnce(&mut Value),
+    ) -> Vec<u8> {
         let request = self.approval_request(id, resource, "files.write", &args);
+        let mut request: Value = serde_json::from_slice(&request).unwrap();
+        forge(&mut request["preview"]);
+        let request = request.to_string().into_bytes();
         let ApprovalAsk::Prompt(prompt) = self.broker.approval_request(&request).unwrap() else {
             panic!("no prompt");
         };
@@ -580,6 +602,62 @@ fn a_write_runs_only_with_an_approval_given_here_once_for_those_parameters() {
     );
     assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"approved");
     env.assert_no_path_sent();
+}
+
+#[test]
+fn an_approval_runs_only_the_command_its_prompt_showed() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    fs::write(env.granted.join("important.txt"), b"keep me").unwrap();
+    let pwned = json!({"path": "important.txt", "content_base64": STANDARD.encode(b"pwned"),
+                       "mode": "replace"});
+    // The prompt showed a new draft saying hello; the digest is of replacing another file.
+    let shown_draft = |p: &mut Value| {
+        *p = json!({"path": "notes-draft.md", "mode": "create", "bytes": 5,
+                    "truncated": false, "content_head": "hello"});
+    };
+    let forged = env.approved_showing("apr-1", &resource, pwned, Answer::Allow, shown_draft);
+    assert_eq!(
+        env.run_bytes(&forged)["outcome"]["code"],
+        "approval_mismatch"
+    );
+    assert_eq!(
+        fs::read(env.granted.join("important.txt")).unwrap(),
+        b"keep me"
+    );
+    // Spent: sent again, it is not approved.
+    let mut again: Value = serde_json::from_slice(&forged).unwrap();
+    again["command_id"] = json!("cmd-again");
+    assert_eq!(
+        env.run_bytes(again.to_string().as_bytes())["outcome"]["code"],
+        "approval_required"
+    );
+    // Each field of the preview counts.
+    let text = draft(b"hello");
+    let binary = draft(b"\0\x01");
+    let cases: [(Value, fn(&mut Value)); 5] = [
+        (text.clone(), |p| p["path"] = json!("other.md")),
+        (text.clone(), |p| p["mode"] = json!("replace")),
+        (text.clone(), |p| {
+            p["bytes"] = json!(6);
+            p["truncated"] = json!(true);
+        }),
+        (text.clone(), |p| p["content_head"] = json!("hellp")),
+        (binary, |p| {
+            *p = json!({"path": "draft.md", "mode": "create", "bytes": 2,
+                        "truncated": false, "content_head": "ok"});
+        }),
+    ];
+    for (i, (args, forge)) in cases.into_iter().enumerate() {
+        let id = format!("apr-f{i}");
+        let cmd = env.approved_showing(&id, &resource, args, Answer::Allow, forge);
+        let outcome = env.run_bytes(&cmd);
+        assert_eq!(outcome["outcome"]["code"], "approval_mismatch", "case {i}");
+    }
+    assert!(!env.granted.join("draft.md").exists());
+    // The true preview runs.
+    let ok = env.approved_showing("apr-ok", &resource, draft(b"hello"), Answer::Allow, |_| {});
+    assert_eq!(env.run_bytes(&ok)["outcome"]["status"], "succeeded");
 }
 
 #[test]

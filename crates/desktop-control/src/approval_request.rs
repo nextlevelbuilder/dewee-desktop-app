@@ -48,6 +48,39 @@ pub struct ApprovalPreview {
 }
 
 impl ApprovalPreview {
+    /// The preview of writing `content` to `path` with `mode`, built by the Gateway's own
+    /// rule: the start of the content when the whole content is UTF-8 without NUL (at most
+    /// [`MAX_PREVIEW_HEAD_BYTES`], cut at a character boundary), or `binary`. The broker
+    /// rebuilds it from the command it runs, so an approval counts only for what the person
+    /// saw.
+    pub fn of_write(path: &str, mode: WriteMode, content: &[u8]) -> Self {
+        let bytes = content.len() as u64;
+        match std::str::from_utf8(content) {
+            Ok(text) if !text.contains('\0') => {
+                let mut cut = text.len().min(MAX_PREVIEW_HEAD_BYTES);
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                Self {
+                    path: path.to_owned(),
+                    mode,
+                    bytes,
+                    truncated: cut < text.len(),
+                    content_head: Some(text[..cut].to_owned()),
+                    binary: false,
+                }
+            }
+            _ => Self {
+                path: path.to_owned(),
+                mode,
+                bytes,
+                truncated: bytes > 0,
+                content_head: None,
+                binary: true,
+            },
+        }
+    }
+
     /// Exactly one of a text head or `binary`; a head of at most
     /// [`MAX_PREVIEW_HEAD_BYTES`] without NUL, `truncated` false only when it is the whole
     /// content; a binary preview truncated unless the content is empty; at most
@@ -184,6 +217,29 @@ pub fn parse_approval_cancelled(bytes: &[u8]) -> Result<ApprovalCancelled, Failu
 mod tests {
     use super::*;
     use serde_json::{json, Value};
+
+    #[test]
+    fn a_write_preview_is_built_by_the_gateways_rule() {
+        let text = ApprovalPreview::of_write("a.md", WriteMode::Create, b"hello");
+        assert_eq!(text.content_head.as_deref(), Some("hello"));
+        assert!(!text.truncated && !text.binary && text.check());
+        // Cut at a character boundary within 2048 bytes.
+        let long = "é".repeat(1500);
+        let cut = ApprovalPreview::of_write("a.md", WriteMode::Replace, long.as_bytes());
+        assert_eq!(cut.content_head.as_deref(), Some("é".repeat(1024).as_str()));
+        assert!(cut.truncated && cut.check());
+        // NUL anywhere, or invalid UTF-8 anywhere, is binary.
+        let mut nul = vec![b'a'; 3000];
+        nul.push(0);
+        for content in [nul, vec![0xff, b'a']] {
+            let binary = ApprovalPreview::of_write("a.bin", WriteMode::Create, &content);
+            assert!(binary.binary && binary.truncated && binary.content_head.is_none());
+            assert!(binary.check());
+        }
+        let empty = ApprovalPreview::of_write("e", WriteMode::Create, b"");
+        assert_eq!(empty.content_head.as_deref(), Some(""));
+        assert!(!empty.truncated && empty.check());
+    }
 
     fn base() -> Value {
         json!({
