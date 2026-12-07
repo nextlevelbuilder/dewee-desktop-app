@@ -46,6 +46,7 @@ fn connection(principal: &str) -> Connection {
             }],
         },
         capability_enabled: true,
+        clock_offset_ms: 0,
     }
 }
 
@@ -796,6 +797,27 @@ fn an_approval_waits_no_longer_than_its_request_lives() {
         Ok(ApprovalAsk::Expired)
     ));
     assert!(env.broker.pending_approvals().is_empty());
+}
+
+#[test]
+fn an_approval_deadline_is_read_on_the_gateways_clock() {
+    // The device clock runs ten minutes ahead of the Gateway's, then ten minutes behind.
+    for offset in [-600_000i128, 600_000] {
+        let mut env = Env::new(true);
+        env.broker.set_connection(Some(Connection {
+            clock_offset_ms: offset,
+            ..connection("user-1")
+        }));
+        let resource = env.picked_grant();
+        let now = env.now.load(Ordering::SeqCst);
+        let gateway_now = u64::try_from(i128::from(now) + offset).unwrap();
+        let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"x"));
+        let request = expiring_at(&request, gateway_now + 120_000);
+        let Ok(ApprovalAsk::Prompt(prompt)) = env.broker.approval_request(&request) else {
+            panic!("no prompt with offset {offset}");
+        };
+        assert_eq!(prompt.wait_ms, 120_000, "offset {offset}");
+    }
 }
 
 #[test]

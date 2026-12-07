@@ -46,6 +46,7 @@ fn connection() -> Connection {
             }],
         },
         capability_enabled: true,
+        clock_offset_ms: 0,
     }
 }
 

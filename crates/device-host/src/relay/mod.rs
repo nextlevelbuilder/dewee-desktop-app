@@ -27,7 +27,7 @@ mod link;
 pub(crate) use link::SharedBackoff;
 pub mod wire;
 
-use crate::broker::CommandInputs;
+use crate::broker::{local_ms, CommandInputs};
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
@@ -385,8 +385,7 @@ pub fn local_grant(
     clock_offset_ms: i128,
     now_ms: u64,
 ) -> Grant {
-    let local =
-        |ms: u64| u64::try_from((i128::from(ms) - clock_offset_ms).max(0)).unwrap_or(u64::MAX);
+    let local = |ms: u64| local_ms(ms, clock_offset_ms);
     let lifetime = wire.expires_at_ms.saturating_sub(wire.issued_at_ms);
     let expires_at_ms = local(wire.expires_at_ms).min(now_ms.saturating_add(lifetime));
     Grant {

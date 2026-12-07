@@ -182,6 +182,13 @@ pub struct Connection {
     /// Computer Use as negotiated on the connection: false when the Gateway's flag is
     /// off, its kill switch is on, or the tenant narrowed it away.
     pub capability_enabled: bool,
+    /// The Gateway's clock minus the broker's, in milliseconds, measured at the attach.
+    pub clock_offset_ms: i128,
+}
+
+/// A time on the Gateway's clock moved to the broker's by `clock_offset_ms`, never below 0.
+pub fn local_ms(gateway_ms: u64, clock_offset_ms: i128) -> u64 {
+    u64::try_from((i128::from(gateway_ms) - clock_offset_ms).max(0)).unwrap_or(u64::MAX)
 }
 
 /// What the relay knows about one command beyond its envelope.
@@ -750,9 +757,12 @@ impl<P: DesktopProvider> Broker<P> {
             return Err(FailureCode::Busy);
         }
         let now = self.clock.now_ms();
+        // The deadline is on the Gateway's clock; moved to this one, a skewed device clock
+        // neither shortens nor lengthens the wait.
+        let offset = self.connection.as_ref().map_or(0, |c| c.clock_offset_ms);
         let until_ms = now
             .saturating_add(APPROVAL_REQUEST_TTL_MS)
-            .min(request.expires_at_ms);
+            .min(local_ms(request.expires_at_ms, offset));
         if until_ms <= now {
             return Ok(ApprovalAsk::Expired);
         }

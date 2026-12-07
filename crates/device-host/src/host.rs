@@ -459,6 +459,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             // The Gateway attaches only while Computer Use is on for the tenant, and
             // detaches every installation when it turns off.
             capability_enabled: true,
+            clock_offset_ms: session.clock_offset_ms,
         }
     }
 
