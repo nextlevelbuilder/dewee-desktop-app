@@ -19,7 +19,7 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | Provider | Candidate |
 | --- | --- |
 | Browser | Reuse Dewee Browser Relay, exact origin/tab scope, no managed fallback |
-| Files | Rust scoped file handles, read/write, safe realpath/symlink/TOCTOU |
+| Files | `crates/provider-files` on cap-std: one folder the person picks, opened as a directory handle; list, read and write below it only. See [Folder access](#folder-access) |
 | Desktop | Native providers on public OS APIs, reachable only through the broker's policy path. Cua Driver and computer-use-rs NO-GO as bundled dependencies |
 | macOS | ScreenCaptureKit capture, CGEvent input, AX semantics where useful; Screen Recording and Accessibility granted by the person in System Settings; no private SPI or self-approved prompts |
 | Windows | After macOS and Linux, re-scoped then. P0: UI Automation and `PrintWindow` behind the broker guard and a Job Object kill path; classic Win32 limits the semantic path only |
@@ -58,6 +58,23 @@ Unified provider-neutral and model-neutral typed protocol. Discover real capabil
 Grant binds installation/target identity and kind (local/isolated), tenant, requester, agent/session, capability, mode, exact resource, permitted action, duration, policy epoch, lease generation, grant ID and nonce. Separate observe/control and background/foreground. OS permission distinct from local consent. Deny protected surfaces, permission prompts, elevation and automated consent.
 
 Versioned typed envelope: command ID, device/target/grant/agent/session IDs, policy epoch, lease generation, target handle, snapshot/element ref, validated action enum/args, deadline, trace ID. Recheck current policy, target/focus and grant at effect, after queue/approval/resume. Stale snapshot/coordinates -> re-observe. ACK distinct from result; deduplicate without repeating effects; lost result -> outcome_unknown, reconcile, no blind replay. Revocation fences live/queued work; stop works offline and prevents new dispatch, not undo. No stale cached positive authority. Bounded output and typed errors.
+
+## Folder access
+
+An agent asks for `folder:pick`. The broker shows its native consent prompt ("Allow access to a folder?") and, on Allow, the system folder picker. Cancelling the picker, Don't allow, closing the prompt or leaving it for 2 minutes gives no grant. The broker registers the picked folder under an id `fld-` plus 26 base32 characters and grants the concrete `folder:<id>`. The absolute path stays on the device: the Gateway, the agent and the logs see only the id, and the prompts show only the folder's base name. A folder belongs to the person who picked it, keeps one id per installation (picking the same folder again reuses it, and a moved folder keeps its id), and a grant for someone else's folder is refused.
+
+A folder grant holds only `files.list`, `files.read` and `files.write`. Paths are relative and use `/`. The broker refuses, before opening anything, an absolute path, a drive letter, `..`, a backslash or `:` (`wrong_resource`), and a dot-only component, a component ending in `.` or a space, or a Windows reserved device name such as `CON` or `nul.txt` in any case (`invalid_command`). At the effect, the folder is opened as a directory handle with cap-std for that one command and closed after it, so every lookup stays below the folder: a symbolic link, junction or other reparse point that leaves it, and a folder swapped between check and use, are refused as `wrong_resource`. `files.list` on a file is `not_a_file`; a full volume or a file system limit is `file_too_large`; names that cannot be carried as UTF-8 are left out of a listing. A `files.write` and a `files.read` result may each be up to 2 MiB on the wire. Pause and stop block every `files.*` action, reads included. An unknown `files.write` outcome blocks the folder until a later `files.list` or `files.read` re-observes it.
+
+Every `files.write` needs an approval given on this device. The Gateway sends `computer.approval.request` with the agent's name, the folder, the action, the parameters digest and a preview (path, create or replace, and size, never the content). The broker shows its native approval prompt ("Allow this change?", "Allow once") outside any command's ACK window, and answers `computer.approval.resolve`. An unanswered prompt is a refusal, and stop closes it. The command then carries `approval {approval_id, params_digest}`; the broker accepts it only if its own prompt granted it, unused, within 5 minutes, for exactly that digest.
+
+Folder access is attached only in staging builds and is off until the Gateway side (nextlevelbuilder/dewee#3821) is deployed, because a Gateway without it refuses the `files.*` action names the device advertises. Windows runs no broker, so it has no folder access yet.
+
+Owner test on the macOS and Linux beta, against staging:
+
+1. Ask for a folder from an agent. The consent prompt names no path; Allow opens the system folder picker; the granted folder shows by its base name only.
+2. Cancel the picker, and separately press Don't allow: no grant either way.
+3. Ask the agent to write a file. The approval prompt shows the path, create or replace, and the size. Allow once writes it; Don't allow, or no answer for 2 minutes, writes nothing.
+4. Press stop while a prompt is open: the prompt closes and nothing is written.
 
 ## Adaptive concurrency
 
