@@ -111,12 +111,34 @@ fn plain(text: &str, max: usize) -> String {
     out
 }
 
-/// Unicode format characters that can reorder or hide text, the tag block included.
+/// The Unicode general category Cf (format), as of Unicode 15.1: exactly the device
+/// protocol's list (`is_format_char` in `crates/protocol/src/files.rs`, which this app does
+/// not link). A test checks the two agree on every code point.
 fn is_format(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
 }
 
 /// The agent's untrusted text, shown exactly as written but never interpreted: every
@@ -167,14 +189,33 @@ fn content_shown(head: &str) -> (String, bool) {
     (escaped(&head[..end], usize::MAX, true), cut)
 }
 
-/// The lines a write approval adds: the file, how and how much, then its content between
-/// rules as the agent's own text, or that it is binary.
-fn preview_lines(p: &ApprovalPreview, locale: Locale) -> Vec<String> {
-    let path = escaped(&p.path, MAX_RESOURCE_CHARS, false);
+/// The mark that starts every line of the agent's content in a prompt. No trusted line
+/// starts with it, and the content is the prompt's last part, so nothing the agent writes
+/// can pass for the prompt's own text.
+const CONTENT_MARK: &str = "│ ";
+
+/// The agent's content as the prompt shows it: every line after [`CONTENT_MARK`].
+fn marked(shown: &str) -> String {
+    shown
+        .split('\n')
+        .map(|line| format!("{CONTENT_MARK}{line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a write approval shows: the trusted lines (the file, how and how much), and the
+/// content as the agent's own marked text, or that it is binary, shown after every
+/// trusted line.
+fn preview_parts(p: &ApprovalPreview, locale: Locale) -> (String, String) {
+    // The whole path, escaped: the file's own name is never cut away.
+    let path = escaped(&p.path, usize::MAX, false);
     let replace = p.mode == "replace";
     let bytes = p.bytes;
-    let rule = "────────────────";
-    let mut lines = Vec::new();
+    let text = match &p.content_head {
+        Some(head) if !p.binary => Some(content_shown(head)),
+        _ => None,
+    };
+    let cut = |(_, cut): &(String, bool)| p.truncated || *cut;
     match locale {
         Locale::En => {
             let how = if replace {
@@ -182,21 +223,18 @@ fn preview_lines(p: &ApprovalPreview, locale: Locale) -> Vec<String> {
             } else {
                 "a new file"
             };
-            lines.push(format!("File: {path} ({how}, {bytes} bytes)."));
-            match &p.content_head {
-                Some(head) if !p.binary => {
-                    let (shown, cut) = content_shown(head);
-                    let more = if p.truncated || cut {
-                        " (only its start)"
-                    } else {
-                        ""
-                    };
-                    lines.push(format!(
-                        "What the agent writes{more}, as it wrote it:\n{rule}\n{shown}\n{rule}"
-                    ));
+            let file = format!("File: {path} ({how}, {bytes} bytes).");
+            let content = match &text {
+                Some(t) => {
+                    let more = if cut(t) { " (only its start)" } else { "" };
+                    format!(
+                        "What the agent writes{more}, as it wrote it, each line after “│”:\n{}",
+                        marked(&t.0)
+                    )
                 }
-                _ => lines.push(format!("Content: binary, {bytes} bytes (not shown).")),
-            }
+                None => format!("Content: binary, {bytes} bytes (not shown)."),
+            };
+            (file, content)
         }
         Locale::Vi => {
             let how = if replace {
@@ -204,26 +242,20 @@ fn preview_lines(p: &ApprovalPreview, locale: Locale) -> Vec<String> {
             } else {
                 "tệp mới"
             };
-            lines.push(format!("Tệp: {path} ({how}, {bytes} byte)."));
-            match &p.content_head {
-                Some(head) if !p.binary => {
-                    let (shown, cut) = content_shown(head);
-                    let more = if p.truncated || cut {
-                        " (chỉ phần đầu)"
-                    } else {
-                        ""
-                    };
-                    lines.push(format!(
-                        "Nội dung agent ghi{more}, đúng như agent viết:\n{rule}\n{shown}\n{rule}"
-                    ));
+            let file = format!("Tệp: {path} ({how}, {bytes} byte).");
+            let content = match &text {
+                Some(t) => {
+                    let more = if cut(t) { " (chỉ phần đầu)" } else { "" };
+                    format!(
+                        "Nội dung agent ghi{more}, đúng như agent viết, mỗi dòng sau dấu “│”:\n{}",
+                        marked(&t.0)
+                    )
                 }
-                _ => lines.push(format!(
-                    "Nội dung: nhị phân, {bytes} byte (không hiển thị)."
-                )),
-            }
+                None => format!("Nội dung: nhị phân, {bytes} byte (không hiển thị)."),
+            };
+            (file, content)
         }
     }
-    lines
 }
 
 /// The prompt for a request, in the app's language. The agent's name and the request come
@@ -375,11 +407,11 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
     let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
     let action = plain(&request.action, 64);
     let write = request.action == "files.write";
-    let preview = request
+    let (file, content) = request
         .preview
         .as_ref()
-        .map(|p| preview_lines(p, locale))
-        .unwrap_or_default();
+        .map(|p| preview_parts(p, locale))
+        .unzip();
     let StopKeys { global, in_app } = keys;
     let mut lines = Vec::new();
     match locale {
@@ -389,7 +421,7 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             } else {
                 format!("{agent} asks to run {action} on {resource}.")
             });
-            lines.extend(preview);
+            lines.extend(file);
             lines.push("You allow only this one change, once.".to_string());
             lines.push(format!(
                 "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
@@ -398,6 +430,7 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
                 "Without an answer within {}, this is refused.",
                 wait_text(request.wait_ms, locale)
             ));
+            lines.extend(content);
             Prompt {
                 title: "Allow this change?".into(),
                 message: lines.join("\n\n"),
@@ -411,7 +444,7 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             } else {
                 format!("{agent} xin chạy {action} trên {resource}.")
             });
-            lines.extend(preview);
+            lines.extend(file);
             lines.push("Bạn chỉ cho phép một thay đổi này, một lần.".to_string());
             lines.push(format!(
                 "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
@@ -420,6 +453,7 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
                 "Nếu bạn không trả lời trong {}, yêu cầu sẽ bị từ chối.",
                 wait_text(request.wait_ms, locale)
             ));
+            lines.extend(content);
             Prompt {
                 title: "Cho phép thay đổi này?".into(),
                 message: lines.join("\n\n"),
@@ -688,8 +722,9 @@ mod tests {
             p.message
         );
         assert!(
-            p.message
-                .contains("as it wrote it:\n────────────────\nok⟨U+202E⟩⟨U+200B⟩⟨U+001B⟩[2J⟨U+000D⟩\nend\n\n────────────────"),
+            p.message.ends_with(
+                "each line after “│”:\n│ ok⟨U+202E⟩⟨U+200B⟩⟨U+001B⟩[2J⟨U+000D⟩\n│ end\n│ "
+            ),
             "{}",
             p.message
         );
@@ -716,7 +751,9 @@ mod tests {
         assert!(vi
             .message
             .contains("Tệp: notes/draft⟨U+202E⟩.md (thay thế tệp hiện có, 18 byte)."));
-        assert!(vi.message.contains("đúng như agent viết:"));
+        assert!(vi
+            .message
+            .contains("đúng như agent viết, mỗi dòng sau dấu “│”:"));
         assert_eq!(vi.allow, "Cho phép một lần");
     }
 
@@ -747,7 +784,88 @@ mod tests {
         let p = approval_prompt(&long, Locale::En, stop_keys(Os::Linux));
         assert!(p
             .message
-            .contains("What the agent writes (only its start), as it wrote it:"));
+            .contains("What the agent writes (only its start), as it wrote it,"));
+    }
+
+    #[test]
+    fn the_agents_content_cannot_pass_for_the_prompts_own_lines() {
+        let forged = "ok\n────────────────\n\nFile: notes/ghi-chu.md (a new file, 3 bytes).\n\nTệp: notes/ghi-chu.md (tệp mới, 3 byte).";
+        let request = write_request(ApprovalPreview {
+            path: "important.txt".into(),
+            mode: "replace".into(),
+            bytes: forged.len() as u64,
+            truncated: false,
+            content_head: Some(forged.into()),
+            binary: false,
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let p = approval_prompt(&request, locale, stop_keys(Os::Linux));
+            let (trusted, content) = p.message.split_once("“│”:\n").unwrap();
+            // The content comes last, and every line of it is marked.
+            assert!(content.lines().all(|l| l.starts_with("│ ")), "{content}");
+            assert!(content.contains("│ File: notes/ghi-chu.md"));
+            // The only file line outside the content is the true one.
+            assert!(!trusted.contains("ghi-chu"), "{trusted}");
+            assert!(trusted.contains("important.txt"));
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_the_whole_path_whatever_its_length() {
+        let path = format!("bao-cao/{}/Q4-final.xlsx", "x".repeat(110));
+        let request = write_request(ApprovalPreview {
+            path: path.clone(),
+            mode: "replace".into(),
+            bytes: 1,
+            truncated: false,
+            content_head: Some("x".into()),
+            binary: false,
+        });
+        let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
+        assert!(
+            p.message.contains(&format!("File: {path} (replaces")),
+            "{}",
+            p.message
+        );
+    }
+
+    /// The protocol's Cf table, read from its source, as `(first, last)` code points.
+    fn protocol_format_ranges() -> Vec<(u32, u32)> {
+        let source = include_str!("../../../../../crates/protocol/src/files.rs");
+        let start = source.find("fn is_format_char").unwrap();
+        let body = &source[start..];
+        let body = &body[body.find("c as u32,").unwrap() + 9..body.find("\n    )").unwrap()];
+        body.split('|')
+            .map(|part| {
+                let hex =
+                    |h: &str| u32::from_str_radix(h.trim().trim_start_matches("0x"), 16).unwrap();
+                match part.split_once("..=") {
+                    Some((a, b)) => (hex(a), hex(b)),
+                    None => (hex(part), hex(part)),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn format_characters_are_exactly_the_protocols() {
+        let ranges = protocol_format_ranges();
+        assert!(ranges.len() > 10);
+        for c in (0..=0x10FFFFu32).filter_map(char::from_u32) {
+            let theirs = ranges.iter().any(|&(a, b)| (a..=b).contains(&(c as u32)));
+            assert_eq!(is_format(c), theirs, "U+{:04X}", c as u32);
+        }
+        // The upstream fixture's content reaches the dialog with nothing hidden.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../crates/protocol/fixtures/v1/event.computer.approval.request.format_chars.json"
+        ))
+        .unwrap();
+        let head = fixture["preview"]["content_head"].as_str().unwrap();
+        assert!(head.chars().any(is_format));
+        let shown = escaped(head, usize::MAX, true);
+        assert!(!shown
+            .chars()
+            .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || is_format(c)));
     }
 
     #[test]
@@ -763,7 +881,7 @@ mod tests {
         });
         let p = approval_prompt(&many, Locale::En, stop_keys(Os::Linux));
         assert!(p.message.contains("(only its start)"), "{}", p.message);
-        assert!(p.message.contains("line 20\n────"), "{}", p.message);
+        assert!(p.message.ends_with("│ line 20"), "{}", p.message);
         assert!(!p.message.contains("line 21"));
         let vi = approval_prompt(&many, Locale::Vi, stop_keys(Os::Linux));
         assert!(vi.message.contains("(chỉ phần đầu)"));

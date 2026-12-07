@@ -1135,7 +1135,7 @@ async fn an_approval_request_gets_its_own_prompt_in_turn_and_its_answer() {
     assert!(shown
         .message
         .contains("File: draft.md (a new file, 5 bytes)."));
-    assert!(shown.message.contains("\nhello\n"), "{}", shown.message);
+    assert!(shown.message.ends_with("\n│ hello"), "{}", shown.message);
     h.prompter.answer_first(true);
     assert_eq!(
         broker.recv().await,
