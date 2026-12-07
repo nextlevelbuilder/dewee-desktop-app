@@ -19,6 +19,7 @@ use dewee_device_protocol::{
 };
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// What `files.list` found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +227,13 @@ impl FolderRoot {
         })
     }
 
+    /// Removes the temporary files a broker that ended mid-write left in the folder's own
+    /// directory, once they are over an hour old. A write sweeps the directory it writes
+    /// in the same way.
+    pub fn sweep_stale_temps(&self) {
+        sweep_temps(&self.dir);
+    }
+
     /// The directory's identity.
     pub fn identity(&self) -> FolderIdentity {
         self.identity
@@ -289,6 +297,10 @@ impl FolderRoot {
                 // still whole for every entry it can name.
                 continue;
             };
+            if is_temp_name(name) {
+                // A write's temporary file is the broker's own, not the person's.
+                continue;
+            }
             if entries.len() == MAX_FILE_LIST_ENTRIES {
                 truncated = true;
                 break;
@@ -337,6 +349,9 @@ impl FolderRoot {
         let opened = file.metadata().map_err(|e| io_refusal(&e))?;
         if !opened.is_file() {
             return Err(ProviderError::NotAFile);
+        }
+        if has_other_names(&opened) {
+            return Err(ProviderError::OutsideFolder);
         }
         Ok((file, opened))
     }
@@ -402,6 +417,12 @@ impl FolderRoot {
             (None, WriteMode::Replace) => return Err(ProviderError::PathNotFound),
             _ => {}
         }
+        if existing.is_some() {
+            // A file with another name too (a hard link) may be reached from outside the
+            // folder: it is not this folder's alone to change.
+            self.open_file(path)?;
+        }
+        sweep_temps(&dir);
         let temp = temp_name().ok_or(ProviderError::FileFailed)?;
         let mut options = OpenOptions::new();
         options
@@ -481,13 +502,60 @@ fn discard(dir: &Dir, temp: &str, error: ProviderError) -> ProviderError {
     }
 }
 
+/// The start of a write's temporary file name.
+const TEMP_PREFIX: &str = ".dewee-write-";
+
+/// A temporary file older than this was left by a broker that ended mid-write; a write in
+/// progress is never this old.
+const STALE_TEMP: Duration = Duration::from_secs(3600);
+
 /// A fresh temporary name: hidden, recognisable, and random, so it never names an
 /// existing entry by accident.
 fn temp_name() -> Option<String> {
     let mut bits = [0u8; 12];
     getrandom::getrandom(&mut bits).ok()?;
     let hex: String = bits.iter().map(|b| format!("{b:02x}")).collect();
-    Some(format!(".dewee-write-{hex}.tmp"))
+    Some(format!("{TEMP_PREFIX}{hex}.tmp"))
+}
+
+/// True for a name [`temp_name`] makes: the prefix, 24 lowercase hex digits and `.tmp`.
+fn is_temp_name(name: &str) -> bool {
+    name.strip_prefix(TEMP_PREFIX)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|hex| {
+            hex.len() == 24 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+/// Removes the temporary files in `dir` older than [`STALE_TEMP`], which a broker that
+/// ended mid-write left behind. Only regular files with a temporary name; best effort.
+fn sweep_temps(dir: &Dir) {
+    let Ok(entries) = dir.entries() else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| is_temp_name(n)) else {
+            continue;
+        };
+        let stale = entry
+            .metadata()
+            .ok()
+            .filter(Metadata::is_file)
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t.into_std()).ok())
+            .is_some_and(|age| age > STALE_TEMP);
+        if stale {
+            let _ = dir.remove_file(name);
+        }
+    }
+}
+
+/// True when the regular file `meta` (read from an open handle) has another name too, a
+/// hard link that may be outside the folder.
+fn has_other_names(meta: &Metadata) -> bool {
+    MetadataExt::nlink(meta) > 1
 }
 
 /// Makes a rename in `dir` durable where the OS allows syncing a directory. The rename has

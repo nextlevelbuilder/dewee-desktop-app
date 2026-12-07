@@ -229,22 +229,76 @@ fn writes_leave_no_temporary_file() {
 }
 
 #[test]
-fn a_write_through_a_hard_link_never_changes_the_other_name() {
+fn a_file_with_another_name_is_neither_read_nor_written() {
     let s = Scene::new();
     // A hard link inside the folder to a file outside it.
     let linked = s.granted.join("linked.txt");
     fs::hard_link(s.outside.join("secret.txt"), &linked).unwrap();
     let root = s.root();
-    // Reading it reads the file it names: hard links are ordinary entries.
+    // It may be reached from outside the folder, so it is not the folder's.
+    assert_eq!(
+        root.read("linked.txt", 0, 100).err(),
+        Some(ProviderError::OutsideFolder)
+    );
+    assert_eq!(
+        root.write("linked.txt", b"replaced", WriteMode::Replace),
+        Err(ProviderError::OutsideFolder)
+    );
+    assert_eq!(fs::read(&linked).unwrap(), b"outside secret");
+    s.secret_unchanged();
+    assert_eq!(s.names(""), ["linked.txt", "notes.txt", "sub"]);
+    // With its other name gone, it is an ordinary file again.
+    fs::remove_file(s.outside.join("secret.txt")).unwrap();
     assert_eq!(
         root.read("linked.txt", 0, 100).unwrap().content,
         b"outside secret"
     );
-    // Replacing it puts a new file under this name; the outside name keeps its content.
-    root.write("linked.txt", b"replaced", WriteMode::Replace)
-        .unwrap();
-    assert_eq!(fs::read(&linked).unwrap(), b"replaced");
-    s.secret_unchanged();
+}
+
+/// A temporary file named as a write names its own, last modified `age_s` seconds ago.
+fn leftover(dir: &Path, hex_digit: char, age_s: u64) -> PathBuf {
+    let path = dir.join(format!(
+        ".dewee-write-{}.tmp",
+        hex_digit.to_string().repeat(24)
+    ));
+    fs::write(&path, b"partial").unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_s);
+    file.set_modified(when).unwrap();
+    path
+}
+
+#[test]
+fn a_writes_temporary_files_are_hidden_and_old_ones_removed() {
+    let s = Scene::new();
+    let stale = leftover(&s.granted, 'a', 2 * 3600);
+    let fresh = leftover(&s.granted, 'b', 60);
+    let nested = leftover(&s.granted.join("sub"), 'c', 2 * 3600);
+    // A name like it, but not one a write makes, is the person's.
+    fs::write(s.granted.join(".dewee-write-mine.tmp"), b"mine").unwrap();
+    let root = s.root();
+    let listed = |rel: &str| -> Vec<String> {
+        root.list(rel)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
+    };
+    assert_eq!(listed(""), [".dewee-write-mine.tmp", "notes.txt", "sub"]);
+    assert_eq!(listed("sub"), ["inner.txt"]);
+    // Opening the folder removes the old one in it, not a write that may be running.
+    let mut folders = FileFolders::new();
+    let picked = folders.inspect(s.granted.to_str().unwrap()).unwrap();
+    folders.open(&folder_id(), &picked).unwrap();
+    assert!(!stale.exists());
+    assert!(fresh.exists());
+    assert!(s.granted.join(".dewee-write-mine.tmp").exists());
+    // A write sweeps the directory it writes in.
+    assert!(nested.exists());
+    root.write("sub/new.txt", b"x", WriteMode::Create).unwrap();
+    assert!(!nested.exists());
+    assert_eq!(s.names("sub"), ["inner.txt", "new.txt"]);
 }
 
 #[cfg(unix)]

@@ -9,11 +9,14 @@
 //! reparse point, refusing a folder whose path no longer names the directory the person
 //! picked, writing atomically through a temporary file in the same directory.
 //!
-//! Hard links are out of scope: a hard link inside the folder is an ordinary entry of it,
-//! so reading it reads the file it names, wherever its other names are. Only a process
-//! that can already reach that file can make such a link; no action here makes one. A
-//! write never changes a file through another of its names: it renames a new file into
-//! place, so the other names keep the old content.
+//! A file with more than one name (a hard link) may be reached from outside the folder,
+//! so it is neither read nor replaced: [`ProviderError::OutsideFolder`]
+//! (`wrong_resource`). A write never changes a file through another of its names anyway:
+//! it renames a new file into place.
+//!
+//! A write's temporary file, `.dewee-write-<24 hex digits>.tmp`, is left only when the
+//! broker ends mid-write. `files.list` never shows one, and one over an hour old is
+//! removed when the folder is opened or a write goes to its directory.
 
 mod root;
 
@@ -68,6 +71,7 @@ impl FolderProvider for FileFolders {
         let root = FolderRoot::open(Path::new(&folder.path), Some(folder.identity));
         match root {
             Ok(root) => {
+                root.sweep_stale_temps();
                 self.open.insert(id.clone(), root);
                 Ok(())
             }
