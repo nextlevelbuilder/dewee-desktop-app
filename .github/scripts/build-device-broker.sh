@@ -8,6 +8,10 @@
 #   dewee-device-broker on stable, dewee-device-broker-beta on beta. The host finds its
 #   sidecar by that name, and the beta and stable Linux packages never install the same
 #   file in /usr/bin.
+# - Channel gating: `beta` compiles with `--features staging-build` so staging workspaces
+#   can exercise Computer Use when the server switch and on-device opt-in are both on;
+#   `stable` compiles without `staging-build` so every command fails closed with
+#   `capability_off`.
 # - Each triple is built with --target and placed as
 #   apps/desktop/src-tauri/binaries/<name>-<triple>. Without a triple, the Rust host's own
 #   target is built.
@@ -26,8 +30,14 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 case "$1" in
-  beta) NAME="$BIN-beta" ;;
-  stable) NAME="$BIN" ;;
+  beta)
+    NAME="$BIN-beta"
+    FEATURES=(--features staging-build)
+    ;;
+  stable)
+    NAME="$BIN"
+    FEATURES=()
+    ;;
   *)
     echo "::error::Unknown release channel \"$1\"; expected beta or stable"
     exit 2
@@ -62,7 +72,7 @@ mkdir -p "$DEST"
 arm=""
 intel=""
 for triple in "$@"; do
-  (cd "$CRATES" && cargo build --release --locked -p "$PACKAGE" --bin "$BIN" --target "$triple")
+  (cd "$CRATES" && cargo build --release --locked -p "$PACKAGE" --bin "$BIN" ${FEATURES[@]+"${FEATURES[@]}"} --target "$triple")
   cp "$CRATES/target/$triple/release/$BIN" "$DEST/$NAME-$triple"
   case "$triple" in
     aarch64-apple-darwin) arm="$DEST/$NAME-$triple" ;;

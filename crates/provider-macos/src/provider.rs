@@ -12,7 +12,7 @@ use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
 use dewee_provider_shared::{
-    cursor_pixel, hit_allowed, keys_allowed, plan_capture, topmost_at, Drag, OwnProcesses,
+    cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag, OwnProcesses,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -205,13 +205,13 @@ impl<B: Backend> MacProvider<B> {
         Ok(())
     }
 
-    /// The topmost window under `at`, across every layer: [`ProviderError::OwnWindow`] when
-    /// it is Dewee Desktop's, [`ProviderError::TargetGone`] when the constraint does not
-    /// allow it.
+    /// The topmost window receiving pointer events at `at`: [`ProviderError::OwnWindow`]
+    /// when it is Dewee Desktop's, [`ProviderError::TargetGone`] when the constraint does
+    /// not allow it.
     fn point_check(&self, focus: &FocusConstraint, at: OsPoint) -> Result<(), ProviderError> {
-        let stack = self.backend.window_stack();
-        let hit = stack.as_deref().and_then(|s| topmost_at(s, at));
+        let hit = self.backend.window_at(at);
         if hit
+            .as_ref()
             .and_then(|w| w.app.as_ref())
             .is_some_and(|app| self.is_own(app))
         {
@@ -219,7 +219,7 @@ impl<B: Backend> MacProvider<B> {
         }
         let allowed = match focus {
             FocusConstraint::Device => true,
-            _ => stack.is_some() && hit_allowed(focus, hit),
+            _ => hit_allowed(focus, hit.as_ref()),
         };
         allowed.then_some(()).ok_or(ProviderError::TargetGone)
     }

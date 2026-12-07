@@ -714,6 +714,7 @@ dependencies = [
  "dewee-device-broker",
  "dewee-device-protocol",
  "dewee-provider-shared",
+ "dispatch2",
  "libc",
  "objc2",
  "objc2-app-kit",
