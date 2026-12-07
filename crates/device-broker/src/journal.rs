@@ -4,6 +4,7 @@
 //! This module performs no I/O. With the `file-journal` feature, `FileJournal` keeps the
 //! records in a local file.
 
+use crate::folders::{FolderId, PickedFolder};
 use crate::grants::ConsentScope;
 use dewee_device_protocol::{AgentId, CommandId, GrantId, ResourceRef, SessionId};
 use serde::{Deserialize, Serialize};
@@ -122,10 +123,30 @@ pub enum JournalRecord {
         /// The newest time seen.
         latest_ms: u64,
     },
+    /// The person picked a folder in the consent window, and the broker named it. The path
+    /// stays on this device. Since format version 2.
+    Folder {
+        /// The id the folder's resource names.
+        folder_id: FolderId,
+        /// The folder.
+        folder: PickedFolder,
+    },
+    /// A folder was dropped from the registry to make room. Since format version 2.
+    FolderForgotten {
+        /// The folder dropped.
+        folder_id: FolderId,
+    },
 }
 
-/// The journal format version this broker writes and reads.
-pub const JOURNAL_FORMAT_VERSION: u64 = 1;
+/// The journal format version this broker writes. It reads this version and every earlier
+/// one, back to 1: each version only adds records. Version 2 added the folder registry
+/// ([`JournalRecord::Folder`], [`JournalRecord::FolderForgotten`]), so a broker that knows
+/// only version 1 refuses a journal that may hold them, instead of reading them as
+/// corruption and setting its stops aside.
+pub const JOURNAL_FORMAT_VERSION: u64 = 2;
+
+/// The oldest journal format version this broker reads.
+pub const OLDEST_JOURNAL_FORMAT_VERSION: u64 = 1;
 
 /// Why a journal could not be read.
 ///
@@ -162,8 +183,8 @@ impl fmt::Display for LoadError {
             Self::UnsupportedVersion { version } => {
                 write!(
                     f,
-                    "journal format version {version} is not supported; this broker reads version {}",
-                    JOURNAL_FORMAT_VERSION
+                    "journal format version {version} is not supported; this broker reads versions {} to {}",
+                    OLDEST_JOURNAL_FORMAT_VERSION, JOURNAL_FORMAT_VERSION
                 )
             }
         }

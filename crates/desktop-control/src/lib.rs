@@ -5,6 +5,9 @@
 //!   wait, clipboard, pointer and keyboard), parsed and bounded before anything else sees
 //!   it. [`check_command`] and [`parse_desktop_command`] add the mode check with the
 //!   contract's failure codes.
+//! - [`FilesAction`]: the folder actions (`files.list`, `files.read`, `files.write`) under a
+//!   folder grant, checked with [`check_files_command`]; a [`FolderProvider`] carries them
+//!   out beneath the folder the person picked, through the same session.
 //! - [`GrantCreate`]: the grant request the device sends after native consent, checked as
 //!   the Gateway checks it, `consent_id` included.
 //! - [`GrantRequest`]: an agent's request for access, with its untrusted `reason` checked
@@ -25,6 +28,7 @@
 mod action;
 mod capture;
 mod command;
+mod files;
 mod grant_create;
 mod grant_request;
 mod plain_text;
@@ -46,6 +50,9 @@ pub use capture::{
 pub use command::{check_command, parse_desktop_command};
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FakeProvider, Held, LiveDisplays, FAKE_TYPE_CHUNK};
+pub use files::{
+    action_access, check_files_command, is_files_command, FilesAction, FolderProvider, WriteMode,
+};
 pub use grant_create::{
     parse_grant_create, GrantCreate, MAX_CONSENT_ID_LEN, MAX_CONTROL_GRANT_TTL_SECONDS,
     MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
@@ -56,8 +63,9 @@ pub use grant_request::{
 };
 pub use plain_text::{is_plain_text, is_refused_in_plain_text};
 pub use provider::{
-    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo,
-    FocusConstraint, Frame, Permission, ProviderError, ProviderInfo, TakeoverSupport, WindowInfo,
+    topmost_window_at, ActionOutput, AppInfo, Bounds, DesktopProvider, DisplayInfo, EntryKind,
+    FocusConstraint, FolderEntry, Frame, Permission, ProviderError, ProviderInfo, TakeoverSupport,
+    WindowInfo,
 };
 pub use session::{Clock, ControlSession, Enablement, Received, Request, RunError};
 

@@ -13,6 +13,7 @@
 
 #[cfg(feature = "file-journal")]
 mod file_journal;
+mod folders;
 mod grants;
 mod in_flight;
 mod journal;
@@ -22,6 +23,10 @@ mod stop;
 
 #[cfg(feature = "file-journal")]
 pub use file_journal::FileJournal;
+pub use folders::{
+    FolderId, FolderIdentity, PickedFolder, MAX_FOLDERS, MAX_FOLDER_LABEL_CHARS,
+    MAX_FOLDER_PATH_BYTES,
+};
 pub use grants::{
     mode_covers, AuthorityContext, ConsentError, ConsentId, ConsentScope, ConsentWindow, Grant,
     GrantError, GrantStore, Resolved, TargetState, CONSENT_TTL_MS, MAX_CONSENTS,
@@ -30,7 +35,7 @@ pub use grants::{
 pub use in_flight::{ControlSlot, ControlTicket};
 pub use journal::{
     JournalError, JournalRecord, LaneScope, LoadError, LoadOutcome, MemoryJournal, PersistedLane,
-    StoreJournal, JOURNAL_FORMAT_VERSION,
+    StoreJournal, JOURNAL_FORMAT_VERSION, OLDEST_JOURNAL_FORMAT_VERSION,
 };
 pub use lease::{GenerationWentBack, LeaseTable};
 pub use policy::{
@@ -42,5 +47,7 @@ pub use stop::{execute_guarded, Admission, LaneState, LaneTicket, ResolveTarget,
 
 #[cfg(test)]
 pub(crate) mod fixtures;
+#[cfg(test)]
+mod folder_tests;
 #[cfg(test)]
 mod persist_tests;

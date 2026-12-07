@@ -4,9 +4,10 @@
 
 use crate::action::DesktopAction;
 use crate::command::resource_names_this_device;
+use crate::files::{action_access, FilesAction};
 use dewee_device_protocol::{
-    strict, Access, ActionName, AgentId, DeviceId, FailureCode, Mode, Presence, ResourceRef,
-    SessionId, MAX_MESSAGE_BYTES,
+    is_file_action, is_folder_resource, strict, Access, ActionName, AgentId, DeviceId, FailureCode,
+    Mode, Presence, ResourceRef, SessionId, MAX_MESSAGE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -32,9 +33,10 @@ pub struct GrantCreate {
     pub session_id: SessionId,
     /// Access and presence.
     pub mode: Mode,
-    /// `desktop:<device_id>` or `app:<app id>`.
+    /// `desktop:<device_id>`, `app:<app id>` or `folder:<folder_id>`, never `folder:pick`.
     pub resource: ResourceRef,
-    /// The action names granted; a clipboard grant lists nothing else.
+    /// The action names granted; a clipboard grant lists nothing else, and a folder grant
+    /// lists only the `files.*` actions, which no other grant lists.
     pub actions: Vec<ActionName>,
     /// Lifetime in seconds.
     pub ttl_seconds: u64,
@@ -47,20 +49,28 @@ pub struct GrantCreate {
 impl GrantCreate {
     /// Checks the request exactly as the Gateway does, in its order: mode, resource, the
     /// action list, the lifetime and the consent id. A control action under an observe
-    /// mode is `wrong_mode`; everything else is `invalid_command`.
+    /// mode is `wrong_mode`; everything else is `invalid_command`. A grant names the folder
+    /// the person picked, never `folder:pick`.
     pub fn check(&self) -> Result<(), FailureCode> {
+        self.check_with(false)
+    }
+
+    /// [`GrantCreate::check`], also accepting `folder:pick` as the resource when `pick` is
+    /// true: what an agent's grant request may name.
+    pub(crate) fn check_with(&self, pick: bool) -> Result<(), FailureCode> {
         let invalid = Err(FailureCode::InvalidCommand);
+        let folder = is_folder_resource(self.resource.as_str(), pick);
         if self.mode.presence != Presence::Foreground
-            || !resource_names_this_device(&self.resource, self.device_id.as_str())
+            || !(folder || resource_names_this_device(&self.resource, self.device_id.as_str()))
             || self.actions.is_empty()
-            || self.actions.len() > DesktopAction::NAMES.len()
+            || self.actions.len() > DesktopAction::NAMES.len() + FilesAction::NAMES.len()
         {
             return invalid;
         }
         let mut seen = BTreeSet::new();
         let mut clipboard = 0;
         for action in &self.actions {
-            let Some(access) = DesktopAction::access_of(action.as_str()) else {
+            let Some(access) = action_access(action.as_str()) else {
                 return invalid;
             };
             if !seen.insert(action.as_str()) {
@@ -74,6 +84,13 @@ impl GrantCreate {
             }
         }
         if clipboard > 0 && clipboard != self.actions.len() {
+            return invalid;
+        }
+        if self
+            .actions
+            .iter()
+            .any(|a| is_file_action(a.as_str()) != folder)
+        {
             return invalid;
         }
         let limit = match self.mode.access {
@@ -143,6 +160,31 @@ mod tests {
         observe["mode"]["access"] = json!("observe");
         observe["ttl_seconds"] = json!(MAX_GRANT_TTL_SECONDS);
         assert!(parse(&observe).is_ok());
+    }
+
+    #[test]
+    fn a_folder_grant_lists_only_files_actions_and_names_the_picked_folder() {
+        let folder = format!("folder:fld-{}", "a".repeat(26));
+        let mut v = with("resource", json!(folder));
+        v["actions"] = json!(["files.list", "files.read", "files.write"]);
+        assert!(parse(&v).is_ok());
+        let invalid = Err(FailureCode::InvalidCommand);
+        for (resource, actions) in [
+            (folder.as_str(), json!(["files.read", "screen.capture"])),
+            (folder.as_str(), json!(["clipboard.read"])),
+            ("desktop:dev-1", json!(["files.read"])),
+            ("folder:pick", json!(["files.read"])),
+            ("folder:fld-short", json!(["files.read"])),
+        ] {
+            let mut v = with("resource", json!(resource));
+            v["actions"] = actions.clone();
+            assert_eq!(parse(&v), invalid, "{resource} {actions}");
+        }
+        // Writing is control: an observe grant cannot list it.
+        let mut observe = with("resource", json!(folder));
+        observe["actions"] = json!(["files.write"]);
+        observe["mode"]["access"] = json!("observe");
+        assert_eq!(parse(&observe), Err(FailureCode::WrongMode));
     }
 
     #[test]

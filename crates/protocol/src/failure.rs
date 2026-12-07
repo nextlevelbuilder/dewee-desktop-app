@@ -92,6 +92,16 @@ pub enum FailureCode {
     /// The broker could not make a change to its own durable state, such as recording an
     /// approval as used, so it refused before any effect. Not retryable.
     BrokerStateUnavailable,
+    /// Folder access: the path names no entry below the granted folder. Nothing happened.
+    PathNotFound,
+    /// Folder access: a `files.write` with mode `create` names an entry that exists.
+    /// Nothing happened.
+    PathExists,
+    /// Folder access: the file is larger than the action allows. Nothing happened.
+    FileTooLarge,
+    /// Folder access: the path names an entry of the wrong kind for the action: a directory
+    /// or another kind of entry to read or write, or a file to list. Nothing happened.
+    NotAFile,
 }
 
 impl FailureCode {
@@ -132,6 +142,10 @@ impl FailureCode {
         Self::Busy,
         Self::Cancelled,
         Self::BrokerStateUnavailable,
+        Self::PathNotFound,
+        Self::PathExists,
+        Self::FileTooLarge,
+        Self::NotAFile,
     ];
 
     /// The codes that had no effect and may be retried later as they are, under a new
@@ -176,6 +190,10 @@ impl FailureCode {
             Self::Busy => "busy",
             Self::Cancelled => "cancelled",
             Self::BrokerStateUnavailable => "broker_state_unavailable",
+            Self::PathNotFound => "path_not_found",
+            Self::PathExists => "path_exists",
+            Self::FileTooLarge => "file_too_large",
+            Self::NotAFile => "not_a_file",
         }
     }
 
@@ -243,6 +261,10 @@ mod tests {
                 "busy",
                 "cancelled",
                 "broker_state_unavailable",
+                "path_not_found",
+                "path_exists",
+                "file_too_large",
+                "not_a_file",
             ]
         );
     }

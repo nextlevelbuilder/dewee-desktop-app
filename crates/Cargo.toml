@@ -6,7 +6,7 @@
 # contract, version 1.
 [workspace]
 resolver = "2"
-members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux", "device-host", "relay-url"]
+members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux", "provider-files", "device-host", "relay-url"]
 
 [workspace.package]
 edition = "2021"

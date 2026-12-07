@@ -117,6 +117,9 @@ pub enum Permission {
     RemoteDesktopPortal,
     /// Dewee's own on-device consent, required on X11, which has no permission model.
     InAppConsent,
+    /// The OS refused this app access to a file or folder the person picked, such as a
+    /// macOS privacy-protected folder or a file whose permissions deny this user.
+    FileAccess,
 }
 
 /// Why a provider could not act. Each maps to a contract failure code.
@@ -145,6 +148,21 @@ pub enum ProviderError {
     /// The provider started the action and it failed. Whether part of it took effect is
     /// unknown, so the command's outcome is unknown until the screen is observed again.
     FailedAfterStart,
+    /// The path, or the folder itself, would lead outside the folder the person picked: a
+    /// link or reparse point at any component, or a folder whose path no longer names the
+    /// directory they picked: `wrong_resource`. Nothing happened.
+    OutsideFolder,
+    /// No entry at the path: `path_not_found`. Nothing happened.
+    PathNotFound,
+    /// A create names an entry that exists: `path_exists`. Nothing happened.
+    PathExists,
+    /// The file is larger than the action allows: `file_too_large`. Nothing happened.
+    FileTooLarge,
+    /// The entry is of the wrong kind for the action: `not_a_file`. Nothing happened.
+    NotAFile,
+    /// A file operation failed before it changed anything: `provider_failed`, a definite
+    /// failure.
+    FileFailed,
 }
 
 impl ProviderError {
@@ -157,6 +175,12 @@ impl ProviderError {
     /// [`FailureCode::ProviderFailed`], but callers report it as an unknown outcome.
     pub fn code(&self) -> FailureCode {
         match self {
+            Self::OutsideFolder => FailureCode::WrongResource,
+            Self::PathNotFound => FailureCode::PathNotFound,
+            Self::PathExists => FailureCode::PathExists,
+            Self::FileTooLarge => FailureCode::FileTooLarge,
+            Self::NotAFile => FailureCode::NotAFile,
+            Self::FileFailed => FailureCode::ProviderFailed,
             Self::OsPermissionMissing(_) => FailureCode::OsPermissionMissing,
             Self::ScreenLocked => FailureCode::ScreenLocked,
             Self::SecureInput => FailureCode::SecureInput,
@@ -263,6 +287,47 @@ pub struct AppInfo {
     pub focused: bool,
 }
 
+/// The kind of a folder entry, as `files.list` reports it. A link is never followed, so
+/// it is `Other`, as is anything that is neither a regular file nor a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Dir,
+    /// A link, a reparse point, a device, a pipe or a socket.
+    Other,
+}
+
+impl EntryKind {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Dir => "dir",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// One entry of a folder listing.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FolderEntry {
+    /// Its name: one valid path component.
+    pub name: String,
+    /// Its kind.
+    pub kind: EntryKind,
+    /// Its size, for a regular file.
+    pub size_bytes: Option<u64>,
+}
+
+impl fmt::Debug for FolderEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // File names are the person's; only the kind is shown.
+        write!(f, "FolderEntry([name], {:?})", self.kind)
+    }
+}
+
 /// A captured image, held in memory only, with how its pixels map to the OS.
 #[derive(Clone, PartialEq)]
 pub struct Frame {
@@ -309,6 +374,28 @@ pub enum ActionOutput {
     Apps(Vec<AppInfo>),
     /// Clipboard text.
     Text(String),
+    /// `files.list`: the entries of a directory, at most
+    /// [`dewee_device_protocol::MAX_FILE_LIST_ENTRIES`].
+    FolderEntries {
+        /// The entries, in the order read.
+        entries: Vec<FolderEntry>,
+        /// True when the directory has entries not listed.
+        truncated: bool,
+    },
+    /// `files.read`: part or all of a regular file.
+    FileContent {
+        /// The bytes read, at most the command's `max_bytes`.
+        content: Vec<u8>,
+        /// The file's whole size.
+        size_bytes: u64,
+        /// True when the file continues after `content`.
+        truncated: bool,
+    },
+    /// `files.write`: the file now holds exactly what was written.
+    Written {
+        /// How many bytes it holds.
+        bytes_written: u64,
+    },
     /// The action ran; observe again to see its effect.
     Done,
 }
@@ -326,6 +413,21 @@ impl fmt::Debug for ActionOutput {
             Self::Windows(v) => write!(f, "Windows([{} windows])", v.len()),
             Self::Apps(v) => write!(f, "Apps([{} apps])", v.len()),
             Self::Text(t) => write!(f, "Text([redacted; {} chars])", t.chars().count()),
+            Self::FolderEntries { entries, truncated } => write!(
+                f,
+                "FolderEntries([{} entries], truncated: {truncated})",
+                entries.len()
+            ),
+            Self::FileContent {
+                content,
+                size_bytes,
+                truncated,
+            } => write!(
+                f,
+                "FileContent([redacted; {} bytes], size {size_bytes}, truncated: {truncated})",
+                content.len()
+            ),
+            Self::Written { bytes_written } => write!(f, "Written({bytes_written})"),
             Self::Done => f.write_str("Done"),
         }
     }

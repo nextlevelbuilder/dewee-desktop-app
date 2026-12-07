@@ -1,5 +1,6 @@
 //! Grants and the local authority check at the side effect.
 
+use crate::folders::{FolderId, Folders, PickedFolder, MAX_FOLDERS};
 use crate::in_flight::ControlSlot;
 use crate::journal::{
     JournalError, JournalLink, JournalRecord, LaneScope, LoadError, LoadOutcome, PersistedLane,
@@ -11,8 +12,9 @@ use crate::policy::{
 };
 use crate::stop::{restore_stop_clock, stop_clock, Admission, LaneState, StopLane};
 use dewee_device_protocol::{
-    Access, ActionName, AgentId, CommandEnvelope, DeviceId, FailureCode, GrantId, Mode, Presence,
-    PrincipalId, ResourceRef, SessionId, TargetId, TenantId, MAX_DEADLINE_WINDOW_MS,
+    is_file_action, is_folder_resource, Access, ActionName, AgentId, CommandEnvelope, DeviceId,
+    FailureCode, GrantId, Mode, Presence, PrincipalId, ResourceRef, SessionId, TargetId, TenantId,
+    MAX_DEADLINE_WINDOW_MS,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -65,7 +67,8 @@ pub struct Grant {
     /// Exact resource.
     pub resource: ResourceRef,
     /// Permitted action names from the action table. Never empty. A grant that lists a
-    /// clipboard action lists only clipboard actions.
+    /// clipboard action lists only clipboard actions. A folder grant lists only the
+    /// `files.*` actions, and only a folder grant lists them.
     pub actions: BTreeSet<ActionName>,
     /// Issue time, Unix milliseconds.
     pub issued_at_ms: u64,
@@ -102,6 +105,16 @@ impl Grant {
         if clipboard > 0 && clipboard < self.actions.len() {
             return Err(GrantError::Invalid("clipboard actions mixed with others"));
         }
+        let folder = is_folder_resource(self.resource.as_str(), false);
+        if self
+            .actions
+            .iter()
+            .any(|a| is_file_action(a.as_str()) != folder)
+        {
+            return Err(GrantError::Invalid(
+                "folder grants list only files actions, and only they do",
+            ));
+        }
         if self.expires_at_ms <= self.issued_at_ms {
             return Err(GrantError::Invalid("expiry not after issue time"));
         }
@@ -129,6 +142,9 @@ pub enum Resolved {
         /// The owning app's id, as used in an `app:<id>` resource.
         app_id: String,
     },
+    /// A folder the person picked, open and still the directory they picked
+    /// (`folder:<folder_id>`, the same text as the resource).
+    Folder,
     /// The target does not exist, or the broker could not resolve it.
     Missing,
 }
@@ -145,8 +161,9 @@ pub struct TargetState {
 
 impl TargetState {
     /// True when `target_id` names what was resolved and lies inside `resource` on
-    /// `device`: any existing target for `desktop:<device>`, and only a window of the app
-    /// for `app:<id>`. Every other resource kind is refused.
+    /// `device`: any existing screen, display or window target for `desktop:<device>`, only
+    /// a window of the app for `app:<id>`, and only the folder itself for
+    /// `folder:<folder_id>`. Every other resource kind is refused.
     pub(crate) fn inside(
         &self,
         target_id: &TargetId,
@@ -161,9 +178,14 @@ impl TargetState {
             Resolved::Screen => id == "screen",
             Resolved::Display => id.strip_prefix("display:").is_some_and(|d| !d.is_empty()),
             Resolved::Window { .. } => id.strip_prefix("window:").is_some_and(|w| !w.is_empty()),
+            Resolved::Folder => id == resource.as_str() && is_folder_resource(id, false),
             Resolved::Missing => false,
         };
         if !shape_ok {
+            return false;
+        }
+        // A folder holds only itself, and a desktop or app resource holds no folder.
+        if is_folder_resource(resource.as_str(), false) != (self.resolved == Resolved::Folder) {
             return false;
         }
         if !resource_on_device(resource, device) {
@@ -176,14 +198,15 @@ impl TargetState {
     }
 }
 
-/// True for a v1 resource this device can hold: `desktop:<this device>`, or `app:<id>`
-/// with a non-empty id. Every other shape is refused.
+/// True for a v1 resource this device can hold: `desktop:<this device>`, `app:<id>` with
+/// a non-empty id, or `folder:<folder_id>` (whose folder the store must also know, see
+/// [`GrantStore::insert`]). Every other shape, `folder:pick` included, is refused.
 fn resource_on_device(resource: &ResourceRef, device: &DeviceId) -> bool {
     let r = resource.as_str();
     if let Some(d) = r.strip_prefix("desktop:") {
         return d == device.as_str();
     }
-    r.strip_prefix("app:").is_some_and(|app| !app.is_empty())
+    is_folder_resource(r, false) || r.strip_prefix("app:").is_some_and(|app| !app.is_empty())
 }
 
 /// PROPOSAL: what the broker knows to be true at the moment of a check, from its own
@@ -288,6 +311,11 @@ pub enum ConsentError {
     NoRandomness,
     /// The consent could not be recorded in the store's journal, so it was not minted.
     NotRecorded,
+    /// The folder is not one the registry can keep: an empty or overlong path, or a label
+    /// that is not short plain text.
+    InvalidFolder,
+    /// The consent names a folder the registry does not know.
+    UnknownFolder,
 }
 
 impl fmt::Display for ConsentError {
@@ -297,6 +325,8 @@ impl fmt::Display for ConsentError {
             Self::TooMany => "too many consents pending",
             Self::NoRandomness => "secure random source failed",
             Self::NotRecorded => "consent could not be recorded",
+            Self::InvalidFolder => "folder not kept: invalid path or label",
+            Self::UnknownFolder => "folder unknown on this device",
         })
     }
 }
@@ -400,6 +430,8 @@ pub struct GrantStore {
     approvals: Mutex<UsedApprovals>,
     /// The newest broker time the store has seen.
     latest_ms: u64,
+    /// The folders the person picked on this device, oldest first.
+    folders: Folders,
 }
 
 /// A time not known yet: resolved to [`MAX_GRANT_DURATION_MS`] after the next time the
@@ -434,6 +466,7 @@ impl Default for GrantStore {
             journal: None,
             approvals: Mutex::default(),
             latest_ms: 0,
+            folders: Folders::default(),
         }
     }
 }
@@ -560,6 +593,14 @@ impl GrantStore {
                 }
                 JournalRecord::ApprovalClock { latest_ms } => {
                     approvals.latest_ms = approvals.latest_ms.max(latest_ms);
+                }
+                // The registry names folders; it grants nothing, so even an unclean load
+                // keeps it. A grant still needs a consent given after the load.
+                JournalRecord::Folder { folder_id, folder } => {
+                    store.folders.insert(folder_id, folder);
+                }
+                JournalRecord::FolderForgotten { folder_id } => {
+                    store.folders.remove(&folder_id);
                 }
             }
         }
@@ -710,6 +751,14 @@ impl GrantStore {
                 records.push(lane.persisted(scope));
             }
         }
+        records.extend(
+            self.folders
+                .iter()
+                .map(|(folder_id, folder)| JournalRecord::Folder {
+                    folder_id: folder_id.clone(),
+                    folder: folder.clone(),
+                }),
+        );
         for (id, c) in &self.consents {
             records.push(JournalRecord::Consent {
                 consent_id: id.0.clone(),
@@ -956,6 +1005,11 @@ impl GrantStore {
         if window.store != self.id {
             return Err(ConsentError::OtherStore);
         }
+        if is_folder_resource(scope.resource.as_str(), true)
+            && !FolderId::of_resource(&scope.resource).is_some_and(|id| self.folders.contains(&id))
+        {
+            return Err(ConsentError::UnknownFolder);
+        }
         self.prune_consents(now_ms);
         let pending = self.consents.values().filter(|c| c.used_by.is_none());
         if pending.count() >= MAX_CONSENTS {
@@ -984,6 +1038,72 @@ impl GrantStore {
         }
         self.consents.insert(id.clone(), consent);
         Ok(id)
+    }
+
+    /// Records a folder the person picked in the trusted consent window on this device and
+    /// returns its id; only the holder of this store's [`ConsentWindow`] can call it. The
+    /// same folder picked again (the same path and the same directory) keeps its id. With
+    /// [`MAX_FOLDERS`] kept already, the oldest folder no held grant and no kept consent
+    /// names is dropped first; when every one is in use, nothing is kept and the result is
+    /// [`ConsentError::TooMany`]. With a journal the folder is recorded before its id is
+    /// returned; if that fails, nothing is kept.
+    ///
+    /// A folder id names a folder; it grants nothing. A grant on it still needs a consent
+    /// minted with [`GrantStore::mint_consent`] naming `folder:<folder_id>`.
+    pub fn register_folder(
+        &mut self,
+        window: &ConsentWindow,
+        folder: PickedFolder,
+        now_ms: u64,
+    ) -> Result<FolderId, ConsentError> {
+        if window.store != self.id {
+            return Err(ConsentError::OtherStore);
+        }
+        if !folder.is_valid() {
+            return Err(ConsentError::InvalidFolder);
+        }
+        self.prune_consents(now_ms);
+        let id = match self.folders.find(&folder) {
+            Some(id) => id.clone(),
+            None => {
+                if self.folders.len() >= MAX_FOLDERS {
+                    let grants = &self.grants;
+                    let consents = &self.consents;
+                    let in_use = |id: &FolderId| {
+                        let resource = id.resource();
+                        grants.values().any(|g| g.resource == resource)
+                            || consents.values().any(|c| c.scope.resource == resource)
+                    };
+                    let oldest = self
+                        .folders
+                        .oldest_unused(in_use)
+                        .ok_or(ConsentError::TooMany)?;
+                    if let Some(link) = &self.journal {
+                        link.append(&JournalRecord::FolderForgotten {
+                            folder_id: oldest.clone(),
+                        })
+                        .map_err(|_| ConsentError::NotRecorded)?;
+                    }
+                    self.folders.remove(&oldest);
+                }
+                FolderId::mint().ok_or(ConsentError::NoRandomness)?
+            }
+        };
+        if let Some(link) = &self.journal {
+            link.append(&JournalRecord::Folder {
+                folder_id: id.clone(),
+                folder: folder.clone(),
+            })
+            .map_err(|_| ConsentError::NotRecorded)?;
+        }
+        self.folders.insert(id.clone(), folder);
+        Ok(id)
+    }
+
+    /// The folder `id` names on this device, if the registry keeps it. Its path is for this
+    /// device only: opening it, never sending it.
+    pub fn folder(&self, id: &FolderId) -> Option<&PickedFolder> {
+        self.folders.get(id)
     }
 
     /// Test only: mints a consent for exactly `grant` at `now_ms`, without the consent
@@ -1198,6 +1318,11 @@ impl GrantStore {
             return refuse(FailureCode::WrongDevice);
         }
         if !resource_on_device(&grant.resource, &ctx.device_id) {
+            return refuse(FailureCode::WrongResource);
+        }
+        if is_folder_resource(grant.resource.as_str(), false)
+            && !FolderId::of_resource(&grant.resource).is_some_and(|id| self.folders.contains(&id))
+        {
             return refuse(FailureCode::WrongResource);
         }
         if ctx.now_ms >= grant.expires_at_ms {

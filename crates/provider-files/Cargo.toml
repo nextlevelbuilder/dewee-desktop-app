@@ -1,0 +1,27 @@
+[package]
+name = "dewee-provider-files"
+version = "0.0.0"
+description = "PROPOSAL: scoped native folder access for the Dewee control session: folders the person picked, reached through held directory handles without following links; not linked from the desktop host"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dewee-desktop-control = { path = "../desktop-control" }
+dewee-device-broker = { path = "../device-broker" }
+dewee-device-protocol = { path = "../protocol" }
+# Directory handles and handle-relative opens without following links (openat with
+# O_NOFOLLOW on Unix, FILE_FLAG_OPEN_REPARSE_POINT on Windows), in safe Rust. ADR 0007
+# records the choice over hand-rolled calls.
+cap-std = "4"
+cap-fs-ext = "4"
+# Temporary file names from the OS's secure random source. Already in the lockfile.
+getrandom = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+serde_json.workspace = true
+
+[lints]
+workspace = true
