@@ -429,10 +429,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         self.send_state()
     }
 
-    /// Ends the attached session: no command runs until the next attach.
-    /// Ends the attached session. A create sent on it with no answer yet gets none: the
-    /// person is told it did not take effect, and it is not sent again.
-    fn detach(&mut self) {
+    /// Ends the attached session: no command runs until the next attach. A create sent on
+    /// it with no answer yet gets none: the person is told it did not take effect, and it
+    /// is not sent again. Every open approval prompt closes unanswered, so none outlives a
+    /// cancellation the Gateway sent while the socket was down; the Gateway sends the
+    /// requests still open again on the next attach.
+    fn detach(&mut self) -> io::Result<()> {
         if let Some(ended) = self.session.take() {
             let (lost, kept) = std::mem::take(&mut self.answered_consents)
                 .into_iter()
@@ -443,6 +445,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
         self.next_display_check = None;
         self.broker.set_connection(None);
+        for id in self.broker.close_approval_prompts() {
+            self.send(&BrokerMessage::ApprovalClosed(id))?;
+        }
+        Ok(())
     }
 
     fn connection(session: &Session, policy_epoch: u64) -> Connection {
@@ -615,18 +621,18 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         let current = self.session.as_ref().filter(|s| s.id == session).is_some();
         match event {
             RelayEvent::Connecting => {
-                self.detach();
+                self.detach()?;
                 self.set_relay_state(RelayState::Connecting)
             }
             RelayEvent::Offline => {
-                self.detach();
+                self.detach()?;
                 // The relay waits out its backoff before the next attach, which reports
                 // the displays as they are now.
                 self.refresh_displays();
                 self.set_relay_state(RelayState::Offline)
             }
             RelayEvent::NeedTicket => {
-                self.detach();
+                self.detach()?;
                 self.relay = None;
                 self.retry_at = Some(Instant::now() + self.backoff.next());
                 self.set_relay_state(RelayState::Offline)?;
@@ -643,10 +649,20 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
             },
             RelayEvent::ApprovalRequest(bytes) => match self.broker.approval_request(&bytes) {
-                Ok(prompt) => self.send(&BrokerMessage::ApprovalRequest(prompt)),
+                Ok(Some(prompt)) => self.send(&BrokerMessage::ApprovalRequest(prompt)),
+                // Sent again after a re-attach while its prompt is open, or answered.
+                Ok(None) => Ok(()),
                 Err(code) => {
                     // Unanswered, the Gateway's request ends as a denial.
                     eprintln!("dewee-device-broker: relay: approval request refused: {code}");
+                    Ok(())
+                }
+            },
+            RelayEvent::ApprovalCancelled(bytes) => match self.broker.cancel_approval(&bytes) {
+                Ok(Some(id)) => self.send(&BrokerMessage::ApprovalClosed(id)),
+                Ok(None) => Ok(()),
+                Err(code) => {
+                    eprintln!("dewee-device-broker: relay: approval cancellation refused: {code}");
                     Ok(())
                 }
             },
@@ -756,7 +772,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         // The running relay stops when dropped; its socket session ends with it.
         self.relay = None;
-        self.detach();
+        if let Err(e) = self.detach() {
+            return self.reply(Err(e));
+        }
         self.refresh_displays();
         self.links += 1;
         let params = RelayParams {

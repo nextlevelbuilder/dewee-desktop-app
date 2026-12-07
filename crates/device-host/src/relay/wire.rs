@@ -40,6 +40,8 @@ pub mod names {
     pub const APPROVAL_RESOLVE: &str = "computer.approval.resolve";
     /// The Gateway asks the person to approve one command before it is sent.
     pub const APPROVAL_REQUEST: &str = "computer.approval.request";
+    /// The Gateway withdrew an approval request the person has not answered.
+    pub const APPROVAL_CANCELLED: &str = "computer.approval.cancelled";
     /// A command's ACK.
     pub const ACK: &str = "computer.command.ack";
     /// A command's result.
@@ -724,20 +726,24 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_decision_has_the_resolve_shape() {
-        let resolve = ApprovalResolve {
-            device_id: DeviceId::new("dev-1").unwrap(),
-            approval_id: dewee_device_protocol::ApprovalId::new("apr-1").unwrap(),
-            decision: Decision::Approved,
-        };
-        assert_eq!(
-            serde_json::to_value(&resolve).unwrap(),
-            serde_json::json!({"device_id": "dev-1", "approval_id": "apr-1", "decision": "approved"})
-        );
-        let denied = ApprovalResolve {
-            decision: Decision::Denied,
-            ..resolve
-        };
-        assert_eq!(serde_json::to_value(&denied).unwrap()["decision"], "denied");
+    fn approval_answers_match_the_pinned_fixtures() {
+        for (name, decision) in [
+            ("request.computer.approval.resolve.json", Decision::Approved),
+            (
+                "request.computer.approval.resolve.denied.json",
+                Decision::Denied,
+            ),
+        ] {
+            let want: Value = serde_json::from_slice(&fixture(name)).unwrap();
+            let ours = ApprovalResolve {
+                device_id: DeviceId::new(want["device_id"].as_str().unwrap()).unwrap(),
+                approval_id: dewee_device_protocol::ApprovalId::new(
+                    want["approval_id"].as_str().unwrap(),
+                )
+                .unwrap(),
+                decision,
+            };
+            assert_eq!(serde_json::to_value(&ours).unwrap(), want, "{name}");
+        }
     }
 }

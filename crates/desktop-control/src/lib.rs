@@ -45,7 +45,10 @@ pub use action::{
     WindowId, MAX_APP_ID_LEN, MAX_CAPTURE_ID_LEN, MAX_CLIPBOARD_CHARS, MAX_COORD, MAX_KEYS,
     MAX_SCROLL, MAX_SURFACE_ID_LEN, MAX_TYPE_CHARS, MAX_WAIT_MS,
 };
-pub use approval_request::{parse_approval_request, ApprovalPreview, ApprovalRequest};
+pub use approval_request::{
+    is_high_risk, parse_approval_cancelled, parse_approval_request, ApprovalCancelled,
+    ApprovalPreview, ApprovalRequest, CancelReason, HIGH_RISK_ACTIONS, MAX_PREVIEW_HEAD_BYTES,
+};
 pub use capture::{
     CaptureRegistry, CaptureTransform, MapError, OsPoint, CAPTURE_TTL_MS, MAX_CAPTURES,
 };

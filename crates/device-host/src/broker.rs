@@ -14,10 +14,10 @@ use crate::ipc::{
 use crate::output::encode_output;
 use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
-    action_access, parse_approval_request, parse_grant_request, ApprovalRequest, Clock,
-    ControlSession, DesktopAction, DesktopProvider, Enablement, FilesAction, FolderProvider,
-    GrantCreate, GrantRequest, Received, Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS,
-    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
+    parse_grant_request, ApprovalRequest, Clock, ControlSession, DesktopAction, DesktopProvider,
+    Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request,
+    RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
@@ -43,23 +43,19 @@ pub const MAX_PENDING_CONSENTS: usize = 8;
 /// request lifetime, after which it no longer creates the grant either.
 pub const CONSENT_REQUEST_TTL_MS: u64 = 120_000;
 
-/// The most approval requests waiting for the person's answer; a new one beyond it
-/// replaces the oldest.
-pub const MAX_PENDING_APPROVALS: usize = 8;
+/// The most approval requests waiting for the person's answer, as the Gateway caps them
+/// per installation; a new one beyond it is refused `busy`.
+pub const MAX_PENDING_APPROVALS: usize = 16;
 
-/// How long an approval request waits for the person: the consent prompt's own timeout.
+/// How long an approval request waits for the person: the Gateway's own answer window.
 /// Unanswered, it is a denial.
-pub const APPROVAL_REQUEST_TTL_MS: u64 = CONSENT_REQUEST_TTL_MS;
+pub const APPROVAL_REQUEST_TTL_MS: u64 = 5 * 60_000;
 
 /// How long an approval the person gave waits for its command, after which it is gone.
 pub const APPROVAL_VALID_MS: u64 = 5 * 60_000;
 
 /// The most approvals given and not used yet; a new one beyond it drops the oldest.
 pub const MAX_GIVEN_APPROVALS: usize = 32;
-
-/// Actions that run only with an approval the person gave in this device's own approval
-/// prompt, whatever the policy's mode: the action table's high-risk folder write.
-const APPROVED_HERE: [&str; 1] = ["files.write"];
 
 /// An approval request waiting for the person's answer in the approval prompt.
 #[derive(Debug)]
@@ -674,20 +670,31 @@ impl<P: DesktopProvider> Broker<P> {
         self.pending.retain(|p| now < p.until_ms);
     }
 
-    /// True while a consent or approval prompt waits for the person and `cmd` would press
-    /// or move input: the prompt is the person's alone to answer.
+    /// True when `cmd` would press or move input while a prompt waits for the person: any
+    /// consent prompt, or an approval prompt this same agent session asked for. The prompt
+    /// is the person's alone to answer; an ignored approval prompt never blocks another
+    /// agent's control.
     fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
         self.end_unanswered_consents();
         self.end_unanswered_approvals();
-        !(self.pending.is_empty() && self.approvals.is_empty())
+        let asked_here = self
+            .approvals
+            .iter()
+            .any(|p| p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id);
+        (!self.pending.is_empty() || asked_here)
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
     }
 
     /// The Gateway asks the person to approve one command before it sends it: the prompt
-    /// the host shows. Refused while stopped, for another installation, without a
-    /// connection, for a folder this device never minted for the person signed in, when it
-    /// does not pass the checks, or naming an approval already pending or given.
-    pub fn approval_request(&mut self, bytes: &[u8]) -> Result<ApprovalPrompt, FailureCode> {
+    /// the host shows, or `None` when a prompt for this approval is already open or was
+    /// answered (the Gateway sends open requests again after a re-attach). Refused while
+    /// stopped, for another installation, without a connection, for a folder this device
+    /// never minted for the person signed in, when it does not pass the checks, and `busy`
+    /// with [`MAX_PENDING_APPROVALS`] already open.
+    pub fn approval_request(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<Option<ApprovalPrompt>, FailureCode> {
         self.sync_stop();
         if self.is_stopped() {
             return Err(FailureCode::Stopped);
@@ -703,10 +710,10 @@ impl<P: DesktopProvider> Broker<P> {
         if self.approvals.iter().any(|p| &p.request.approval_id == id)
             || self.given.iter().any(|g| &g.request.approval_id == id)
         {
-            return Err(FailureCode::InvalidCommand);
+            return Ok(None);
         }
         if self.approvals.len() >= MAX_PENDING_APPROVALS {
-            self.approvals.pop_front();
+            return Err(FailureCode::Busy);
         }
         let prompt = ApprovalPrompt {
             approval_id: request.approval_id.clone(),
@@ -714,13 +721,7 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             action: request.action.clone(),
             folder_label,
-            preview: request.preview.as_ref().map(|p| {
-                let mode = match p.mode {
-                    dewee_desktop_control::WriteMode::Create => "create",
-                    dewee_desktop_control::WriteMode::Replace => "replace",
-                };
-                (p.path.clone(), mode, p.bytes)
-            }),
+            preview: Some(request.preview.clone()),
         };
         let until_ms = self.clock.now_ms().saturating_add(APPROVAL_REQUEST_TTL_MS);
         self.approvals.push_back(PendingApproval {
@@ -728,7 +729,35 @@ impl<P: DesktopProvider> Broker<P> {
             owner,
             until_ms,
         });
-        Ok(prompt)
+        Ok(Some(prompt))
+    }
+
+    /// The Gateway withdrew an approval request: it is forgotten, and an approval already
+    /// given under it is never used. Returns its id when its prompt is open, so the host
+    /// closes it. A malformed event, or one for another installation, is refused.
+    pub fn cancel_approval(&mut self, bytes: &[u8]) -> Result<Option<ApprovalId>, FailureCode> {
+        let cancelled = parse_approval_cancelled(bytes)?;
+        if self.device_id.as_ref() != Some(&cancelled.device_id) {
+            return Err(FailureCode::WrongDevice);
+        }
+        let id = cancelled.approval_id;
+        self.given.retain(|g| g.request.approval_id != id);
+        let open = self
+            .approvals
+            .iter()
+            .position(|p| p.request.approval_id == id);
+        Ok(open.and_then(|i| self.approvals.remove(i)).map(|_| id))
+    }
+
+    /// The socket the approval requests came on dropped: every open prompt closes
+    /// unanswered, so none outlives a cancellation sent while the socket was down. The
+    /// Gateway sends the requests still open again on the next attach. Returns the ids of
+    /// the prompts to close.
+    pub fn close_approval_prompts(&mut self) -> Vec<ApprovalId> {
+        self.approvals
+            .drain(..)
+            .map(|p| p.request.approval_id)
+            .collect()
     }
 
     /// The person's answer in the approval prompt, as the decision the relay sends. An
@@ -807,11 +836,15 @@ impl<P: DesktopProvider> Broker<P> {
             principal_id: connection.principal_id.clone(),
         };
         let index = self.given.iter().position(|g| {
-            g.request.approval_id == carried.approval_id
-                && g.request.params_digest == carried.params_digest
-                && g.request.resource == cmd.resource
-                && g.request.action == cmd.action
-                && g.request.device_id == cmd.device_id
+            let r = &g.request;
+            r.approval_id == carried.approval_id
+                && r.params_digest == carried.params_digest
+                && r.resource == cmd.resource
+                && r.action == cmd.action
+                && r.device_id == cmd.device_id
+                && r.agent_id == cmd.agent_id
+                && r.session_id == cmd.session_id
+                && r.grant_id == cmd.grant_id
                 && g.owner == owner
         })?;
         let given = self.given.remove(index)?;
@@ -965,7 +998,7 @@ impl<P: DesktopProvider> Broker<P> {
                 // that needs one is never inside the session grant alone.
                 let local = self.take_approval(parsed.command(), &connection);
                 let approval = local.as_ref().or(inputs.approval);
-                let approved_here = APPROVED_HERE.contains(&parsed.action.as_str());
+                let approved_here = is_high_risk(parsed.action.as_str());
                 let within_session_grant = inputs.within_session_grant && !approved_here;
                 let connection = &connection;
                 // A folder is open only while one of its commands runs, so nothing holds

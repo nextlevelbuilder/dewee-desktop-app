@@ -189,7 +189,8 @@ impl Env {
         self.command_with(resource, action, args, None)
     }
 
-    /// The Gateway's approval request for `action` with `args` on `resource`.
+    /// The Gateway's approval request for `action` with `args` on `resource`, asked by
+    /// the agent session that holds the folder grant.
     fn approval_request(
         &self,
         id: &str,
@@ -197,23 +198,49 @@ impl Env {
         action: &str,
         args: &Value,
     ) -> Vec<u8> {
-        let mut request = json!({
+        self.approval_request_by(id, resource, action, args, "agent-1", "sess-1")
+    }
+
+    /// The Gateway's approval request, as `agent` in `session` asks it.
+    fn approval_request_by(
+        &self,
+        id: &str,
+        resource: &ResourceRef,
+        action: &str,
+        args: &Value,
+        agent: &str,
+        session: &str,
+    ) -> Vec<u8> {
+        let content = STANDARD
+            .decode(args["content_base64"].as_str().unwrap_or_default())
+            .unwrap();
+        let mut preview = json!({"path": args["path"], "mode": args["mode"],
+                                 "bytes": content.len()});
+        match std::str::from_utf8(&content) {
+            Ok(text) if !text.contains('\0') && text.len() <= 2048 => {
+                preview["content_head"] = json!(text);
+                preview["truncated"] = json!(false);
+            }
+            _ => {
+                preview["binary"] = json!(true);
+                preview["truncated"] = json!(!content.is_empty());
+            }
+        }
+        json!({
             "device_id": "dev-1",
             "approval_id": id,
+            "agent_id": agent,
             "agent_name": "Research assistant",
+            "session_id": session,
+            "grant_id": "g-folder",
             "resource": resource.as_str(),
             "action": action,
             "params_digest": params_digest(args.as_object().unwrap()),
-        });
-        if action == "files.write" {
-            let bytes = STANDARD
-                .decode(args["content_base64"].as_str().unwrap())
-                .unwrap()
-                .len();
-            request["preview"] =
-                json!({"path": args["path"], "mode": args["mode"], "bytes": bytes});
-        }
-        request.to_string().into_bytes()
+            "preview": preview,
+            "expires_at_ms": NOW + 300_000,
+        })
+        .to_string()
+        .into_bytes()
     }
 
     /// Asks the person to approve `args`, answers `answer`, and returns the command that
@@ -226,7 +253,7 @@ impl Env {
         answer: Answer,
     ) -> Vec<u8> {
         let request = self.approval_request(id, resource, "files.write", &args);
-        let prompt = self.broker.approval_request(&request).unwrap();
+        let prompt = self.broker.approval_request(&request).unwrap().unwrap();
         let line = BrokerMessage::ApprovalRequest(prompt).to_line();
         self.sent.push(line);
         let resolve = self
@@ -550,20 +577,29 @@ fn a_write_runs_only_with_an_approval_given_here_once_for_those_parameters() {
 }
 
 #[test]
-fn an_approval_prompt_names_the_folder_and_what_is_written_never_the_content() {
+fn an_approval_prompt_names_the_folder_and_shows_what_is_written() {
     let mut env = Env::new(true);
     let resource = env.picked_grant();
-    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"secret text"));
-    let prompt = env.broker.approval_request(&request).unwrap();
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"meeting text"));
+    let prompt = env.broker.approval_request(&request).unwrap().unwrap();
     assert_eq!(prompt.folder_label.as_deref(), Some("Meeting notes"));
-    assert_eq!(prompt.preview, Some(("draft.md".into(), "create", 11)));
-    let line = BrokerMessage::ApprovalRequest(prompt).to_line();
-    assert!(!line.contains(&STANDARD.encode(b"secret text")));
-    // The same approval asked twice, a folder never minted here, another device.
+    let preview = prompt.preview.clone().unwrap();
     assert_eq!(
-        env.broker.approval_request(&request).err(),
-        Some(FailureCode::InvalidCommand)
+        (preview.path.as_str(), preview.bytes, preview.truncated),
+        ("draft.md", 12, false)
     );
+    assert_eq!(preview.content_head.as_deref(), Some("meeting text"));
+    let line = BrokerMessage::ApprovalRequest(prompt).to_line();
+    assert!(line.contains("\"content_head\":\"meeting text\""), "{line}");
+    // Content that is not text shows only its size.
+    let binary = env.approval_request("apr-b", &resource, "files.write", &draft(&[0xff, 0, 1]));
+    let prompt = env.broker.approval_request(&binary).unwrap().unwrap();
+    let preview = prompt.preview.unwrap();
+    assert!(preview.binary && preview.content_head.is_none() && preview.truncated);
+    // The same approval sent again, as after a re-attach, is the prompt already open.
+    assert_eq!(env.broker.approval_request(&request), Ok(None));
+    assert_eq!(env.broker.pending_approvals().len(), 2);
+    // A folder never minted here, another device.
     let unknown = ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap();
     let request = env.approval_request("apr-2", &unknown, "files.write", &draft(b"x"));
     assert_eq!(
@@ -636,4 +672,160 @@ fn an_unanswered_approval_ends_as_a_denial() {
             .err(),
         Some(ConsentAnswerError::UnknownRequest)
     );
+}
+
+fn cancellation(id: &str, reason: &str) -> Vec<u8> {
+    json!({"device_id": "dev-1", "approval_id": id, "reason": reason})
+        .to_string()
+        .into_bytes()
+}
+
+#[test]
+fn a_withdrawn_approval_closes_its_prompt_and_is_never_used() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    // An open prompt closes, and an answer to it is ignored.
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"x"));
+    env.broker.approval_request(&request).unwrap().unwrap();
+    assert_eq!(
+        env.broker
+            .cancel_approval(&cancellation("apr-1", "superseded")),
+        Ok(Some(ApprovalId::new("apr-1").unwrap()))
+    );
+    assert!(env.broker.pending_approvals().is_empty());
+    assert_eq!(
+        env.broker
+            .answer_approval(&ApprovalAnswer {
+                approval_id: ApprovalId::new("apr-1").unwrap(),
+                answer: Answer::Allow,
+            })
+            .err(),
+        Some(ConsentAnswerError::UnknownRequest)
+    );
+    // An approval already given under a withdrawn request is never used.
+    let given = env.approved("apr-2", &resource, draft(b"y"), Answer::Allow);
+    assert_eq!(
+        env.broker
+            .cancel_approval(&cancellation("apr-2", "grant_revoked")),
+        Ok(None)
+    );
+    assert_eq!(
+        env.run_bytes(&given)["outcome"]["code"],
+        "approval_required"
+    );
+    assert!(!env.granted.join("draft.md").exists());
+    // A malformed cancellation, or one for another installation, changes nothing.
+    assert_eq!(
+        env.broker
+            .cancel_approval(&cancellation("apr-3", "expired")),
+        Err(FailureCode::InvalidCommand)
+    );
+    let other = json!({"device_id": "dev-2", "approval_id": "apr-3", "reason": "paused"});
+    assert_eq!(
+        env.broker.cancel_approval(other.to_string().as_bytes()),
+        Err(FailureCode::WrongDevice)
+    );
+}
+
+#[test]
+fn a_dropped_socket_closes_every_open_approval_prompt() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let given = env.approved("apr-1", &resource, draft(b"kept"), Answer::Allow);
+    for id in ["apr-2", "apr-3"] {
+        let request = env.approval_request(id, &resource, "files.write", &draft(b"x"));
+        env.broker.approval_request(&request).unwrap().unwrap();
+    }
+    let closed: Vec<String> = env
+        .broker
+        .close_approval_prompts()
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect();
+    assert_eq!(closed, ["apr-2", "apr-3"]);
+    assert!(env.broker.pending_approvals().is_empty());
+    // Sent again on the next attach, the request opens its prompt afresh.
+    let request = env.approval_request("apr-2", &resource, "files.write", &draft(b"x"));
+    assert!(env.broker.approval_request(&request).unwrap().is_some());
+    // An approval the person already gave still runs its one command.
+    assert_eq!(env.run_bytes(&given)["outcome"]["status"], "succeeded");
+}
+
+#[test]
+fn an_open_approval_holds_input_only_for_the_agent_session_that_asked() {
+    let mut env = Env::new(true);
+    let desktop = env.request(
+        "req-desk",
+        "desktop:dev-1",
+        "control",
+        &["screen.capture", "keyboard.type"],
+    );
+    env.broker.consent_request(&desktop).unwrap();
+    let create = env
+        .answer("req-desk", Answer::Allow, None)
+        .unwrap()
+        .unwrap();
+    env.accept(&create, "g-desk");
+    let resource = env.picked_grant();
+    let typing = |env: &mut Env| {
+        let bytes = env.command(
+            &ResourceRef::new("desktop:dev-1").unwrap(),
+            "keyboard.type",
+            json!({"text": "x"}),
+        );
+        let mut cmd: Value = serde_json::from_slice(&bytes).unwrap();
+        cmd["target_id"] = json!("screen");
+        cmd["grant_id"] = json!("g-desk");
+        env.run_bytes(cmd.to_string().as_bytes())
+    };
+    // Another agent's prompt does not hold this session's input.
+    let theirs = env.approval_request_by(
+        "apr-other",
+        &resource,
+        "files.write",
+        &draft(b"x"),
+        "agent-2",
+        "sess-2",
+    );
+    env.broker.approval_request(&theirs).unwrap().unwrap();
+    assert_eq!(typing(&mut env)["outcome"]["status"], "succeeded");
+    // Its own prompt does, until it is answered.
+    let ours = env.approval_request("apr-own", &resource, "files.write", &draft(b"x"));
+    env.broker.approval_request(&ours).unwrap().unwrap();
+    assert_eq!(typing(&mut env)["outcome"]["code"], "busy");
+    env.broker
+        .answer_approval(&ApprovalAnswer {
+            approval_id: ApprovalId::new("apr-own").unwrap(),
+            answer: Answer::Deny,
+        })
+        .unwrap();
+    assert_eq!(typing(&mut env)["outcome"]["status"], "succeeded");
+}
+
+#[test]
+fn an_approval_is_bound_to_the_agent_session_and_grant_that_asked() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let args = draft(b"z");
+    let request = env.approval_request_by(
+        "apr-1",
+        &resource,
+        "files.write",
+        &args,
+        "agent-2",
+        "sess-2",
+    );
+    env.broker.approval_request(&request).unwrap().unwrap();
+    env.broker
+        .answer_approval(&ApprovalAnswer {
+            approval_id: ApprovalId::new("apr-1").unwrap(),
+            answer: Answer::Allow,
+        })
+        .unwrap();
+    // The folder grant's own session names an approval another session asked for.
+    let approval =
+        json!({"approval_id": "apr-1", "params_digest": params_digest(args.as_object().unwrap())});
+    let cmd = env.command_with(&resource, "files.write", args, Some(approval));
+    assert_eq!(env.run_bytes(&cmd)["outcome"]["code"], "approval_required");
+    assert!(!env.granted.join("draft.md").exists());
 }

@@ -7,6 +7,7 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
+use dewee_desktop_control::ApprovalPreview;
 use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, ApprovalId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
@@ -447,8 +448,9 @@ pub struct ConsentRequest {
 }
 
 /// `approval_request`: what the native approval prompt shows for one command. Every
-/// field is the Gateway's and checked; the folder's name is this device's own. No content
-/// is shown, only where a write goes and how much it writes.
+/// field is the Gateway's and checked; the folder's name is this device's own. A write
+/// shows where it goes, how, how much, and the start of its content when that is text:
+/// the agent's untrusted words, which the prompt shows escaped, apart from the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalPrompt {
     /// The approval; the answer names it.
@@ -461,8 +463,8 @@ pub struct ApprovalPrompt {
     pub action: ActionName,
     /// For a folder, its name when it was picked.
     pub folder_label: Option<String>,
-    /// For a write: the path below the folder, `create` or `replace`, and the size.
-    pub preview: Option<(String, &'static str, u64)>,
+    /// For a write, its preview as the Gateway sent it.
+    pub preview: Option<ApprovalPreview>,
 }
 
 /// `activity`: a command reached the provider.
@@ -571,6 +573,9 @@ pub enum BrokerMessage {
     ConsentRequest(ConsentRequest),
     /// An approval request the native approval prompt shows.
     ApprovalRequest(ApprovalPrompt),
+    /// The approval prompt for this request closes unanswered: the Gateway withdrew it, or
+    /// the socket it came on dropped. Any answer to it is ignored.
+    ApprovalClosed(ApprovalId),
     /// A command ran.
     Activity(Activity),
     /// The relay key expired or the socket closed; the host fetches a new one.
@@ -665,13 +670,13 @@ impl BrokerMessage {
                 if let Some(label) = &a.folder_label {
                     body.insert("folder_label".into(), Value::String(label.clone()));
                 }
-                if let Some((path, mode, bytes)) = &a.preview {
-                    body.insert(
-                        "preview".into(),
-                        json!({ "path": path, "mode": mode, "bytes": bytes }),
-                    );
+                if let Some(preview) = &a.preview {
+                    body.insert("preview".into(), json!(preview));
                 }
                 Self::typed("approval_request", body)
+            }
+            Self::ApprovalClosed(id) => {
+                Self::typed("approval_closed", object(json!({ "approval_id": id })))
             }
             Self::Activity(a) => Self::typed(
                 "activity",
@@ -1073,7 +1078,14 @@ mod tests {
             resource: ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap(),
             action: ActionName::new("files.write").unwrap(),
             folder_label: Some("Reports".into()),
-            preview: Some(("notes/draft.md".into(), "create", 12)),
+            preview: Some(ApprovalPreview {
+                path: "notes/draft.md".into(),
+                mode: dewee_desktop_control::WriteMode::Create,
+                bytes: 12,
+                truncated: true,
+                content_head: Some("Xin chào".into()),
+                binary: false,
+            }),
         }));
         assert_eq!(
             approval,
@@ -1081,7 +1093,14 @@ mod tests {
                 "agent_name": "Research assistant",
                 "resource": format!("folder:fld-{}", "a".repeat(26)),
                 "action": "files.write", "folder_label": "Reports",
-                "preview": {"path": "notes/draft.md", "mode": "create", "bytes": 12}})
+                "preview": {"path": "notes/draft.md", "mode": "create", "bytes": 12,
+                    "truncated": true, "content_head": "Xin chào"}})
+        );
+        assert_eq!(
+            line(BrokerMessage::ApprovalClosed(
+                ApprovalId::new("apr-1").unwrap()
+            )),
+            json!({"type": "approval_closed", "approval_id": "apr-1"})
         );
         assert_eq!(
             line(BrokerMessage::Activity(Activity {

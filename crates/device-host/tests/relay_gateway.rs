@@ -1815,3 +1815,89 @@ fn a_reconnect_with_unchanged_displays_sends_no_update() {
     peer.quiet(DEBOUNCE * 3);
     broker.finish();
 }
+
+/// A folder the person picked for `agent-1` in `sess-1`; returns its resource. The grant
+/// itself is not needed for the Gateway to ask about writing to it.
+fn picked_folder(broker: &mut Broker, peer: &mut Peer, folder: &std::path::Path) -> String {
+    peer.event(
+        "computer.grant.request",
+        json!({"device_id": DEVICE, "request_id": "req-pick", "agent_id": "agent-1",
+               "agent_name": "Research assistant", "session_id": "sess-1",
+               "mode": {"access": "control", "presence": "foreground"},
+               "resource": "folder:pick",
+               "actions": ["files.list", "files.read", "files.write"]}),
+    );
+    broker.expect(&mut Some(&mut *peer), |l| {
+        l["type"] == "consent_request" && l["request_id"] == "req-pick"
+    });
+    broker.host(
+        json!({"type": "consent", "request_id": "req-pick", "answer": "allow",
+                       "lifetime_s": 600, "folder_path": folder.to_str().unwrap()}),
+    );
+    let create = peer.expect("computer.grant.create");
+    create["params"]["resource"].as_str().unwrap().to_owned()
+}
+
+fn approval_request(id: &str, resource: &str) -> Value {
+    json!({"device_id": DEVICE, "approval_id": id, "agent_id": "agent-1",
+           "agent_name": "Research assistant", "session_id": "sess-1", "grant_id": "g-folder",
+           "resource": resource, "action": "files.write", "params_digest": "a".repeat(64),
+           "preview": {"path": "notes/draft.md", "mode": "create", "bytes": 5,
+                       "content_head": "hello", "truncated": false},
+           "expires_at_ms": now() + 300_000})
+}
+
+#[test]
+fn approval_prompts_open_and_close_with_the_gateway_and_the_socket() {
+    let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
+    let dir = tempfile::tempdir().unwrap();
+    let resource = picked_folder(&mut broker, &mut peer, dir.path());
+
+    // Asked, the prompt opens with its preview; withdrawn, it closes.
+    peer.event(
+        "computer.approval.request",
+        approval_request("apr-1", &resource),
+    );
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "approval_request");
+    assert_eq!(prompt["approval_id"], "apr-1");
+    assert_eq!(prompt["preview"]["content_head"], "hello");
+    peer.event(
+        "computer.approval.cancelled",
+        json!({"device_id": DEVICE, "approval_id": "apr-1", "reason": "superseded"}),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_closed" && l["approval_id"] == "apr-1"
+    });
+
+    // A prompt open when the socket drops closes with it, and opens again when the
+    // Gateway sends the request on the next socket.
+    peer.event(
+        "computer.approval.request",
+        approval_request("apr-2", &resource),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_request" && l["approval_id"] == "apr-2"
+    });
+    drop(peer);
+    broker.expect(&mut None, |l| {
+        l["type"] == "approval_closed" && l["approval_id"] == "apr-2"
+    });
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    peer.event(
+        "computer.approval.request",
+        approval_request("apr-2", &resource),
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_request" && l["approval_id"] == "apr-2"
+    });
+    // The person answers on the attached socket.
+    broker.host(json!({"type": "approval", "approval_id": "apr-2", "answer": "allow"}));
+    let resolve = peer.expect("computer.approval.resolve");
+    assert_eq!(
+        resolve["params"],
+        json!({"device_id": DEVICE, "approval_id": "apr-2", "decision": "approved"})
+    );
+    broker.finish();
+}

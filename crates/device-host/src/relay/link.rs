@@ -936,6 +936,9 @@ impl Link {
             Some(names::APPROVAL_REQUEST) => {
                 self.post(session, RelayEvent::ApprovalRequest(payload.to_vec()))
             }
+            Some(names::APPROVAL_CANCELLED) => {
+                self.post(session, RelayEvent::ApprovalCancelled(payload.to_vec()))
+            }
             Some(names::CANCEL) => {
                 // Recorded here, at once, so a command still queued behind the one running
                 // never starts.
