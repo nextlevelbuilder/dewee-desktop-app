@@ -7,7 +7,7 @@
 //! Accessibility (it never prompts for them):
 //!
 //! ```text
-//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-macos --example selftest
+//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-macos --features selftest --example selftest
 //! ```
 //!
 //! Without `DEWEE_SELFTEST=1`, or on another OS, it records why it skipped and exits 0.
@@ -44,7 +44,7 @@ mod macos {
     use dewee_provider_macos::mac::{
         own_app_id, run_until, FixtureWindow, StopHotkey, System, STOP_HOTKEY,
     };
-    use dewee_provider_macos::{Backend, MacProvider};
+    use dewee_provider_macos::{Backend, MacProvider, OwnProcesses};
     use objc2::MainThreadMarker;
     use serde_json::{json, Value};
     use std::process::ExitCode;
@@ -285,7 +285,11 @@ mod macos {
                 return out;
             }
         };
-        let provider = MacProvider::new(system).interrupt_on(Arc::clone(&lane));
+        // The self-test drives a fixture window of its own process, and it is not the
+        // broker: no Dewee window is on screen to protect.
+        let provider = MacProvider::new(system)
+            .own_processes(OwnProcesses::new(&[]))
+            .interrupt_on(Arc::clone(&lane));
         let mut r = Runner {
             session: ControlSession::new(provider, ON),
             store,

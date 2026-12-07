@@ -60,7 +60,7 @@ pub(crate) fn resource_names_this_device(resource: &ResourceRef, device_id: &str
     }
 }
 
-fn is_target(target: &TargetId) -> bool {
+pub(crate) fn is_target(target: &TargetId) -> bool {
     let t = target.as_str();
     t == "screen"
         || t.strip_prefix("display:")

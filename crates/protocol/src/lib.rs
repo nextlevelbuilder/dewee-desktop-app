@@ -18,6 +18,7 @@ mod attach;
 mod digest;
 mod envelope;
 mod failure;
+mod files;
 mod ids;
 mod outgoing;
 mod output;
@@ -33,6 +34,12 @@ pub use envelope::{
     MAX_DEADLINE_WINDOW_MS, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
 };
 pub use failure::FailureCode;
+pub use files::{
+    is_disguising_char, is_file_action, is_file_entry_name, is_folder_id, is_folder_resource,
+    validate_file_path, DEFAULT_FILE_READ_BYTES, FILE_ACTIONS, FOLDER_ID_CHARS, FOLDER_ID_PREFIX,
+    FOLDER_PICK, FOLDER_RESOURCE_PREFIX, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES,
+    MAX_FILE_MESSAGE_BYTES, MAX_FILE_PATH_BYTES, MAX_FILE_PATH_COMPONENT_BYTES,
+};
 pub use ids::{
     ActionName, AgentId, ApprovalId, CommandId, DeviceId, GrantId, NameError, PrincipalId,
     RequestId, ResourceRef, SessionId, TargetId, TenantId, TraceId, MAX_ACTION_LEN, MAX_ID_LEN,

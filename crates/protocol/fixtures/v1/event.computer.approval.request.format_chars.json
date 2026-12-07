@@ -1,0 +1,19 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "approval_id": "0193a5b0-7000-4000-8000-0000000000fa",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a4",
+  "resource": "folder:fld-7c4qamxr5h3kd6vbnw2pzt4ye7",
+  "action": "files.write",
+  "params_digest": "b9f7ac6b964f7298d50385fa91069dbaac577720dd1a109092d2ab2f3908b6ad",
+  "preview": {
+    "path": "notes/tricky.txt",
+    "mode": "create",
+    "bytes": 18,
+    "content_head": "ok‮​\u001b[2J\r\nend\n",
+    "truncated": false
+  },
+  "expires_at_ms": 1764921900000
+}

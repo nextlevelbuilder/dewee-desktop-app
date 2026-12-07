@@ -2,7 +2,8 @@
 //! `GrantStore::insert`, which is where the device creates a grant.
 
 use dewee_device_broker::{
-    AuthorityContext, ConsentScope, Grant, GrantError, GrantStore, Resolved, TargetState,
+    AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderIdentity, FolderOwner,
+    Grant, GrantError, GrantStore, PickedFolder, Resolved, TargetState,
 };
 use dewee_device_protocol::{
     ActionName, AgentId, DeviceId, FailureCode, GrantId, Mode, PrincipalId, ResourceRef, SessionId,
@@ -110,4 +111,107 @@ fn a_grant_request_mixing_clipboard_and_other_actions_is_refused() {
     let err = insert_consented(&mut GrantStore::new(), grant, &ctx).unwrap_err();
     assert_eq!(err.code(), FailureCode::InvalidCommand);
     assert_eq!(err.code().as_str(), expect["code"].as_str().unwrap());
+}
+
+/// A store with one folder picked for the fixtures' person, and that folder's resource.
+/// The fixtures' folder id was minted on another device, so the grant is moved to the
+/// folder this store minted.
+fn store_with_folder(ctx: &AuthorityContext) -> (GrantStore, ResourceRef, ConsentWindow) {
+    let mut store = GrantStore::new();
+    let window = store.consent_window().unwrap();
+    let owner = FolderOwner {
+        tenant_id: ctx.tenant_id.clone(),
+        principal_id: ctx.principal_id.clone(),
+    };
+    let folder = PickedFolder {
+        path: "/home/someone/Meeting notes".into(),
+        label: "Meeting notes".into(),
+        identity: FolderIdentity {
+            dev: 1,
+            ino: 2,
+            created_ns: 0,
+        },
+    };
+    let id = store.register_folder(&window, &owner, folder, NOW).unwrap();
+    (store, id.resource(), window)
+}
+
+fn consent_for(store: &mut GrantStore, window: &ConsentWindow, grant: &Grant) -> String {
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
+    };
+    store
+        .mint_consent(window, scope, NOW)
+        .unwrap()
+        .as_str()
+        .to_owned()
+}
+
+#[test]
+fn a_folder_grant_request_creates_a_grant_on_a_folder_this_device_minted() {
+    let request = json("request.computer.grant.create.folder.json");
+    let (mut grant, ctx) = grant_from(&request, "0193a5b0-7000-4000-8000-0000000000a5");
+    // As sent, it names a folder this device never minted: no consent can name it.
+    let (mut store, resource, window) = store_with_folder(&ctx);
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: 60_000,
+    };
+    assert_eq!(
+        store.mint_consent(&window, scope, NOW),
+        Err(ConsentError::UnknownFolder)
+    );
+    grant.resource = resource;
+    let consent = consent_for(&mut store, &window, &grant);
+    assert_eq!(store.insert(grant, &consent, &ctx), Ok(()));
+}
+
+#[test]
+fn folder_grant_requests_the_contract_refuses_are_refused() {
+    for (name, on_the_device_folder) in [
+        ("folder_mixed_actions", true),
+        ("desktop_files_action", false),
+    ] {
+        let fixture = format!("invalid.request.computer.grant.create.{name}.json");
+        let expect = json(&fixture.replace(".json", ".expect.json"));
+        assert_eq!(expect["fixture"], fixture.as_str());
+        let (mut grant, ctx) = grant_from(&json(&fixture), "0193a5b0-7000-4000-8000-0000000000a6");
+        let (mut store, resource, window) = store_with_folder(&ctx);
+        if on_the_device_folder {
+            grant.resource = resource;
+        }
+        let consent = consent_for(&mut store, &window, &grant);
+        let err = store.insert(grant, &consent, &ctx).unwrap_err();
+        assert_eq!(
+            err.code().as_str(),
+            expect["code"].as_str().unwrap(),
+            "{name}"
+        );
+    }
+    // `folder:pick` names no folder: no consent, and so no grant, can name it.
+    let fixture = "invalid.request.computer.grant.create.folder_pick.json";
+    let (grant, ctx) = grant_from(&json(fixture), "0193a5b0-7000-4000-8000-0000000000a7");
+    let (mut store, _, window) = store_with_folder(&ctx);
+    let scope = ConsentScope {
+        agent: grant.agent_id.clone(),
+        session: grant.session_id.clone(),
+        resource: grant.resource.clone(),
+        mode: grant.mode,
+        actions: grant.actions.clone(),
+        max_ttl_ms: 60_000,
+    };
+    assert_eq!(
+        store.mint_consent(&window, scope, NOW),
+        Err(ConsentError::UnknownFolder)
+    );
+    assert!(store.insert(grant, "cns-unused", &ctx).is_err());
 }

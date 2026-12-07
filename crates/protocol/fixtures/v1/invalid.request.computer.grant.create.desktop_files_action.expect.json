@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.grant.create.desktop_files_action.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

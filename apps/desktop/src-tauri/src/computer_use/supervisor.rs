@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
-use super::consent::{self, Dismiss, Locale, Prompter};
+use super::consent::{self, Dismiss, FolderPicker, Locale, Prompter};
 use super::gateway::{Gateway, GatewayFailure};
 use super::opt_in::OptInStore;
 use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
@@ -28,7 +28,7 @@ use super::relay_url::{self, SocketRefused};
 use super::view::{
     ComputerUseView, GrantFailed, LastActivity, NotConnected, ServerSwitch, Status, Unavailable,
 };
-use super::wire::{self, Answer, BrokerEvent, ConsentRequest, HostLine};
+use super::wire::{self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine};
 use crate::auth::session::ComputerTicket;
 
 /// How long the broker may take to say `ready`. On Linux the desktop portal asks the
@@ -36,6 +36,8 @@ use crate::auth::session::ComputerTicket;
 pub const READY_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a consent prompt waits for an answer before it counts as a deny.
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an approval prompt waits for the person: the Gateway's own answer window.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a stopped broker has to end on its own before it is ended.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// How often the server switch is read again while a workspace is open.
@@ -77,6 +79,7 @@ pub struct Config {
     pub os: Os,
     pub ready_timeout: Duration,
     pub consent_timeout: Duration,
+    pub approval_timeout: Duration,
     pub backoff: Backoff,
     /// The shortest time between two relay keys, and the wait after a server failure.
     pub ticket_gap: Duration,
@@ -95,6 +98,7 @@ impl Config {
             os,
             ready_timeout: READY_TIMEOUT,
             consent_timeout: CONSENT_TIMEOUT,
+            approval_timeout: APPROVAL_TIMEOUT,
             backoff: Backoff {
                 first: Duration::from_secs(1),
                 max: Duration::from_secs(60),
@@ -115,6 +119,8 @@ pub struct Deps {
     /// None in a build without sign-in.
     pub gateway: Option<Arc<dyn Gateway>>,
     pub prompter: Arc<dyn Prompter>,
+    /// The folder picker for requests that ask the person to pick a folder.
+    pub picker: Arc<dyn FolderPicker>,
     pub opt_in: OptInStore,
     /// Told of every view change.
     pub notify: Arc<dyn Fn(&ComputerUseView) + Send + Sync>,
@@ -196,8 +202,38 @@ enum Input {
         run: u64,
         request_id: String,
     },
+    /// The person's answer in an approval prompt.
+    Approval {
+        run: u64,
+        approval_id: String,
+        allow: bool,
+    },
+    ApprovalTimeout {
+        run: u64,
+        approval_id: String,
+    },
+    /// The folder picker closed: `path` is the folder picked, if any.
+    FolderPicked {
+        run: u64,
+        request_id: String,
+        path: Option<String>,
+    },
     Poll,
     SwitchPoll,
+}
+
+/// A request for the person's answer in a native prompt.
+enum Ask {
+    Consent(ConsentRequest),
+    /// An approval request and when its answer time ends, counted from its arrival so the
+    /// time it waits in line counts too.
+    Approval(ApprovalRequest, Instant),
+}
+
+/// The key of a shown approval prompt: `/` is in no id, so it never names a consent
+/// request.
+fn approval_key(approval_id: &str) -> String {
+    format!("approval/{approval_id}")
 }
 
 /// A broker run.
@@ -224,7 +260,13 @@ struct Broker {
     refused_line: Option<Unavailable>,
     /// The request whose prompt is on screen; dropping its `Dismiss` closes the prompt.
     shown_consent: Option<(String, Dismiss)>,
-    queued_consents: VecDeque<ConsentRequest>,
+    /// Consent and approval requests waiting behind the prompt shown, one prompt at a time.
+    queued_consents: VecDeque<Ask>,
+    /// For the request shown, when it asks for a folder: the request while the picker is
+    /// open, then the folder picked while its prompt is on screen. The path goes to the
+    /// broker with an allow and nowhere else.
+    picking: Option<ConsentRequest>,
+    picked_path: Option<String>,
 }
 
 impl Broker {
@@ -411,6 +453,25 @@ impl Actor {
             Input::ConsentTimeout { run, request_id } => {
                 self.answer(run, &request_id, Answer::Deny)
             }
+            Input::FolderPicked {
+                run,
+                request_id,
+                path,
+            } => self.folder_picked(run, &request_id, path),
+            Input::Approval {
+                run,
+                approval_id,
+                allow,
+            } => self.answer_approval(
+                run,
+                &approval_id,
+                Some(if allow { Answer::Allow } else { Answer::Deny }),
+            ),
+            // Unanswered, the request expires: no answer is sent, so it is not the person's
+            // refusal, and the agent's next call asks again.
+            Input::ApprovalTimeout { run, approval_id } => {
+                self.answer_approval(run, &approval_id, None)
+            }
             Input::Poll => {
                 let session = self.deps.gateway.as_ref().and_then(|g| g.session());
                 if session != self.session && self.session.is_some() {
@@ -452,6 +513,8 @@ impl Actor {
                 if let Some(b) = self.broker.as_mut() {
                     b.shown_consent = None;
                     b.queued_consents.clear();
+                    b.picking = None;
+                    b.picked_path = None;
                     if b.ready_at.is_some() {
                         b.send(wire::stop());
                     }
@@ -587,6 +650,8 @@ impl Actor {
             refused_line: None,
             shown_consent: None,
             queued_consents: VecDeque::new(),
+            picking: None,
+            picked_path: None,
         };
         broker.send(hello);
         self.broker = Some(broker);
@@ -737,7 +802,15 @@ impl Actor {
                 self.view.paused = state.paused;
                 self.view.active_grant = state.active_grant;
             }
-            BrokerEvent::ConsentRequest(request) => self.consent_request(run, request),
+            BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
+            BrokerEvent::ApprovalRequest(request) => {
+                let wait = request
+                    .wait_ms
+                    .map_or(self.cfg.approval_timeout, Duration::from_millis)
+                    .min(self.cfg.approval_timeout);
+                self.ask(run, Ask::Approval(request, Instant::now() + wait));
+            }
+            BrokerEvent::ApprovalClosed { approval_id } => self.close_approval(run, &approval_id),
             BrokerEvent::Activity { action, at_ms } => {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
             }
@@ -967,26 +1040,191 @@ impl Actor {
         self.view.not_connected = None;
     }
 
-    fn consent_request(&mut self, run: u64, request: ConsentRequest) {
+    /// Shows the request's prompt, or queues it behind the one on screen. Beyond the queue's
+    /// bound it is denied.
+    fn ask(&mut self, run: u64, ask: Ask) {
         let Some(b) = self.current_mut(run) else {
             return;
         };
         if b.shown_consent.is_some() {
             if b.queued_consents.len() >= MAX_QUEUED_CONSENTS {
-                if let Some(line) = wire::consent(&request.request_id, Answer::Deny) {
+                let line = match &ask {
+                    Ask::Consent(r) => wire::consent(&r.request_id, Answer::Deny, None),
+                    Ask::Approval(r, _) => wire::approval(&r.approval_id, Answer::Deny),
+                };
+                if let Some(line) = line {
                     b.send(line);
                 }
             } else {
-                b.queued_consents.push_back(request);
+                b.queued_consents.push_back(ask);
             }
             return;
         }
-        self.show_consent(run, request);
+        self.show(run, ask);
+    }
+
+    fn show(&mut self, run: u64, mut ask: Ask) {
+        loop {
+            match ask {
+                // Its answer time ran out while it waited in line: the broker has already
+                // ended it unanswered, so it never shows.
+                Ask::Approval(_, until) if until <= Instant::now() => {
+                    let next = self
+                        .current_mut(run)
+                        .and_then(|b| b.queued_consents.pop_front());
+                    match next {
+                        Some(next) => ask = next,
+                        None => return,
+                    }
+                }
+                Ask::Consent(request) => return self.show_consent(run, request),
+                Ask::Approval(request, until) => return self.show_approval(run, request, until),
+            }
+        }
+    }
+
+    /// Shows the approval prompt for one command; unanswered in time, it closes and its
+    /// request expires with no answer.
+    fn show_approval(&mut self, run: u64, request: ApprovalRequest, until: Instant) {
+        let prompt =
+            consent::approval_prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
+        let approval_id = request.approval_id.clone();
+        let tx = self.tx.clone();
+        let id = approval_id.clone();
+        let dismiss = self.deps.prompter.ask(
+            prompt,
+            Box::new(move |allow| {
+                let _ = tx.send(Input::Approval {
+                    run,
+                    approval_id: id,
+                    allow,
+                });
+            }),
+        );
+        if let Some(b) = self.current_mut(run) {
+            b.shown_consent = Some((approval_key(&approval_id), dismiss));
+        }
+        later(
+            &self.tx,
+            until.saturating_duration_since(Instant::now()),
+            Input::ApprovalTimeout { run, approval_id },
+        );
+    }
+
+    /// The broker withdrew an approval request: its prompt closes, or it leaves the queue,
+    /// with no answer sent. The next request in line shows.
+    fn close_approval(&mut self, run: u64, approval_id: &str) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let key = approval_key(approval_id);
+        if b.shown_consent.as_ref().map(|(id, _)| id.as_str()) == Some(key.as_str()) {
+            // Dropping the prompt's `Dismiss` closes it on screen.
+            b.shown_consent = None;
+            if let Some(next) = b.queued_consents.pop_front() {
+                self.show(run, next);
+            }
+            return;
+        }
+        b.queued_consents
+            .retain(|ask| !matches!(ask, Ask::Approval(r, _) if r.approval_id == approval_id));
+    }
+
+    /// The answer to the approval prompt shown, or `None` when its time ran out; any other
+    /// is dropped. The prompt closes and the next request in line shows.
+    fn answer_approval(&mut self, run: u64, approval_id: &str, answer: Option<Answer>) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let key = approval_key(approval_id);
+        if b.shown_consent.as_ref().map(|(id, _)| id.as_str()) != Some(key.as_str()) {
+            return;
+        }
+        b.shown_consent = None;
+        if let Some(line) = answer.and_then(|a| wire::approval(approval_id, a)) {
+            b.send(line);
+        }
+        if let Some(next) = b.queued_consents.pop_front() {
+            self.show(run, next);
+        }
     }
 
     fn show_consent(&mut self, run: u64, request: ConsentRequest) {
         // A new request supersedes the notice that an earlier approval did not take effect.
         self.view.grant_failed = None;
+        if request.resource == wire::FOLDER_PICK {
+            self.pick_folder(run, request);
+            return;
+        }
+        self.show_prompt(run, request);
+    }
+
+    /// Opens the folder picker for a request asking the person to pick a folder. The
+    /// request's timeout runs from now; closing the picker is a deny.
+    fn pick_folder(&mut self, run: u64, request: ConsentRequest) {
+        let request_id = request.request_id.clone();
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        // The system picker cannot be closed from here; an answer after a timeout or a
+        // stop is dropped.
+        b.shown_consent = Some((request_id.clone(), Dismiss::none()));
+        b.picking = Some(request);
+        let tx = self.tx.clone();
+        let id = request_id.clone();
+        self.deps.picker.pick(
+            consent::picker_title(self.locale),
+            Box::new(move |path| {
+                let _ = tx.send(Input::FolderPicked {
+                    run,
+                    request_id: id,
+                    path,
+                });
+            }),
+        );
+        later(
+            &self.tx,
+            self.cfg.consent_timeout,
+            Input::ConsentTimeout { run, request_id },
+        );
+    }
+
+    /// The picker closed. With a folder, the prompt names it; without, it is a deny.
+    fn folder_picked(&mut self, run: u64, request_id: &str, path: Option<String>) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let shown = b.shown_consent.as_ref().map(|(id, _)| id.as_str()) == Some(request_id);
+        let Some(mut request) = b.picking.take().filter(|_| shown) else {
+            return;
+        };
+        let Some(path) = path else {
+            self.answer(run, request_id, Answer::Deny);
+            return;
+        };
+        request.folder_label = Some(consent::folder_label(&path));
+        let locale = self.locale;
+        let keys = consent::stop_keys(self.cfg.os);
+        let prompt = consent::prompt(&request, locale, keys);
+        let tx = self.tx.clone();
+        let id = request_id.to_owned();
+        let dismiss = self.deps.prompter.ask(
+            prompt,
+            Box::new(move |allow| {
+                let _ = tx.send(Input::Consent {
+                    run,
+                    request_id: id,
+                    allow,
+                });
+            }),
+        );
+        if let Some(b) = self.current_mut(run) {
+            b.shown_consent = Some((request_id.to_owned(), dismiss));
+            b.picked_path = Some(path);
+        }
+    }
+
+    fn show_prompt(&mut self, run: u64, request: ConsentRequest) {
         let prompt = consent::prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
         let request_id = request.request_id.clone();
         let tx = self.tx.clone();
@@ -1022,11 +1260,18 @@ impl Actor {
         }
         // Closes the prompt (after a timeout it is still on screen) before the next shows.
         b.shown_consent = None;
-        if let Some(line) = wire::consent(request_id, answer) {
+        b.picking = None;
+        let path = b.picked_path.take();
+        let line = match wire::consent(request_id, answer, path.as_deref()) {
+            Some(line) => Some(line),
+            // A folder the broker could not take is no folder: the request is denied.
+            None => wire::consent(request_id, Answer::Deny, None),
+        };
+        if let Some(line) = line {
             b.send(line);
         }
         if let Some(next) = b.queued_consents.pop_front() {
-            self.show_consent(run, next);
+            self.show(run, next);
         }
     }
 

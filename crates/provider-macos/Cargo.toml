@@ -104,6 +104,15 @@ objc2-screen-capture-kit = { version = "0.3", default-features = false, features
 [dev-dependencies]
 serde_json.workspace = true
 
+[features]
+## The self-test only: lets it name no own processes, so it can drive its own fixture
+## windows. A release build never turns off the refusal of Dewee's own windows.
+selftest = []
+
+[[example]]
+name = "selftest"
+required-features = ["selftest"]
+
 [lints.rust]
 # The workspace forbids unsafe code, and `forbid` cannot be lowered for one module. This
 # crate denies it instead, and allows it only in its `mac` module, the OS bindings.

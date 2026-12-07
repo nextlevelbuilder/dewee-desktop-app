@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
-use super::consent::{Dismiss, Done, Locale, Prompt, Prompter};
+use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
 use super::gateway::{Gateway, GatewayFailure, Pending};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
@@ -219,8 +219,30 @@ impl FakePrompter {
     }
 }
 
+/// Folder pickers opened, by title, and their answers still to give.
+#[derive(Default)]
+struct FakePicker {
+    titles: Mutex<Vec<String>>,
+    answers: Mutex<Vec<Picked>>,
+}
+
+impl FolderPicker for FakePicker {
+    fn pick(&self, title: String, done: Picked) {
+        self.titles.lock().unwrap().push(title);
+        self.answers.lock().unwrap().push(done);
+    }
+}
+
+impl FakePicker {
+    fn answer_first(&self, path: Option<&str>) {
+        let done = self.answers.lock().unwrap().remove(0);
+        done(path.map(str::to_owned));
+    }
+}
+
 struct Harness {
     handle: Handle,
+    picker: Arc<FakePicker>,
     server: Arc<Mutex<ServerState>>,
     prompter: Arc<FakePrompter>,
     brokers: mpsc::UnboundedReceiver<FakeBroker>,
@@ -286,6 +308,7 @@ fn harness(setup: Setup) -> Harness {
         tickets: 0,
     }));
     let prompter = Arc::new(FakePrompter::default());
+    let picker = Arc::new(FakePicker::default());
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let mut cfg = Config::new(
@@ -295,6 +318,7 @@ fn harness(setup: Setup) -> Harness {
     );
     cfg.ready_timeout = setup.ready_timeout;
     cfg.consent_timeout = setup.consent_timeout;
+    cfg.approval_timeout = setup.consent_timeout;
     cfg.backoff = Backoff {
         first: Duration::from_millis(20),
         max: Duration::from_millis(80),
@@ -310,11 +334,13 @@ fn harness(setup: Setup) -> Harness {
             .gateway
             .then(|| Arc::new(FakeGateway(server.clone())) as Arc<dyn Gateway>),
         prompter: prompter.clone(),
+        picker: picker.clone(),
         opt_in: OptInStore::new(Some(dir.join("opt-in.json"))),
         notify: Arc::new(move |view: &ComputerUseView| seen.lock().unwrap().push(view.clone())),
     };
     Harness {
         handle: start(cfg, deps),
+        picker,
         server,
         prompter,
         brokers,
@@ -968,6 +994,187 @@ async fn an_unanswered_prompt_is_a_deny_and_a_late_answer_is_dropped() {
     );
     h.prompter.answer_first(true);
     assert!(broker.quiet().await, "the late allow is dropped");
+}
+
+fn folder_pick_request(id: &str) -> Value {
+    json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
+        "mode": {"access": "observe", "presence": "foreground"},
+        "resource": "folder:pick", "actions": ["files.list", "files.read"]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_request_opens_the_picker_then_names_the_folder_picked() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(folder_pick_request("req-1")).await;
+    h.wait("picker", |_| !h.picker.titles.lock().unwrap().is_empty())
+        .await;
+    // No prompt until a folder is picked.
+    assert!(h.prompter.shown.lock().unwrap().is_empty());
+    h.picker.answer_first(Some("/home/someone/Meeting notes"));
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    let shown = h.prompter.shown.lock().unwrap()[0].clone();
+    assert_eq!(shown.title, "Allow access to a folder?");
+    assert!(
+        shown.message.contains("On: the folder “Meeting notes”."),
+        "{}",
+        shown.message
+    );
+    assert!(!shown.message.contains("/home/someone"));
+    h.prompter.answer_first(true);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "allow",
+            "folder_path": "/home/someone/Meeting notes"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_the_picker_or_denying_the_folder_grants_nothing() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(folder_pick_request("req-1")).await;
+    broker.send(folder_pick_request("req-2")).await;
+    h.wait("picker", |_| !h.picker.titles.lock().unwrap().is_empty())
+        .await;
+    h.picker.answer_first(None);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+    );
+    // The next request opens the picker again; a denied prompt sends no folder.
+    h.wait("second picker", |_| {
+        h.picker.titles.lock().unwrap().len() == 2
+    })
+    .await;
+    h.picker.answer_first(Some("/home/someone/Private"));
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.prompter.answer_first(false);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-2", "answer": "deny"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_picked_after_the_timeout_is_dropped() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker.send(folder_pick_request("req-1")).await;
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+    );
+    h.picker.answer_first(Some("/home/someone/Late"));
+    assert!(broker.quiet().await, "the late folder is dropped");
+    assert!(h.prompter.shown.lock().unwrap().is_empty());
+}
+
+fn approval_request(id: &str) -> Value {
+    json!({"type": "approval_request", "approval_id": id, "agent_name": "Bot",
+        "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
+        "folder_label": "Meeting notes",
+        "preview": {"path": "draft.md", "mode": "create", "bytes": 5, "truncated": false,
+                    "content_head": "hello"}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_approval_closes_its_prompt_or_leaves_the_queue_unanswered() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    for id in ["apr-1", "apr-2", "apr-3"] {
+        broker.send(approval_request(id)).await;
+    }
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    // A queued one leaves the queue; the one on screen closes, and the next shows.
+    broker
+        .send(json!({"type": "approval_closed", "approval_id": "apr-2"}))
+        .await;
+    broker
+        .send(json!({"type": "approval_closed", "approval_id": "apr-1"}))
+        .await;
+    h.wait("next prompt", |_| {
+        h.prompter.shown.lock().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1", "show 2"]);
+    assert!(h.prompter.shown.lock().unwrap()[1]
+        .message
+        .contains("hello"));
+    // A late answer from the closed prompt is dropped: a withdrawn request gets none.
+    h.prompter.answer_first(true);
+    assert!(broker.quiet().await, "a withdrawn request gets no answer");
+    // The prompt shown is apr-3's: its answer names it.
+    h.prompter.answer_first(true);
+    assert_eq!(broker.recv().await["approval_id"], "apr-3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_request_gets_its_own_prompt_in_turn_and_its_answer() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(approval_request("apr-1")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // One prompt at a time: the approval waits behind the consent.
+    assert_eq!(h.prompter.shown.lock().unwrap().len(), 1);
+    h.prompter.answer_first(false);
+    assert_eq!(broker.recv().await["request_id"], "req-1");
+    h.wait("approval", |_| h.prompter.shown.lock().unwrap().len() == 2)
+        .await;
+    let shown = h.prompter.shown.lock().unwrap()[1].clone();
+    assert_eq!(shown.title, "Allow this change?");
+    assert!(shown
+        .message
+        .contains("File: draft.md (a new file, 5 bytes)."));
+    assert!(shown.message.ends_with("\n│ hello"), "{}", shown.message);
+    h.prompter.answer_first(true);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_approval_expires_without_an_answer() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker.send(approval_request("apr-1")).await;
+    h.wait("closed", |_| h.prompter.events().len() == 2).await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
+    // No answer: the request expires, and is not the person's refusal.
+    assert!(broker.quiet().await, "an expired request gets no answer");
+    h.prompter.answer_first(true);
+    assert!(broker.quiet().await, "the late allow is dropped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_waits_only_for_the_time_the_broker_gives_it() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let mut first = approval_request("apr-1");
+    first["wait_ms"] = json!(400);
+    let mut second = approval_request("apr-2");
+    second["wait_ms"] = json!(100);
+    broker.send(first).await;
+    broker.send(second).await;
+    // Closed when the broker's time ends, well before the local five minutes, with no
+    // answer.
+    h.wait("closed", |_| h.prompter.events().len() == 2).await;
+    // The one whose time ran out in line never shows; neither gets an answer.
+    assert!(broker.quiet().await, "an expired request gets no answer");
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
 }
 
 fn consent_request(id: &str) -> Value {

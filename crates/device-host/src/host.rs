@@ -4,7 +4,7 @@
 //! the [`StopSwitch`], so the stop takes effect at once and is reported in order. The
 //! Gateway relay posts what the Gateway sends into the same queue too ([`Event::Relay`]).
 
-use crate::broker::{Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
+use crate::broker::{ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
     parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
@@ -254,9 +254,14 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         let clock = options.clock.clone();
         let broker = match Broker::open(provider, journal, enablement, options.clock, switch) {
-            Ok((broker, outcome)) => {
+            Ok((mut broker, outcome)) => {
                 if outcome != LoadOutcome::Clean {
                     eprintln!("dewee-device-broker: grant journal loaded: {outcome:?}");
+                }
+                // Folder access exists only in a build that may enable Computer Use; every
+                // other build neither advertises nor runs a folder action.
+                if options.staging_build {
+                    broker.attach_folders(Box::new(dewee_provider_files::FileFolders::new()));
                 }
                 broker
             }
@@ -367,6 +372,15 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             return flow;
         }
         self.sync_lane();
+        // A pause (a takeover) closes every open approval prompt: the command it asks
+        // about would be refused, and the Gateway withdraws or lets the request expire.
+        if self.broker.is_paused() {
+            for id in self.broker.close_approval_prompts() {
+                if self.send(&BrokerMessage::ApprovalClosed(id)).is_err() {
+                    return Flow::Exit(Exit::Failed);
+                }
+            }
+        }
         for request_id in std::mem::take(&mut self.lost_creates) {
             eprintln!("dewee-device-broker: relay: the socket ended before a grant was created");
             if self.grant_not_created(Some(request_id)).is_err() {
@@ -424,10 +438,12 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         self.send_state()
     }
 
-    /// Ends the attached session: no command runs until the next attach.
-    /// Ends the attached session. A create sent on it with no answer yet gets none: the
-    /// person is told it did not take effect, and it is not sent again.
-    fn detach(&mut self) {
+    /// Ends the attached session: no command runs until the next attach. A create sent on
+    /// it with no answer yet gets none: the person is told it did not take effect, and it
+    /// is not sent again. Every open approval prompt closes unanswered, so none outlives a
+    /// cancellation the Gateway sent while the socket was down; the Gateway sends the
+    /// requests still open again on the next attach.
+    fn detach(&mut self) -> io::Result<()> {
         if let Some(ended) = self.session.take() {
             let (lost, kept) = std::mem::take(&mut self.answered_consents)
                 .into_iter()
@@ -438,6 +454,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         }
         self.next_display_check = None;
         self.broker.set_connection(None);
+        for id in self.broker.close_approval_prompts() {
+            self.send(&BrokerMessage::ApprovalClosed(id))?;
+        }
+        Ok(())
     }
 
     fn connection(session: &Session, policy_epoch: u64) -> Connection {
@@ -448,6 +468,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             // The Gateway attaches only while Computer Use is on for the tenant, and
             // detaches every installation when it turns off.
             capability_enabled: true,
+            clock_offset_ms: session.clock_offset_ms,
         }
     }
 
@@ -610,18 +631,18 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         let current = self.session.as_ref().filter(|s| s.id == session).is_some();
         match event {
             RelayEvent::Connecting => {
-                self.detach();
+                self.detach()?;
                 self.set_relay_state(RelayState::Connecting)
             }
             RelayEvent::Offline => {
-                self.detach();
+                self.detach()?;
                 // The relay waits out its backoff before the next attach, which reports
                 // the displays as they are now.
                 self.refresh_displays();
                 self.set_relay_state(RelayState::Offline)
             }
             RelayEvent::NeedTicket => {
-                self.detach();
+                self.detach()?;
                 self.relay = None;
                 self.retry_at = Some(Instant::now() + self.backoff.next());
                 self.set_relay_state(RelayState::Offline)?;
@@ -634,6 +655,36 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 Ok(prompt) => self.send(&BrokerMessage::ConsentRequest(prompt)),
                 Err(code) => {
                     eprintln!("dewee-device-broker: relay: grant request refused: {code}");
+                    Ok(())
+                }
+            },
+            RelayEvent::ApprovalRequest(bytes) => match self.broker.approval_request(&bytes) {
+                Ok(ApprovalAsk::Prompt(prompt)) => {
+                    self.send(&BrokerMessage::ApprovalRequest(prompt))
+                }
+                Ok(ApprovalAsk::AlreadyOpen) => Ok(()),
+                Ok(ApprovalAsk::Expired) => {
+                    // Its answer time is over by this device's clock: the Gateway ends it.
+                    eprintln!("dewee-device-broker: an approval request arrived past its deadline");
+                    Ok(())
+                }
+                Ok(ApprovalAsk::AlreadyApproved(resolve)) => {
+                    if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                        relay.send(session.id, Outbound::ApprovalResolve(resolve));
+                    }
+                    Ok(())
+                }
+                Err(code) => {
+                    // Unanswered, the Gateway's request expires.
+                    eprintln!("dewee-device-broker: relay: approval request refused: {code}");
+                    Ok(())
+                }
+            },
+            RelayEvent::ApprovalCancelled(bytes) => match self.broker.cancel_approval(&bytes) {
+                Ok(Some(id)) => self.send(&BrokerMessage::ApprovalClosed(id)),
+                Ok(None) => Ok(()),
+                Err(code) => {
+                    eprintln!("dewee-device-broker: relay: approval cancellation refused: {code}");
                     Ok(())
                 }
             },
@@ -743,7 +794,9 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         // The running relay stops when dropped; its socket session ends with it.
         self.relay = None;
-        self.detach();
+        if let Err(e) = self.detach() {
+            return self.reply(Err(e));
+        }
         self.refresh_displays();
         self.links += 1;
         let params = RelayParams {
@@ -857,6 +910,17 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     eprintln!("dewee-device-broker: {e}");
                     self.error(ErrorCode::ConsentFailed, "consent not recorded")
                 }
+            },
+            HostMessage::Approval(answer) => match self.broker.answer_approval(&answer) {
+                Ok(resolve) => {
+                    // Without an attached socket the decision is not sent; the Gateway's
+                    // request then expires unanswered.
+                    if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                        relay.send(session.id, Outbound::ApprovalResolve(resolve));
+                    }
+                    Flow::Continue
+                }
+                Err(_) => self.error(ErrorCode::UnknownRequest, "no pending approval request"),
             },
             HostMessage::Stop => {
                 self.broker.stop();

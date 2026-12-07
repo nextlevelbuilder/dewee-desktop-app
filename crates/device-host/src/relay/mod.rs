@@ -27,7 +27,7 @@ mod link;
 pub(crate) use link::SharedBackoff;
 pub mod wire;
 
-use crate::broker::CommandInputs;
+use crate::broker::{local_ms, CommandInputs};
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
@@ -136,6 +136,10 @@ pub enum RelayEvent {
     Command(Vec<u8>),
     /// A `computer.grant.request`, as sent.
     GrantRequest(Vec<u8>),
+    /// A `computer.approval.request`, as sent.
+    ApprovalRequest(Vec<u8>),
+    /// A `computer.approval.cancelled`, as sent.
+    ApprovalCancelled(Vec<u8>),
     /// The Gateway created a grant from this device's consent.
     GrantCreated(Box<WireGrant>),
     /// The Gateway refused `computer.grant.create` for this consent id, or answered it
@@ -176,6 +180,8 @@ pub enum Outbound {
     Device(OutgoingMessage),
     /// A grant after the person's consent.
     GrantCreate(GrantCreate),
+    /// The person's decision on an approval request.
+    ApprovalResolve(wire::ApprovalResolve),
     /// The local stop lane's state.
     ControlState(LaneReport),
     /// The displays changed: the link sends the latest list once they settle.
@@ -379,8 +385,7 @@ pub fn local_grant(
     clock_offset_ms: i128,
     now_ms: u64,
 ) -> Grant {
-    let local =
-        |ms: u64| u64::try_from((i128::from(ms) - clock_offset_ms).max(0)).unwrap_or(u64::MAX);
+    let local = |ms: u64| local_ms(ms, clock_offset_ms);
     let lifetime = wire.expires_at_ms.saturating_sub(wire.issued_at_ms);
     let expires_at_ms = local(wire.expires_at_ms).min(now_ms.saturating_add(lifetime));
     Grant {

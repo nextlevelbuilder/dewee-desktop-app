@@ -3,10 +3,11 @@
 use crate::action::{combine_risk, DesktopAction};
 use crate::capture::CaptureRegistry;
 use crate::command::check_command;
+use crate::files::{check_files_command, is_files_command, FolderProvider};
 use crate::provider::{ActionOutput, DesktopProvider, FocusConstraint, Frame, ProviderError};
 use dewee_device_broker::{
-    execute_guarded, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest, ResolveTarget,
-    Resolved, Risk, TargetState,
+    execute_guarded, Admission, Approval, AuthorityContext, GrantStore, Policy, PolicyRequest,
+    ResolveTarget, Resolved, Risk, TargetState,
 };
 use dewee_device_protocol::{
     params_digest, Access, CommandEnvelope, FailureCode, TargetId, MAX_CAPTURE_IMAGE_BYTES,
@@ -174,6 +175,8 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
 /// dropped.
 pub struct ControlSession<P: DesktopProvider> {
     pub(crate) provider: RefCell<P>,
+    /// Folder access, when this broker offers it. Reached only through [`Self::run`].
+    folders: Option<Box<dyn FolderProvider + Send>>,
     enablement: Enablement,
     captures: CaptureRegistry,
     /// Clock time of the last input effect this session made.
@@ -185,10 +188,35 @@ impl<P: DesktopProvider> ControlSession<P> {
     pub fn new(provider: P, enablement: Enablement) -> Self {
         Self {
             provider: RefCell::new(provider),
+            folders: None,
             enablement,
             captures: CaptureRegistry::new(),
             last_input_ms: None,
         }
+    }
+
+    /// Adds folder access: folder commands then run through [`Self::run`] under the same
+    /// lanes, enablement, policy and grant checks as desktop commands. Without it every
+    /// folder command is refused with `unsupported_environment`.
+    pub fn with_folders(mut self, folders: Box<dyn FolderProvider + Send>) -> Self {
+        self.set_folders(folders);
+        self
+    }
+
+    /// Gives the session folder access, as [`Self::with_folders`] does.
+    pub fn set_folders(&mut self, folders: Box<dyn FolderProvider + Send>) {
+        self.folders = Some(folders);
+    }
+
+    /// Folder access, when the session has it.
+    pub fn folders(&self) -> Option<&(dyn FolderProvider + Send)> {
+        self.folders.as_deref()
+    }
+
+    /// Folder access, to open a folder a grant names. Opening reads nothing in it; every
+    /// action still runs through [`Self::run`].
+    pub fn folders_mut(&mut self) -> Option<&mut (dyn FolderProvider + Send + 'static)> {
+        self.folders.as_deref_mut()
     }
 
     /// The provider, for capability discovery.
@@ -252,6 +280,19 @@ impl<P: DesktopProvider> ControlSession<P> {
         let admission = store.admit(cmd)?;
         if !self.enablement.allows() || !ctx.capability_enabled {
             return Err(FailureCode::CapabilityOff.into());
+        }
+        if is_files_command(cmd) {
+            let folder = FolderRun {
+                store,
+                policy,
+                approval,
+                gateway_risk,
+                within_session_grant,
+                admission,
+                clock,
+                now,
+            };
+            return self.run_folder(cmd, ctx, folder);
         }
         let action = check_command(cmd)?;
         let focus = FocusConstraint::for_command(cmd)?;
@@ -347,6 +388,76 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
     }
 
+    /// The rest of [`Self::run`] for a folder command, admitted and enabled: the action
+    /// table and mode; that the session has folder access; the control slot for a write;
+    /// local policy with the stricter of the Gateway's risk and the local floor, over the
+    /// digest of the command's `args`; and then, immediately before the effect, the lanes
+    /// again, the pass and any approval for these exact `args`, the full grant recheck and
+    /// the folder resolving as the folder the person picked. A folder command presses no
+    /// input, so takeover and held input do not apply.
+    fn run_folder(
+        &mut self,
+        cmd: &CommandEnvelope,
+        mut ctx: AuthorityContext,
+        run: FolderRun<'_>,
+    ) -> Result<ActionOutput, RunError> {
+        let action = check_files_command(cmd)?;
+        let folders = self
+            .folders
+            .as_deref()
+            .ok_or(RunError::Refused(FailureCode::UnsupportedEnvironment))?;
+        let _control = match action.access() {
+            Access::Control => Some(run.store.control_slot().begin(&cmd.command_id)?),
+            Access::Observe => None,
+        };
+        let pass = run.store.decide(
+            run.policy,
+            &PolicyRequest {
+                command_id: cmd.command_id.clone(),
+                workspace: cmd.tenant_id.clone(),
+                agent: cmd.agent_id.clone(),
+                device: cmd.device_id.clone(),
+                resource: cmd.resource.clone(),
+                action: cmd.action.clone(),
+                risk: combine_risk(run.gateway_risk, action.risk_floor()),
+                params_digest: params_digest(&cmd.args),
+                within_session_grant: run.within_session_grant,
+            },
+            &run.admission,
+            run.approval,
+            run.now,
+        )?;
+        ctx.target = folders.resolve(&cmd.target_id);
+        ctx.now_ms = run.clock.now_ms();
+        let resolver = Folders(folders);
+        let outcome = execute_guarded(run.store, pass, &resolver, cmd, &ctx, |_grant| {
+            folders.perform(&cmd.resource, &action)
+        })?;
+        let output = outcome.map_err(provider_failure)?;
+        // The provider must answer the action it was given; anything else is a fault after
+        // it ran.
+        let matches = matches!(
+            (&action, &output),
+            (
+                crate::FilesAction::List { .. },
+                ActionOutput::FolderEntries { .. }
+            ) | (
+                crate::FilesAction::Read { .. },
+                ActionOutput::FileContent { .. }
+            ) | (
+                crate::FilesAction::Write { .. },
+                ActionOutput::Written { .. }
+            )
+        );
+        if !matches {
+            return Err(match action.access() {
+                Access::Observe => RunError::Refused(FailureCode::ProviderFailed),
+                Access::Control => RunError::OutcomeUnknown,
+            });
+        }
+        Ok(output)
+    }
+
     /// Pauses the store's device lane when the person used the mouse or keyboard after
     /// this session's last input. Resuming is a trusted local action with fresh authority.
     fn check_takeover(&mut self, store: &GrantStore, now_ms: u64) -> Result<(), RunError> {
@@ -360,6 +471,27 @@ impl<P: DesktopProvider> ControlSession<P> {
             return Err(FailureCode::TakenOver.into());
         }
         Ok(())
+    }
+}
+
+/// What a folder command's run carries from its admission to its effect.
+struct FolderRun<'a> {
+    store: &'a GrantStore,
+    policy: &'a Policy,
+    approval: Option<&'a Approval>,
+    gateway_risk: Risk,
+    within_session_grant: bool,
+    admission: Admission,
+    clock: &'a Clock,
+    now: u64,
+}
+
+/// Folder access as the broker's [`ResolveTarget`].
+struct Folders<'a>(&'a (dyn FolderProvider + Send));
+
+impl ResolveTarget for Folders<'_> {
+    fn resolve(&self, target: &TargetId) -> TargetState {
+        self.0.resolve(target)
     }
 }
 

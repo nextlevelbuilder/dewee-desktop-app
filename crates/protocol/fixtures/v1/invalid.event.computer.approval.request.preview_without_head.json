@@ -1,0 +1,18 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "approval_id": "0193a5b0-7000-4000-8000-0000000000f5",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a4",
+  "resource": "folder:fld-7c4qamxr5h3kd6vbnw2pzt4ye7",
+  "action": "files.write",
+  "params_digest": "13b8c20c55a161c6acba6da68ca01c1ee04d0dc6babc970c6cd97270d0539a21",
+  "preview": {
+    "path": "notes/draft.md",
+    "mode": "create",
+    "bytes": 29,
+    "truncated": false
+  },
+  "expires_at_ms": 1764921900000
+}

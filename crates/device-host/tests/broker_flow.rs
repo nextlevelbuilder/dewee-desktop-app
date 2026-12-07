@@ -46,6 +46,7 @@ fn connection() -> Connection {
             }],
         },
         capability_enabled: true,
+        clock_offset_ms: 0,
     }
 }
 
@@ -170,6 +171,7 @@ impl Env {
             request_id: RequestId::new(request_id).unwrap(),
             answer,
             lifetime_s,
+            folder_path: None,
         })
     }
 

@@ -2005,3 +2005,505 @@ fn a_click_on_another_window_of_the_same_app_is_refused_under_a_window_target() 
     env.run(&mut s, &click(10, 10)).unwrap();
     assert_eq!(s.provider().cursor, (1550.0, 60.0));
 }
+
+// ---- Folder commands: the same session, lanes, enablement, policy and grant checks ----
+
+mod folders {
+    use super::*;
+    use crate::{FilesAction, FolderProvider, WriteMode};
+    use dewee_device_broker::{FolderId, FolderIdentity, PickedFolder};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A folder provider that records what reached it and touches no file system.
+    #[derive(Clone)]
+    struct FakeFolders {
+        folder: ResourceRef,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+        intact: Arc<AtomicBool>,
+        fail: Arc<Mutex<Option<ProviderError>>>,
+    }
+
+    impl FakeFolders {
+        fn calls(&self) -> Vec<&'static str> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl FolderProvider for FakeFolders {
+        fn inspect(&self, _path: &str) -> Result<PickedFolder, ProviderError> {
+            Err(ProviderError::UnsupportedAction)
+        }
+
+        fn open(&mut self, _id: &FolderId, _f: &PickedFolder) -> Result<(), ProviderError> {
+            Ok(())
+        }
+
+        fn close(&mut self, _id: &FolderId) {}
+
+        fn resolve(&self, target: &TargetId) -> TargetState {
+            let here =
+                target.as_str() == self.folder.as_str() && self.intact.load(Ordering::SeqCst);
+            TargetState {
+                target_id: target.clone(),
+                resolved: if here {
+                    Resolved::Folder
+                } else {
+                    Resolved::Missing
+                },
+            }
+        }
+
+        fn perform(
+            &self,
+            _resource: &ResourceRef,
+            action: &FilesAction,
+        ) -> Result<ActionOutput, ProviderError> {
+            self.calls.lock().unwrap().push(action.name());
+            if let Some(e) = self.fail.lock().unwrap().clone() {
+                return Err(e);
+            }
+            Ok(match action {
+                FilesAction::List { .. } => ActionOutput::FolderEntries {
+                    entries: Vec::new(),
+                    truncated: false,
+                },
+                FilesAction::Read { .. } => ActionOutput::FileContent {
+                    content: b"hi".to_vec(),
+                    size_bytes: 2,
+                    truncated: false,
+                },
+                FilesAction::Write { content, .. } => ActionOutput::Written {
+                    bytes_written: content.len() as u64,
+                },
+            })
+        }
+    }
+
+    struct FolderEnv {
+        env: Env,
+        folder: String,
+        fake: FakeFolders,
+    }
+
+    const ALL_FILES: &[&str] = &["files.list", "files.read", "files.write"];
+
+    fn folder_env() -> FolderEnv {
+        let mut env = Env::new();
+        let window = {
+            // A fresh store: its consent window was not taken yet.
+            let mut store = GrantStore::new();
+            let window = store.consent_window().unwrap();
+            env.store = store;
+            window
+        };
+        let ctx = context(NOW, true);
+        let id = env
+            .store
+            .register_folder(
+                &window,
+                &dewee_device_broker::FolderOwner {
+                    tenant_id: ctx.tenant_id.clone(),
+                    principal_id: ctx.principal_id.clone(),
+                },
+                PickedFolder {
+                    path: "/home/someone/Reports".into(),
+                    label: "Reports".into(),
+                    identity: FolderIdentity {
+                        dev: 1,
+                        ino: 2,
+                        created_ns: 0,
+                    },
+                },
+                NOW,
+            )
+            .unwrap();
+        let folder = id.resource().as_str().to_string();
+        insert_consented(
+            &mut env.store,
+            &window,
+            grant_on("g-folder", control(), &folder, ALL_FILES),
+            &ctx,
+        )
+        .unwrap();
+        insert_consented(
+            &mut env.store,
+            &window,
+            grant_on(
+                "g-folder-read",
+                observe(),
+                &folder,
+                &["files.list", "files.read"],
+            ),
+            &ctx,
+        )
+        .unwrap();
+        insert_consented(
+            &mut env.store,
+            &window,
+            grant("g-desk", control(), ALL_CONTROL),
+            &ctx,
+        )
+        .unwrap();
+        let fake = FakeFolders {
+            folder: ResourceRef::new(folder.clone()).unwrap(),
+            calls: Arc::default(),
+            intact: Arc::new(AtomicBool::new(true)),
+            fail: Arc::default(),
+        };
+        FolderEnv { env, folder, fake }
+    }
+
+    impl FolderEnv {
+        fn session(&self, enablement: Enablement) -> ControlSession<FakeProvider> {
+            ControlSession::new(FakeProvider::default(), enablement)
+                .with_folders(Box::new(self.fake.clone()))
+        }
+
+        fn cmd(&self, grant_id: &str, mode: Mode, action: &str, args: Value) -> CommandEnvelope {
+            Cmd {
+                grant_id,
+                mode,
+                resource: &self.folder,
+                target: &self.folder,
+                command_id: "cmd-f",
+            }
+            .build(action, args)
+        }
+
+        fn write(&self) -> CommandEnvelope {
+            self.cmd(
+                "g-folder",
+                control(),
+                "files.write",
+                json!({"path": "out.txt", "content_base64": "aGk=", "mode": "create"}),
+            )
+        }
+    }
+
+    #[test]
+    fn folder_actions_run_through_the_session() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        let list = f.cmd(
+            "g-folder-read",
+            observe(),
+            "files.list",
+            json!({"path": ""}),
+        );
+        assert!(matches!(
+            f.env.run(&mut s, &list),
+            Ok(ActionOutput::FolderEntries { .. })
+        ));
+        let read = f.cmd(
+            "g-folder",
+            control(),
+            "files.read",
+            json!({"path": "a.txt"}),
+        );
+        assert!(matches!(
+            f.env.run(&mut s, &read),
+            Ok(ActionOutput::FileContent { .. })
+        ));
+        assert_eq!(
+            f.env.run(&mut s, &f.write()),
+            Ok(ActionOutput::Written { bytes_written: 2 })
+        );
+        assert_eq!(f.fake.calls(), ["files.list", "files.read", "files.write"]);
+        // Nothing reached the desktop provider.
+        assert!(s.provider().performed.is_empty());
+    }
+
+    #[test]
+    fn folder_access_needs_every_enablement_condition() {
+        let f = folder_env();
+        for enablement in [
+            Enablement {
+                staging_build: false,
+                ..ON
+            },
+            Enablement {
+                server_switch_on: false,
+                ..ON
+            },
+            Enablement {
+                device_consent: false,
+                ..ON
+            },
+            Enablement::default(),
+        ] {
+            let mut s = f.session(enablement);
+            assert_eq!(
+                f.env.run(&mut s, &f.write()),
+                Err(RunError::Refused(FailureCode::CapabilityOff))
+            );
+        }
+        // The capability as negotiated, too.
+        let mut s = f.session(ON);
+        let ctx = context(NOW, false);
+        let r = s.run(Request {
+            received: &received(NOW),
+            cmd: &f.write(),
+            ctx: &ctx,
+            store: &f.env.store,
+            policy: &f.env.policy,
+            approval: None,
+            gateway_risk: Risk::Low,
+            within_session_grant: true,
+        });
+        assert_eq!(r, Err(RunError::Refused(FailureCode::CapabilityOff)));
+        assert!(f.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_session_without_folder_access_refuses_folder_commands() {
+        let f = folder_env();
+        let mut s = ControlSession::new(FakeProvider::default(), ON);
+        assert_eq!(
+            f.env.run(&mut s, &f.write()),
+            Err(RunError::Refused(FailureCode::UnsupportedEnvironment))
+        );
+    }
+
+    #[test]
+    fn stops_and_revocation_end_folder_access() {
+        let lanes: [fn(&GrantStore, &CommandEnvelope); 4] = [
+            |st, _| st.device_lane().stop(),
+            |st, c| st.session_lane(&c.session_id).unwrap().stop(),
+            |st, c| st.agent_lane(&c.agent_id).unwrap().stop(),
+            |st, c| st.resource_lane(&c.resource).unwrap().stop(),
+        ];
+        for stop in lanes {
+            let f = folder_env();
+            let cmd = f.write();
+            let mut s = f.session(ON);
+            stop(&f.env.store, &cmd);
+            assert_eq!(
+                f.env.run(&mut s, &cmd),
+                Err(RunError::Refused(FailureCode::Stopped))
+            );
+            assert!(f.fake.calls().is_empty());
+        }
+        let mut f = folder_env();
+        let cmd = f.write();
+        let mut s = f.session(ON);
+        f.env.store.revoke(&GrantId::new("g-folder").unwrap());
+        assert_eq!(
+            f.env.run(&mut s, &cmd),
+            Err(RunError::Refused(FailureCode::GrantRevoked))
+        );
+        assert!(f.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_pause_refuses_every_folder_action_reads_included() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        f.env.store.device_lane().pause();
+        let read = f.cmd(
+            "g-folder-read",
+            observe(),
+            "files.read",
+            json!({"path": "a.txt"}),
+        );
+        let list = f.cmd(
+            "g-folder-read",
+            observe(),
+            "files.list",
+            json!({"path": ""}),
+        );
+        for cmd in [read, list, f.write()] {
+            assert_eq!(
+                f.env.run(&mut s, &cmd),
+                Err(RunError::Refused(FailureCode::Paused)),
+                "{}",
+                cmd.action.as_str()
+            );
+        }
+        assert!(f.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_folder_no_longer_as_picked_is_the_wrong_resource() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        f.fake.intact.store(false, Ordering::SeqCst);
+        let read = f.cmd("g-folder", control(), "files.read", json!({"path": "a"}));
+        assert_eq!(
+            f.env.run(&mut s, &read),
+            Err(RunError::Refused(FailureCode::WrongResource))
+        );
+        assert!(f.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn writing_is_high_risk_and_asks_under_the_adaptive_mode() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        let policy = adaptive_policy();
+        let write = f.write();
+        assert_eq!(
+            f.env.run_with(&mut s, &write, NOW, &policy, None),
+            Err(RunError::Refused(FailureCode::ApprovalRequired))
+        );
+        assert!(f.fake.calls().is_empty());
+        // Reading does not ask.
+        let read = f.cmd("g-folder", control(), "files.read", json!({"path": "a"}));
+        assert!(f.env.run_with(&mut s, &read, NOW, &policy, None).is_ok());
+        // The person's approval of these exact args lets the write run once; an approval
+        // of other args answers nothing.
+        let approval = approval_for(&write);
+        assert!(f
+            .env
+            .run_with(&mut s, &write, NOW, &policy, Some(&approval))
+            .is_ok());
+        let mut other = write.clone();
+        other.args.insert("mode".into(), json!("replace"));
+        other.command_id = CommandId::new("cmd-g").unwrap();
+        let mut approval = approval_for(&write);
+        approval.command_id = other.command_id.clone();
+        assert_eq!(
+            f.env
+                .run_with(&mut s, &other, NOW, &policy, Some(&approval)),
+            Err(RunError::Refused(FailureCode::ApprovalRequired))
+        );
+        assert_eq!(f.fake.calls(), ["files.read", "files.write"]);
+    }
+
+    #[test]
+    fn a_write_waits_for_the_control_slot() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        let held = f
+            .env
+            .store
+            .control_slot()
+            .begin(&CommandId::new("cmd-other").unwrap())
+            .unwrap();
+        assert_eq!(
+            f.env.run(&mut s, &f.write()),
+            Err(RunError::Refused(FailureCode::Busy))
+        );
+        // Reading is not control and does not wait.
+        let read = f.cmd("g-folder", control(), "files.read", json!({"path": "a"}));
+        assert!(f.env.run(&mut s, &read).is_ok());
+        drop(held);
+        assert!(f.env.run(&mut s, &f.write()).is_ok());
+    }
+
+    #[test]
+    fn the_action_table_refuses_before_anything_else() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        let cases = [
+            (
+                f.cmd("g-folder", control(), "files.read", json!({"path": "../x"})),
+                FailureCode::WrongResource,
+            ),
+            (
+                f.cmd(
+                    "g-folder",
+                    control(),
+                    "files.read",
+                    json!({"path": "/etc/passwd"}),
+                ),
+                FailureCode::WrongResource,
+            ),
+            (
+                f.cmd(
+                    "g-folder",
+                    control(),
+                    "files.read",
+                    json!({"path": "a\u{0}"}),
+                ),
+                FailureCode::InvalidCommand,
+            ),
+            (
+                f.cmd(
+                    "g-folder-read",
+                    observe(),
+                    "files.write",
+                    json!({"path": "a", "content_base64": "", "mode": "create"}),
+                ),
+                FailureCode::WrongMode,
+            ),
+            // A desktop action under the folder.
+            (
+                f.cmd("g-folder", control(), "keyboard.type", json!({"text": "x"})),
+                FailureCode::InvalidCommand,
+            ),
+            // A folder action under the desktop.
+            (
+                Cmd {
+                    grant_id: "g-desk",
+                    mode: control(),
+                    resource: DESKTOP,
+                    target: "screen",
+                    command_id: "cmd-x",
+                }
+                .build("files.read", json!({"path": "a"})),
+                FailureCode::InvalidCommand,
+            ),
+            // A target other than the folder itself.
+            (
+                Cmd {
+                    grant_id: "g-folder",
+                    mode: control(),
+                    resource: &f.folder,
+                    target: "screen",
+                    command_id: "cmd-y",
+                }
+                .build("files.read", json!({"path": "a"})),
+                FailureCode::InvalidCommand,
+            ),
+        ];
+        for (cmd, code) in cases {
+            assert_eq!(
+                f.env.run(&mut s, &cmd),
+                Err(RunError::Refused(code)),
+                "{}",
+                cmd.action.as_str()
+            );
+        }
+        assert!(f.fake.calls().is_empty());
+        assert!(s.provider().performed.is_empty());
+    }
+
+    #[test]
+    fn provider_failures_keep_their_codes_and_an_uncertain_write_is_unknown() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        let read = f.cmd("g-folder", control(), "files.read", json!({"path": "a"}));
+        for (e, code) in [
+            (ProviderError::PathNotFound, FailureCode::PathNotFound),
+            (ProviderError::PathExists, FailureCode::PathExists),
+            (ProviderError::NotAFile, FailureCode::NotAFile),
+            (ProviderError::FileTooLarge, FailureCode::FileTooLarge),
+            (ProviderError::OutsideFolder, FailureCode::WrongResource),
+            (
+                ProviderError::OsPermissionMissing(Permission::FileAccess),
+                FailureCode::OsPermissionMissing,
+            ),
+            (ProviderError::FileFailed, FailureCode::ProviderFailed),
+        ] {
+            *f.fake.fail.lock().unwrap() = Some(e);
+            assert_eq!(f.env.run(&mut s, &read), Err(RunError::Refused(code)));
+        }
+        *f.fake.fail.lock().unwrap() = Some(ProviderError::FailedAfterStart);
+        assert_eq!(f.env.run(&mut s, &f.write()), Err(RunError::OutcomeUnknown));
+    }
+
+    #[test]
+    fn a_write_command_debug_never_shows_its_content() {
+        let f = folder_env();
+        let action = crate::check_files_command(&f.write()).unwrap();
+        assert!(matches!(
+            action,
+            FilesAction::Write {
+                mode: WriteMode::Create,
+                ..
+            }
+        ));
+        assert!(!format!("{action:?}").contains("out.txt"));
+    }
+}

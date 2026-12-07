@@ -11,7 +11,9 @@ use dewee_desktop_control::{
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
-use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag};
+use dewee_provider_shared::{
+    cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag, OwnProcesses,
+};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -50,7 +52,13 @@ pub struct MacProvider<B: Backend> {
     /// no cursor, so a button is released here, not where the cursor is.
     pointer: Option<OsPoint>,
     interrupt: Option<Arc<StopLane>>,
+    /// Processes whose windows input never reaches: Dewee Desktop and this broker.
+    own: OwnProcesses,
 }
+
+/// The bundle id of the system process that shows `CFUserNotification` alerts, Dewee
+/// Desktop's consent and approval prompts among them.
+const SYSTEM_ALERTS: &str = "com.apple.UserNotificationCenter";
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
 struct Progress {
@@ -78,7 +86,41 @@ impl<B: Backend> MacProvider<B> {
             held_buttons: BTreeMap::new(),
             pointer: None,
             interrupt: None,
+            own: OwnProcesses::of_this_process(),
         }
+    }
+
+    /// Takes `own` as the processes whose windows input never reaches, instead of this
+    /// process and its parent. For tests and the self-test only, which drive their own
+    /// windows; a release build cannot turn the refusal off.
+    #[cfg(any(test, feature = "selftest"))]
+    pub fn own_processes(mut self, own: OwnProcesses) -> Self {
+        self.own = own;
+        self
+    }
+
+    /// True when `app` runs in one of [`OwnProcesses`], or is the system process that
+    /// shows Dewee Desktop's consent and approval alerts (`CFUserNotification`), which
+    /// shows only such alerts, of any app: none is ever an agent's to answer.
+    fn is_own(&self, app: &AppId) -> bool {
+        app.as_str() == SYSTEM_ALERTS
+            || self
+                .backend
+                .app_pid(app)
+                .is_some_and(|pid| self.own.contains(pid))
+    }
+
+    /// Refuses [`ProviderError::OwnWindow`] when `reached` is true, releasing everything
+    /// held first; once input was sent the outcome is unknown.
+    fn refuse_own(&mut self, reached: bool, progress: &Progress) -> Result<(), ProviderError> {
+        if !reached {
+            return Ok(());
+        }
+        if progress.started {
+            return Err(self.abort(progress));
+        }
+        self.release_all();
+        Err(ProviderError::OwnWindow)
     }
 
     /// Ends an action between two input events once `lane` is no longer running, for
@@ -118,6 +160,9 @@ impl<B: Backend> MacProvider<B> {
             ),
             None => None,
         };
+        if to.is_some_and(|pid| self.own.contains(pid)) {
+            return Err(ProviderError::OwnWindow);
+        }
         Ok(Progress { started: false, to })
     }
 
@@ -133,12 +178,12 @@ impl<B: Backend> MacProvider<B> {
         focus: &FocusConstraint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
+        let focused = self.backend.keyboard_focus();
+        let own = focused.as_ref().is_some_and(|f| self.is_own(&f.app));
+        self.refuse_own(own, progress)?;
         let allowed = match focus {
             FocusConstraint::Device => true,
-            _ => self
-                .backend
-                .keyboard_focus()
-                .is_some_and(|f| keys_allowed(focus, &f)),
+            _ => focused.is_some_and(|f| keys_allowed(focus, &f)),
         };
         if (progress.started && self.interrupted()) || !allowed {
             return Err(self.abort(progress));
@@ -154,21 +199,31 @@ impl<B: Backend> MacProvider<B> {
         at: OsPoint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
-        if (progress.started && self.interrupted()) || !self.point_allowed(focus, at) {
+        let verdict = self.point_check(focus, at);
+        self.refuse_own(verdict == Err(ProviderError::OwnWindow), progress)?;
+        if (progress.started && self.interrupted()) || verdict.is_err() {
             return Err(self.abort(progress));
         }
         Ok(())
     }
 
-    /// The topmost window receiving pointer events at `at` is allowed.
-    fn point_allowed(&self, focus: &FocusConstraint, at: OsPoint) -> bool {
-        match focus {
-            FocusConstraint::Device => true,
-            _ => {
-                let hit = self.backend.window_at(at);
-                hit_allowed(focus, hit.as_ref())
-            }
+    /// The topmost window receiving pointer events at `at`: [`ProviderError::OwnWindow`]
+    /// when it is Dewee Desktop's, [`ProviderError::TargetGone`] when the constraint does
+    /// not allow it.
+    fn point_check(&self, focus: &FocusConstraint, at: OsPoint) -> Result<(), ProviderError> {
+        let hit = self.backend.window_at(at);
+        if hit
+            .as_ref()
+            .and_then(|w| w.app.as_ref())
+            .is_some_and(|app| self.is_own(app))
+        {
+            return Err(ProviderError::OwnWindow);
         }
+        let allowed = match focus {
+            FocusConstraint::Device => true,
+            _ => hit_allowed(focus, hit.as_ref()),
+        };
+        allowed.then_some(()).ok_or(ProviderError::TargetGone)
     }
 
     /// Posts one event and tracks what it holds. A failure after any input was sent is an
@@ -579,6 +634,7 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
             name: PROVIDER_NAME,
             actions: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
+            reads_window_owners: true,
         }
     }
 
@@ -829,10 +885,7 @@ impl<B: Backend> Drag for Dragging<'_, B> {
     }
 
     fn drop_allowed(&mut self, to: OsPoint) -> Result<(), ProviderError> {
-        self.provider
-            .point_allowed(self.focus, to)
-            .then_some(())
-            .ok_or(ProviderError::TargetGone)
+        self.provider.point_check(self.focus, to)
     }
 
     fn press(&mut self, from: OsPoint) -> Result<(), ProviderError> {
@@ -870,8 +923,14 @@ impl<B: Backend> Drag for Dragging<'_, B> {
             .map_err(|_| ProviderError::FailedAfterStart)
     }
 
-    fn abort(&mut self, _reason: ProviderError) -> ProviderError {
-        self.provider.abort(&self.progress)
+    /// Before the press, the refusal's own reason (a drop on Dewee Desktop is
+    /// [`ProviderError::OwnWindow`]); after it, the outcome is unknown.
+    fn abort(&mut self, reason: ProviderError) -> ProviderError {
+        if self.progress.started || reason != ProviderError::OwnWindow {
+            return self.provider.abort(&self.progress);
+        }
+        self.provider.release_all();
+        reason
     }
 
     fn drop_back(&mut self, from: OsPoint, reason: ProviderError) -> ProviderError {

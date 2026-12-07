@@ -18,6 +18,8 @@ serde.workspace = true
 serde_json.workspace = true
 # Capture ids from the OS CSPRNG, so one cannot be guessed. Already in the lockfile.
 getrandom = "0.2"
+# Decodes `files.write` content (strict, padded standard base64). Already in the lockfile.
+base64 = "0.22"
 
 [lints]
 workspace = true

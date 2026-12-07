@@ -37,7 +37,11 @@
     "approval_mismatch",
     "busy",
     "cancelled",
-    "broker_state_unavailable"
+    "broker_state_unavailable",
+    "path_not_found",
+    "path_exists",
+    "file_too_large",
+    "not_a_file"
   ],
   "retryable": [
     "busy"

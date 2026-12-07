@@ -1,0 +1,8 @@
+{
+  "fixture": "refused.command.path_not_found.json",
+  "code": "path_not_found",
+  "refused_at": "execute",
+  "given": {
+    "entries": []
+  }
+}

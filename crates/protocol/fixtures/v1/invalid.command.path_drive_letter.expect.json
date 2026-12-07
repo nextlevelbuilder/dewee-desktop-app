@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.path_drive_letter.json",
+  "code": "wrong_resource",
+  "refused_at": "parse"
+}

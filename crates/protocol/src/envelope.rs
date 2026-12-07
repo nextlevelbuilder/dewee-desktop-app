@@ -14,7 +14,8 @@ use std::fmt;
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Largest serialized message accepted, in bytes. Larger input is refused before parsing,
-/// except a capture result (see [`MAX_CAPTURE_RESULT_BYTES`]).
+/// except a capture result (see [`MAX_CAPTURE_RESULT_BYTES`]) and a `files.write` command
+/// or `files.read` result (see [`crate::MAX_FILE_MESSAGE_BYTES`]).
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// Largest result message carrying a capture, in bytes (v1 contract: 6 MiB on a desktop
@@ -681,7 +682,11 @@ impl std::ops::Deref for ParsedCommand {
 /// deserialization, for untrusted input: its errors are fixed text, while serde's own
 /// errors may quote the input.
 pub fn parse_command(bytes: &[u8]) -> Result<ParsedCommand, ProtocolError> {
-    gate(bytes, MAX_MESSAGE_BYTES)?;
+    // Only a `files.write` command, which carries file content, may exceed the usual limit.
+    let value = gate(bytes, crate::MAX_FILE_MESSAGE_BYTES)?;
+    if bytes.len() > MAX_MESSAGE_BYTES && value.get("action") != Some(&Value::from("files.write")) {
+        return Err(ProtocolError::invalid("message too large"));
+    }
     // Read the bytes again into the typed shape, which refuses duplicate keys; the
     // generic value read by `gate` keeps only the last of them.
     let raw: RawCommand =
@@ -692,14 +697,22 @@ pub fn parse_command(bytes: &[u8]) -> Result<ParsedCommand, ProtocolError> {
 /// Parses and validates a device message at the system boundary.
 ///
 /// A message is at most [`MAX_MESSAGE_BYTES`], except a successful result carrying a
-/// capture, which may be up to [`MAX_CAPTURE_RESULT_BYTES`]. A successful output that
+/// capture, which may be up to [`MAX_CAPTURE_RESULT_BYTES`], and one carrying file content
+/// (`content_base64`, strict standard base64 of at most [`crate::MAX_FILE_BYTES`] bytes),
+/// which may be up to [`crate::MAX_FILE_MESSAGE_BYTES`]. A successful output that
 /// names `capture_id` or `image` is a capture and must carry both: `capture_id` and
 /// `image: {mime, data_base64}`, with `mime` `image/png` or `image/jpeg` and
 /// `data_base64` the strict standard base64 of 1 to [`MAX_CAPTURE_IMAGE_BYTES`] bytes.
 pub fn parse_device_message(bytes: &[u8]) -> Result<DeviceMessage, ProtocolError> {
     let value = gate(bytes, MAX_CAPTURE_RESULT_BYTES)?;
     let capture = capture_output(&value)?;
-    if bytes.len() > MAX_MESSAGE_BYTES && !capture {
+    let file = file_content_output(&value)?;
+    let limit = match (capture, file) {
+        (true, _) => MAX_CAPTURE_RESULT_BYTES,
+        (false, true) => crate::MAX_FILE_MESSAGE_BYTES,
+        (false, false) => MAX_MESSAGE_BYTES,
+    };
+    if bytes.len() > limit {
         return Err(ProtocolError::invalid("message too large"));
     }
     // The tag is checked before the variant body, so an unknown kind is never read as a
@@ -745,6 +758,23 @@ fn capture_output(value: &Value) -> Result<bool, ProtocolError> {
                 _ => Err(bad),
             }
         }
+        _ => Err(bad),
+    }
+}
+
+/// Checks a successful result's file content, if it carries `content_base64`, and reports
+/// whether it does: strict standard base64 of at most [`crate::MAX_FILE_BYTES`] bytes.
+/// Which action may carry it is checked against the command ([`crate::validate_output`]).
+fn file_content_output(value: &Value) -> Result<bool, ProtocolError> {
+    if value["kind"] != "result" || value["outcome"]["status"] != "succeeded" {
+        return Ok(false);
+    }
+    let Some(content) = value["outcome"]["output"].get("content_base64") else {
+        return Ok(false);
+    };
+    let bad = ProtocolError::invalid("content_base64 is bounded standard base64");
+    match content.as_str().and_then(strict_base64_len) {
+        Some(n) if n <= crate::MAX_FILE_BYTES => Ok(true),
         _ => Err(bad),
     }
 }
@@ -1084,12 +1114,54 @@ pub(crate) mod tests {
 
     #[test]
     fn refuses_oversized_input_before_parsing() {
+        let mut other = command_json();
+        other["action"] = json!("keyboard.type");
         let big = with(
-            command_json(),
+            other,
             "args",
             json!({ "blob": "x".repeat(MAX_MESSAGE_BYTES) }),
         );
         assert_eq!(parse_command(&big).unwrap_err().detail, "message too large");
+        // A file write carries file content, up to its own limit.
+        let blob = |n: usize| json!({ "blob": "x".repeat(n) });
+        let write = with(command_json(), "args", blob(MAX_MESSAGE_BYTES));
+        assert!(parse_command(&write).is_ok());
+        let write = with(command_json(), "args", blob(crate::MAX_FILE_MESSAGE_BYTES));
+        assert_eq!(
+            parse_command(&write).unwrap_err().detail,
+            "message too large"
+        );
+    }
+
+    #[test]
+    fn only_a_file_read_result_with_bounded_content_may_exceed_the_message_limit() {
+        let result = |content: Value| {
+            json!({
+                "kind": "result", "v": 1, "command_id": "cmd-1",
+                "outcome": { "status": "succeeded", "output": {
+                    "content_base64": content, "size_bytes": 1, "truncated": false
+                } }
+            })
+            .to_string()
+            .into_bytes()
+        };
+        // 1 MiB of zero bytes, as base64.
+        let full = "A".repeat(crate::MAX_FILE_BYTES / 3 * 4) + "AA==";
+        let bytes = result(json!(full));
+        assert!(bytes.len() > MAX_MESSAGE_BYTES);
+        assert!(parse_device_message(&bytes).is_ok());
+        for bad in [json!(full.clone() + "AAAA"), json!("a b="), json!(1)] {
+            assert_eq!(
+                parse_device_message(&result(bad)).unwrap_err().code,
+                FailureCode::InvalidCommand
+            );
+        }
+        // Any other large output is refused.
+        let other = json!({
+            "kind": "result", "v": 1, "command_id": "cmd-1",
+            "outcome": { "status": "succeeded", "output": { "text": "x".repeat(MAX_MESSAGE_BYTES) } }
+        });
+        assert!(parse_device_message(other.to_string().as_bytes()).is_err());
     }
 
     #[test]
@@ -1226,5 +1298,27 @@ pub(crate) mod tests {
         assert_eq!(strict_base64_len("TW-u"), None);
         assert_eq!(strict_base64_len("T==="), None);
         assert_eq!(strict_base64_len("=TWE"), None);
+        // Line breaks, as MIME base64 has them, are not the strict encoding.
+        assert_eq!(
+            strict_base64_len(
+                "TWFu
+TWFu"
+            ),
+            None
+        );
+        assert_eq!(
+            strict_base64_len(
+                "TWFu
+TWE="
+            ),
+            None
+        );
+        assert_eq!(
+            strict_base64_len(
+                "TWFuTWFu
+"
+            ),
+            None
+        );
     }
 }

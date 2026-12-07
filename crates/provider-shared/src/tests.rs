@@ -69,3 +69,14 @@ fn a_pointer_hit_under_a_window_constraint_needs_that_window_and_a_known_owner()
     ));
     assert!(hit_allowed(&FocusConstraint::Device, None));
 }
+
+#[test]
+fn the_own_processes_are_this_broker_and_its_app() {
+    let own = OwnProcesses::of_this_process();
+    assert!(own.contains(std::process::id() as i32));
+    #[cfg(unix)]
+    assert!(own.contains(std::os::unix::process::parent_id() as i32));
+    let listed = OwnProcesses::new(&[0, 1, 42]);
+    assert!(listed.contains(42));
+    assert!(!listed.contains(1) && !listed.contains(0) && !listed.contains(43));
+}

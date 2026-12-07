@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.path_dot_only.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use tauri::AppHandle;
 
-use super::consent::{Dismiss, Done, Prompt, Prompter};
+use super::consent::{Dismiss, Done, FolderPicker, Picked, Prompt, Prompter};
+use tauri_plugin_dialog::DialogExt;
 
 /// The native prompt.
 pub struct NativePrompter {
@@ -31,6 +32,35 @@ impl Prompter for NativePrompter {
     fn ask(&self, prompt: Prompt, done: Done) -> Dismiss {
         let token = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         self.inner.show(token, prompt, done)
+    }
+}
+
+/// The system's folder picker, through the dialog plugin from Rust: the WebView has no
+/// dialog capability and cannot open it. It runs on its own, off the supervisor's thread.
+pub struct NativeFolderPicker {
+    app: AppHandle,
+}
+
+impl NativeFolderPicker {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl FolderPicker for NativeFolderPicker {
+    fn pick(&self, title: String, done: Picked) {
+        self.app
+            .dialog()
+            .file()
+            .set_title(title)
+            .pick_folder(move |picked| {
+                // A folder whose path is not Unicode cannot be named to the broker; it
+                // counts as none picked.
+                let path = picked
+                    .and_then(|p| p.into_path().ok())
+                    .and_then(|p| p.to_str().map(str::to_owned));
+                done(path);
+            });
     }
 }
 

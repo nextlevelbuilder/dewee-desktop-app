@@ -271,6 +271,7 @@ fn consent_through_the_host_then_a_command_runs() {
             }],
         },
         capability_enabled: true,
+        clock_offset_ms: 0,
     }));
 
     // The relay hands over an agent's grant request; the host is asked.

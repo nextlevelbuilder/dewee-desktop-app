@@ -1,0 +1,9 @@
+{
+  "fixture": "refused.command.approval_required.json",
+  "code": "approval_required",
+  "refused_at": "execute",
+  "given": {
+    "approval": "absent",
+    "action_high_risk": true
+  }
+}

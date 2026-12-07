@@ -1,0 +1,19 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "approval_id": "0193a5b0-7000-4000-8000-0000000000f8",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "agent_name": "Research assistant",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "grant_id": "0193a5b0-7000-4000-8000-0000000000a4",
+  "resource": "folder:fld-7c4qamxr5h3kd6vbnw2pzt4ye7",
+  "action": "files.write",
+  "params_digest": "867a4377a86c6210cb4ba8f8b1091939b7a601dfa4f8edfa06c924560bab3ea0",
+  "preview": {
+    "path": "notes/minutes.md",
+    "mode": "replace",
+    "bytes": 4600,
+    "content_head": "Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: Ghi chú cuộc họp: G",
+    "truncated": true
+  },
+  "expires_at_ms": 1764921900000
+}

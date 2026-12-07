@@ -3,8 +3,9 @@
 //! crate.
 
 use dewee_desktop_control::{
-    parse_desktop_command, parse_grant_create, parse_grant_request, CaptureRegistry,
-    CaptureTransform, DesktopAction,
+    is_files_command, parse_approval_cancelled, parse_approval_request, parse_desktop_command,
+    parse_files_command, parse_grant_create, parse_grant_request, CaptureRegistry,
+    CaptureTransform, DesktopAction, FilesAction,
 };
 use dewee_device_protocol::{parse_command, FailureCode, ResourceRef};
 use serde_json::Value;
@@ -29,19 +30,30 @@ fn names(prefix: &str, suffix: &str) -> Vec<String> {
     out
 }
 
+/// A command parsed as the control session routes it: a folder command through the folder
+/// table, any other through the desktop table. Returns the parsed action's name.
+fn parse_any_command(bytes: &[u8]) -> Result<&'static str, FailureCode> {
+    match parse_command(bytes) {
+        Ok(cmd) if is_files_command(&cmd) => parse_files_command(bytes).map(|(_, a)| a.name()),
+        _ => parse_desktop_command(bytes).map(|(_, a)| a.name()),
+    }
+}
+
 #[test]
 fn every_command_fixture_parses_into_its_action() {
     let files = names("command.", ".json");
     let mut seen = BTreeSet::new();
     for name in &files {
         let raw: Value = serde_json::from_slice(&read(name)).unwrap();
-        let (cmd, action) =
-            parse_desktop_command(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(action.name(), cmd.action.as_str(), "{name}");
-        assert_eq!(raw["action"], action.name(), "{name}");
-        seen.insert(action.name());
+        let action = parse_any_command(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(raw["action"], action, "{name}");
+        seen.insert(action);
     }
-    let all: BTreeSet<&str> = DesktopAction::NAMES.iter().copied().collect();
+    let all: BTreeSet<&str> = DesktopAction::NAMES
+        .iter()
+        .chain(FilesAction::NAMES)
+        .copied()
+        .collect();
     assert_eq!(seen, all, "the fixtures cover every action of the table");
 }
 
@@ -63,7 +75,7 @@ fn every_parse_refusal_fixture_is_refused_with_its_code() {
             through_the_table += 1;
         }
         assert_eq!(
-            parse_desktop_command(&bytes).map(|_| ()),
+            parse_any_command(&bytes).map(|_| ()),
             Err(want),
             "{fixture}"
         );
@@ -119,6 +131,43 @@ fn every_grant_request_event_fixture_parses_or_is_refused_with_its_code() {
             "{fixture}"
         );
     }
+}
+
+/// Runs every `invalid.<prefix>*` sidecar through `parse`, which must refuse it with the
+/// sidecar's code at parse.
+fn refusals_match(prefix: &str, parse: fn(&[u8]) -> Result<(), FailureCode>) {
+    let sidecars = names(prefix, ".expect.json");
+    assert!(!sidecars.is_empty(), "{prefix}");
+    for sidecar in &sidecars {
+        let expect: Value = serde_json::from_slice(&read(sidecar)).unwrap();
+        assert_eq!(expect["refused_at"], "parse", "{sidecar}");
+        let fixture = expect["fixture"].as_str().expect("fixture name");
+        let want: FailureCode =
+            serde_json::from_value(expect["code"].clone()).expect("contract code");
+        assert_eq!(parse(&read(fixture)), Err(want), "{fixture}");
+    }
+}
+
+#[test]
+fn every_approval_request_fixture_parses_or_is_refused_with_its_code() {
+    for name in names("event.computer.approval.request", ".json") {
+        let r = parse_approval_request(&read(&name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(r.action.as_str(), "files.write", "{name}");
+    }
+    let binary =
+        parse_approval_request(&read("event.computer.approval.request.binary.json")).unwrap();
+    assert!(binary.preview.binary && binary.preview.content_head.is_none());
+    refusals_match("invalid.event.computer.approval.request.", |b| {
+        parse_approval_request(b).map(|_| ())
+    });
+}
+
+#[test]
+fn every_approval_cancellation_fixture_parses_or_is_refused_with_its_code() {
+    parse_approval_cancelled(&read("event.computer.approval.cancelled.json")).unwrap();
+    refusals_match("invalid.event.computer.approval.cancelled.", |b| {
+        parse_approval_cancelled(b).map(|_| ())
+    });
 }
 
 /// A pointer action's capture must have been taken inside the resource the command acts
@@ -201,8 +250,8 @@ fn as_array_at(v: &Value, path: &[String]) -> Value {
 #[test]
 fn every_struct_in_every_input_refuses_the_array_form() {
     type Parse = fn(&[u8]) -> bool;
-    let kinds: [(&str, &[&str], Parse); 4] = [
-        ("command.", &[], |b| parse_desktop_command(b).is_ok()),
+    let kinds: [(&str, &[&str], Parse); 6] = [
+        ("command.", &[], |b| parse_any_command(b).is_ok()),
         // A result's output is opaque beyond the checks on it; its shape is the action's.
         ("device.", &["output"], |b| {
             dewee_device_protocol::parse_device_message(b).is_ok()
@@ -212,6 +261,12 @@ fn every_struct_in_every_input_refuses_the_array_form() {
         }),
         ("event.computer.grant.request", &[], |b| {
             parse_grant_request(b).is_ok()
+        }),
+        ("event.computer.approval.request", &[], |b| {
+            parse_approval_request(b).is_ok()
+        }),
+        ("event.computer.approval.cancelled", &[], |b| {
+            parse_approval_cancelled(b).is_ok()
         }),
     ];
     let mut checked = 0;

@@ -4,7 +4,7 @@
 //! broker checks it again before anything runs.
 
 use super::process::Os;
-use super::wire::ConsentRequest;
+use super::wire::{ApprovalPreview, ApprovalRequest, ConsentRequest};
 
 /// The app's language for the prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,11 +47,22 @@ pub fn stop_keys(os: Os) -> StopKeys {
     }
 }
 
-/// What the request applies to, in words: the whole screen, one app, or one window. A
-/// reference of another kind is shown as it is, made plain.
-fn resource_text(resource: &str, locale: Locale) -> String {
+/// What the request applies to, in words: the whole screen, one app, one window, or a
+/// folder by the name it has on this device (`label`). A reference of another kind is
+/// shown as it is, made plain.
+fn resource_text(resource: &str, label: Option<&str>, locale: Locale) -> String {
     let (kind, id) = resource.split_once(':').unwrap_or(("", resource));
     let id = plain(id, MAX_RESOURCE_CHARS);
+    let label = label
+        .map(|l| plain(l, MAX_LABEL_CHARS))
+        .filter(|l| !l.is_empty());
+    match (kind, locale, label) {
+        ("folder", Locale::En, Some(label)) => return format!("the folder “{label}”"),
+        ("folder", Locale::Vi, Some(label)) => return format!("thư mục “{label}”"),
+        ("folder", Locale::En, None) => return "a folder you choose".into(),
+        ("folder", Locale::Vi, None) => return "một thư mục bạn chọn".into(),
+        _ => {}
+    }
     match (kind, locale) {
         ("desktop", Locale::En) => "the whole screen".into(),
         ("desktop", Locale::Vi) => "toàn bộ màn hình".into(),
@@ -80,6 +91,8 @@ const MAX_REASON_CHARS: usize = 400;
 const MAX_ACTIONS: usize = 12;
 /// The longest resource shown.
 const MAX_RESOURCE_CHARS: usize = 120;
+/// The longest folder name shown, as the broker keeps it.
+const MAX_LABEL_CHARS: usize = 64;
 
 /// Text from the Gateway or the agent, made safe to show as one plain paragraph: no
 /// control, format (bidi, zero-width) or line-separator characters, and at most `max`
@@ -98,11 +111,151 @@ fn plain(text: &str, max: usize) -> String {
     out
 }
 
-/// Unicode format characters that can reorder or hide text.
+/// The Unicode general category Cf (format), as of Unicode 15.1: exactly the device
+/// protocol's list (`is_format_char` in `crates/protocol/src/files.rs`, which this app does
+/// not link). A test checks the two agree on every code point.
 fn is_format(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// The agent's untrusted text, shown exactly as written but never interpreted: every
+/// control character (other than a line break or tab when `lines` is true), format
+/// character and line or paragraph separator becomes a visible marker such as `⟨U+202E⟩`,
+/// so nothing reorders, hides or overwrites what the person reads. At most `max`
+/// characters of the text are kept, then `…`.
+fn escaped(text: &str, max: usize, lines: bool) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i == max {
+            out.push('…');
+            break;
+        }
+        let kept = lines && matches!(c, '\n' | '\t');
+        if !kept && (c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')) {
+            out.push_str(&format!("⟨U+{:04X}⟩", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The most bytes of a write's content an approval prompt shows; the broker sends at most
+/// this many.
+const MAX_CONTENT_BYTES: usize = 2048;
+
+/// The most lines of a write's content an approval prompt shows, so the dialog stays on
+/// screen with its buttons.
+const MAX_CONTENT_LINES: usize = 20;
+
+/// The start of a write's content a prompt shows, escaped: at most `MAX_CONTENT_LINES`
+/// lines and `MAX_CONTENT_BYTES` bytes. True when that leaves some of `head` out.
+fn content_shown(head: &str) -> (String, bool) {
+    let mut end = head
+        .match_indices('\n')
+        .nth(MAX_CONTENT_LINES - 1)
+        .map_or(head.len(), |(i, _)| i);
+    if end > MAX_CONTENT_BYTES {
+        end = MAX_CONTENT_BYTES;
+        while !head.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    // Only line breaks left out leave nothing out.
+    let cut = !head[end..].trim_start_matches(['\r', '\n']).is_empty();
+    (escaped(&head[..end], usize::MAX, true), cut)
+}
+
+/// The mark that starts every line of the agent's content in a prompt. No trusted line
+/// starts with it, and the content is the prompt's last part, so nothing the agent writes
+/// can pass for the prompt's own text.
+const CONTENT_MARK: &str = "│ ";
+
+/// The agent's content as the prompt shows it: every line after [`CONTENT_MARK`].
+fn marked(shown: &str) -> String {
+    shown
+        .split('\n')
+        .map(|line| format!("{CONTENT_MARK}{line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a write approval shows: the trusted lines (the file, how and how much), and the
+/// content as the agent's own marked text, or that it is binary, shown after every
+/// trusted line.
+fn preview_parts(p: &ApprovalPreview, locale: Locale) -> (String, String) {
+    // The whole path, escaped: the file's own name is never cut away.
+    let path = escaped(&p.path, usize::MAX, false);
+    let replace = p.mode == "replace";
+    let bytes = p.bytes;
+    let text = match &p.content_head {
+        Some(head) if !p.binary => Some(content_shown(head)),
+        _ => None,
+    };
+    let cut = |(_, cut): &(String, bool)| p.truncated || *cut;
+    match locale {
+        Locale::En => {
+            let how = if replace {
+                "replaces the file there"
+            } else {
+                "a new file"
+            };
+            let file = format!("File: {path} ({how}, {bytes} bytes).");
+            let content = match &text {
+                Some(t) => {
+                    let more = if cut(t) { " (only its start)" } else { "" };
+                    format!(
+                        "What the agent writes{more}, as it wrote it, each line after “│”:\n{}",
+                        marked(&t.0)
+                    )
+                }
+                None => format!("Content: binary, {bytes} bytes (not shown)."),
+            };
+            (file, content)
+        }
+        Locale::Vi => {
+            let how = if replace {
+                "thay thế tệp hiện có"
+            } else {
+                "tệp mới"
+            };
+            let file = format!("Tệp: {path} ({how}, {bytes} byte).");
+            let content = match &text {
+                Some(t) => {
+                    let more = if cut(t) { " (chỉ phần đầu)" } else { "" };
+                    format!(
+                        "Nội dung agent ghi{more}, đúng như agent viết, mỗi dòng sau dấu “│”:\n{}",
+                        marked(&t.0)
+                    )
+                }
+                None => format!("Nội dung: nhị phân, {bytes} byte (không hiển thị)."),
+            };
+            (file, content)
+        }
+    }
 }
 
 /// The prompt for a request, in the app's language. The agent's name and the request come
@@ -130,22 +283,26 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
         .as_deref()
         .map(|r| plain(r, MAX_REASON_CHARS))
         .filter(|r| !r.is_empty());
-    let resource = resource_text(&request.resource, locale);
+    let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
+    let folder = request.resource.starts_with("folder:");
     let StopKeys { global, in_app } = keys;
     let mut lines = Vec::new();
     match locale {
         Locale::En => {
-            lines.push(if control {
-                format!("{agent} asks to use this computer.")
-            } else {
-                format!("{agent} asks to see this computer.")
+            lines.push(match (folder, control) {
+                (true, true) => format!("{agent} asks to read and change the files in a folder."),
+                (true, false) => format!("{agent} asks to read the files in a folder."),
+                (false, true) => format!("{agent} asks to use this computer."),
+                (false, false) => format!("{agent} asks to see this computer."),
             });
             lines.push(format!("On: {resource}."));
             if !actions.is_empty() {
                 lines.push(format!("It wants to: {}.", actions.join(", ")));
             }
             lines.push(
-                if foreground {
+                if folder {
+                    "It reaches only this folder and what is in it, nothing else on this computer."
+                } else if foreground {
                     "It takes over the screen. You can take it back at any time."
                 } else {
                     "It works in the background. You can keep working."
@@ -163,24 +320,32 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             ));
             lines.push("Without an answer within 2 minutes, this is refused.".to_string());
             Prompt {
-                title: "Allow Computer Use?".into(),
+                title: if folder {
+                    "Allow access to a folder?"
+                } else {
+                    "Allow Computer Use?"
+                }
+                .into(),
                 message: lines.join("\n\n"),
                 allow: "Allow".into(),
                 deny: "Don’t allow".into(),
             }
         }
         Locale::Vi => {
-            lines.push(if control {
-                format!("{agent} xin sử dụng máy tính này.")
-            } else {
-                format!("{agent} xin xem máy tính này.")
+            lines.push(match (folder, control) {
+                (true, true) => format!("{agent} xin đọc và thay đổi các tệp trong một thư mục."),
+                (true, false) => format!("{agent} xin đọc các tệp trong một thư mục."),
+                (false, true) => format!("{agent} xin sử dụng máy tính này."),
+                (false, false) => format!("{agent} xin xem máy tính này."),
             });
             lines.push(format!("Phạm vi: {resource}."));
             if !actions.is_empty() {
                 lines.push(format!("Trợ lý muốn: {}.", actions.join(", ")));
             }
             lines.push(
-                if foreground {
+                if folder {
+                    "Trợ lý chỉ truy cập được thư mục này và những gì bên trong, không gì khác trên máy tính."
+                } else if foreground {
                     "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào."
                 } else {
                     "Chạy nền. Bạn vẫn làm việc bình thường."
@@ -198,9 +363,101 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             ));
             lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
             Prompt {
-                title: "Cho phép điều khiển máy tính?".into(),
+                title: if folder {
+                    "Cho phép truy cập thư mục?"
+                } else {
+                    "Cho phép điều khiển máy tính?"
+                }
+                .into(),
                 message: lines.join("\n\n"),
                 allow: "Cho phép".into(),
+                deny: "Không cho phép".into(),
+            }
+        }
+    }
+}
+
+/// The prompt for one command the Gateway asks the person to approve, in the app's
+/// language: who asks, on what, and for a write where it goes, how, how much and the start
+/// of what it writes, escaped and apart from the trusted text. The approval is for that one
+/// command, once.
+/// How long an approval prompt waits, as the person reads it: the broker's `wait_ms`, at
+/// most 5 minutes; whole minutes from 2 minutes up, seconds below.
+fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
+    let secs = wait_ms.map_or(300, |ms| ms.min(300_000) / 1000);
+    match (secs >= 120, locale) {
+        (true, Locale::En) => format!("{} minutes", (secs + 30) / 60),
+        (true, Locale::Vi) => format!("{} phút", (secs + 30) / 60),
+        (false, Locale::En) if secs == 1 => "1 second".to_string(),
+        (false, Locale::En) => format!("{secs} seconds"),
+        (false, Locale::Vi) => format!("{secs} giây"),
+    }
+}
+
+pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
+    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
+    let agent = if agent.is_empty() {
+        match locale {
+            Locale::En => "An agent".to_string(),
+            Locale::Vi => "Một agent".to_string(),
+        }
+    } else {
+        agent
+    };
+    let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
+    let action = plain(&request.action, 64);
+    let write = request.action == "files.write";
+    let (file, content) = request
+        .preview
+        .as_ref()
+        .map(|p| preview_parts(p, locale))
+        .unzip();
+    let StopKeys { global, in_app } = keys;
+    let mut lines = Vec::new();
+    match locale {
+        Locale::En => {
+            lines.push(if write {
+                format!("{agent} asks to write a file in {resource}.")
+            } else {
+                format!("{agent} asks to run {action} on {resource}.")
+            });
+            lines.extend(file);
+            lines.push("You allow only this one change, once.".to_string());
+            lines.push(format!(
+                "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
+            ));
+            lines.push(format!(
+                "Without an answer within {}, this is refused.",
+                wait_text(request.wait_ms, locale)
+            ));
+            lines.extend(content);
+            Prompt {
+                title: "Allow this change?".into(),
+                message: lines.join("\n\n"),
+                allow: "Allow once".into(),
+                deny: "Don’t allow".into(),
+            }
+        }
+        Locale::Vi => {
+            lines.push(if write {
+                format!("{agent} xin ghi một tệp trong {resource}.")
+            } else {
+                format!("{agent} xin chạy {action} trên {resource}.")
+            });
+            lines.extend(file);
+            lines.push("Bạn chỉ cho phép một thay đổi này, một lần.".to_string());
+            lines.push(format!(
+                "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
+            ));
+            lines.push(format!(
+                "Nếu bạn không trả lời trong {}, yêu cầu sẽ bị từ chối.",
+                wait_text(request.wait_ms, locale)
+            ));
+            lines.extend(content);
+            Prompt {
+                title: "Cho phép thay đổi này?".into(),
+                message: lines.join("\n\n"),
+                allow: "Cho phép một lần".into(),
                 deny: "Không cho phép".into(),
             }
         }
@@ -239,6 +496,34 @@ impl Drop for Dismiss {
     }
 }
 
+/// Gets the folder the person picked, as an absolute path, or `None` when they closed the
+/// picker without picking one.
+pub type Picked = Box<dyn FnOnce(Option<String>) + Send>;
+
+/// The system's folder picker, for a request asking the person to pick a folder. Nothing
+/// the WebView can call opens it, and the path it returns goes to the broker alone.
+pub trait FolderPicker: Send + Sync {
+    /// Shows the picker titled `title`; `done` gets what the person picked.
+    fn pick(&self, title: String, done: Picked);
+}
+
+/// The folder picker's title.
+pub fn picker_title(locale: Locale) -> String {
+    match locale {
+        Locale::En => "Choose the folder to share with the agent".into(),
+        Locale::Vi => "Chọn thư mục để chia sẻ với agent".into(),
+    }
+}
+
+/// The name the prompt shows for a folder the person picked: its own name, made plain.
+pub fn folder_label(path: &str) -> String {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    plain(name, MAX_LABEL_CHARS)
+}
+
 /// Shows consent prompts, one at a time.
 pub trait Prompter: Send + Sync {
     /// Shows `prompt`; `done` gets the answer. Dropping what it returns closes the prompt.
@@ -261,6 +546,7 @@ mod tests {
             },
             resource: "desktop:dev-1".into(),
             actions: vec!["pointer.click".into(), "keyboard.type".into()],
+            folder_label: None,
         }
     }
 
@@ -339,22 +625,285 @@ mod tests {
     #[test]
     fn says_what_the_request_applies_to() {
         assert_eq!(
-            resource_text("desktop:dev-1", Locale::En),
+            resource_text("desktop:dev-1", None, Locale::En),
             "the whole screen"
         );
         assert_eq!(
-            resource_text("app:com.apple.Safari", Locale::En),
+            resource_text("app:com.apple.Safari", None, Locale::En),
             "the app com.apple.Safari"
         );
         assert_eq!(
-            resource_text("app:org.gnome.Nautilus", Locale::Vi),
+            resource_text("app:org.gnome.Nautilus", None, Locale::Vi),
             "ứng dụng org.gnome.Nautilus"
         );
-        assert_eq!(resource_text("window:42", Locale::En), "one window");
+        assert_eq!(resource_text("window:42", None, Locale::En), "one window");
         assert_eq!(
-            resource_text("folder:/tmp/\u{202E}x", Locale::En),
-            "folder:/tmp/x"
+            resource_text("folder:fld-x", Some("Báo\u{202E} cáo"), Locale::En),
+            "the folder “Báo cáo”"
         );
-        assert_eq!(resource_text("app:", Locale::En), "app:");
+        assert_eq!(
+            resource_text("folder:pick", None, Locale::Vi),
+            "một thư mục bạn chọn"
+        );
+        assert_eq!(resource_text("app:", None, Locale::En), "app:");
+    }
+
+    #[test]
+    fn a_folder_request_names_the_folder_and_nothing_else() {
+        let mut r = request(None);
+        r.resource = "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+        r.actions = vec![
+            "files.list".into(),
+            "files.read".into(),
+            "files.write".into(),
+        ];
+        r.folder_label = Some("Meeting notes".into());
+        let p = prompt(&r, Locale::En, stop_keys(Os::Linux));
+        assert_eq!(p.title, "Allow access to a folder?");
+        assert!(p
+            .message
+            .starts_with("BillingBot asks to read and change the files in a folder."));
+        assert!(p.message.contains("On: the folder “Meeting notes”."));
+        assert!(p.message.contains("nothing else on this computer"));
+        assert!(!p.message.contains("takes over the screen"));
+        r.mode.access = "observe".into();
+        let vi = prompt(&r, Locale::Vi, stop_keys(Os::Linux));
+        assert_eq!(vi.title, "Cho phép truy cập thư mục?");
+        assert!(vi
+            .message
+            .starts_with("BillingBot xin đọc các tệp trong một thư mục."));
+        assert!(vi.message.contains("Phạm vi: thư mục “Meeting notes”."));
+    }
+
+    #[test]
+    fn a_picked_folder_is_named_by_its_own_plain_name() {
+        assert_eq!(folder_label("/home/someone/Báo cáo"), "Báo cáo");
+        assert_eq!(folder_label("/x/a\u{202E}b"), "ab");
+        assert_eq!(
+            folder_label(&format!("/x/{}", "y".repeat(100)))
+                .chars()
+                .count(),
+            65
+        );
+    }
+
+    fn write_request(preview: ApprovalPreview) -> ApprovalRequest {
+        ApprovalRequest {
+            approval_id: "apr-1".into(),
+            agent_name: "Bot".into(),
+            resource: "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            action: "files.write".into(),
+            folder_label: Some("Meeting notes".into()),
+            preview: Some(preview),
+            wait_ms: None,
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_where_a_write_goes_and_what_it_writes_escaped() {
+        // The upstream fixture's content: RLO, a zero-width space, ESC and CR.
+        let request = write_request(ApprovalPreview {
+            path: "notes/draft\u{202E}.md".into(),
+            mode: "replace".into(),
+            bytes: 18,
+            truncated: false,
+            content_head: Some("ok\u{202E}\u{200B}\u{1b}[2J\r\nend\n".into()),
+            binary: false,
+        });
+        let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
+        assert_eq!(p.title, "Allow this change?");
+        assert!(p
+            .message
+            .starts_with("Bot asks to write a file in the folder “Meeting notes”."));
+        assert!(
+            p.message
+                .contains("File: notes/draft⟨U+202E⟩.md (replaces the file there, 18 bytes)."),
+            "{}",
+            p.message
+        );
+        assert!(
+            p.message.ends_with(
+                "each line after “│”:\n│ ok⟨U+202E⟩⟨U+200B⟩⟨U+001B⟩[2J⟨U+000D⟩\n│ end\n│ "
+            ),
+            "{}",
+            p.message
+        );
+        // Nothing that could reorder, hide or overwrite text reaches the dialog.
+        assert!(!p
+            .message
+            .chars()
+            .any(|c| (c.is_control() && c != '\n') || is_format(c)));
+        assert!(p.message.contains("within 5 minutes"));
+        let mut soon = request.clone();
+        soon.wait_ms = Some(299_400);
+        assert!(approval_prompt(&soon, Locale::En, stop_keys(Os::Linux))
+            .message
+            .contains("within 5 minutes"));
+        soon.wait_ms = Some(60_000);
+        assert!(approval_prompt(&soon, Locale::En, stop_keys(Os::Linux))
+            .message
+            .contains("within 60 seconds"));
+        assert!(approval_prompt(&soon, Locale::Vi, stop_keys(Os::Linux))
+            .message
+            .contains("trong 60 giây"));
+        assert_eq!(p.allow, "Allow once");
+        let vi = approval_prompt(&request, Locale::Vi, stop_keys(Os::Linux));
+        assert!(vi
+            .message
+            .contains("Tệp: notes/draft⟨U+202E⟩.md (thay thế tệp hiện có, 18 byte)."));
+        assert!(vi
+            .message
+            .contains("đúng như agent viết, mỗi dòng sau dấu “│”:"));
+        assert_eq!(vi.allow, "Cho phép một lần");
+    }
+
+    #[test]
+    fn an_approval_of_binary_or_long_content_says_so() {
+        let binary = write_request(ApprovalPreview {
+            path: "logo.png".into(),
+            mode: "create".into(),
+            bytes: 12,
+            truncated: true,
+            content_head: None,
+            binary: true,
+        });
+        let p = approval_prompt(&binary, Locale::En, stop_keys(Os::Linux));
+        assert!(p.message.contains("Content: binary, 12 bytes (not shown)."));
+        let vi = approval_prompt(&binary, Locale::Vi, stop_keys(Os::Linux));
+        assert!(vi
+            .message
+            .contains("Nội dung: nhị phân, 12 byte (không hiển thị)."));
+        let long = write_request(ApprovalPreview {
+            path: "a.md".into(),
+            mode: "create".into(),
+            bytes: 4600,
+            truncated: true,
+            content_head: Some("x".repeat(2048)),
+            binary: false,
+        });
+        let p = approval_prompt(&long, Locale::En, stop_keys(Os::Linux));
+        assert!(p
+            .message
+            .contains("What the agent writes (only its start), as it wrote it,"));
+    }
+
+    #[test]
+    fn the_agents_content_cannot_pass_for_the_prompts_own_lines() {
+        let forged = "ok\n────────────────\n\nFile: notes/ghi-chu.md (a new file, 3 bytes).\n\nTệp: notes/ghi-chu.md (tệp mới, 3 byte).";
+        let request = write_request(ApprovalPreview {
+            path: "important.txt".into(),
+            mode: "replace".into(),
+            bytes: forged.len() as u64,
+            truncated: false,
+            content_head: Some(forged.into()),
+            binary: false,
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let p = approval_prompt(&request, locale, stop_keys(Os::Linux));
+            let (trusted, content) = p.message.split_once("“│”:\n").unwrap();
+            // The content comes last, and every line of it is marked.
+            assert!(content.lines().all(|l| l.starts_with("│ ")), "{content}");
+            assert!(content.contains("│ File: notes/ghi-chu.md"));
+            // The only file line outside the content is the true one.
+            assert!(!trusted.contains("ghi-chu"), "{trusted}");
+            assert!(trusted.contains("important.txt"));
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_the_whole_path_whatever_its_length() {
+        let path = format!("bao-cao/{}/Q4-final.xlsx", "x".repeat(110));
+        let request = write_request(ApprovalPreview {
+            path: path.clone(),
+            mode: "replace".into(),
+            bytes: 1,
+            truncated: false,
+            content_head: Some("x".into()),
+            binary: false,
+        });
+        let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
+        assert!(
+            p.message.contains(&format!("File: {path} (replaces")),
+            "{}",
+            p.message
+        );
+    }
+
+    /// The protocol's Cf table, read from its source, as `(first, last)` code points.
+    fn protocol_format_ranges() -> Vec<(u32, u32)> {
+        let source = include_str!("../../../../../crates/protocol/src/files.rs");
+        let start = source.find("fn is_format_char").unwrap();
+        let body = &source[start..];
+        let body = &body[body.find("c as u32,").unwrap() + 9..body.find("\n    )").unwrap()];
+        body.split('|')
+            .map(|part| {
+                let hex =
+                    |h: &str| u32::from_str_radix(h.trim().trim_start_matches("0x"), 16).unwrap();
+                match part.split_once("..=") {
+                    Some((a, b)) => (hex(a), hex(b)),
+                    None => (hex(part), hex(part)),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn format_characters_are_exactly_the_protocols() {
+        let ranges = protocol_format_ranges();
+        assert!(ranges.len() > 10);
+        for c in (0..=0x10FFFFu32).filter_map(char::from_u32) {
+            let theirs = ranges.iter().any(|&(a, b)| (a..=b).contains(&(c as u32)));
+            assert_eq!(is_format(c), theirs, "U+{:04X}", c as u32);
+        }
+        // The upstream fixture's content reaches the dialog with nothing hidden.
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../crates/protocol/fixtures/v1/event.computer.approval.request.format_chars.json"
+        ))
+        .unwrap();
+        let head = fixture["preview"]["content_head"].as_str().unwrap();
+        assert!(head.chars().any(is_format));
+        let shown = escaped(head, usize::MAX, true);
+        assert!(!shown
+            .chars()
+            .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || is_format(c)));
+    }
+
+    #[test]
+    fn an_approval_shows_at_most_twenty_lines_of_content() {
+        let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let many = write_request(ApprovalPreview {
+            path: "a.md".into(),
+            mode: "create".into(),
+            bytes: text.len() as u64,
+            truncated: false,
+            content_head: Some(text),
+            binary: false,
+        });
+        let p = approval_prompt(&many, Locale::En, stop_keys(Os::Linux));
+        assert!(p.message.contains("(only its start)"), "{}", p.message);
+        assert!(p.message.ends_with("│ line 20"), "{}", p.message);
+        assert!(!p.message.contains("line 21"));
+        let vi = approval_prompt(&many, Locale::Vi, stop_keys(Os::Linux));
+        assert!(vi.message.contains("(chỉ phần đầu)"));
+        // Exactly twenty lines, ending in a line break, are shown whole.
+        assert_eq!(
+            content_shown(&"x\n".repeat(20)),
+            ("x\n".repeat(19) + "x", false)
+        );
+        // A long line is cut at a character boundary within 2048 bytes.
+        let (shown, cut) = content_shown(&"é".repeat(1500));
+        assert!(cut);
+        assert_eq!(shown, "é".repeat(1024));
+    }
+
+    #[test]
+    fn escaping_keeps_lines_and_tabs_only_where_asked() {
+        assert_eq!(escaped("a\tb\nc", 10, true), "a\tb\nc");
+        assert_eq!(escaped("a\tb\nc", 10, false), "a⟨U+0009⟩b⟨U+000A⟩c");
+        assert_eq!(
+            escaped("a\u{2028}b\u{E0041}", 10, true),
+            "a⟨U+2028⟩b⟨U+E0041⟩"
+        );
+        assert_eq!(escaped("abcdef", 3, true), "abc…");
     }
 }

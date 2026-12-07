@@ -13,7 +13,9 @@ use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
 use dewee_desktop_control::Clock;
-use dewee_device_protocol::{parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId};
+use dewee_device_protocol::{
+    parse_device_message, DeviceId, DeviceMessage, PrincipalId, TenantId, MAX_FILE_MESSAGE_BYTES,
+};
 use dewee_relay_url::RelayUrl;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
@@ -30,9 +32,10 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 use zeroize::Zeroizing;
 
-/// The largest frame the Gateway sends the broker: a command is at most 64 KiB, plus the
-/// frame around it.
-const MAX_INBOUND_BYTES: usize = 256 * 1024;
+/// The largest frame the Gateway sends the broker: a `files.write` command is at most
+/// [`MAX_FILE_MESSAGE_BYTES`] (any other command at most 64 KiB), plus the frame around it.
+/// The command parser refuses an oversized envelope on its own.
+const MAX_INBOUND_BYTES: usize = MAX_FILE_MESSAGE_BYTES + 64 * 1024;
 
 /// The socket under the WebSocket: plain TCP to the loopback, or TLS.
 enum Stream {
@@ -681,6 +684,13 @@ impl Link {
                     },
                 ))
             }
+            Outbound::ApprovalResolve(resolve) => {
+                let params = wire::raw(&resolve)?;
+                Some((
+                    wire::request(id, names::APPROVAL_RESOLVE, &params),
+                    Pending::DeviceMessage,
+                ))
+            }
             // Taken by `serve`, which sends the latest list once the displays settle.
             Outbound::DisplaysChanged => None,
             Outbound::ControlState(state) => {
@@ -922,6 +932,12 @@ impl Link {
             Some(names::COMMAND) => self.post(session, RelayEvent::Command(payload.to_vec())),
             Some(names::GRANT_REQUEST) => {
                 self.post(session, RelayEvent::GrantRequest(payload.to_vec()))
+            }
+            Some(names::APPROVAL_REQUEST) => {
+                self.post(session, RelayEvent::ApprovalRequest(payload.to_vec()))
+            }
+            Some(names::APPROVAL_CANCELLED) => {
+                self.post(session, RelayEvent::ApprovalCancelled(payload.to_vec()))
             }
             Some(names::CANCEL) => {
                 // Recorded here, at once, so a command still queued behind the one running

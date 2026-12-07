@@ -1,0 +1,14 @@
+{
+  "fixture": "refused.command.file_too_large.json",
+  "code": "file_too_large",
+  "refused_at": "execute",
+  "given": {
+    "entries": [
+      {
+        "path": "notes/draft.md",
+        "kind": "file"
+      }
+    ],
+    "volume_free_bytes": 0
+  }
+}

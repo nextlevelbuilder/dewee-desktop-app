@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "fixture": "command.files.write.json",
+  "canonical": "{\"content_base64\":\"WGluIGNow6BvLCB0aOG6vyBnaeG7m2kg8J+Riwo=\",\"mode\":\"create\",\"path\":\"notes/draft.md\"}",
+  "params_digest": "13b8c20c55a161c6acba6da68ca01c1ee04d0dc6babc970c6cd97270d0539a21"
+}

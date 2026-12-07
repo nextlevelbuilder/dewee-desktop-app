@@ -36,6 +36,12 @@ pub mod names {
     pub const CONTROL_STATE: &str = "computer.control.state";
     /// A grant after native consent.
     pub const GRANT_CREATE: &str = "computer.grant.create";
+    /// The person's answer to an approval request, from the native approval prompt.
+    pub const APPROVAL_RESOLVE: &str = "computer.approval.resolve";
+    /// The Gateway asks the person to approve one command before it is sent.
+    pub const APPROVAL_REQUEST: &str = "computer.approval.request";
+    /// The Gateway withdrew an approval request the person has not answered.
+    pub const APPROVAL_CANCELLED: &str = "computer.approval.cancelled";
     /// A command's ACK.
     pub const ACK: &str = "computer.command.ack";
     /// A command's result.
@@ -350,6 +356,28 @@ pub struct ControlState<'a> {
     /// Why, when there is a reason the Gateway acts on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+}
+
+/// The body of `computer.approval.resolve`: the person's decision on one approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalResolve {
+    /// This installation.
+    pub device_id: DeviceId,
+    /// The approval answered.
+    pub approval_id: dewee_device_protocol::ApprovalId,
+    /// What the person decided.
+    pub decision: Decision,
+}
+
+/// An approval decision. Closing the prompt and a stop are a denial; a prompt whose time
+/// runs out sends none, so its request expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// The person approved the command.
+    Approved,
+    /// The person did not.
+    Denied,
 }
 
 /// The answer to `computer.control.state`: the lease after it.
@@ -696,5 +724,27 @@ mod tests {
             json!({"type": "req", "id": "7", "method": "computer.device.heartbeat",
                    "params": {"device_id": "dev-1"}})
         );
+    }
+
+    #[test]
+    fn approval_answers_match_the_pinned_fixtures() {
+        for (name, decision) in [
+            ("request.computer.approval.resolve.json", Decision::Approved),
+            (
+                "request.computer.approval.resolve.denied.json",
+                Decision::Denied,
+            ),
+        ] {
+            let want: Value = serde_json::from_slice(&fixture(name)).unwrap();
+            let ours = ApprovalResolve {
+                device_id: DeviceId::new(want["device_id"].as_str().unwrap()).unwrap(),
+                approval_id: dewee_device_protocol::ApprovalId::new(
+                    want["approval_id"].as_str().unwrap(),
+                )
+                .unwrap(),
+                decision,
+            };
+            assert_eq!(serde_json::to_value(&ours).unwrap(), want, "{name}");
+        }
     }
 }

@@ -118,15 +118,45 @@ pub enum Answer {
     Deny,
 }
 
-pub fn consent(request_id: &str, answer: Answer) -> Option<HostLine> {
+/// The longest folder path the broker takes, in bytes.
+const MAX_FOLDER_PATH_BYTES: usize = 4096;
+
+/// `consent`. `folder_path` is the folder the person picked for a request naming
+/// `folder:pick`, sent only with an allow; it goes to the broker alone and never leaves
+/// the device.
+pub fn consent(request_id: &str, answer: Answer, folder_path: Option<&str>) -> Option<HostLine> {
     if !valid_id(request_id) {
+        return None;
+    }
+    let mut line = json!({ "type": "consent", "request_id": request_id });
+    match answer {
+        Answer::Allow => {
+            line["answer"] = json!("allow");
+            if let Some(path) = folder_path {
+                let ok = !path.is_empty()
+                    && path.len() <= MAX_FOLDER_PATH_BYTES
+                    && !path.chars().any(char::is_control);
+                if !ok {
+                    return None;
+                }
+                line["folder_path"] = json!(path);
+            }
+        }
+        Answer::Deny => line["answer"] = json!("deny"),
+    }
+    HostLine::new(line)
+}
+
+/// `approval`: the person's answer in the approval prompt.
+pub fn approval(approval_id: &str, answer: Answer) -> Option<HostLine> {
+    if !valid_id(approval_id) {
         return None;
     }
     let answer = match answer {
         Answer::Allow => "allow",
         Answer::Deny => "deny",
     };
-    HostLine::new(json!({ "type": "consent", "request_id": request_id, "answer": answer }))
+    HostLine::new(json!({ "type": "approval", "approval_id": approval_id, "answer": answer }))
 }
 
 pub fn stop() -> HostLine {
@@ -189,7 +219,48 @@ pub struct ConsentRequest {
     pub mode: Mode,
     pub resource: String,
     pub actions: Vec<String>,
+    /// For a request naming a folder picked before, the name it had when it was picked.
+    #[serde(default)]
+    pub folder_label: Option<String>,
 }
+
+/// What a write approval shows: where, how and how much, and the start of the content
+/// when it is text. The path and the content are the agent's, untrusted.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ApprovalPreview {
+    pub path: String,
+    pub mode: String,
+    pub bytes: u64,
+    /// True when the content goes on past what is shown.
+    #[serde(default)]
+    pub truncated: bool,
+    /// The start of the content, when it is text.
+    #[serde(default)]
+    pub content_head: Option<String>,
+    /// The content is not text, so none is shown.
+    #[serde(default)]
+    pub binary: bool,
+}
+
+/// `approval_request`: one command the Gateway asks the person to approve.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ApprovalRequest {
+    pub approval_id: String,
+    pub agent_name: String,
+    pub resource: String,
+    pub action: String,
+    #[serde(default)]
+    pub folder_label: Option<String>,
+    #[serde(default)]
+    pub preview: Option<ApprovalPreview>,
+    /// How long the broker waits for the answer, at most; a request sent again after a
+    /// re-attach waits only for what is left of its time.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+}
+
+/// The resource of a request asking the person to pick a folder.
+pub const FOLDER_PICK: &str = "folder:pick";
 
 /// A message from the broker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,6 +273,12 @@ pub enum BrokerEvent {
     },
     State(BrokerState),
     ConsentRequest(ConsentRequest),
+    ApprovalRequest(ApprovalRequest),
+    /// The approval prompt for this request closes unanswered: the Gateway withdrew it, or
+    /// the broker's socket dropped.
+    ApprovalClosed {
+        approval_id: String,
+    },
     Activity {
         action: String,
         at_ms: u64,
@@ -247,6 +324,11 @@ struct ErrorWire {
     code: String,
 }
 
+#[derive(Deserialize)]
+struct ApprovalClosedWire {
+    approval_id: String,
+}
+
 /// Reads one broker line (without its line break).
 pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
     fn body<T: serde::de::DeserializeOwned>(line: &[u8]) -> Option<T> {
@@ -264,6 +346,14 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
         "consent_request" => body::<ConsentRequest>(line)
             .filter(|c| valid_id(&c.request_id))
             .map(BrokerEvent::ConsentRequest),
+        "approval_request" => body::<ApprovalRequest>(line)
+            .filter(|a| valid_id(&a.approval_id))
+            .map(BrokerEvent::ApprovalRequest),
+        "approval_closed" => body::<ApprovalClosedWire>(line)
+            .filter(|a| valid_id(&a.approval_id))
+            .map(|a| BrokerEvent::ApprovalClosed {
+                approval_id: a.approval_id,
+            }),
         "activity" => body::<ActivityWire>(line).map(|w| BrokerEvent::Activity {
             action: w.action,
             at_ms: w.at_ms,
@@ -315,7 +405,17 @@ mod tests {
             json!({"type": "connect", "ws_url": "wss://gw.example/ws", "relay_key": "rk_value", "device_id": "dev-1"})
         );
         assert_eq!(
-            text(consent("req-1", Answer::Deny)),
+            text(consent("req-1", Answer::Deny, None)),
+            json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+        );
+        assert_eq!(
+            text(consent("req-1", Answer::Allow, Some("/home/someone/Notes"))),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow",
+                "folder_path": "/home/someone/Notes"})
+        );
+        // A deny never carries the folder.
+        assert_eq!(
+            text(consent("req-1", Answer::Deny, Some("/home/someone/Notes"))),
             json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
         );
         assert_eq!(text(Some(stop())), json!({"type": "stop", "scope": "all"}));
@@ -344,7 +444,9 @@ mod tests {
         assert!(connect("wss://gw/ws", &Secret::new("has space".into()), "dev-1").is_none());
         assert!(connect("wss://gw/ws", &Secret::new(String::new()), "dev-1").is_none());
         assert!(connect("wss://gw/ws", &key, "dev/1").is_none());
-        assert!(consent("req 1", Answer::Allow).is_none());
+        assert!(consent("req 1", Answer::Allow, None).is_none());
+        assert!(consent("req-1", Answer::Allow, Some("")).is_none());
+        assert!(consent("req-1", Answer::Allow, Some("/a\nb")).is_none());
     }
 
     #[test]
@@ -380,6 +482,51 @@ mod tests {
             panic!("consent")
         };
         assert_eq!((c.request_id.as_str(), c.reason), ("req-1", None));
+        assert_eq!(c.folder_label, None);
+        let BrokerEvent::ConsentRequest(f) =
+            p(json!({"type": "consent_request", "request_id": "req-2",
+            "agent_name": "Bot", "mode": {"access": "observe", "presence": "foreground"},
+            "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "actions": ["files.read"],
+            "folder_label": "Notes"}))
+        else {
+            panic!("consent")
+        };
+        assert_eq!(f.folder_label.as_deref(), Some("Notes"));
+        let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
+            "approval_id": "apr-1", "agent_name": "Bot",
+            "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
+            "folder_label": "Notes",
+            "preview": {"path": "draft.md", "mode": "create", "bytes": 12}}))
+        else {
+            panic!("approval")
+        };
+        assert_eq!(a.preview.unwrap().bytes, 12);
+        let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
+            "approval_id": "apr-2", "agent_name": "Bot",
+            "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
+            "preview": {"path": "a.md", "mode": "replace", "bytes": 9, "truncated": true,
+                        "content_head": "abc"}}))
+        else {
+            panic!("approval")
+        };
+        let preview = a.preview.unwrap();
+        assert_eq!(preview.content_head.as_deref(), Some("abc"));
+        assert!(preview.truncated && !preview.binary);
+        assert_eq!(
+            p(json!({"type": "approval_closed", "approval_id": "apr-2"})),
+            BrokerEvent::ApprovalClosed {
+                approval_id: "apr-2".into()
+            }
+        );
+        assert_eq!(
+            p(json!({"type": "approval_closed", "approval_id": "apr 2"})),
+            BrokerEvent::Unknown
+        );
+        assert_eq!(
+            text(approval("apr-1", Answer::Allow)),
+            json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"})
+        );
+        assert!(approval("apr 1", Answer::Deny).is_none());
         assert_eq!(
             p(
                 json!({"type": "activity", "command_id": "c", "action": "pointer.click", "at_ms": 5})

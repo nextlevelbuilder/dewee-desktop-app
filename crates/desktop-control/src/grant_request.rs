@@ -33,7 +33,8 @@ pub struct GrantRequest {
     pub session_id: SessionId,
     /// Requested access and presence.
     pub mode: Mode,
-    /// Requested resource.
+    /// Requested resource: as a grant names it, or `folder:pick` when the person is to pick
+    /// a folder in the consent dialog.
     pub resource: ResourceRef,
     /// Requested actions.
     pub actions: Vec<ActionName>,
@@ -75,7 +76,7 @@ impl GrantRequest {
             ttl_seconds: MIN_GRANT_TTL_SECONDS,
             consent_id: "request".to_string(),
         }
-        .check()
+        .check_with(true)
     }
 }
 
@@ -167,5 +168,29 @@ mod tests {
             );
         }
         assert!(with("agent_name", json!("a".repeat(MAX_AGENT_NAME_CHARS))).is_ok());
+    }
+
+    #[test]
+    fn a_request_may_ask_the_person_to_pick_a_folder() {
+        let pick = |actions: Value| {
+            let mut v = base();
+            v["resource"] = json!("folder:pick");
+            v["actions"] = actions;
+            parse_grant_request(v.to_string().as_bytes())
+        };
+        assert!(pick(json!(["files.list", "files.read", "files.write"])).is_ok());
+        assert_eq!(
+            pick(json!(["files.read", "screen.capture"])),
+            Err(FailureCode::InvalidCommand)
+        );
+        assert_eq!(
+            pick(json!(["screen.capture"])),
+            Err(FailureCode::InvalidCommand)
+        );
+        let folder = format!("folder:fld-{}", "b".repeat(26));
+        let mut v = base();
+        v["resource"] = json!(folder);
+        v["actions"] = json!(["files.read"]);
+        assert!(parse_grant_request(v.to_string().as_bytes()).is_ok());
     }
 }

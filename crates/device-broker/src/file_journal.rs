@@ -2,6 +2,7 @@
 
 use crate::journal::{
     JournalError, JournalRecord, LoadError, StoreJournal, JOURNAL_FORMAT_VERSION,
+    OLDEST_JOURNAL_FORMAT_VERSION,
 };
 use fs4::fs_std::FileExt as _;
 use std::fs::{File, OpenOptions};
@@ -12,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 /// The store's journal in a local file. The host puts it where only the broker's user can
 /// write, such as the app's data directory.
 ///
-/// - **Format**: a first line naming the format version, `{"v":1}`, then one JSON record
+/// - **Format**: a first line naming the format version, `{"v":2}`, then one JSON record
 ///   per line. A journal naming another version fails the load as
 ///   [`LoadError::UnsupportedVersion`] (a newer broker's, or a version none writes, such as
 ///   0), and it is neither read nor written over. A first line that is not a version line is corruption.
@@ -101,7 +102,7 @@ impl FileJournal {
     }
 }
 
-/// The format version this journal writes and reads.
+/// The format version this journal writes. It also reads every older one.
 const VERSION: u64 = JOURNAL_FORMAT_VERSION;
 
 /// The journal's first line.
@@ -167,7 +168,9 @@ impl StoreJournal for FileJournal {
             if index == 0 {
                 let Header { v } =
                     dewee_device_protocol::strict::from_slice(body).map_err(|_| corrupt)?;
-                if v != VERSION {
+                // An older version holds only records this version also has. The store
+                // rewrites the journal as soon as it opens it, in this version.
+                if !(OLDEST_JOURNAL_FORMAT_VERSION..=VERSION).contains(&v) {
                     return Err(LoadError::UnsupportedVersion { version: v });
                 }
             } else {
@@ -414,13 +417,16 @@ mod tests {
         j.append(&JournalRecord::Running).unwrap();
         j.append(&stopped()).unwrap();
         let bytes = std::fs::read(dir.journal()).unwrap();
-        assert!(bytes.starts_with(b"{\"v\":1}\n\"running\"\n"));
+        assert!(bytes.starts_with(b"{\"v\":2}\n\"running\"\n"));
         assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 3);
         j.replace(&[JournalRecord::Running]).unwrap();
         assert_eq!(
             std::fs::read(dir.journal()).unwrap(),
-            b"{\"v\":1}\n\"running\"\n"
+            b"{\"v\":2}\n\"running\"\n"
         );
+        // A journal an older broker wrote is read as it is.
+        std::fs::write(dir.journal(), b"{\"v\":1}\n\"running\"\n").unwrap();
+        assert_eq!(j.load().unwrap(), [JournalRecord::Running]);
         // A version line cut off by a crash is dropped, and the next write starts over.
         std::fs::write(dir.journal(), b"{\"v\"").unwrap();
         assert_eq!(j.load().unwrap(), []);
@@ -442,13 +448,15 @@ mod tests {
             assert_eq!(j.load(), Err(LoadError::Corrupt { line: 1 }));
         }
         // Another version: a newer broker's journal, or one no broker writes.
-        for v in [2u64, 0] {
+        for v in [3u64, 0] {
             std::fs::write(dir.journal(), format!("{{\"v\":{v}}}\n\"running\"\n")).unwrap();
             let e = j.load().unwrap_err();
             assert_eq!(e, LoadError::UnsupportedVersion { version: v });
             assert_eq!(
                 e.to_string(),
-                format!("journal format version {v} is not supported; this broker reads version 1")
+                format!(
+                    "journal format version {v} is not supported; this broker reads versions 1 to 2"
+                )
             );
         }
     }
@@ -459,7 +467,7 @@ mod tests {
         use std::sync::Arc;
 
         let dir = Dir::new("newer");
-        let newer = b"{\"v\":2}\n{\"anything\":true}\n";
+        let newer = b"{\"v\":3}\n{\"anything\":true}\n";
         std::fs::write(dir.journal(), newer).unwrap();
         let journal = Arc::new(FileJournal::open(dir.journal()).unwrap());
         assert!(GrantStore::open(journal, 42).is_err());
