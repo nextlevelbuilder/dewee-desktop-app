@@ -14,6 +14,40 @@ mod tests;
 
 pub use drag::{drag, drag_path, on_a_display, Drag, DRAG_STEPS};
 
+/// The processes whose windows no agent input may reach: this broker and the Dewee
+/// Desktop app that started it, which shows the consent and approval dialogs. An agent
+/// that could click or type into them could approve its own requests, so a pointer event
+/// over one of their windows, and a key event while one of them has keyboard focus, is
+/// refused [`ProviderError::OwnWindow`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnProcesses {
+    pids: Vec<i32>,
+}
+
+impl OwnProcesses {
+    /// This process and its parent, the app that started the broker.
+    pub fn of_this_process() -> Self {
+        let mut pids = Vec::with_capacity(2);
+        pids.extend(i32::try_from(std::process::id()).ok());
+        #[cfg(unix)]
+        pids.extend(i32::try_from(std::os::unix::process::parent_id()).ok());
+        Self::new(&pids)
+    }
+
+    /// Exactly these processes. Ids of 1 or below (no process, or the init process a
+    /// broker whose app has ended is handed to) are left out.
+    pub fn new(pids: &[i32]) -> Self {
+        Self {
+            pids: pids.iter().copied().filter(|p| *p > 1).collect(),
+        }
+    }
+
+    /// True when `pid` is one of them.
+    pub fn contains(&self, pid: i32) -> bool {
+        self.pids.contains(&pid)
+    }
+}
+
 /// One window of the full on-screen stack, any layer: app windows, panels, menus, the
 /// Dock, overlays and the system's own.
 #[derive(Debug, Clone, PartialEq, Eq)]

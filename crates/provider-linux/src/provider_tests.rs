@@ -1189,3 +1189,50 @@ fn text_is_not_typed_while_a_shortcut_modifier_is_held_and_it_is_released() {
     p.held_keys.insert(SHIFT);
     p.perform(&type_text("c"), &[], &on_app(FIXTURE)).unwrap();
 }
+
+/// The other app stands for Dewee Desktop: its process, 202, is one of the own processes.
+fn beside_dewee() -> LinuxProvider<TestBackend> {
+    provider().own_processes(OwnProcesses::new(&[202]))
+}
+
+#[test]
+fn no_input_reaches_a_window_of_dewee_desktop_itself() {
+    // A click over its window, even on the whole computer, sends nothing.
+    let left = click(Button::Left, 1, vec![]);
+    let mut p = beside_dewee();
+    let r = p.perform(&left, &[IN_OTHER], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    // Elsewhere on screen it clicks as before.
+    p.perform(&left, &[IN_FIXTURE], &FocusConstraint::Device)
+        .unwrap();
+    // Keys while its window has focus are refused, with nothing typed.
+    let mut p = beside_dewee();
+    p.backend.focus(&other_window());
+    let r = p.perform(&type_text("y"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    let r = p.perform(&key(&["ctrl", "t"]), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    // A menu of its own holding the pointer is refused as well.
+    let mut p = beside_dewee();
+    p.backend.pointer_grab = true;
+    p.backend.popup = Some(GrabOwner {
+        window: other_window(),
+        app: AppId::new(OTHER).unwrap(),
+        menu: true,
+        secure: false,
+    });
+    let r = p.perform(&left, &[IN_FIXTURE], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn focus_moving_into_dewee_desktop_mid_text_ends_it_as_unknown() {
+    let mut p = beside_dewee();
+    p.backend.focus_moves = Some((1, other_window()));
+    let r = p.perform(&type_text("ab"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [ch('a')]);
+}

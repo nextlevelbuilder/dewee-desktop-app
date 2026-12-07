@@ -11,7 +11,9 @@ use dewee_desktop_control::{
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
-use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag};
+use dewee_provider_shared::{
+    cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag, OwnProcesses,
+};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
@@ -50,6 +52,8 @@ pub struct LinuxProvider<B: Backend> {
     /// Buttons pressed and not yet released.
     held_buttons: BTreeSet<MouseButton>,
     interrupt: Option<Arc<StopLane>>,
+    /// Processes whose windows input never reaches: Dewee Desktop and this broker.
+    own: OwnProcesses,
 }
 
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
@@ -88,7 +92,27 @@ impl<B: Backend> LinuxProvider<B> {
             held_keys: BTreeSet::new(),
             held_buttons: BTreeSet::new(),
             interrupt: None,
+            own: OwnProcesses::of_this_process(),
         }
+    }
+
+    /// Takes `own` as the processes whose windows input never reaches, instead of this
+    /// process and its parent.
+    pub fn own_processes(mut self, own: OwnProcesses) -> Self {
+        self.own = own;
+        self
+    }
+
+    /// True when the window `id` names belongs to one of [`OwnProcesses`].
+    fn is_own(&self, id: &WindowId) -> bool {
+        window_owner(id).is_some_and(|o| self.own.contains(o.pid))
+    }
+
+    /// True when a grab's likely holder is one of [`OwnProcesses`].
+    fn grab_is_own(&self) -> bool {
+        self.backend
+            .grab_owner()
+            .is_some_and(|g| self.is_own(&g.window))
     }
 
     /// Ends an action between two input events once `lane` is no longer running, for
@@ -181,7 +205,16 @@ impl<B: Backend> LinuxProvider<B> {
     /// key press, no other client grabbed that key with the held modifiers on the whole
     /// screen.
     fn keys_ok(&self, focus: &FocusConstraint, event: &InputEvent) -> Result<(), ProviderError> {
-        if self.backend.keyboard_grabbed() {
+        let grabbed = self.backend.keyboard_grabbed();
+        let focused_own = self
+            .backend
+            .keyboard_focus()
+            .and_then(|f| f.window)
+            .is_some_and(|w| self.is_own(&w));
+        if focused_own || (grabbed && self.grab_is_own()) {
+            return Err(ProviderError::OwnWindow);
+        }
+        if grabbed {
             return if self.grab_ok(focus) {
                 Ok(())
             } else {
@@ -213,15 +246,19 @@ impl<B: Backend> LinuxProvider<B> {
     /// else the topmost window under it allowed.
     fn point_ok(&self, focus: &FocusConstraint, at: OsPoint) -> Result<(), ProviderError> {
         let allowed = if self.backend.pointer_grabbed() {
+            if self.grab_is_own() {
+                return Err(ProviderError::OwnWindow);
+            }
             self.grab_ok(focus)
         } else {
-            match focus {
-                FocusConstraint::Device => true,
-                _ => match self.backend.window_at(at) {
-                    Hit::Unreadable => false,
-                    Hit::Nothing => hit_allowed(focus, None),
-                    Hit::Window(w) => hit_allowed(focus, Some(&w)),
-                },
+            match self.backend.window_at(at) {
+                Hit::Window(w) if self.is_own(&w.id) => return Err(ProviderError::OwnWindow),
+                // Under a device constraint input may land anywhere else, also where the
+                // window tree cannot be read (Wayland gives no window tree).
+                _ if *focus == FocusConstraint::Device => true,
+                Hit::Unreadable => false,
+                Hit::Nothing => hit_allowed(focus, None),
+                Hit::Window(w) => hit_allowed(focus, Some(&w)),
             }
         };
         allowed.then_some(()).ok_or(ProviderError::TargetGone)

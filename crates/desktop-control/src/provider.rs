@@ -134,6 +134,10 @@ pub enum ProviderError {
     SecureInput,
     /// An OS permission prompt is in front: `target_unavailable`. It is never driven.
     PermissionPrompt,
+    /// The input would land in a window of Dewee Desktop itself, where its consent and
+    /// approval dialogs are: `busy`. Only the person's own keyboard and pointer answer
+    /// them. Nothing was sent.
+    OwnWindow,
     /// The compositor or session type has no supported path, for example Wayland without
     /// the RemoteDesktop portal: `unsupported_environment`.
     UnsupportedEnvironment,
@@ -188,6 +192,7 @@ impl ProviderError {
                 FailureCode::UnsupportedEnvironment
             }
             Self::PermissionPrompt | Self::TargetGone => FailureCode::TargetUnavailable,
+            Self::OwnWindow => FailureCode::Busy,
             Self::CaptureTooLarge | Self::FailedAfterStart => FailureCode::ProviderFailed,
         }
     }
@@ -529,6 +534,7 @@ mod tests {
             (ProviderError::ScreenLocked, F::ScreenLocked),
             (ProviderError::SecureInput, F::SecureInput),
             (ProviderError::PermissionPrompt, F::TargetUnavailable),
+            (ProviderError::OwnWindow, F::Busy),
             (
                 ProviderError::UnsupportedEnvironment,
                 F::UnsupportedEnvironment,

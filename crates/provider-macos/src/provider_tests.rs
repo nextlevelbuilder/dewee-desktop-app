@@ -1075,3 +1075,49 @@ fn a_window_to_raise_is_picked_by_frame_then_title_and_never_guessed() {
         Err(WindowMatch::NoMatch)
     );
 }
+
+/// The other app stands for Dewee Desktop: its process is one of the own processes.
+fn beside_dewee() -> MacProvider<TestBackend> {
+    provider().own_processes(OwnProcesses::new(&[OTHER_PID]))
+}
+
+#[test]
+fn no_input_reaches_a_window_of_dewee_desktop_itself() {
+    // A click over its window, even on the whole computer, sends nothing.
+    let left = click(Button::Left, 1, vec![]);
+    let mut p = beside_dewee();
+    let r = p.perform(&left, &[IN_OTHER], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    // A drag that would drop on it does not start.
+    let r = p.perform(
+        &drag_action(),
+        &[IN_FIXTURE, IN_OTHER],
+        &FocusConstraint::Device,
+    );
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    // Elsewhere on screen it clicks as before.
+    p.perform(&left, &[IN_FIXTURE], &FocusConstraint::Device)
+        .unwrap();
+    // Keys while it has keyboard focus are refused, with nothing typed.
+    let mut p = beside_dewee();
+    let other = p
+        .backend
+        .windows
+        .borrow()
+        .iter()
+        .find(|w| w.app.as_str() == OTHER)
+        .map(|w| w.id.clone())
+        .unwrap();
+    p.backend.focus(&other);
+    let r = p.perform(&type_text("y"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    assert!(held_nothing(&p));
+    // Nor can a grant name it as the app to send events to.
+    let mut p = beside_dewee();
+    let r = p.perform(&type_text("y"), &[], &on_app(OTHER));
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+}
