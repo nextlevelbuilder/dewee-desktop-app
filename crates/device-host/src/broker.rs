@@ -57,6 +57,18 @@ pub const APPROVAL_VALID_MS: u64 = 5 * 60_000;
 /// The most approvals given and not used yet; a new one beyond it drops the oldest.
 pub const MAX_GIVEN_APPROVALS: usize = 32;
 
+/// What an approval request asks of the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalAsk {
+    /// Show this prompt.
+    Prompt(ApprovalPrompt),
+    /// Its prompt is already open: nothing to do.
+    AlreadyOpen,
+    /// The person already approved it, and the Gateway, which sends open requests again
+    /// after a re-attach, never got the answer: send it again.
+    AlreadyApproved(ApprovalResolve),
+}
+
 /// An approval request waiting for the person's answer in the approval prompt.
 #[derive(Debug)]
 struct PendingApproval {
@@ -686,15 +698,13 @@ impl<P: DesktopProvider> Broker<P> {
     }
 
     /// The Gateway asks the person to approve one command before it sends it: the prompt
-    /// the host shows, or `None` when a prompt for this approval is already open or was
-    /// answered (the Gateway sends open requests again after a re-attach). Refused while
-    /// stopped, for another installation, without a connection, for a folder this device
-    /// never minted for the person signed in, when it does not pass the checks, and `busy`
-    /// with [`MAX_PENDING_APPROVALS`] already open.
-    pub fn approval_request(
-        &mut self,
-        bytes: &[u8],
-    ) -> Result<Option<ApprovalPrompt>, FailureCode> {
+    /// the host shows. The Gateway sends the requests it holds open again after a
+    /// re-attach; one whose prompt is open, or that the person already approved, is not
+    /// shown again (see [`ApprovalAsk`]). Refused while stopped, for another installation,
+    /// without a connection, for a folder this device never minted for the person signed
+    /// in, when it does not pass the checks, and `busy` with [`MAX_PENDING_APPROVALS`]
+    /// already open.
+    pub fn approval_request(&mut self, bytes: &[u8]) -> Result<ApprovalAsk, FailureCode> {
         self.sync_stop();
         if self.is_stopped() {
             return Err(FailureCode::Stopped);
@@ -707,10 +717,15 @@ impl<P: DesktopProvider> Broker<P> {
         let folder_label = self.folder_label(&request.resource)?;
         self.end_unanswered_approvals();
         let id = &request.approval_id;
-        if self.approvals.iter().any(|p| &p.request.approval_id == id)
-            || self.given.iter().any(|g| &g.request.approval_id == id)
-        {
-            return Ok(None);
+        if self.approvals.iter().any(|p| &p.request.approval_id == id) {
+            return Ok(ApprovalAsk::AlreadyOpen);
+        }
+        if self.given.iter().any(|g| &g.request.approval_id == id) {
+            return Ok(ApprovalAsk::AlreadyApproved(ApprovalResolve {
+                device_id: request.device_id,
+                approval_id: request.approval_id,
+                decision: Decision::Approved,
+            }));
         }
         if self.approvals.len() >= MAX_PENDING_APPROVALS {
             return Err(FailureCode::Busy);
@@ -729,7 +744,7 @@ impl<P: DesktopProvider> Broker<P> {
             owner,
             until_ms,
         });
-        Ok(Some(prompt))
+        Ok(ApprovalAsk::Prompt(prompt))
     }
 
     /// The Gateway withdrew an approval request: it is forgotten, and an approval already

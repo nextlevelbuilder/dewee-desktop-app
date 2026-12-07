@@ -34,6 +34,7 @@ pub use backend::{
     Backend, CaptureRequest, CaptureSource, Flags, InputEvent, KeyboardFocus, MouseButton, OsRect,
     StackedWindow, MAX_UNICODE_UNITS,
 };
+pub use dewee_provider_shared::OwnProcesses;
 pub use provider::{
     app_id, is_unbundled, pick_window, unbundled_app_id, MacProvider, WindowMatch, PROVIDER_NAME,
 };

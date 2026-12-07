@@ -56,6 +56,10 @@ pub struct MacProvider<B: Backend> {
     own: OwnProcesses,
 }
 
+/// The bundle id of the system process that shows `CFUserNotification` alerts, Dewee
+/// Desktop's consent and approval prompts among them.
+const SYSTEM_ALERTS: &str = "com.apple.UserNotificationCenter";
+
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
 struct Progress {
     started: bool,
@@ -93,11 +97,15 @@ impl<B: Backend> MacProvider<B> {
         self
     }
 
-    /// True when `app` runs in one of [`OwnProcesses`].
+    /// True when `app` runs in one of [`OwnProcesses`], or is the system process that
+    /// shows Dewee Desktop's consent and approval alerts (`CFUserNotification`), which
+    /// shows only such alerts, of any app: none is ever an agent's to answer.
     fn is_own(&self, app: &AppId) -> bool {
-        self.backend
-            .app_pid(app)
-            .is_some_and(|pid| self.own.contains(pid))
+        app.as_str() == SYSTEM_ALERTS
+            || self
+                .backend
+                .app_pid(app)
+                .is_some_and(|pid| self.own.contains(pid))
     }
 
     /// Refuses [`ProviderError::OwnWindow`] when `reached` is true, releasing everything

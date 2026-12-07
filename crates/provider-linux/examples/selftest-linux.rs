@@ -43,7 +43,9 @@ mod linux {
         PROTOCOL_VERSION,
     };
     use dewee_provider_linux::x11::{X11System, STOP_HOTKEY};
-    use dewee_provider_linux::{boot_tag, window_id, Backend, LinuxProvider, SessionKind};
+    use dewee_provider_linux::{
+        boot_tag, window_id, Backend, LinuxProvider, OwnProcesses, SessionKind,
+    };
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, ChildStdout, Command, ExitCode, Stdio};
@@ -759,7 +761,11 @@ mod linux {
                 return out;
             }
         }
-        let provider = LinuxProvider::new(system).interrupt_on(Arc::clone(&lane));
+        // The self-test drives fixture windows of its own process, and it is not the
+        // broker: no Dewee window is on screen to protect.
+        let provider = LinuxProvider::new(system)
+            .own_processes(OwnProcesses::new(&[]))
+            .interrupt_on(Arc::clone(&lane));
         let mut r = Runner {
             session: ControlSession::new(provider, ON),
             store,
@@ -1053,7 +1059,7 @@ mod linux {
         // A second backend cannot take the hotkey, so it refuses input.
         match X11System::connect(|| {}) {
             Ok(second) => {
-                let mut p = LinuxProvider::new(second);
+                let mut p = LinuxProvider::new(second).own_processes(OwnProcesses::new(&[]));
                 let typing = DesktopAction::TypeText { text: "x".into() };
                 out.push((
                     "input without the stop hotkey",
@@ -1161,7 +1167,7 @@ mod linux {
             },
         ));
         let first = system.streams()[0];
-        let mut p = LinuxProvider::new(system);
+        let mut p = LinuxProvider::new(system).own_processes(OwnProcesses::new(&[]));
         out.push((
             "takeover",
             Outcome::Pass(format!(

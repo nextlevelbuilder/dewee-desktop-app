@@ -1121,3 +1121,14 @@ fn no_input_reaches_a_window_of_dewee_desktop_itself() {
     assert_eq!(r, Err(ProviderError::OwnWindow));
     assert!(p.backend.posted.is_empty());
 }
+
+#[test]
+fn no_input_reaches_a_system_alert_such_as_the_consent_prompt() {
+    // The alert's process is no own process, but its alerts are never an agent's to answer.
+    let mut p = provider();
+    let alert = AppId::new("com.apple.UserNotificationCenter").unwrap();
+    p.backend.panel_focus = Some(alert);
+    let r = p.perform(&type_text("y"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+}

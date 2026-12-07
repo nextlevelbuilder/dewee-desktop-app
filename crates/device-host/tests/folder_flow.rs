@@ -10,7 +10,7 @@ use dewee_device_broker::{
     FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
 };
 use dewee_device_host::broker::{
-    Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
+    ApprovalAsk, Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
 };
 use dewee_device_host::ipc::{Answer, ApprovalAnswer, BrokerMessage, ConsentAnswer};
 use dewee_device_protocol::{
@@ -253,7 +253,9 @@ impl Env {
         answer: Answer,
     ) -> Vec<u8> {
         let request = self.approval_request(id, resource, "files.write", &args);
-        let prompt = self.broker.approval_request(&request).unwrap().unwrap();
+        let ApprovalAsk::Prompt(prompt) = self.broker.approval_request(&request).unwrap() else {
+            panic!("no prompt");
+        };
         let line = BrokerMessage::ApprovalRequest(prompt).to_line();
         self.sent.push(line);
         let resolve = self
@@ -581,7 +583,9 @@ fn an_approval_prompt_names_the_folder_and_shows_what_is_written() {
     let mut env = Env::new(true);
     let resource = env.picked_grant();
     let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"meeting text"));
-    let prompt = env.broker.approval_request(&request).unwrap().unwrap();
+    let ApprovalAsk::Prompt(prompt) = env.broker.approval_request(&request).unwrap() else {
+        panic!("no prompt");
+    };
     assert_eq!(prompt.folder_label.as_deref(), Some("Meeting notes"));
     let preview = prompt.preview.clone().unwrap();
     assert_eq!(
@@ -593,11 +597,16 @@ fn an_approval_prompt_names_the_folder_and_shows_what_is_written() {
     assert!(line.contains("\"content_head\":\"meeting text\""), "{line}");
     // Content that is not text shows only its size.
     let binary = env.approval_request("apr-b", &resource, "files.write", &draft(&[0xff, 0, 1]));
-    let prompt = env.broker.approval_request(&binary).unwrap().unwrap();
+    let ApprovalAsk::Prompt(prompt) = env.broker.approval_request(&binary).unwrap() else {
+        panic!("no prompt");
+    };
     let preview = prompt.preview.unwrap();
     assert!(preview.binary && preview.content_head.is_none() && preview.truncated);
     // The same approval sent again, as after a re-attach, is the prompt already open.
-    assert_eq!(env.broker.approval_request(&request), Ok(None));
+    assert_eq!(
+        env.broker.approval_request(&request),
+        Ok(ApprovalAsk::AlreadyOpen)
+    );
     assert_eq!(env.broker.pending_approvals().len(), 2);
     // A folder never minted here, another device.
     let unknown = ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap();
@@ -686,7 +695,7 @@ fn a_withdrawn_approval_closes_its_prompt_and_is_never_used() {
     let resource = env.picked_grant();
     // An open prompt closes, and an answer to it is ignored.
     let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"x"));
-    env.broker.approval_request(&request).unwrap().unwrap();
+    env.broker.approval_request(&request).unwrap();
     assert_eq!(
         env.broker
             .cancel_approval(&cancellation("apr-1", "superseded")),
@@ -734,7 +743,7 @@ fn a_dropped_socket_closes_every_open_approval_prompt() {
     let given = env.approved("apr-1", &resource, draft(b"kept"), Answer::Allow);
     for id in ["apr-2", "apr-3"] {
         let request = env.approval_request(id, &resource, "files.write", &draft(b"x"));
-        env.broker.approval_request(&request).unwrap().unwrap();
+        env.broker.approval_request(&request).unwrap();
     }
     let closed: Vec<String> = env
         .broker
@@ -744,9 +753,21 @@ fn a_dropped_socket_closes_every_open_approval_prompt() {
         .collect();
     assert_eq!(closed, ["apr-2", "apr-3"]);
     assert!(env.broker.pending_approvals().is_empty());
-    // Sent again on the next attach, the request opens its prompt afresh.
+    // Sent again on the next attach, the request opens its prompt afresh; one already
+    // approved is answered again instead, as its answer may have been lost.
     let request = env.approval_request("apr-2", &resource, "files.write", &draft(b"x"));
-    assert!(env.broker.approval_request(&request).unwrap().is_some());
+    assert!(matches!(
+        env.broker.approval_request(&request),
+        Ok(ApprovalAsk::Prompt(_))
+    ));
+    let again = env.approval_request("apr-1", &resource, "files.write", &draft(b"kept"));
+    let Ok(ApprovalAsk::AlreadyApproved(resolve)) = env.broker.approval_request(&again) else {
+        panic!("not answered again");
+    };
+    assert_eq!(
+        serde_json::to_value(&resolve).unwrap(),
+        json!({"device_id": "dev-1", "approval_id": "apr-1", "decision": "approved"})
+    );
     // An approval the person already gave still runs its one command.
     assert_eq!(env.run_bytes(&given)["outcome"]["status"], "succeeded");
 }
@@ -787,11 +808,11 @@ fn an_open_approval_holds_input_only_for_the_agent_session_that_asked() {
         "agent-2",
         "sess-2",
     );
-    env.broker.approval_request(&theirs).unwrap().unwrap();
+    env.broker.approval_request(&theirs).unwrap();
     assert_eq!(typing(&mut env)["outcome"]["status"], "succeeded");
     // Its own prompt does, until it is answered.
     let ours = env.approval_request("apr-own", &resource, "files.write", &draft(b"x"));
-    env.broker.approval_request(&ours).unwrap().unwrap();
+    env.broker.approval_request(&ours).unwrap();
     assert_eq!(typing(&mut env)["outcome"]["code"], "busy");
     env.broker
         .answer_approval(&ApprovalAnswer {
@@ -815,7 +836,7 @@ fn an_approval_is_bound_to_the_agent_session_and_grant_that_asked() {
         "agent-2",
         "sess-2",
     );
-    env.broker.approval_request(&request).unwrap().unwrap();
+    env.broker.approval_request(&request).unwrap();
     env.broker
         .answer_approval(&ApprovalAnswer {
             approval_id: ApprovalId::new("apr-1").unwrap(),

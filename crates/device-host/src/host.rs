@@ -4,7 +4,7 @@
 //! the [`StopSwitch`], so the stop takes effect at once and is reported in order. The
 //! Gateway relay posts what the Gateway sends into the same queue too ([`Event::Relay`]).
 
-use crate::broker::{Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
+use crate::broker::{ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
     parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
@@ -649,9 +649,16 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
             },
             RelayEvent::ApprovalRequest(bytes) => match self.broker.approval_request(&bytes) {
-                Ok(Some(prompt)) => self.send(&BrokerMessage::ApprovalRequest(prompt)),
-                // Sent again after a re-attach while its prompt is open, or answered.
-                Ok(None) => Ok(()),
+                Ok(ApprovalAsk::Prompt(prompt)) => {
+                    self.send(&BrokerMessage::ApprovalRequest(prompt))
+                }
+                Ok(ApprovalAsk::AlreadyOpen) => Ok(()),
+                Ok(ApprovalAsk::AlreadyApproved(resolve)) => {
+                    if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                        relay.send(session.id, Outbound::ApprovalResolve(resolve));
+                    }
+                    Ok(())
+                }
                 Err(code) => {
                     // Unanswered, the Gateway's request ends as a denial.
                     eprintln!("dewee-device-broker: relay: approval request refused: {code}");

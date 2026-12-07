@@ -32,7 +32,7 @@ use gateway::{Gateway, SessionGateway};
 use native_prompt::{NativeFolderPicker, NativePrompter};
 use opt_in::OptInStore;
 use process::{sidecar_path, Os, SidecarLauncher};
-use supervisor::{Command, Config, Deps, Handle, CONSENT_TIMEOUT};
+use supervisor::{Command, Config, Deps, Handle, APPROVAL_TIMEOUT, CONSENT_TIMEOUT};
 pub use view::ComputerUseView;
 
 /// The event the WebView follows for Computer Use changes.
@@ -64,10 +64,11 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
             args: Vec::new(),
         }),
         gateway: session.map(|m| Arc::new(SessionGateway(m)) as Arc<dyn Gateway>),
-        // A prompt the host never closed still goes after a little longer than the timeout.
+        // A prompt the host never closed still goes after a little longer than the longest
+        // timeout, the approval prompt's.
         prompter: Arc::new(NativePrompter::new(
             app.clone(),
-            CONSENT_TIMEOUT + Duration::from_secs(10),
+            CONSENT_TIMEOUT.max(APPROVAL_TIMEOUT) + Duration::from_secs(10),
         )),
         picker: Arc::new(NativeFolderPicker::new(app.clone())),
         opt_in: OptInStore::new(app_data.map(|dir| dir.join(opt_in::FILE_NAME))),
