@@ -141,9 +141,31 @@ fn escaped(text: &str, max: usize, lines: bool) -> String {
     out
 }
 
-/// The most characters of a write's content an approval prompt shows; the broker sends at
-/// most 2048 bytes of it.
-const MAX_CONTENT_CHARS: usize = 2048;
+/// The most bytes of a write's content an approval prompt shows; the broker sends at most
+/// this many.
+const MAX_CONTENT_BYTES: usize = 2048;
+
+/// The most lines of a write's content an approval prompt shows, so the dialog stays on
+/// screen with its buttons.
+const MAX_CONTENT_LINES: usize = 20;
+
+/// The start of a write's content a prompt shows, escaped: at most `MAX_CONTENT_LINES`
+/// lines and `MAX_CONTENT_BYTES` bytes. True when that leaves some of `head` out.
+fn content_shown(head: &str) -> (String, bool) {
+    let mut end = head
+        .match_indices('\n')
+        .nth(MAX_CONTENT_LINES - 1)
+        .map_or(head.len(), |(i, _)| i);
+    if end > MAX_CONTENT_BYTES {
+        end = MAX_CONTENT_BYTES;
+        while !head.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    // Only line breaks left out leave nothing out.
+    let cut = !head[end..].trim_start_matches(['\r', '\n']).is_empty();
+    (escaped(&head[..end], usize::MAX, true), cut)
+}
 
 /// The lines a write approval adds: the file, how and how much, then its content between
 /// rules as the agent's own text, or that it is binary.
@@ -163,10 +185,14 @@ fn preview_lines(p: &ApprovalPreview, locale: Locale) -> Vec<String> {
             lines.push(format!("File: {path} ({how}, {bytes} bytes)."));
             match &p.content_head {
                 Some(head) if !p.binary => {
-                    let more = if p.truncated { " (only its start)" } else { "" };
+                    let (shown, cut) = content_shown(head);
+                    let more = if p.truncated || cut {
+                        " (only its start)"
+                    } else {
+                        ""
+                    };
                     lines.push(format!(
-                        "What the agent writes{more}, as it wrote it:\n{rule}\n{}\n{rule}",
-                        escaped(head, MAX_CONTENT_CHARS, true)
+                        "What the agent writes{more}, as it wrote it:\n{rule}\n{shown}\n{rule}"
                     ));
                 }
                 _ => lines.push(format!("Content: binary, {bytes} bytes (not shown).")),
@@ -181,14 +207,14 @@ fn preview_lines(p: &ApprovalPreview, locale: Locale) -> Vec<String> {
             lines.push(format!("Tệp: {path} ({how}, {bytes} byte)."));
             match &p.content_head {
                 Some(head) if !p.binary => {
-                    let more = if p.truncated {
+                    let (shown, cut) = content_shown(head);
+                    let more = if p.truncated || cut {
                         " (chỉ phần đầu)"
                     } else {
                         ""
                     };
                     lines.push(format!(
-                        "Nội dung agent ghi{more}, đúng như agent viết:\n{rule}\n{}\n{rule}",
-                        escaped(head, MAX_CONTENT_CHARS, true)
+                        "Nội dung agent ghi{more}, đúng như agent viết:\n{rule}\n{shown}\n{rule}"
                     ));
                 }
                 _ => lines.push(format!(
@@ -616,6 +642,7 @@ mod tests {
             action: "files.write".into(),
             folder_label: Some("Meeting notes".into()),
             preview: Some(preview),
+            wait_ms: None,
         }
     }
 
@@ -690,6 +717,34 @@ mod tests {
         assert!(p
             .message
             .contains("What the agent writes (only its start), as it wrote it:"));
+    }
+
+    #[test]
+    fn an_approval_shows_at_most_twenty_lines_of_content() {
+        let text: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let many = write_request(ApprovalPreview {
+            path: "a.md".into(),
+            mode: "create".into(),
+            bytes: text.len() as u64,
+            truncated: false,
+            content_head: Some(text),
+            binary: false,
+        });
+        let p = approval_prompt(&many, Locale::En, stop_keys(Os::Linux));
+        assert!(p.message.contains("(only its start)"), "{}", p.message);
+        assert!(p.message.contains("line 20\n────"), "{}", p.message);
+        assert!(!p.message.contains("line 21"));
+        let vi = approval_prompt(&many, Locale::Vi, stop_keys(Os::Linux));
+        assert!(vi.message.contains("(chỉ phần đầu)"));
+        // Exactly twenty lines, ending in a line break, are shown whole.
+        assert_eq!(
+            content_shown(&"x\n".repeat(20)),
+            ("x\n".repeat(19) + "x", false)
+        );
+        // A long line is cut at a character boundary within 2048 bytes.
+        let (shown, cut) = content_shown(&"é".repeat(1500));
+        assert!(cut);
+        assert_eq!(shown, "é".repeat(1024));
     }
 
     #[test]

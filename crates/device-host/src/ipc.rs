@@ -465,6 +465,8 @@ pub struct ApprovalPrompt {
     pub folder_label: Option<String>,
     /// For a write, its preview as the Gateway sent it.
     pub preview: Option<ApprovalPreview>,
+    /// How long the prompt waits for the person before it is a denial.
+    pub wait_ms: u64,
 }
 
 /// `activity`: a command reached the provider.
@@ -666,6 +668,7 @@ impl BrokerMessage {
                     "agent_name": a.agent_name,
                     "resource": a.resource,
                     "action": a.action,
+                    "wait_ms": a.wait_ms,
                 }));
                 if let Some(label) = &a.folder_label {
                     body.insert("folder_label".into(), Value::String(label.clone()));
@@ -1086,13 +1089,14 @@ mod tests {
                 content_head: Some("Xin chào".into()),
                 binary: false,
             }),
+            wait_ms: 300_000,
         }));
         assert_eq!(
             approval,
             json!({"type": "approval_request", "approval_id": "apr-1",
                 "agent_name": "Research assistant",
                 "resource": format!("folder:fld-{}", "a".repeat(26)),
-                "action": "files.write", "folder_label": "Reports",
+                "action": "files.write", "folder_label": "Reports", "wait_ms": 300_000,
                 "preview": {"path": "notes/draft.md", "mode": "create", "bytes": 12,
                     "truncated": true, "content_head": "Xin chào"}})
         );

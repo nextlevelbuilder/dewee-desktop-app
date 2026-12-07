@@ -74,6 +74,10 @@ struct Env {
 
 impl Env {
     fn new(folders: bool) -> Self {
+        Self::with_provider(folders, FakeProvider::default())
+    }
+
+    fn with_provider(folders: bool, provider: FakeProvider) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let journal: Arc<dyn StoreJournal> =
             Arc::new(FileJournal::open(dir.path().join("grants.journal")).unwrap());
@@ -83,7 +87,7 @@ impl Env {
         let now = Arc::new(AtomicU64::new(NOW));
         let read = Arc::clone(&now);
         let (mut broker, _) = Broker::open(
-            FakeProvider::default(),
+            provider,
             journal,
             ON,
             Clock::new(move || read.load(Ordering::SeqCst)),
@@ -683,6 +687,70 @@ fn an_unanswered_approval_ends_as_a_denial() {
     );
 }
 
+/// `request` with its own answer deadline moved to `expires_at_ms`.
+fn expiring_at(request: &[u8], expires_at_ms: u64) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(request).unwrap();
+    value["expires_at_ms"] = json!(expires_at_ms);
+    value.to_string().into_bytes()
+}
+
+#[test]
+fn an_approval_waits_no_longer_than_its_request_lives() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let now = env.now.load(Ordering::SeqCst);
+    // A request near its end waits only for what is left of it.
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"x"));
+    let Ok(ApprovalAsk::Prompt(prompt)) = env
+        .broker
+        .approval_request(&expiring_at(&request, now + 30_000))
+    else {
+        panic!("no prompt");
+    };
+    assert_eq!(prompt.wait_ms, 30_000);
+    env.now.fetch_add(30_000, Ordering::SeqCst);
+    assert!(env.broker.pending_approvals().is_empty());
+    // A request already over opens nothing.
+    let late = env.approval_request("apr-2", &resource, "files.write", &draft(b"x"));
+    assert!(matches!(
+        env.broker
+            .approval_request(&expiring_at(&late, now + 30_000)),
+        Ok(ApprovalAsk::Expired)
+    ));
+    assert!(env.broker.pending_approvals().is_empty());
+}
+
+#[test]
+fn a_request_sent_again_keeps_its_deadline() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let now = env.now.load(Ordering::SeqCst);
+    let request = expiring_at(
+        &env.approval_request("apr-1", &resource, "files.write", &draft(b"x")),
+        now + dewee_device_host::broker::APPROVAL_REQUEST_TTL_MS,
+    );
+    let Ok(ApprovalAsk::Prompt(first)) = env.broker.approval_request(&request) else {
+        panic!("no prompt");
+    };
+    assert_eq!(
+        first.wait_ms,
+        dewee_device_host::broker::APPROVAL_REQUEST_TTL_MS
+    );
+    // Four minutes on, the socket drops and the Gateway sends the same request again.
+    env.now.fetch_add(240_000, Ordering::SeqCst);
+    env.broker.close_approval_prompts();
+    let Ok(ApprovalAsk::Prompt(again)) = env.broker.approval_request(&request) else {
+        panic!("no prompt");
+    };
+    assert_eq!(again.wait_ms, 60_000);
+    env.now.fetch_add(60_000, Ordering::SeqCst);
+    assert!(env.broker.pending_approvals().is_empty());
+    assert!(matches!(
+        env.broker.approval_request(&request),
+        Ok(ApprovalAsk::Expired)
+    ));
+}
+
 fn cancellation(id: &str, reason: &str) -> Vec<u8> {
     json!({"device_id": "dev-1", "approval_id": id, "reason": reason})
         .to_string()
@@ -774,7 +842,21 @@ fn a_dropped_socket_closes_every_open_approval_prompt() {
 
 #[test]
 fn an_open_approval_holds_input_only_for_the_agent_session_that_asked() {
-    let mut env = Env::new(true);
+    open_approvals_hold_input(Env::new(true), false);
+}
+
+#[test]
+fn where_window_owners_cannot_be_read_an_open_approval_holds_every_agents_input() {
+    let provider = FakeProvider {
+        reads_window_owners: false,
+        ..FakeProvider::default()
+    };
+    open_approvals_hold_input(Env::with_provider(true, provider), true);
+}
+
+/// Types for one agent session while approval prompts are open: one asked by another
+/// agent (holding this input only when `everyone_waits`), then one asked by this session.
+fn open_approvals_hold_input(mut env: Env, everyone_waits: bool) {
     let desktop = env.request(
         "req-desk",
         "desktop:dev-1",
@@ -799,7 +881,8 @@ fn an_open_approval_holds_input_only_for_the_agent_session_that_asked() {
         cmd["grant_id"] = json!("g-desk");
         env.run_bytes(cmd.to_string().as_bytes())
     };
-    // Another agent's prompt does not hold this session's input.
+    // Another agent's prompt holds this session's input only where the provider cannot
+    // keep input out of the prompt's window.
     let theirs = env.approval_request_by(
         "apr-other",
         &resource,
@@ -809,7 +892,19 @@ fn an_open_approval_holds_input_only_for_the_agent_session_that_asked() {
         "sess-2",
     );
     env.broker.approval_request(&theirs).unwrap();
-    assert_eq!(typing(&mut env)["outcome"]["status"], "succeeded");
+    let outcome = typing(&mut env);
+    if everyone_waits {
+        assert_eq!(outcome["outcome"]["code"], "busy");
+        env.broker
+            .answer_approval(&ApprovalAnswer {
+                approval_id: ApprovalId::new("apr-other").unwrap(),
+                answer: Answer::Deny,
+            })
+            .unwrap();
+        assert_eq!(typing(&mut env)["outcome"]["status"], "succeeded");
+    } else {
+        assert_eq!(outcome["outcome"]["status"], "succeeded");
+    }
     // Its own prompt does, until it is answered.
     let ours = env.approval_request("apr-own", &resource, "files.write", &draft(b"x"));
     env.broker.approval_request(&ours).unwrap();

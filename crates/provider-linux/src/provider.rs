@@ -591,6 +591,8 @@ impl<B: Backend> DesktopProvider for LinuxProvider<B> {
             name: PROVIDER_NAME,
             actions: DesktopAction::NAMES.to_vec(),
             takeover: self.backend.takeover_support(),
+            // X11 names the window under the pointer and its owner; Wayland does not.
+            reads_window_owners: self.backend.session() == SessionKind::X11,
         }
     }
 

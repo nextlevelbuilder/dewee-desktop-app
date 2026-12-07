@@ -1159,6 +1159,26 @@ async fn an_unanswered_approval_is_a_deny() {
     assert!(broker.quiet().await, "the late allow is dropped");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_waits_only_for_the_time_the_broker_gives_it() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    let mut first = approval_request("apr-1");
+    first["wait_ms"] = json!(200);
+    let mut second = approval_request("apr-2");
+    second["wait_ms"] = json!(100);
+    broker.send(first).await;
+    broker.send(second).await;
+    // Denied when the broker's time ends, well before the local five minutes.
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "approval", "approval_id": "apr-1", "answer": "deny"})
+    );
+    // The one whose time ran out in line never shows, and gets no answer.
+    assert!(broker.quiet().await, "an expired request gets no answer");
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
+}
+
 fn consent_request(id: &str) -> Value {
     json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
         "mode": {"access": "observe", "presence": "background"},

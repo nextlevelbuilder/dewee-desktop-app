@@ -652,7 +652,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 Ok(ApprovalAsk::Prompt(prompt)) => {
                     self.send(&BrokerMessage::ApprovalRequest(prompt))
                 }
-                Ok(ApprovalAsk::AlreadyOpen) => Ok(()),
+                Ok(ApprovalAsk::AlreadyOpen | ApprovalAsk::Expired) => Ok(()),
                 Ok(ApprovalAsk::AlreadyApproved(resolve)) => {
                     if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
                         relay.send(session.id, Outbound::ApprovalResolve(resolve));

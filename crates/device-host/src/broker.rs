@@ -47,8 +47,9 @@ pub const CONSENT_REQUEST_TTL_MS: u64 = 120_000;
 /// per installation; a new one beyond it is refused `busy`.
 pub const MAX_PENDING_APPROVALS: usize = 16;
 
-/// How long an approval request waits for the person: the Gateway's own answer window.
-/// Unanswered, it is a denial.
+/// The longest an approval request waits for the person: the Gateway's own answer
+/// window. It never waits past the request's own `expires_at_ms`, so a request sent again
+/// after a re-attach does not wait longer. Unanswered, it is a denial.
 pub const APPROVAL_REQUEST_TTL_MS: u64 = 5 * 60_000;
 
 /// How long an approval the person gave waits for its command, after which it is gone.
@@ -64,6 +65,8 @@ pub enum ApprovalAsk {
     Prompt(ApprovalPrompt),
     /// Its prompt is already open: nothing to do.
     AlreadyOpen,
+    /// Its answer time is over: nothing to show.
+    Expired,
     /// The person already approved it, and the Gateway, which sends open requests again
     /// after a re-attach, never got the answer: send it again.
     AlreadyApproved(ApprovalResolve),
@@ -684,15 +687,18 @@ impl<P: DesktopProvider> Broker<P> {
 
     /// True when `cmd` would press or move input while a prompt waits for the person: any
     /// consent prompt, or an approval prompt this same agent session asked for. The prompt
-    /// is the person's alone to answer; an ignored approval prompt never blocks another
-    /// agent's control.
+    /// is the person's alone to answer. Where the provider refuses input into Dewee's own
+    /// windows, an ignored approval prompt never blocks another agent's control; where it
+    /// cannot tell whose window input lands in (Wayland), any open approval prompt holds
+    /// every agent's input.
     fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
         self.end_unanswered_consents();
         self.end_unanswered_approvals();
-        let asked_here = self
-            .approvals
-            .iter()
-            .any(|p| p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id);
+        let guarded = self.session.provider().info().reads_window_owners;
+        let asked_here = self.approvals.iter().any(|p| {
+            !guarded
+                || (p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id)
+        });
         (!self.pending.is_empty() || asked_here)
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
     }
@@ -730,6 +736,13 @@ impl<P: DesktopProvider> Broker<P> {
         if self.approvals.len() >= MAX_PENDING_APPROVALS {
             return Err(FailureCode::Busy);
         }
+        let now = self.clock.now_ms();
+        let until_ms = now
+            .saturating_add(APPROVAL_REQUEST_TTL_MS)
+            .min(request.expires_at_ms);
+        if until_ms <= now {
+            return Ok(ApprovalAsk::Expired);
+        }
         let prompt = ApprovalPrompt {
             approval_id: request.approval_id.clone(),
             agent_name: request.agent_name.clone(),
@@ -737,8 +750,8 @@ impl<P: DesktopProvider> Broker<P> {
             action: request.action.clone(),
             folder_label,
             preview: Some(request.preview.clone()),
+            wait_ms: until_ms - now,
         };
-        let until_ms = self.clock.now_ms().saturating_add(APPROVAL_REQUEST_TTL_MS);
         self.approvals.push_back(PendingApproval {
             request,
             owner,

@@ -253,6 +253,10 @@ pub struct ApprovalRequest {
     pub folder_label: Option<String>,
     #[serde(default)]
     pub preview: Option<ApprovalPreview>,
+    /// How long the broker waits for the answer, at most; a request sent again after a
+    /// re-attach waits only for what is left of its time.
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
 }
 
 /// The resource of a request asking the person to pick a folder.

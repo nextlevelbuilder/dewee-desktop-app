@@ -632,6 +632,7 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
             name: PROVIDER_NAME,
             actions: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
+            reads_window_owners: true,
         }
     }
 

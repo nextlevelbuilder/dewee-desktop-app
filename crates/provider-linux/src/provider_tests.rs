@@ -1236,3 +1236,9 @@ fn focus_moving_into_dewee_desktop_mid_text_ends_it_as_unknown() {
     assert_eq!(r, Err(ProviderError::FailedAfterStart));
     assert_eq!(p.backend.posted, [ch('a')]);
 }
+
+#[test]
+fn only_x11_reports_that_it_reads_whose_window_input_lands_in() {
+    assert!(provider().info().reads_window_owners);
+    assert!(!wayland().info().reads_window_owners);
+}

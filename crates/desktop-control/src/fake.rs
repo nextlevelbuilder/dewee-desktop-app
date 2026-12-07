@@ -132,6 +132,8 @@ pub struct FakeProvider {
     pub supported: Vec<&'static str>,
     /// Takeover support it reports.
     pub takeover: TakeoverSupport,
+    /// Whether it reports that it can tell whose window input lands in.
+    pub reads_window_owners: bool,
     /// Display-configuration generation it reports; tests bump it to change displays.
     pub display_generation: u64,
     /// When set, what `displays` and `display_generation` report instead of the fields
@@ -233,6 +235,7 @@ impl Default for FakeProvider {
             human_idle_ms: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
+            reads_window_owners: true,
             display_generation: 0,
             live_displays: None,
             stop_during_preflight: None,
@@ -448,6 +451,7 @@ impl DesktopProvider for FakeProvider {
             name: "fake",
             actions: self.supported.clone(),
             takeover: self.takeover,
+            reads_window_owners: self.reads_window_owners,
         }
     }
 

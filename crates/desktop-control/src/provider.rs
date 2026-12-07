@@ -232,6 +232,10 @@ pub struct ProviderInfo {
     pub actions: Vec<&'static str>,
     /// How takeover is detected.
     pub takeover: TakeoverSupport,
+    /// True when the provider can tell whose window input would land in, and so refuses
+    /// input into Dewee Desktop's own windows ([`ProviderError::OwnWindow`]). Where it
+    /// cannot (Wayland), an open consent or approval prompt holds every agent's input.
+    pub reads_window_owners: bool,
 }
 
 /// A rectangle in global OS coordinates.

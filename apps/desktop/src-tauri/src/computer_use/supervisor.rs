@@ -225,7 +225,9 @@ enum Input {
 /// A request for the person's answer in a native prompt.
 enum Ask {
     Consent(ConsentRequest),
-    Approval(ApprovalRequest),
+    /// An approval request and when its answer time ends, counted from its arrival so the
+    /// time it waits in line counts too.
+    Approval(ApprovalRequest, Instant),
 }
 
 /// The key of a shown approval prompt: `/` is in no id, so it never names a consent
@@ -799,7 +801,13 @@ impl Actor {
                 self.view.active_grant = state.active_grant;
             }
             BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
-            BrokerEvent::ApprovalRequest(request) => self.ask(run, Ask::Approval(request)),
+            BrokerEvent::ApprovalRequest(request) => {
+                let wait = request
+                    .wait_ms
+                    .map_or(self.cfg.approval_timeout, Duration::from_millis)
+                    .min(self.cfg.approval_timeout);
+                self.ask(run, Ask::Approval(request, Instant::now() + wait));
+            }
             BrokerEvent::ApprovalClosed { approval_id } => self.close_approval(run, &approval_id),
             BrokerEvent::Activity { action, at_ms } => {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
@@ -1040,7 +1048,7 @@ impl Actor {
             if b.queued_consents.len() >= MAX_QUEUED_CONSENTS {
                 let line = match &ask {
                     Ask::Consent(r) => wire::consent(&r.request_id, Answer::Deny, None),
-                    Ask::Approval(r) => wire::approval(&r.approval_id, Answer::Deny),
+                    Ask::Approval(r, _) => wire::approval(&r.approval_id, Answer::Deny),
                 };
                 if let Some(line) = line {
                     b.send(line);
@@ -1053,15 +1061,28 @@ impl Actor {
         self.show(run, ask);
     }
 
-    fn show(&mut self, run: u64, ask: Ask) {
-        match ask {
-            Ask::Consent(request) => self.show_consent(run, request),
-            Ask::Approval(request) => self.show_approval(run, request),
+    fn show(&mut self, run: u64, mut ask: Ask) {
+        loop {
+            match ask {
+                // Its answer time ran out while it waited in line: the broker has already
+                // ended it as a denial, so it never shows.
+                Ask::Approval(_, until) if until <= Instant::now() => {
+                    let next = self
+                        .current_mut(run)
+                        .and_then(|b| b.queued_consents.pop_front());
+                    match next {
+                        Some(next) => ask = next,
+                        None => return,
+                    }
+                }
+                Ask::Consent(request) => return self.show_consent(run, request),
+                Ask::Approval(request, until) => return self.show_approval(run, request, until),
+            }
         }
     }
 
     /// Shows the approval prompt for one command; unanswered in time, it is a deny.
-    fn show_approval(&mut self, run: u64, request: ApprovalRequest) {
+    fn show_approval(&mut self, run: u64, request: ApprovalRequest, until: Instant) {
         let prompt =
             consent::approval_prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
         let approval_id = request.approval_id.clone();
@@ -1082,7 +1103,7 @@ impl Actor {
         }
         later(
             &self.tx,
-            self.cfg.approval_timeout,
+            until.saturating_duration_since(Instant::now()),
             Input::ApprovalTimeout { run, approval_id },
         );
     }
@@ -1103,7 +1124,7 @@ impl Actor {
             return;
         }
         b.queued_consents
-            .retain(|ask| !matches!(ask, Ask::Approval(r) if r.approval_id == approval_id));
+            .retain(|ask| !matches!(ask, Ask::Approval(r, _) if r.approval_id == approval_id));
     }
 
     /// The answer to the approval prompt shown; any other is dropped.
