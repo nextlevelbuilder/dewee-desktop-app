@@ -444,9 +444,40 @@ jobs:
       - if: runner.os == 'Linux'
         timeout-minutes: 20
         run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
-      # Both channels' names; the second run only copies, as cargo has already built.
+      # Both channels' sidecars: beta compiles with staging-build, stable compiles without it.
       - run: .github/scripts/build-device-broker.sh beta ${{ matrix.triples }}
       - run: .github/scripts/build-device-broker.sh stable ${{ matrix.triples }}
+      - name: Verify channel gating on built sidecars
+        run: |
+          set -euo pipefail
+          HOST=$(rustc -vV | sed -n 's/^host: //p')
+          PLATFORM=linux
+          [ "${RUNNER_OS}" = macOS ] && PLATFORM=macos
+          DIR=$(mktemp -d)
+          trap 'rm -rf "$DIR"' EXIT
+          HELLO="{\"type\":\"hello\",\"build\":\"ci-check\",\"platform\":\"$PLATFORM\",\"data_dir\":\"$DIR\",\"server_switch_on\":true,\"device_opt_in\":true}"
+          # Stable must always refuse with capability_off even when both switches are on.
+          set +e
+          STABLE_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-$HOST")
+          STABLE_RC=$?
+          set -e
+          echo "stable ($STABLE_RC): $STABLE_OUT"
+          [ "$STABLE_RC" -eq 1 ]
+          echo "$STABLE_OUT" | jq -e '.type == "error" and .code == "capability_off"' >/dev/null
+          # Beta must pass the staging-build gate (ready on macOS; ready or provider_unavailable
+          # on headless Linux without a display session, never capability_off).
+          set +e
+          BETA_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-beta-$HOST")
+          BETA_RC=$?
+          set -e
+          echo "beta ($BETA_RC): $BETA_OUT"
+          FIRST_LINE=$(printf '%s\n' "$BETA_OUT" | head -n 1)
+          if [ "$PLATFORM" = macos ]; then
+            [ "$BETA_RC" -eq 0 ]
+            echo "$FIRST_LINE" | jq -e '.type == "ready"' >/dev/null
+          else
+            echo "$FIRST_LINE" | jq -e '.type == "ready" or (.type == "error" and .code == "provider_unavailable")' >/dev/null
+          fi
 
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
   # exercises changes. A known gap, open or closed, is a warning here, not a failure.
