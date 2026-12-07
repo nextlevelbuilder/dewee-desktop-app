@@ -3,7 +3,8 @@
 //! `folder:<folder_id>`; the folder's path stays on this device and is never sent.
 
 use dewee_device_protocol::{
-    is_folder_id, NameError, ResourceRef, FOLDER_ID_CHARS, FOLDER_ID_PREFIX, FOLDER_RESOURCE_PREFIX,
+    is_folder_id, NameError, PrincipalId, ResourceRef, TenantId, FOLDER_ID_CHARS, FOLDER_ID_PREFIX,
+    FOLDER_RESOURCE_PREFIX,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -152,27 +153,52 @@ impl fmt::Debug for PickedFolder {
     }
 }
 
+/// The person a folder was picked for: the signed-in tenant and principal when they picked
+/// it. Only that person's grants may name it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FolderOwner {
+    /// The tenant.
+    pub tenant_id: TenantId,
+    /// The person.
+    pub principal_id: PrincipalId,
+}
+
+/// One kept folder.
+#[derive(Debug)]
+pub(crate) struct Entry {
+    pub(crate) id: FolderId,
+    pub(crate) owner: FolderOwner,
+    pub(crate) folder: PickedFolder,
+}
+
 /// The registry, oldest first.
 #[derive(Debug, Default)]
 pub(crate) struct Folders {
-    entries: Vec<(FolderId, PickedFolder)>,
+    entries: Vec<Entry>,
 }
 
 impl Folders {
-    pub(crate) fn get(&self, id: &FolderId) -> Option<&PickedFolder> {
-        self.entries.iter().find(|(i, _)| i == id).map(|(_, f)| f)
+    pub(crate) fn get(&self, id: &FolderId) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.id == *id)
     }
 
-    pub(crate) fn contains(&self, id: &FolderId) -> bool {
-        self.get(id).is_some()
+    /// True when `id` names a kept folder picked for `owner`.
+    pub(crate) fn owned_by(&self, id: &FolderId, owner: &FolderOwner) -> bool {
+        self.get(id).is_some_and(|e| e.owner == *owner)
     }
 
-    /// The id already given to this folder: the same path and the same directory.
-    pub(crate) fn find(&self, folder: &PickedFolder) -> Option<&FolderId> {
+    /// The id already given to this folder for `owner`: the same path and the same
+    /// directory.
+    pub(crate) fn find(&self, folder: &PickedFolder, owner: &FolderOwner) -> Option<&FolderId> {
         self.entries
             .iter()
-            .find(|(_, f)| f.path == folder.path && f.identity == folder.identity)
-            .map(|(i, _)| i)
+            .find(|e| {
+                e.owner == *owner
+                    && e.folder.path == folder.path
+                    && e.folder.identity == folder.identity
+            })
+            .map(|e| &e.id)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -183,22 +209,22 @@ impl Folders {
     pub(crate) fn oldest_unused(&self, in_use: impl Fn(&FolderId) -> bool) -> Option<FolderId> {
         self.entries
             .iter()
-            .map(|(i, _)| i)
+            .map(|e| &e.id)
             .find(|i| !in_use(i))
             .cloned()
     }
 
     /// Adds or refreshes a folder; it becomes the newest.
-    pub(crate) fn insert(&mut self, id: FolderId, folder: PickedFolder) {
+    pub(crate) fn insert(&mut self, id: FolderId, owner: FolderOwner, folder: PickedFolder) {
         self.remove(&id);
-        self.entries.push((id, folder));
+        self.entries.push(Entry { id, owner, folder });
     }
 
     pub(crate) fn remove(&mut self, id: &FolderId) {
-        self.entries.retain(|(i, _)| i != id);
+        self.entries.retain(|e| e.id != *id);
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &(FolderId, PickedFolder)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter()
     }
 }

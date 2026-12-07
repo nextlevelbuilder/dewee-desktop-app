@@ -2100,6 +2100,10 @@ mod folders {
             .store
             .register_folder(
                 &window,
+                &dewee_device_broker::FolderOwner {
+                    tenant_id: ctx.tenant_id.clone(),
+                    principal_id: ctx.principal_id.clone(),
+                },
                 PickedFolder {
                     path: "/home/someone/Reports".into(),
                     label: "Reports".into(),
@@ -2282,6 +2286,34 @@ mod folders {
             f.env.run(&mut s, &cmd),
             Err(RunError::Refused(FailureCode::GrantRevoked))
         );
+        assert!(f.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_pause_refuses_every_folder_action_reads_included() {
+        let f = folder_env();
+        let mut s = f.session(ON);
+        f.env.store.device_lane().pause();
+        let read = f.cmd(
+            "g-folder-read",
+            observe(),
+            "files.read",
+            json!({"path": "a.txt"}),
+        );
+        let list = f.cmd(
+            "g-folder-read",
+            observe(),
+            "files.list",
+            json!({"path": ""}),
+        );
+        for cmd in [read, list, f.write()] {
+            assert_eq!(
+                f.env.run(&mut s, &cmd),
+                Err(RunError::Refused(FailureCode::Paused)),
+                "{}",
+                cmd.action.as_str()
+            );
+        }
         assert!(f.fake.calls().is_empty());
     }
 

@@ -51,7 +51,8 @@ pub use command::{check_command, parse_desktop_command};
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{FakeProvider, Held, LiveDisplays, FAKE_TYPE_CHUNK};
 pub use files::{
-    action_access, check_files_command, is_files_command, FilesAction, FolderProvider, WriteMode,
+    action_access, check_files_command, is_files_command, parse_files_command, FilesAction,
+    FolderProvider, WriteMode,
 };
 pub use grant_create::{
     parse_grant_create, GrantCreate, MAX_CONSENT_ID_LEN, MAX_CONTROL_GRANT_TTL_SECONDS,

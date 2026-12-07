@@ -133,7 +133,8 @@ struct Entry {
 /// PROPOSAL: a bounded ledger of command receipts, used by whichever side issues
 /// commands. There is deliberately no retry or replay operation: an uncertain command is
 /// resolved only by [`ReceiptLedger::reconcile`], a late result, or a later successful
-/// `screen.capture` of the same resource, and until then no new control command on that
+/// `screen.capture` of the same resource (`files.list` or `files.read` of the same
+/// folder), and until then no new control command on that
 /// resource is accepted. Observe commands still run, so the screen can be read again.
 ///
 /// Evicted receipts are remembered in two steps, so a forgotten command can never come
@@ -252,8 +253,12 @@ impl ReceiptLedger {
             (DeviceMessage::OutcomeUnknown(_), _) => return Ok(Transition::Duplicate),
         };
         entry.state = next.clone();
+        // A capture re-reads the screen; a folder is re-read by listing or reading it.
         let reobserves = matches!(next, ReceiptState::Settled(Outcome::Succeeded { .. }))
-            && entry.command.action.as_str() == "screen.capture";
+            && matches!(
+                entry.command.action.as_str(),
+                "screen.capture" | "files.list" | "files.read"
+            );
         let resource = entry.command.resource.clone();
         let captured_after = entry.command.issued_at_ms;
         if reobserves {
@@ -718,6 +723,49 @@ mod tests {
             ledger.state(&click.command_id),
             Some(ReceiptState::Unknown(_))
         ));
+    }
+
+    #[test]
+    fn listing_or_reading_the_folder_reconciles_an_unknown_write() {
+        const FOLDER: &str = "folder:fld-7c4qamxr5h3kd6vbnw2pzt4ye7";
+        for look in ["files.list", "files.read"] {
+            let mut ledger = ReceiptLedger::new(8);
+            let mut write = other("write", FOLDER);
+            write.action = ActionName::new("files.write").unwrap();
+            ledger.issue(&write, 1_000).unwrap();
+            ledger.connection_lost();
+            let mut next = later(other("write-2", FOLDER), 1);
+            next.action = ActionName::new("files.write").unwrap();
+            assert_eq!(ledger.issue(&next, 1_001), Err(LedgerError::ReconcileFirst));
+            // Another folder's read clears nothing here.
+            let mut elsewhere = later(
+                other("look-elsewhere", "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                2,
+            );
+            elsewhere.mode.access = Access::Observe;
+            elsewhere.action = ActionName::new(look).unwrap();
+            ledger.issue(&elsewhere, 1_002).unwrap();
+            ledger.apply(&result(&elsewhere.command_id, ok())).unwrap();
+            assert!(matches!(
+                ledger.state(&write.command_id),
+                Some(ReceiptState::Unknown(_))
+            ));
+            let mut read = later(other("look", FOLDER), 3);
+            read.mode.access = Access::Observe;
+            read.action = ActionName::new(look).unwrap();
+            ledger.issue(&read, 1_003).unwrap();
+            ledger.apply(&result(&read.command_id, ok())).unwrap();
+            assert_eq!(
+                ledger.state(&write.command_id),
+                Some(&ReceiptState::Reobserved),
+                "{look}"
+            );
+            assert_eq!(
+                ledger.issue(&next, 1_004),
+                Ok(IssueOutcome::Fresh),
+                "{look}"
+            );
+        }
     }
 
     #[test]

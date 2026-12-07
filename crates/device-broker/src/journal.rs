@@ -4,7 +4,7 @@
 //! This module performs no I/O. With the `file-journal` feature, `FileJournal` keeps the
 //! records in a local file.
 
-use crate::folders::{FolderId, PickedFolder};
+use crate::folders::{FolderId, FolderOwner, PickedFolder};
 use crate::grants::ConsentScope;
 use dewee_device_protocol::{AgentId, CommandId, GrantId, ResourceRef, SessionId};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,8 @@ pub enum JournalRecord {
     Folder {
         /// The id the folder's resource names.
         folder_id: FolderId,
+        /// The person it was picked for.
+        owner: FolderOwner,
         /// The folder.
         folder: PickedFolder,
     },

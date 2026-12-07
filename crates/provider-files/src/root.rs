@@ -60,8 +60,23 @@ fn identity(meta: &Metadata) -> FolderIdentity {
     }
 }
 
+/// OS error numbers for content the volume cannot hold: no space left, the quota spent,
+/// or a file larger than the file system allows. `io::ErrorKind::StorageFull` and
+/// `FileTooLarge` are newer than the workspace's minimum Rust, so the numbers are matched.
+#[cfg(target_os = "linux")]
+const NO_ROOM: [i32; 3] = [28, 27, 122]; // ENOSPC, EFBIG, EDQUOT
+#[cfg(all(unix, not(target_os = "linux")))]
+const NO_ROOM: [i32; 3] = [28, 27, 69]; // ENOSPC, EFBIG, EDQUOT (BSD and macOS)
+#[cfg(windows)]
+const NO_ROOM: [i32; 3] = [112, 39, 223]; // DISK_FULL, HANDLE_DISK_FULL, FILE_TOO_LARGE
+#[cfg(not(any(unix, windows)))]
+const NO_ROOM: [i32; 0] = [];
+
 /// An I/O error as a provider error that changed nothing.
 fn io_refusal(e: &io::Error) -> ProviderError {
+    if e.raw_os_error().is_some_and(|n| NO_ROOM.contains(&n)) {
+        return ProviderError::FileTooLarge;
+    }
     match e.kind() {
         io::ErrorKind::NotFound => ProviderError::PathNotFound,
         io::ErrorKind::PermissionDenied => {
@@ -510,6 +525,20 @@ mod tests {
         assert_eq!(label.chars().count(), MAX_LABEL_CHARS);
         assert!(label.ends_with('…'));
         assert_eq!(folder_label(Path::new("/x/\u{200B}")), "Folder");
+    }
+
+    #[test]
+    fn a_volume_without_room_is_file_too_large() {
+        for n in NO_ROOM {
+            assert_eq!(
+                io_refusal(&io::Error::from_raw_os_error(n)),
+                ProviderError::FileTooLarge
+            );
+        }
+        assert_eq!(
+            io_refusal(&io::Error::from(io::ErrorKind::NotFound)),
+            ProviderError::PathNotFound
+        );
     }
 
     /// A create that loses a race with another writer: the name appeared after the check.

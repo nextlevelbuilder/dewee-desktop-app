@@ -3,8 +3,8 @@
 //! crate.
 
 use dewee_desktop_control::{
-    parse_desktop_command, parse_grant_create, parse_grant_request, CaptureRegistry,
-    CaptureTransform, DesktopAction,
+    is_files_command, parse_desktop_command, parse_files_command, parse_grant_create,
+    parse_grant_request, CaptureRegistry, CaptureTransform, DesktopAction, FilesAction,
 };
 use dewee_device_protocol::{parse_command, FailureCode, ResourceRef};
 use serde_json::Value;
@@ -29,19 +29,30 @@ fn names(prefix: &str, suffix: &str) -> Vec<String> {
     out
 }
 
+/// A command parsed as the control session routes it: a folder command through the folder
+/// table, any other through the desktop table. Returns the parsed action's name.
+fn parse_any_command(bytes: &[u8]) -> Result<&'static str, FailureCode> {
+    match parse_command(bytes) {
+        Ok(cmd) if is_files_command(&cmd) => parse_files_command(bytes).map(|(_, a)| a.name()),
+        _ => parse_desktop_command(bytes).map(|(_, a)| a.name()),
+    }
+}
+
 #[test]
 fn every_command_fixture_parses_into_its_action() {
     let files = names("command.", ".json");
     let mut seen = BTreeSet::new();
     for name in &files {
         let raw: Value = serde_json::from_slice(&read(name)).unwrap();
-        let (cmd, action) =
-            parse_desktop_command(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert_eq!(action.name(), cmd.action.as_str(), "{name}");
-        assert_eq!(raw["action"], action.name(), "{name}");
-        seen.insert(action.name());
+        let action = parse_any_command(&read(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(raw["action"], action, "{name}");
+        seen.insert(action);
     }
-    let all: BTreeSet<&str> = DesktopAction::NAMES.iter().copied().collect();
+    let all: BTreeSet<&str> = DesktopAction::NAMES
+        .iter()
+        .chain(FilesAction::NAMES)
+        .copied()
+        .collect();
     assert_eq!(seen, all, "the fixtures cover every action of the table");
 }
 
@@ -63,7 +74,7 @@ fn every_parse_refusal_fixture_is_refused_with_its_code() {
             through_the_table += 1;
         }
         assert_eq!(
-            parse_desktop_command(&bytes).map(|_| ()),
+            parse_any_command(&bytes).map(|_| ()),
             Err(want),
             "{fixture}"
         );
@@ -202,7 +213,7 @@ fn as_array_at(v: &Value, path: &[String]) -> Value {
 fn every_struct_in_every_input_refuses_the_array_form() {
     type Parse = fn(&[u8]) -> bool;
     let kinds: [(&str, &[&str], Parse); 4] = [
-        ("command.", &[], |b| parse_desktop_command(b).is_ok()),
+        ("command.", &[], |b| parse_any_command(b).is_ok()),
         // A result's output is opaque beyond the checks on it; its shape is the action's.
         ("device.", &["output"], |b| {
             dewee_device_protocol::parse_device_message(b).is_ok()

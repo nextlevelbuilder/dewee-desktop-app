@@ -11,9 +11,9 @@ use crate::provider::{ActionOutput, ProviderError};
 use base64::Engine;
 use dewee_device_broker::{FolderId, PickedFolder, Risk, TargetState};
 use dewee_device_protocol::{
-    is_file_action, is_folder_resource, strict, validate_file_path, Access, ActionName,
-    CommandEnvelope, FailureCode, Presence, ResourceRef, TargetId, DEFAULT_FILE_READ_BYTES,
-    FILE_ACTIONS, MAX_FILE_BYTES,
+    is_file_action, is_folder_resource, parse_command, strict, validate_file_path, Access,
+    ActionName, CommandEnvelope, FailureCode, ParsedCommand, Presence, ResourceRef, TargetId,
+    DEFAULT_FILE_READ_BYTES, FILE_ACTIONS, MAX_FILE_BYTES,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -260,6 +260,14 @@ pub fn check_files_command(cmd: &CommandEnvelope) -> Result<FilesAction, Failure
         return invalid;
     }
     FilesAction::parse(&cmd.action, &cmd.args)
+}
+
+/// Parses a folder command from the wire and checks it with [`check_files_command`].
+/// Envelope refusals keep their own codes, as in [`crate::parse_desktop_command`].
+pub fn parse_files_command(bytes: &[u8]) -> Result<(ParsedCommand, FilesAction), FailureCode> {
+    let cmd = parse_command(bytes).map_err(|e| e.code)?;
+    let action = check_files_command(&cmd)?;
+    Ok((cmd, action))
 }
 
 /// Folder access as the control session uses it. The broker owns every authority, scope

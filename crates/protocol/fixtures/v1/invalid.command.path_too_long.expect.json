@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.path_too_long.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

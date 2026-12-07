@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.grant.create.folder_pick.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

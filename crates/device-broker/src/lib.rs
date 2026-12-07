@@ -24,7 +24,7 @@ mod stop;
 #[cfg(feature = "file-journal")]
 pub use file_journal::FileJournal;
 pub use folders::{
-    FolderId, FolderIdentity, PickedFolder, MAX_FOLDERS, MAX_FOLDER_LABEL_CHARS,
+    FolderId, FolderIdentity, FolderOwner, PickedFolder, MAX_FOLDERS, MAX_FOLDER_LABEL_CHARS,
     MAX_FOLDER_PATH_BYTES,
 };
 pub use grants::{

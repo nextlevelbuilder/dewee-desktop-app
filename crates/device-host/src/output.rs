@@ -3,7 +3,8 @@
 //! The capture, display list and window list shapes follow the contract fixtures
 //! (`device.result.*.json`). `apps.list` (`{apps: [{id, name, running, focused}]}`) and the
 //! empty output of an input action follow the action table's own fields; no fixture pins
-//! them.
+//! them. The `files.*` outputs follow the folder contract: `{entries, truncated}`,
+//! `{content_base64, size_bytes, truncated}` and `{bytes_written}`.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -68,6 +69,26 @@ pub fn encode_output(output: &ActionOutput, at_ms: u64) -> Option<Map<String, Va
                 "focused": a.focused,
             })).collect::<Vec<_>>()
         }),
+        ActionOutput::FolderEntries { entries, truncated } => json!({
+            "entries": entries.iter().map(|e| {
+                let mut entry = json!({ "name": e.name, "kind": e.kind.as_str() });
+                if let Some(size) = e.size_bytes {
+                    entry["size_bytes"] = json!(size);
+                }
+                entry
+            }).collect::<Vec<_>>(),
+            "truncated": truncated,
+        }),
+        ActionOutput::FileContent {
+            content,
+            size_bytes,
+            truncated,
+        } => json!({
+            "content_base64": STANDARD.encode(content),
+            "size_bytes": size_bytes,
+            "truncated": truncated,
+        }),
+        ActionOutput::Written { bytes_written } => json!({ "bytes_written": bytes_written }),
         ActionOutput::Text(text) => json!({ "text": text }),
         ActionOutput::Done => json!({}),
     };
