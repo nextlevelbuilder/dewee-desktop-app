@@ -23,6 +23,8 @@ struct TestBackend {
     stopped_apps: Vec<AppId>,
     /// Windows above every app window: menus, panels, system overlays.
     overlays: Vec<StackedWindow>,
+    /// Optional explicit hit-test result for `window_at`, overriding `window_stack()`.
+    hit_override: Option<Option<StackedWindow>>,
     /// The window stack cannot be read.
     stack_unreadable: bool,
     /// A panel of this app, which the window server does not list, has keyboard focus.
@@ -147,6 +149,13 @@ impl Backend for TestBackend {
             });
         let stack = self.overlays.iter().cloned().chain(apps).collect();
         Some(stack)
+    }
+    fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
+        if let Some(overridden) = &self.hit_override {
+            return overridden.clone();
+        }
+        self.window_stack()
+            .and_then(|stack| dewee_provider_shared::topmost_at(&stack, at).cloned())
     }
     fn keyboard_focus(&self) -> Option<KeyboardFocus> {
         if self.focus_unreadable {
@@ -1073,5 +1082,47 @@ fn a_window_to_raise_is_picked_by_frame_then_title_and_never_guessed() {
     assert_eq!(
         pick_window(&[c(other, "a")], b, None),
         Err(WindowMatch::NoMatch)
+    );
+}
+
+#[test]
+fn hit_test_override_allows_through_click_through_overlays_and_still_fails_closed() {
+    let mut p = provider();
+    // Simulate a full-screen click-through overlay (such as Dock or Magnet) sitting above
+    // every window in `window_stack()`.
+    p.backend.overlays.push(StackedWindow {
+        id: WindowId::new("28").unwrap(),
+        app: Some(AppId::new("com.apple.dock").unwrap()),
+        bounds: bounds(0, 0, 1440, 900),
+    });
+    let plain = click(Button::Left, 1, vec![]);
+    // Without hit-test override, the overlay blocks the click.
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_window("10")),
+        Err(ProviderError::TargetGone)
+    );
+    // When OS hit-testing resolves through the click-through overlay to the fixture window,
+    // the click is allowed.
+    p.backend.hit_override = Some(Some(StackedWindow {
+        id: WindowId::new("10").unwrap(),
+        app: Some(AppId::new(FIXTURE).unwrap()),
+        bounds: bounds(100, 100, 800, 600),
+    }));
+    p.perform(&plain, &[IN_FIXTURE], &on_window("10")).unwrap();
+    // When OS hit-testing returns None (failed or ambiguous), constrained clicks fail closed.
+    p.backend.hit_override = Some(None);
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_window("10")),
+        Err(ProviderError::TargetGone)
+    );
+    // When OS hit-testing hits another app's interactive window, clicks are refused.
+    p.backend.hit_override = Some(Some(StackedWindow {
+        id: WindowId::new("20").unwrap(),
+        app: Some(AppId::new(OTHER).unwrap()),
+        bounds: bounds(100, 100, 800, 600),
+    }));
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_app(FIXTURE)),
+        Err(ProviderError::TargetGone)
     );
 }

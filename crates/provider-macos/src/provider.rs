@@ -11,9 +11,7 @@ use dewee_desktop_control::{
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
-use dewee_provider_shared::{
-    cursor_pixel, hit_allowed, keys_allowed, plan_capture, topmost_at, Drag,
-};
+use dewee_provider_shared::{cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -162,14 +160,14 @@ impl<B: Backend> MacProvider<B> {
         Ok(())
     }
 
-    /// The topmost window under `at`, across every layer, is allowed.
+    /// The topmost window receiving pointer events at `at` is allowed.
     fn point_allowed(&self, focus: &FocusConstraint, at: OsPoint) -> bool {
         match focus {
             FocusConstraint::Device => true,
-            _ => self
-                .backend
-                .window_stack()
-                .is_some_and(|stack| hit_allowed(focus, topmost_at(&stack, at))),
+            _ => {
+                let hit = self.backend.window_at(at);
+                hit_allowed(focus, hit.as_ref())
+            }
         }
     }
 
