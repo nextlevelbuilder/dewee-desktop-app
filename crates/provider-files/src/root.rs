@@ -55,9 +55,15 @@ pub struct FolderRoot {
 const MAX_LABEL_CHARS: usize = dewee_device_broker::MAX_FOLDER_LABEL_CHARS;
 
 fn identity(meta: &Metadata) -> FolderIdentity {
+    let created_ns = meta
+        .created()
+        .ok()
+        .and_then(|t| t.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     FolderIdentity {
         dev: MetadataExt::dev(meta),
         ino: MetadataExt::ino(meta),
+        created_ns,
     }
 }
 

@@ -451,6 +451,22 @@ fn a_picked_folder_is_granted_by_its_id_and_its_files_reached_through_it() {
 }
 
 #[test]
+fn a_deleted_folder_is_retired_even_if_made_again_at_its_path() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    assert_eq!(
+        env.run(&resource, "files.list", json!({"path": ""}))["outcome"]["status"],
+        "succeeded"
+    );
+    fs::remove_dir_all(&env.granted).unwrap();
+    let gone = env.run(&resource, "files.list", json!({"path": ""}));
+    assert_eq!(gone["outcome"]["code"], "wrong_resource", "{gone}");
+    fs::create_dir(&env.granted).unwrap();
+    let again = env.run(&resource, "files.list", json!({"path": ""}));
+    assert_eq!(again["outcome"]["code"], "wrong_resource", "{again}");
+}
+
+#[test]
 fn a_folder_answer_that_names_no_usable_folder_grants_nothing() {
     let mut env = Env::new(true);
     // Allowed without a folder: no grant, and the request is gone.

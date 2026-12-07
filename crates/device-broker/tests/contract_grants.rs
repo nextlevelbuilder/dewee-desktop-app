@@ -126,7 +126,11 @@ fn store_with_folder(ctx: &AuthorityContext) -> (GrantStore, ResourceRef, Consen
     let folder = PickedFolder {
         path: "/home/someone/Meeting notes".into(),
         label: "Meeting notes".into(),
-        identity: FolderIdentity { dev: 1, ino: 2 },
+        identity: FolderIdentity {
+            dev: 1,
+            ino: 2,
+            created_ns: 0,
+        },
     };
     let id = store.register_folder(&window, &owner, folder, NOW).unwrap();
     (store, id.resource(), window)

@@ -494,13 +494,43 @@ fn a_recorded_identity_that_differs_is_refused_on_open() {
     let mut folders = FileFolders::new();
     let mut picked = folders.inspect(s.granted.to_str().unwrap()).unwrap();
     picked.identity = FolderIdentity {
-        dev: picked.identity.dev,
         ino: picked.identity.ino ^ 1,
+        ..picked.identity
     };
     assert_eq!(
         folders.open(&folder_id(), &picked).err(),
         Some(ProviderError::OutsideFolder)
     );
+}
+
+#[test]
+fn a_folder_deleted_and_made_again_is_another_folder() {
+    let s = Scene::new();
+    let mut folders = FileFolders::new();
+    let picked = folders.inspect(s.granted.to_str().unwrap()).unwrap();
+    // Where the file system records a creation time, it is part of the identity: the
+    // same device and inode with another creation time is another directory.
+    if picked.identity.created_ns != 0 {
+        let mut other = picked.clone();
+        other.identity.created_ns ^= 1;
+        assert_eq!(
+            folders.open(&folder_id(), &other).err(),
+            Some(ProviderError::OutsideFolder)
+        );
+    }
+    // Deleted and made again at the same path, it is never the picked folder.
+    fs::remove_dir_all(&s.granted).unwrap();
+    fs::create_dir(&s.granted).unwrap();
+    let again = folders.inspect(s.granted.to_str().unwrap()).unwrap();
+    if again.identity == picked.identity {
+        // Only a file system with no creation time and an inode reused at once.
+        assert_eq!(picked.identity.created_ns, 0);
+    } else {
+        assert_eq!(
+            folders.open(&folder_id(), &picked).err(),
+            Some(ProviderError::OutsideFolder)
+        );
+    }
 }
 
 #[test]

@@ -97,8 +97,10 @@ impl fmt::Display for FolderId {
 }
 
 /// A directory's identity on its file system, read from an open handle: the device and
-/// inode on Unix, the volume serial number and file index on Windows. A path that names a
-/// directory with another identity names another directory.
+/// inode on Unix, the volume serial number and file index on Windows, and its creation
+/// time. A path that names a directory with another identity names another directory: a
+/// folder deleted and made again, even at the same path and under a reused inode, is
+/// another folder, so the old one's id never reaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FolderIdentity {
@@ -106,6 +108,11 @@ pub struct FolderIdentity {
     pub dev: u64,
     /// The inode (Unix) or file index (Windows).
     pub ino: u64,
+    /// When the directory was created, in nanoseconds since the Unix epoch, where the file
+    /// system records it; 0 where it does not, and then only `dev` and `ino` tell folders
+    /// apart.
+    #[serde(default)]
+    pub created_ns: u64,
 }
 
 /// A folder the person picked, as the host found it when they picked it.
@@ -241,7 +248,11 @@ mod tests {
         let folder = PickedFolder {
             path: "/home/someone/Private".into(),
             label: "Private".into(),
-            identity: FolderIdentity { dev: 1, ino: 2 },
+            identity: FolderIdentity {
+                dev: 1,
+                ino: 2,
+                created_ns: 0,
+            },
         };
         let shown = format!("{folder:?}");
         assert!(!shown.contains("/home"), "{shown}");
@@ -253,7 +264,11 @@ mod tests {
         let ok = PickedFolder {
             path: "/tmp/Báo cáo".into(),
             label: "Báo cáo".into(),
-            identity: FolderIdentity { dev: 1, ino: 2 },
+            identity: FolderIdentity {
+                dev: 1,
+                ino: 2,
+                created_ns: 0,
+            },
         };
         assert!(ok.is_valid());
         let with = |path: &str, label: &str| PickedFolder {

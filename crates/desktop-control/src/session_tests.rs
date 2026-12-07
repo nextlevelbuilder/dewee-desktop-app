@@ -2109,7 +2109,11 @@ mod folders {
                 PickedFolder {
                     path: "/home/someone/Reports".into(),
                     label: "Reports".into(),
-                    identity: FolderIdentity { dev: 1, ino: 2 },
+                    identity: FolderIdentity {
+                        dev: 1,
+                        ino: 2,
+                        created_ns: 0,
+                    },
                 },
                 NOW,
             )

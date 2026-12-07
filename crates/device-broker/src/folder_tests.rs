@@ -15,7 +15,11 @@ fn picked(n: u64) -> PickedFolder {
     PickedFolder {
         path: format!("/home/someone/Folder {n}"),
         label: format!("Folder {n}"),
-        identity: FolderIdentity { dev: 1, ino: n },
+        identity: FolderIdentity {
+            dev: 1,
+            ino: n,
+            created_ns: 0,
+        },
     }
 }
 
@@ -63,6 +67,25 @@ fn folder_context(id: &FolderId, resolved: Resolved) -> crate::grants::Authority
         resolved,
     };
     ctx
+}
+
+#[test]
+fn a_new_folder_under_a_reused_inode_gets_a_new_id() {
+    let mut s = GrantStore::new();
+    let window = s.consent_window().unwrap();
+    let mut first = picked(1);
+    first.identity.created_ns = 1_000;
+    let a = s
+        .register_folder(&window, &owner(), first.clone(), NOW)
+        .unwrap();
+    // Folder 1 was deleted; another directory, made later, got its device and inode.
+    let mut second = picked(1);
+    second.path = "/home/someone/Other".into();
+    second.identity.created_ns = 2_000;
+    let b = s.register_folder(&window, &owner(), second, NOW).unwrap();
+    assert_ne!(a, b);
+    // The old id still names only the old folder, which its grants then fail to open.
+    assert_eq!(s.folder(&a, &owner()), Some(&first));
 }
 
 #[test]
