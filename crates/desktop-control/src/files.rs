@@ -278,10 +278,14 @@ pub trait FolderProvider {
     /// directory that can be opened, or names a link.
     fn inspect(&self, path: &str) -> Result<PickedFolder, ProviderError>;
 
-    /// Opens the folder `id` names for the grants that name it, once, and keeps the open
-    /// handle. Refused with [`ProviderError::OutsideFolder`] when the directory at its path
-    /// is no longer the one the person picked.
+    /// Opens the folder `id` names and keeps the open handle until [`Self::close`].
+    /// Refused with [`ProviderError::OutsideFolder`] when the directory at its path is no
+    /// longer the one the person picked.
     fn open(&mut self, id: &FolderId, folder: &PickedFolder) -> Result<(), ProviderError>;
+
+    /// Drops the open handle of folder `id`, if any, so nothing keeps the folder open
+    /// between commands.
+    fn close(&mut self, id: &FolderId);
 
     /// What `target` names now: [`dewee_device_broker::Resolved::Folder`] when it is an
     /// open folder whose path still names the directory the person picked, else

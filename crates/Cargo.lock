@@ -641,6 +641,7 @@ dependencies = [
  "dewee-desktop-control",
  "dewee-device-broker",
  "dewee-device-protocol",
+ "dewee-provider-files",
  "dewee-provider-linux",
  "dewee-provider-macos",
  "dewee-relay-url",

@@ -2039,6 +2039,8 @@ mod folders {
             Ok(())
         }
 
+        fn close(&mut self, _id: &FolderId) {}
+
         fn resolve(&self, target: &TargetId) -> TargetState {
             let here =
                 target.as_str() == self.folder.as_str() && self.intact.load(Ordering::SeqCst);

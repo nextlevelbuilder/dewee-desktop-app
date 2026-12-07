@@ -11,19 +11,19 @@
 use crate::ipc::{ActiveGrant, Answer, ConsentAnswer, ConsentRequest};
 use crate::output::encode_output;
 use dewee_desktop_control::{
-    parse_grant_request, Clock, ControlSession, DesktopAction, DesktopProvider, Enablement,
-    GrantCreate, GrantRequest, Received, Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS,
-    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    action_access, parse_grant_request, Clock, ControlSession, DesktopAction, DesktopProvider,
+    Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request,
+    RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
-    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, GenerationWentBack,
-    Grant, GrantError, GrantStore, JournalError, LaneState, LoadOutcome, Policy, Resolved, Risk,
-    StopLane, StoreJournal, TargetState,
+    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId, FolderOwner,
+    GenerationWentBack, Grant, GrantError, GrantStore, JournalError, LaneState, LoadOutcome,
+    Policy, Resolved, Risk, StopLane, StoreJournal, TargetState,
 };
 use dewee_device_protocol::{
-    parse_command, Access, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
-    OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef, TargetId, TenantId,
-    UnknownReason,
+    is_folder_resource, parse_command, Access, CommandEnvelope, CommandId, DeviceId, FailureCode,
+    GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef, TargetId,
+    TenantId, UnknownReason, FOLDER_PICK,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -196,6 +196,10 @@ pub enum ConsentAnswerError {
     NotMinted(ConsentError),
     /// The resulting grant request does not pass the Gateway's checks.
     Invalid(FailureCode),
+    /// A folder answer that grants nothing: no folder picked for a request to pick one, a
+    /// folder sent for a request that names none, or a picked folder this device cannot
+    /// open, or no folder access in this build.
+    Folder,
 }
 
 impl fmt::Display for ConsentAnswerError {
@@ -206,6 +210,7 @@ impl fmt::Display for ConsentAnswerError {
             Self::Lifetime => f.write_str("grant lifetime out of bounds"),
             Self::NotMinted(e) => write!(f, "consent not minted: {e}"),
             Self::Invalid(code) => write!(f, "grant request invalid: {code}"),
+            Self::Folder => f.write_str("no usable folder picked"),
         }
     }
 }
@@ -244,6 +249,29 @@ impl<P: DesktopProvider> fmt::Debug for Broker<P> {
             .field("grants", &self.grants.len())
             .finish()
     }
+}
+
+/// Opens the folder `cmd` names, when it is one the person signed in picked on this
+/// device. A folder that cannot be opened as picked stays closed, and the run refuses the
+/// command. Returns the folder to close after the run.
+fn open_folder<P: DesktopProvider>(
+    session: &mut ControlSession<P>,
+    store: &GrantStore,
+    connection: &Connection,
+    cmd: &CommandEnvelope,
+) -> Option<FolderId> {
+    let id = FolderId::of_resource(&cmd.resource)?;
+    let owner = FolderOwner {
+        tenant_id: connection.tenant_id.clone(),
+        principal_id: connection.principal_id.clone(),
+    };
+    let folder = store.folder(&id, &owner)?;
+    let folders = session.folders_mut()?;
+    if folders.open(&id, folder).is_err() {
+        folders.close(&id);
+        return None;
+    }
+    Some(id)
 }
 
 /// The store, its consent window and its device lane, opened on `journal`.
@@ -295,9 +323,21 @@ impl<P: DesktopProvider> Broker<P> {
         Ok((broker, outcome))
     }
 
-    /// The provider's actions, by wire name.
+    /// Gives the control session folder access. The host does this only in a build that
+    /// may enable Computer Use, so no other build has a folder action path or advertises
+    /// one.
+    pub fn attach_folders(&mut self, folders: Box<dyn FolderProvider + Send>) {
+        self.session.set_folders(folders);
+    }
+
+    /// The provider's actions by wire name, and the folder actions when folder access is
+    /// attached.
     pub fn actions(&self) -> Vec<&'static str> {
-        self.session.provider().info().actions
+        let mut actions = self.session.provider().info().actions;
+        if self.session.folders().is_some() {
+            actions.extend_from_slice(FilesAction::NAMES);
+        }
+        actions
     }
 
     /// The control session's provider.
@@ -431,6 +471,7 @@ impl<P: DesktopProvider> Broker<P> {
         {
             return Err(FailureCode::InvalidCommand);
         }
+        let folder_label = self.folder_label(&request.resource)?;
         if self.pending.len() >= MAX_PENDING_CONSENTS {
             self.pending.pop_front();
         }
@@ -441,10 +482,71 @@ impl<P: DesktopProvider> Broker<P> {
             mode: request.mode,
             resource: request.resource.clone(),
             actions: request.actions.clone(),
+            folder_label,
         };
         let until_ms = self.clock.now_ms().saturating_add(CONSENT_REQUEST_TTL_MS);
         self.pending.push_back(PendingConsent { request, until_ms });
         Ok(prompt)
+    }
+
+    /// The person the current connection is signed in as, who owns the folders they pick.
+    fn folder_owner(&self) -> Option<FolderOwner> {
+        self.connection.as_ref().map(|c| FolderOwner {
+            tenant_id: c.tenant_id.clone(),
+            principal_id: c.principal_id.clone(),
+        })
+    }
+
+    /// For a request naming a folder: refused `unsupported_environment` without folder
+    /// access, `wrong_resource` for a folder id this device never minted for the person
+    /// signed in. A folder picked before is shown by the name it had then.
+    fn folder_label(&self, resource: &ResourceRef) -> Result<Option<String>, FailureCode> {
+        if !is_folder_resource(resource.as_str(), true) {
+            return Ok(None);
+        }
+        if self.session.folders().is_none() {
+            return Err(FailureCode::UnsupportedEnvironment);
+        }
+        if resource.as_str() == FOLDER_PICK {
+            return Ok(None);
+        }
+        let folder = FolderId::of_resource(resource)
+            .zip(self.folder_owner())
+            .and_then(|(id, owner)| self.store.folder(&id, &owner).cloned())
+            .ok_or(FailureCode::WrongResource)?;
+        Ok(Some(folder.label))
+    }
+
+    /// The folder a `folder:pick` answer names, registered for the person signed in, as
+    /// the resource the grant then names. Any other request keeps its own resource, and
+    /// must not carry a folder.
+    fn picked_resource(
+        &mut self,
+        request: &GrantRequest,
+        answer: &ConsentAnswer,
+    ) -> Result<ResourceRef, ConsentAnswerError> {
+        if request.resource.as_str() != FOLDER_PICK {
+            return match answer.folder_path {
+                Some(_) => Err(ConsentAnswerError::Folder),
+                None => Ok(request.resource.clone()),
+            };
+        }
+        let path = answer
+            .folder_path
+            .as_deref()
+            .ok_or(ConsentAnswerError::Folder)?;
+        let owner = self.folder_owner().ok_or(ConsentAnswerError::Folder)?;
+        let picked = self
+            .session
+            .folders()
+            .ok_or(ConsentAnswerError::Folder)?
+            .inspect(path)
+            .map_err(|_| ConsentAnswerError::Folder)?;
+        let id = self
+            .store
+            .register_folder(&self.window, &owner, picked, self.clock.now_ms())
+            .map_err(ConsentAnswerError::NotMinted)?;
+        Ok(id.resource())
     }
 
     /// The person's answer. A denial drops the request and returns `None`. An allow mints
@@ -481,10 +583,12 @@ impl<P: DesktopProvider> Broker<P> {
         if answer.answer == Answer::Deny {
             return Ok(None);
         }
+        // For `folder:pick`, the folder picked; the grant names it, never `folder:pick`.
+        let resource = self.picked_resource(&request, answer)?;
         let scope = ConsentScope {
             agent: request.agent_id.clone(),
             session: request.session_id.clone(),
-            resource: request.resource.clone(),
+            resource: resource.clone(),
             mode: request.mode,
             actions: request.actions.iter().cloned().collect(),
             max_ttl_ms: ttl.saturating_mul(1000),
@@ -498,7 +602,7 @@ impl<P: DesktopProvider> Broker<P> {
             agent_id: request.agent_id,
             session_id: request.session_id,
             mode: request.mode,
-            resource: request.resource,
+            resource,
             actions: request.actions,
             ttl_seconds: ttl,
             consent_id: consent.as_str().to_owned(),
@@ -622,7 +726,7 @@ impl<P: DesktopProvider> Broker<P> {
     }
 
     fn remember(&mut self, parsed: &ParsedCommand, message: &OutgoingMessage) {
-        if DesktopAction::access_of(parsed.action.as_str()) != Some(Access::Control) {
+        if action_access(parsed.action.as_str()) != Some(Access::Control) {
             return;
         }
         if self.answered.len() >= ANSWERED_COMMANDS {
@@ -651,7 +755,10 @@ impl<P: DesktopProvider> Broker<P> {
             _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
             (Some(connection), Some(device_id)) => {
                 let ctx = self.context(connection, device_id);
-                self.session.run(Request {
+                // A folder is open only while one of its commands runs, so nothing holds
+                // it open between commands; the run checks the grant and the folder.
+                let opened = open_folder(&mut self.session, &self.store, connection, &parsed);
+                let result = self.session.run(Request {
                     cmd: parsed.command(),
                     received: &received,
                     ctx: &ctx,
@@ -660,13 +767,17 @@ impl<P: DesktopProvider> Broker<P> {
                     approval: inputs.approval,
                     gateway_risk: inputs.gateway_risk,
                     within_session_grant: inputs.within_session_grant,
-                })
+                });
+                if let (Some(id), Some(folders)) = (opened, self.session.folders_mut()) {
+                    folders.close(&id);
+                }
+                result
             }
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
         let at_ms = self.clock.now_ms();
         // An unknown action is refused before any effect, like an observation.
-        let control = DesktopAction::access_of(parsed.action.as_str()) == Some(Access::Control);
+        let control = action_access(parsed.action.as_str()) == Some(Access::Control);
         let activity =
             matches!(result, Ok(_) | Err(RunError::OutcomeUnknown)).then(|| crate::ipc::Activity {
                 command_id: parsed.command_id.as_str().to_owned(),

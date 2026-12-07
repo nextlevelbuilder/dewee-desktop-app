@@ -1,0 +1,430 @@
+//! Folder access end to end through the broker core, over a real folder: the person picks
+//! a folder in the consent prompt, the grant names the folder id the broker minted, and
+//! files commands run through the same admission, policy and stop path as desktop ones.
+//! Nothing that leaves the broker carries the folder's path.
+
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use dewee_desktop_control::{Clock, Enablement, FakeProvider, GrantCreate};
+use dewee_device_broker::{
+    FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
+};
+use dewee_device_host::broker::{
+    Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
+};
+use dewee_device_host::ipc::{Answer, BrokerMessage, ConsentAnswer};
+use dewee_device_protocol::{
+    DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef, TenantId,
+};
+use dewee_provider_files::FileFolders;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+const NOW: u64 = 1_800_000_000_000;
+
+const ON: Enablement = Enablement {
+    staging_build: true,
+    server_switch_on: true,
+    device_consent: true,
+};
+
+const FILES: [&str; 3] = ["files.list", "files.read", "files.write"];
+
+fn connection(principal: &str) -> Connection {
+    Connection {
+        tenant_id: TenantId::new("ws-1").unwrap(),
+        principal_id: PrincipalId::new(principal).unwrap(),
+        policy: Policy {
+            epoch: 3,
+            layers: vec![PolicyLayer {
+                mode: Some(GovernanceMode::Session),
+                ..Default::default()
+            }],
+        },
+        capability_enabled: true,
+    }
+}
+
+fn inputs() -> CommandInputs<'static> {
+    CommandInputs {
+        gateway_risk: Risk::Low,
+        approval: None,
+        within_session_grant: true,
+    }
+}
+
+fn value(message: &OutgoingMessage) -> Value {
+    serde_json::from_slice(message.as_bytes()).unwrap()
+}
+
+struct Env {
+    broker: Broker<FakeProvider>,
+    now: Arc<AtomicU64>,
+    next: u32,
+    /// The folder the person picks.
+    granted: PathBuf,
+    _dir: tempfile::TempDir,
+    /// Everything that left the broker, to check no path is in it.
+    sent: Vec<String>,
+}
+
+impl Env {
+    fn new(folders: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let journal: Arc<dyn StoreJournal> =
+            Arc::new(FileJournal::open(dir.path().join("grants.journal")).unwrap());
+        let granted = dir.path().join("Meeting notes");
+        fs::create_dir(&granted).unwrap();
+        fs::write(granted.join("notes.txt"), b"hello folder").unwrap();
+        let now = Arc::new(AtomicU64::new(NOW));
+        let read = Arc::clone(&now);
+        let (mut broker, _) = Broker::open(
+            FakeProvider::default(),
+            journal,
+            ON,
+            Clock::new(move || read.load(Ordering::SeqCst)),
+            StopSwitch::new(|| {}),
+        )
+        .unwrap();
+        if folders {
+            broker.attach_folders(Box::new(FileFolders::new()));
+        }
+        broker.set_device_id(DeviceId::new("dev-1").unwrap());
+        broker.set_connection(Some(connection("user-1")));
+        Self {
+            broker,
+            now,
+            next: 0,
+            granted,
+            _dir: dir,
+            sent: Vec::new(),
+        }
+    }
+
+    fn path(&self) -> String {
+        self.granted.to_str().unwrap().to_owned()
+    }
+
+    fn request(&mut self, id: &str, resource: &str, access: &str, actions: &[&str]) -> Vec<u8> {
+        json!({
+            "device_id": "dev-1",
+            "request_id": id,
+            "agent_id": "agent-1",
+            "agent_name": "Research assistant",
+            "session_id": "sess-1",
+            "mode": {"access": access, "presence": "foreground"},
+            "resource": resource,
+            "actions": actions,
+            "reason": "Read the meeting notes you mentioned",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn ask(&mut self, id: &str, resource: &str) -> Result<BrokerMessage, FailureCode> {
+        let bytes = self.request(id, resource, "control", &FILES);
+        let prompt = self.broker.consent_request(&bytes)?;
+        let message = BrokerMessage::ConsentRequest(prompt);
+        self.sent.push(message.to_line());
+        Ok(message)
+    }
+
+    fn answer(
+        &mut self,
+        id: &str,
+        answer: Answer,
+        folder_path: Option<String>,
+    ) -> Result<Option<GrantCreate>, ConsentAnswerError> {
+        let create = self.broker.answer_consent(&ConsentAnswer {
+            request_id: RequestId::new(id).unwrap(),
+            answer,
+            lifetime_s: Some(600),
+            folder_path,
+        })?;
+        if let Some(c) = &create {
+            self.sent.push(serde_json::to_string(c).unwrap());
+        }
+        Ok(create)
+    }
+
+    fn accept(&mut self, create: &GrantCreate, grant_id: &str) {
+        let now = self.now.load(Ordering::SeqCst);
+        let grant = Grant {
+            grant_id: GrantId::new(grant_id).unwrap(),
+            tenant_id: TenantId::new("ws-1").unwrap(),
+            principal_id: PrincipalId::new("user-1").unwrap(),
+            device_id: create.device_id.clone(),
+            agent_id: create.agent_id.clone(),
+            session_id: create.session_id.clone(),
+            mode: create.mode,
+            resource: create.resource.clone(),
+            actions: create.actions.iter().cloned().collect(),
+            issued_at_ms: now,
+            expires_at_ms: now + create.ttl_seconds * 1000,
+            policy_epoch: 3,
+            lease_generation: self.broker.lease_generation(&create.resource),
+        };
+        self.broker.accept_grant(grant, &create.consent_id).unwrap();
+    }
+
+    /// Picks the folder for a fresh `folder:pick` request and accepts the grant.
+    fn picked_grant(&mut self) -> ResourceRef {
+        self.ask("req-pick", "folder:pick").unwrap();
+        let path = self.path();
+        let create = self
+            .answer("req-pick", Answer::Allow, Some(path))
+            .unwrap()
+            .unwrap();
+        self.accept(&create, "g-folder");
+        create.resource
+    }
+
+    fn command(&mut self, resource: &ResourceRef, action: &str, args: Value) -> Vec<u8> {
+        self.next += 1;
+        let issued = self.now.load(Ordering::SeqCst);
+        json!({
+            "v": 1,
+            "command_id": format!("cmd-{}", self.next),
+            "trace_id": "trace-1",
+            "tenant_id": "ws-1",
+            "principal_id": "user-1",
+            "device_id": "dev-1",
+            "target_id": resource.as_str(),
+            "grant_id": "g-folder",
+            "agent_id": "agent-1",
+            "session_id": "sess-1",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": resource.as_str(),
+            "action": action,
+            "args": args,
+            "policy_epoch": 3,
+            "lease_generation": self.broker.lease_generation(resource),
+            "issued_at_ms": issued,
+            "deadline_ms": issued + 30_000,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn run_bytes(&mut self, bytes: &[u8]) -> Value {
+        let message = match self.broker.receive_command(bytes).unwrap() {
+            Inbound::Fresh(pending) => self.broker.run_command(pending, inputs()).message,
+            Inbound::Repeat(message) => message,
+        };
+        self.sent
+            .push(String::from_utf8(message.as_bytes().to_vec()).unwrap());
+        value(&message)
+    }
+
+    fn run(&mut self, resource: &ResourceRef, action: &str, args: Value) -> Value {
+        let bytes = self.command(resource, action, args);
+        self.run_bytes(&bytes)
+    }
+
+    fn assert_no_path_sent(&self) {
+        let folder = self.granted.file_name().unwrap().to_str().unwrap();
+        let parent = self.granted.parent().unwrap().to_str().unwrap();
+        for line in &self.sent {
+            assert!(!line.contains(parent), "a path left the broker: {line}");
+            assert!(!line.contains(&parent.replace('\\', "\\\\")), "{line}");
+            // The label is shown locally only: in the consent prompt to the host, never
+            // in anything sent to the Gateway.
+            if !line.contains("consent_request") {
+                assert!(
+                    !line.contains(folder),
+                    "the folder name left the broker: {line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_picked_folder_is_granted_by_its_id_and_its_files_reached_through_it() {
+    let mut env = Env::new(true);
+    assert!(env.broker.actions().contains(&"files.write"));
+    let BrokerMessage::ConsentRequest(prompt) = env.ask("req-pick", "folder:pick").unwrap() else {
+        panic!("a consent request")
+    };
+    assert_eq!(prompt.resource.as_str(), "folder:pick");
+    assert_eq!(prompt.folder_label, None);
+    let path = env.path();
+    let create = env
+        .answer("req-pick", Answer::Allow, Some(path))
+        .unwrap()
+        .unwrap();
+    // The grant names the folder the broker minted, never `folder:pick`, and carries no
+    // label.
+    let resource = create.resource.clone();
+    assert!(resource.as_str().starts_with("folder:fld-"), "{resource:?}");
+    assert!(create.check().is_ok());
+    let create_json: Value = serde_json::to_value(&create).unwrap();
+    assert!(create_json.get("label").is_none());
+    env.accept(&create, "g-folder");
+
+    let list = env.run(&resource, "files.list", json!({"path": ""}));
+    assert_eq!(list["outcome"]["status"], "succeeded", "{list}");
+    assert_eq!(
+        list["outcome"]["output"],
+        json!({"entries": [{"name": "notes.txt", "kind": "file", "size_bytes": 12}], "truncated": false})
+    );
+    let read = env.run(&resource, "files.read", json!({"path": "notes.txt"}));
+    assert_eq!(
+        read["outcome"]["output"],
+        json!({"content_base64": STANDARD.encode(b"hello folder"), "size_bytes": 12, "truncated": false})
+    );
+
+    // A write sent again is answered from memory: it writes once.
+    let write = env.command(
+        &resource,
+        "files.write",
+        json!({"path": "draft.md", "content_base64": STANDARD.encode(b"draft"), "mode": "create"}),
+    );
+    let first = env.run_bytes(&write);
+    assert_eq!(
+        first["outcome"]["output"],
+        json!({"bytes_written": 5}),
+        "{first}"
+    );
+    assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"draft");
+    assert_eq!(env.run_bytes(&write), first);
+    // A new write in create mode finds the file there.
+    let again = env.run(
+        &resource,
+        "files.write",
+        json!({"path": "draft.md", "content_base64": STANDARD.encode(b"other"), "mode": "create"}),
+    );
+    assert_eq!(again["outcome"]["code"], "path_exists");
+    assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"draft");
+
+    // Picking the same folder again names the same id, and a request naming it shows its
+    // name locally.
+    let BrokerMessage::ConsentRequest(named) = env.ask("req-named", resource.as_str()).unwrap()
+    else {
+        panic!("a consent request")
+    };
+    assert_eq!(named.folder_label.as_deref(), Some("Meeting notes"));
+    env.ask("req-again", "folder:pick").unwrap();
+    let path = env.path();
+    let again = env
+        .answer("req-again", Answer::Allow, Some(path))
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.resource, resource);
+
+    // A stop ends folder access, reads included.
+    env.broker.stop();
+    let stopped = env.run(&resource, "files.list", json!({"path": ""}));
+    assert_eq!(stopped["outcome"]["code"], "stopped");
+    env.assert_no_path_sent();
+}
+
+#[test]
+fn a_folder_answer_that_names_no_usable_folder_grants_nothing() {
+    let mut env = Env::new(true);
+    // Allowed without a folder: no grant, and the request is gone.
+    env.ask("req-1", "folder:pick").unwrap();
+    assert_eq!(
+        env.answer("req-1", Answer::Allow, None),
+        Err(ConsentAnswerError::Folder)
+    );
+    assert_eq!(
+        env.answer("req-1", Answer::Allow, Some(env.path())),
+        Err(ConsentAnswerError::UnknownRequest)
+    );
+    // A folder that is not a directory, or is gone.
+    env.ask("req-2", "folder:pick").unwrap();
+    let file = env.granted.join("notes.txt").to_str().unwrap().to_owned();
+    assert_eq!(
+        env.answer("req-2", Answer::Allow, Some(file)),
+        Err(ConsentAnswerError::Folder)
+    );
+    env.ask("req-3", "folder:pick").unwrap();
+    let gone = env.granted.join("gone").to_str().unwrap().to_owned();
+    assert_eq!(
+        env.answer("req-3", Answer::Allow, Some(gone)),
+        Err(ConsentAnswerError::Folder)
+    );
+    // Denied or closed: nothing.
+    env.ask("req-4", "folder:pick").unwrap();
+    assert_eq!(env.answer("req-4", Answer::Deny, None), Ok(None));
+    // A folder sent for a desktop request.
+    let bytes = env.request(
+        "req-5",
+        "desktop:dev-1",
+        "control",
+        &["screen.capture", "keyboard.type"],
+    );
+    env.broker.consent_request(&bytes).unwrap();
+    assert_eq!(
+        env.answer("req-5", Answer::Allow, Some(env.path())),
+        Err(ConsentAnswerError::Folder)
+    );
+    // A folder id this device never minted.
+    assert_eq!(
+        env.ask("req-6", &format!("folder:fld-{}", "a".repeat(26)))
+            .err(),
+        Some(FailureCode::WrongResource)
+    );
+}
+
+#[test]
+fn a_folder_belongs_to_the_person_who_picked_it() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    env.broker.set_connection(Some(connection("user-2")));
+    assert_eq!(
+        env.ask("req-theirs", resource.as_str()).err(),
+        Some(FailureCode::WrongResource)
+    );
+    // Picking it themselves gives them their own id.
+    env.ask("req-own", "folder:pick").unwrap();
+    let path = env.path();
+    let theirs = env
+        .answer("req-own", Answer::Allow, Some(path))
+        .unwrap()
+        .unwrap();
+    assert_ne!(theirs.resource, resource);
+}
+
+#[test]
+fn input_waits_while_the_person_picks_a_folder() {
+    let mut env = Env::new(true);
+    let desktop = env.request(
+        "req-desk",
+        "desktop:dev-1",
+        "control",
+        &["screen.capture", "keyboard.type"],
+    );
+    env.broker.consent_request(&desktop).unwrap();
+    let create = env
+        .answer("req-desk", Answer::Allow, None)
+        .unwrap()
+        .unwrap();
+    env.accept(&create, "g-desk");
+    env.ask("req-pick", "folder:pick").unwrap();
+    let mut typing = env.command(
+        &ResourceRef::new("desktop:dev-1").unwrap(),
+        "keyboard.type",
+        json!({"text": "x"}),
+    );
+    let mut cmd: Value = serde_json::from_slice(&typing).unwrap();
+    cmd["target_id"] = json!("screen");
+    cmd["grant_id"] = json!("g-desk");
+    typing = cmd.to_string().into_bytes();
+    assert_eq!(env.run_bytes(&typing)["outcome"]["code"], "busy");
+    assert!(env.broker.session().provider().performed.is_empty());
+}
+
+#[test]
+fn a_build_without_folder_access_neither_advertises_nor_asks_for_folders() {
+    let mut env = Env::new(false);
+    assert!(!env.broker.actions().iter().any(|a| a.starts_with("files.")));
+    assert_eq!(
+        env.ask("req-pick", "folder:pick").err(),
+        Some(FailureCode::UnsupportedEnvironment)
+    );
+}

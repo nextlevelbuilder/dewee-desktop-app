@@ -24,6 +24,8 @@ dewee-device-protocol = { path = "../protocol" }
 dewee-device-broker = { path = "../device-broker", features = ["file-journal"] }
 dewee-desktop-control = { path = "../desktop-control" }
 dewee-relay-url = { path = "../relay-url" }
+# Folders the person picked, opened only in a build that may enable Computer Use.
+dewee-provider-files = { path = "../provider-files" }
 serde.workspace = true
 # `raw_value` keeps a Gateway payload's bytes, so the strict readers see exactly what was
 # sent (a repeated member is refused there, not dropped by an intermediate parse).

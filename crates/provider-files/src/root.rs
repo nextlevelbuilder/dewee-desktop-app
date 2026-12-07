@@ -285,8 +285,8 @@ impl FolderRoot {
             let entry = entry.map_err(|e| io_refusal(&e))?;
             let name = entry.file_name();
             let Some(name) = name.to_str().filter(|n| is_file_entry_name(n)) else {
-                // A name this protocol cannot carry is left out, and the list says so.
-                truncated = true;
+                // A name no path could name is left out, as the contract says; the list is
+                // still whole for every entry it can name.
                 continue;
             };
             if entries.len() == MAX_FILE_LIST_ENTRIES {

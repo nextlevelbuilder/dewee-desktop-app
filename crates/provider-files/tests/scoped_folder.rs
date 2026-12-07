@@ -701,7 +701,7 @@ mod unix_links {
     }
 
     #[test]
-    fn names_a_path_cannot_carry_are_left_out_and_the_list_says_so() {
+    fn names_a_path_cannot_carry_are_left_out() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         let s = Scene::new();
@@ -709,7 +709,8 @@ mod unix_links {
         // Not UTF-8: macOS file systems refuse such a name, so only where it can be made.
         let _ = fs::write(s.granted.join(OsStr::from_bytes(b"bad\xff")), b"");
         let listing = s.root().list("").unwrap();
-        assert!(listing.truncated);
+        // Left out, not cut: every entry a path can name is listed.
+        assert!(!listing.truncated);
         assert_eq!(
             names(&listing),
             [("notes.txt", EntryKind::File), ("sub", EntryKind::Dir)]

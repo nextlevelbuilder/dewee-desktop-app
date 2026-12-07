@@ -89,6 +89,16 @@ fn a_folder_picked_again_keeps_its_id() {
         a
     );
     assert_eq!(s.folder(&a, &owner()), Some(&picked(1)));
+    // The same directory picked under another path (moved, or another spelling) keeps its
+    // id, under the path picked last.
+    let mut moved = picked(2);
+    moved.path = "/home/someone/Renamed".into();
+    assert_eq!(
+        s.register_folder(&window, &owner(), moved.clone(), NOW)
+            .unwrap(),
+        b
+    );
+    assert_eq!(s.folder(&b, &owner()), Some(&moved));
     // The store's own debug output never prints a path.
     assert!(!format!("{s:?}").contains("/home/someone"));
 }

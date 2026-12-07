@@ -1,7 +1,7 @@
 [package]
 name = "dewee-provider-files"
 version = "0.0.0"
-description = "PROPOSAL: scoped native folder access for the Dewee control session: folders the person picked, reached through held directory handles without following links; not linked from the desktop host"
+description = "Scoped native folder access for the Dewee control session: folders the person picked, reached through directory handles without following links"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

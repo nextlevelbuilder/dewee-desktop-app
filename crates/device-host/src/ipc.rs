@@ -7,6 +7,7 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
+use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
 };
@@ -156,7 +157,7 @@ pub enum Answer {
 }
 
 /// `consent`: the answer to a `consent_request`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ConsentAnswer {
     /// The request answered.
     pub request_id: RequestId,
@@ -164,6 +165,26 @@ pub struct ConsentAnswer {
     pub answer: Answer,
     /// The grant's lifetime in seconds, when the person chose one.
     pub lifetime_s: Option<u64>,
+    /// The absolute path of the folder the person picked in the native folder dialog, for
+    /// a request naming `folder:pick`. It stays on this device, and `Debug` never prints it.
+    pub folder_path: Option<String>,
+}
+
+impl fmt::Debug for ConsentAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConsentAnswer")
+            .field("request_id", &self.request_id)
+            .field("answer", &self.answer)
+            .field("lifetime_s", &self.lifetime_s)
+            .field(
+                "folder_path",
+                &self
+                    .folder_path
+                    .as_ref()
+                    .map(|_| format_args!("[redacted]")),
+            )
+            .finish()
+    }
 }
 
 /// A message from the host.
@@ -229,6 +250,8 @@ struct ConsentWire {
     answer: Answer,
     #[serde(default)]
     lifetime_s: Option<u64>,
+    #[serde(default)]
+    folder_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -302,10 +325,19 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
         }
         "consent" => {
             let w: ConsentWire = body(line)?;
+            let path_ok = w.folder_path.as_deref().map_or(true, |p| {
+                !p.is_empty()
+                    && p.len() <= MAX_FOLDER_PATH_BYTES
+                    && !p.chars().any(char::is_control)
+            });
+            if !path_ok {
+                return Err(IpcError::Malformed);
+            }
             Ok(HostMessage::Consent(ConsentAnswer {
                 request_id: w.request_id,
                 answer: w.answer,
                 lifetime_s: w.lifetime_s,
+                folder_path: w.folder_path,
             }))
         }
         "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
@@ -383,6 +415,9 @@ pub struct ConsentRequest {
     pub resource: ResourceRef,
     /// Requested actions.
     pub actions: Vec<ActionName>,
+    /// For a request naming a folder picked before, its name as the person saw it when
+    /// they picked it. Never its path.
+    pub folder_label: Option<String>,
 }
 
 /// `activity`: a command reached the provider.
@@ -568,6 +603,9 @@ impl BrokerMessage {
                 if let Some(reason) = &c.reason {
                     body.insert("reason".into(), Value::String(reason.clone()));
                 }
+                if let Some(label) = &c.folder_label {
+                    body.insert("folder_label".into(), Value::String(label.clone()));
+                }
                 Self::typed("consent_request", body)
             }
             Self::Activity(a) => Self::typed(
@@ -698,6 +736,7 @@ mod tests {
                 request_id: RequestId::new("req-1").unwrap(),
                 answer: Answer::Allow,
                 lifetime_s: Some(600),
+                folder_path: None,
             })
         );
         let deny = json!({"type": "consent", "request_id": "req-1", "answer": "deny"});
@@ -705,6 +744,14 @@ mod tests {
             panic!("consent")
         };
         assert_eq!((d.answer, d.lifetime_s), (Answer::Deny, None));
+        let picked = json!({"type": "consent", "request_id": "req-1", "answer": "allow",
+            "folder_path": "/home/someone/Báo cáo"});
+        let HostMessage::Consent(p) = parse(picked).unwrap() else {
+            panic!("consent")
+        };
+        assert_eq!(p.folder_path.as_deref(), Some("/home/someone/Báo cáo"));
+        // The picked path is never printed.
+        assert!(!format!("{p:?}").contains("someone"), "{p:?}");
 
         assert_eq!(
             parse(json!({"type": "stop", "scope": "all"})).unwrap(),
@@ -762,6 +809,11 @@ mod tests {
             json!({"type": "consent", "request_id": "req-1", "answer": "maybe"}),
             json!({"type": "consent", "request_id": "req-1", "answer": "allow", "lifetime_s": -1}),
             json!({"type": "consent", "answer": "allow"}),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow", "folder_path": ""}),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow", "folder_path": "/a\nb"}),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow", "folder_path": 1}),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow",
+                "folder_path": format!("/{}", "a".repeat(MAX_FOLDER_PATH_BYTES))}),
         ] {
             assert_eq!(parse(bad.clone()), malformed, "{bad}");
         }
@@ -919,6 +971,7 @@ mod tests {
             mode,
             resource: ResourceRef::new("desktop:dev-1").unwrap(),
             actions: vec![ActionName::new("pointer.click").unwrap()],
+            folder_label: None,
         };
         assert_eq!(
             line(BrokerMessage::ConsentRequest(request.clone())),
@@ -929,9 +982,16 @@ mod tests {
         );
         let no_reason = line(BrokerMessage::ConsentRequest(ConsentRequest {
             reason: None,
-            ..request
+            ..request.clone()
         }));
         assert!(no_reason.get("reason").is_none());
+        assert!(no_reason.get("folder_label").is_none());
+        let folder = line(BrokerMessage::ConsentRequest(ConsentRequest {
+            resource: ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap(),
+            folder_label: Some("Reports".into()),
+            ..request
+        }));
+        assert_eq!(folder["folder_label"], "Reports");
         assert_eq!(
             line(BrokerMessage::Activity(Activity {
                 command_id: "cmd-1".into(),

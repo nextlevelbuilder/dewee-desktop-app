@@ -199,8 +199,13 @@ impl<P: DesktopProvider> ControlSession<P> {
     /// lanes, enablement, policy and grant checks as desktop commands. Without it every
     /// folder command is refused with `unsupported_environment`.
     pub fn with_folders(mut self, folders: Box<dyn FolderProvider + Send>) -> Self {
-        self.folders = Some(folders);
+        self.set_folders(folders);
         self
+    }
+
+    /// Gives the session folder access, as [`Self::with_folders`] does.
+    pub fn set_folders(&mut self, folders: Box<dyn FolderProvider + Send>) {
+        self.folders = Some(folders);
     }
 
     /// Folder access, when the session has it.

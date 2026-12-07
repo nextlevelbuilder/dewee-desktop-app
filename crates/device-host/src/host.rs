@@ -254,9 +254,14 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         let clock = options.clock.clone();
         let broker = match Broker::open(provider, journal, enablement, options.clock, switch) {
-            Ok((broker, outcome)) => {
+            Ok((mut broker, outcome)) => {
                 if outcome != LoadOutcome::Clean {
                     eprintln!("dewee-device-broker: grant journal loaded: {outcome:?}");
+                }
+                // Folder access exists only in a build that may enable Computer Use; every
+                // other build neither advertises nor runs a folder action.
+                if options.staging_build {
+                    broker.attach_folders(Box::new(dewee_provider_files::FileFolders::new()));
                 }
                 broker
             }

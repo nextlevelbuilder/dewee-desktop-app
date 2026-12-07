@@ -188,16 +188,12 @@ impl Folders {
         self.get(id).is_some_and(|e| e.owner == *owner)
     }
 
-    /// The id already given to this folder for `owner`: the same path and the same
-    /// directory.
+    /// The id already given to this folder for `owner`: the same directory, by its file
+    /// system identity, whatever path spelling or location it was picked under.
     pub(crate) fn find(&self, folder: &PickedFolder, owner: &FolderOwner) -> Option<&FolderId> {
         self.entries
             .iter()
-            .find(|e| {
-                e.owner == *owner
-                    && e.folder.path == folder.path
-                    && e.folder.identity == folder.identity
-            })
+            .find(|e| e.owner == *owner && e.folder.identity == folder.identity)
             .map(|e| &e.id)
     }
 

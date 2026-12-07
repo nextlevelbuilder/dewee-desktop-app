@@ -79,6 +79,10 @@ impl FolderProvider for FileFolders {
         }
     }
 
+    fn close(&mut self, id: &FolderId) {
+        self.open.remove(id);
+    }
+
     fn resolve(&self, target: &TargetId) -> TargetState {
         let intact = ResourceRef::new(target.as_str())
             .ok()

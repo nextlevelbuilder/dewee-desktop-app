@@ -1044,8 +1044,8 @@ impl GrantStore {
 
     /// Records a folder `owner` picked in the trusted consent window on this device and
     /// returns its id; only the holder of this store's [`ConsentWindow`] can call it. The
-    /// same folder picked again by the same person (the same path and the same directory)
-    /// keeps its id; only that person's grants may name it. With
+    /// same directory picked again by the same person keeps its id, under the path it was
+    /// picked at last; only that person's grants may name it. With
     /// [`MAX_FOLDERS`] kept already, the oldest folder no held grant and no kept consent
     /// names is dropped first; when every one is in use, nothing is kept and the result is
     /// [`ConsentError::TooMany`]. With a journal the folder is recorded before its id is
