@@ -1144,17 +1144,17 @@ async fn an_approval_request_gets_its_own_prompt_in_turn_and_its_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unanswered_approval_is_a_deny() {
+async fn an_unanswered_approval_expires_without_an_answer() {
     let mut h = harness(Setup {
         consent_timeout: Duration::from_millis(100),
         ..Setup::default()
     });
     let mut broker = h.connected().await;
     broker.send(approval_request("apr-1")).await;
-    assert_eq!(
-        broker.recv().await,
-        json!({"type": "approval", "approval_id": "apr-1", "answer": "deny"})
-    );
+    h.wait("closed", |_| h.prompter.events().len() == 2).await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
+    // No answer: the request expires, and is not the person's refusal.
+    assert!(broker.quiet().await, "an expired request gets no answer");
     h.prompter.answer_first(true);
     assert!(broker.quiet().await, "the late allow is dropped");
 }
@@ -1169,12 +1169,10 @@ async fn an_approval_waits_only_for_the_time_the_broker_gives_it() {
     second["wait_ms"] = json!(100);
     broker.send(first).await;
     broker.send(second).await;
-    // Denied when the broker's time ends, well before the local five minutes.
-    assert_eq!(
-        broker.recv().await,
-        json!({"type": "approval", "approval_id": "apr-1", "answer": "deny"})
-    );
-    // The one whose time ran out in line never shows, and gets no answer.
+    // Closed when the broker's time ends, well before the local five minutes, with no
+    // answer.
+    h.wait("closed", |_| h.prompter.events().len() == 2).await;
+    // The one whose time ran out in line never shows; neither gets an answer.
     assert!(broker.quiet().await, "an expired request gets no answer");
     assert_eq!(h.prompter.events(), ["show 1", "close 1"]);
 }

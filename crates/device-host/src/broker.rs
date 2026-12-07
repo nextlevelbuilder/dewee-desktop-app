@@ -49,7 +49,8 @@ pub const MAX_PENDING_APPROVALS: usize = 16;
 
 /// The longest an approval request waits for the person: the Gateway's own answer
 /// window. It never waits past the request's own `expires_at_ms`, so a request sent again
-/// after a re-attach does not wait longer. Unanswered, it is a denial.
+/// after a re-attach does not wait longer. Unanswered, it expires: no decision is sent,
+/// and the agent's next call asks again.
 pub const APPROVAL_REQUEST_TTL_MS: u64 = 5 * 60_000;
 
 /// How long an approval the person gave waits for its command, after which it is gone.

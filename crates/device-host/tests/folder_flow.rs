@@ -745,7 +745,7 @@ fn a_stop_ends_pending_and_given_approvals() {
 }
 
 #[test]
-fn an_unanswered_approval_ends_as_a_denial() {
+fn an_unanswered_approval_expires_without_a_decision() {
     let mut env = Env::new(true);
     let resource = env.picked_grant();
     let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"x"));

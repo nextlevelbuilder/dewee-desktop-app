@@ -465,7 +465,7 @@ pub struct ApprovalPrompt {
     pub folder_label: Option<String>,
     /// For a write, its preview as the Gateway sent it.
     pub preview: Option<ApprovalPreview>,
-    /// How long the prompt waits for the person before it is a denial.
+    /// How long the prompt waits for the person before the request expires unanswered.
     pub wait_ms: u64,
 }
 

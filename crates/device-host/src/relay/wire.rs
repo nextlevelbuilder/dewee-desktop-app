@@ -369,7 +369,8 @@ pub struct ApprovalResolve {
     pub decision: Decision,
 }
 
-/// An approval decision. Closing the prompt, its timeout and a stop are a denial.
+/// An approval decision. Closing the prompt and a stop are a denial; a prompt whose time
+/// runs out sends none, so its request expires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {

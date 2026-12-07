@@ -666,7 +666,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     Ok(())
                 }
                 Err(code) => {
-                    // Unanswered, the Gateway's request ends as a denial.
+                    // Unanswered, the Gateway's request expires.
                     eprintln!("dewee-device-broker: relay: approval request refused: {code}");
                     Ok(())
                 }
@@ -905,7 +905,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             HostMessage::Approval(answer) => match self.broker.answer_approval(&answer) {
                 Ok(resolve) => {
                     // Without an attached socket the decision is not sent; the Gateway's
-                    // request then ends unanswered, as a denial.
+                    // request then expires unanswered.
                     if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
                         relay.send(session.id, Outbound::ApprovalResolve(resolve));
                     }

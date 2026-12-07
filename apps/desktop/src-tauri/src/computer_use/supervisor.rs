@@ -465,10 +465,12 @@ impl Actor {
             } => self.answer_approval(
                 run,
                 &approval_id,
-                if allow { Answer::Allow } else { Answer::Deny },
+                Some(if allow { Answer::Allow } else { Answer::Deny }),
             ),
+            // Unanswered, the request expires: no answer is sent, so it is not the person's
+            // refusal, and the agent's next call asks again.
             Input::ApprovalTimeout { run, approval_id } => {
-                self.answer_approval(run, &approval_id, Answer::Deny)
+                self.answer_approval(run, &approval_id, None)
             }
             Input::Poll => {
                 let session = self.deps.gateway.as_ref().and_then(|g| g.session());
@@ -1065,7 +1067,7 @@ impl Actor {
         loop {
             match ask {
                 // Its answer time ran out while it waited in line: the broker has already
-                // ended it as a denial, so it never shows.
+                // ended it unanswered, so it never shows.
                 Ask::Approval(_, until) if until <= Instant::now() => {
                     let next = self
                         .current_mut(run)
@@ -1081,7 +1083,8 @@ impl Actor {
         }
     }
 
-    /// Shows the approval prompt for one command; unanswered in time, it is a deny.
+    /// Shows the approval prompt for one command; unanswered in time, it closes and its
+    /// request expires with no answer.
     fn show_approval(&mut self, run: u64, request: ApprovalRequest, until: Instant) {
         let prompt =
             consent::approval_prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
@@ -1127,8 +1130,9 @@ impl Actor {
             .retain(|ask| !matches!(ask, Ask::Approval(r, _) if r.approval_id == approval_id));
     }
 
-    /// The answer to the approval prompt shown; any other is dropped.
-    fn answer_approval(&mut self, run: u64, approval_id: &str, answer: Answer) {
+    /// The answer to the approval prompt shown, or `None` when its time ran out; any other
+    /// is dropped. The prompt closes and the next request in line shows.
+    fn answer_approval(&mut self, run: u64, approval_id: &str, answer: Option<Answer>) {
         let Some(b) = self.current_mut(run) else {
             return;
         };
@@ -1137,7 +1141,7 @@ impl Actor {
             return;
         }
         b.shown_consent = None;
-        if let Some(line) = wire::approval(approval_id, answer) {
+        if let Some(line) = answer.and_then(|a| wire::approval(approval_id, a)) {
             b.send(line);
         }
         if let Some(next) = b.queued_consents.pop_front() {
