@@ -3,9 +3,8 @@
 //! that capture was taken.
 
 use crate::action::{CaptureId, DisplayId, PixelPoint};
-use dewee_device_protocol::{FailureCode, ResourceRef};
+use dewee_device_protocol::{lower_hex, FailureCode, ResourceRef};
 use std::collections::VecDeque;
-use std::fmt::Write as _;
 
 /// How long a capture's coordinates stay usable: a capture older than this is stale.
 pub const CAPTURE_TTL_MS: u64 = 120_000;
@@ -182,13 +181,7 @@ impl CaptureRegistry {
 fn new_capture_id() -> Option<CaptureId> {
     let mut bytes = [0u8; 16];
     getrandom::getrandom(&mut bytes).ok()?;
-    let mut id = String::with_capacity(36);
-    id.push_str("cap-");
-    for b in bytes {
-        // Writing to a String cannot fail.
-        let _ = write!(id, "{b:02x}");
-    }
-    CaptureId::new(id).ok()
+    CaptureId::new(format!("cap-{}", lower_hex(&bytes))).ok()
 }
 
 #[cfg(test)]

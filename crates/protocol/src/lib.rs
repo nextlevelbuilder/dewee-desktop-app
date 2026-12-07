@@ -26,7 +26,7 @@ mod receipts;
 pub mod strict;
 
 pub use attach::{attach_message, is_valid_nonce, ATTACH_DOMAIN, CHALLENGE_TTL_MS, KEY_PREFIX};
-pub use digest::{canonical_params, params_digest};
+pub use digest::{canonical_params, lower_hex, params_digest};
 pub use envelope::{
     parse_command, parse_device_message, Access, Ack, CommandApproval, CommandEnvelope,
     CommandResult, DeviceMessage, Mode, Outcome, OutcomeUnknown, ParsedCommand, Presence,

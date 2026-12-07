@@ -7,6 +7,7 @@
 //! each account's record and refresh token are separate entries.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -264,7 +265,12 @@ impl Accounts {
 /// 24 hex characters of SHA-256 over the issuer and the user id.
 fn account_id(issuer: &str, user_id: &str) -> String {
     let digest = Sha256::digest(format!("{issuer}\n{user_id}").as_bytes());
-    digest[..12].iter().map(|b| format!("{b:02x}")).collect()
+    let mut id = String::with_capacity(24);
+    for b in &digest[..12] {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    id
 }
 
 fn clip(text: &str) -> String {
