@@ -332,6 +332,14 @@ fn the_provider_refuses_an_escaping_path_even_without_the_table() {
         "C:/x",
         "sub\\..\\..",
         "a\u{0}b",
+        // Names Windows would open as a stream, a device or another name, refused on
+        // every platform.
+        "notes.txt:hidden",
+        "CON",
+        "sub/nul.txt",
+        "notes.txt.",
+        "notes.txt ",
+        "...",
     ] {
         assert_eq!(
             root.read(path, 0, 100).err(),

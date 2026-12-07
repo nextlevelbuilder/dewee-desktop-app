@@ -69,11 +69,14 @@ pub fn is_folder_resource(resource: &str, pick: bool) -> bool {
 }
 
 /// Checks a path below a folder root, as the Gateway does: UTF-8 relative to the root
-/// with `/` separators; no leading `/`, drive letter or backslash and no `..` component
-/// (`wrong_resource`, as it would leave the folder); at most [`MAX_FILE_PATH_BYTES`] bytes
-/// and each component at most [`MAX_FILE_PATH_COMPONENT_BYTES`]; no control character and
-/// no empty or `.` component (`invalid_command`). `""` is the root, which only
-/// `files.list` takes (`root` true).
+/// with `/` separators; no leading `/`, drive letter, backslash or `:` (which also names
+/// a Windows alternate data stream) and no `..` component (`wrong_resource`, as it would
+/// leave the folder or the file); at most [`MAX_FILE_PATH_BYTES`] bytes and each
+/// component at most [`MAX_FILE_PATH_COMPONENT_BYTES`]; no control character, no empty
+/// or dot-only component, no component ending in `.` or a space and no Windows device
+/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, in any case, with or
+/// without an extension) (`invalid_command`), since Windows would open another name or
+/// a device instead. `""` is the root, which only `files.list` takes (`root` true).
 pub fn validate_file_path(path: &str, root: bool) -> Result<(), FailureCode> {
     let invalid = Err(FailureCode::InvalidCommand);
     let escape = Err(FailureCode::WrongResource);
@@ -82,7 +85,7 @@ pub fn validate_file_path(path: &str, root: bool) -> Result<(), FailureCode> {
     }
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    if path.starts_with('/') || path.contains('\\') || drive {
+    if path.starts_with('/') || path.contains('\\') || path.contains(':') || drive {
         return escape;
     }
     if path.len() > MAX_FILE_PATH_BYTES {
@@ -99,10 +102,33 @@ pub fn validate_file_path(path: &str, root: bool) -> Result<(), FailureCode> {
     if path.chars().any(char::is_control) {
         return invalid;
     }
-    if path.split('/').any(|c| c.is_empty() || c == ".") {
+    if path.split('/').any(|c| {
+        c.is_empty()
+            || c.bytes().all(|b| b == b'.')
+            || c.ends_with('.')
+            || c.ends_with(' ')
+            || is_device_name(c)
+    }) {
         return invalid;
     }
     Ok(())
+}
+
+/// True for a Windows device name as a component, in any case, with or without an
+/// extension: `CON.txt` opens the console, not a file.
+fn is_device_name(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        upper
+            .strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+    };
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
 }
 
 /// True for a name a `files.list` entry may carry: one valid path component.
@@ -177,6 +203,19 @@ mod tests {
             "a\u{85}",
             long_component.as_str(),
             long_path.as_str(),
+            "...",
+            "a/..../b",
+            "a.",
+            "a/b./c",
+            "a ",
+            "a /b",
+            "CON",
+            "con.txt",
+            "Nul",
+            "aux.tar.gz",
+            "a/COM1",
+            "lpt9.log",
+            "CON .txt",
         ] {
             assert_eq!(
                 validate_file_path(p, true),
@@ -200,10 +239,14 @@ mod tests {
             "Báo cáo/2026/q4.xlsx",
             ".hidden",
             "a..b",
-            "...",
-            "ab:c",
-            "1:x",
+            ".a",
             at_limit.as_str(),
+            " a",
+            "CONSOLE",
+            "COM0",
+            "COM10",
+            "LPT",
+            "a.CON",
         ] {
             assert_eq!(validate_file_path(p, false), Ok(()), "{p}");
         }

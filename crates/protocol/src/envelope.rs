@@ -1298,5 +1298,27 @@ pub(crate) mod tests {
         assert_eq!(strict_base64_len("TW-u"), None);
         assert_eq!(strict_base64_len("T==="), None);
         assert_eq!(strict_base64_len("=TWE"), None);
+        // Line breaks, as MIME base64 has them, are not the strict encoding.
+        assert_eq!(
+            strict_base64_len(
+                "TWFu
+TWFu"
+            ),
+            None
+        );
+        assert_eq!(
+            strict_base64_len(
+                "TWFu
+TWE="
+            ),
+            None
+        );
+        assert_eq!(
+            strict_base64_len(
+                "TWFuTWFu
+"
+            ),
+            None
+        );
     }
 }

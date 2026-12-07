@@ -430,6 +430,20 @@ mod tests {
                 "files.write",
                 json!({"path": "a", "content_base64": "aGk", "mode": "create"}),
             ),
+            // Line breaks inside or after the content.
+            (
+                "files.write",
+                json!({"path": "a", "content_base64": "aGk=
+aGk=", "mode": "create"}),
+            ),
+            (
+                "files.write",
+                json!({"path": "a", "content_base64": "aGk=
+", "mode": "create"}),
+            ),
+            // A Windows device name or a name Windows would open as another.
+            ("files.read", json!({"path": "CON"})),
+            ("files.read", json!({"path": "notes/draft."})),
             // Non-zero bits after the last byte: not the strict encoding.
             (
                 "files.write",
