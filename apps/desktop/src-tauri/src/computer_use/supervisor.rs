@@ -36,6 +36,8 @@ use crate::auth::session::ComputerTicket;
 pub const READY_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long a consent prompt waits for an answer before it counts as a deny.
 pub const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long an approval prompt waits for the person: the Gateway's own answer window.
+pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a stopped broker has to end on its own before it is ended.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 /// How often the server switch is read again while a workspace is open.
@@ -77,6 +79,7 @@ pub struct Config {
     pub os: Os,
     pub ready_timeout: Duration,
     pub consent_timeout: Duration,
+    pub approval_timeout: Duration,
     pub backoff: Backoff,
     /// The shortest time between two relay keys, and the wait after a server failure.
     pub ticket_gap: Duration,
@@ -95,6 +98,7 @@ impl Config {
             os,
             ready_timeout: READY_TIMEOUT,
             consent_timeout: CONSENT_TIMEOUT,
+            approval_timeout: APPROVAL_TIMEOUT,
             backoff: Backoff {
                 first: Duration::from_secs(1),
                 max: Duration::from_secs(60),
@@ -796,6 +800,7 @@ impl Actor {
             }
             BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
             BrokerEvent::ApprovalRequest(request) => self.ask(run, Ask::Approval(request)),
+            BrokerEvent::ApprovalClosed { approval_id } => self.close_approval(run, &approval_id),
             BrokerEvent::Activity { action, at_ms } => {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
             }
@@ -1077,9 +1082,28 @@ impl Actor {
         }
         later(
             &self.tx,
-            self.cfg.consent_timeout,
+            self.cfg.approval_timeout,
             Input::ApprovalTimeout { run, approval_id },
         );
+    }
+
+    /// The broker withdrew an approval request: its prompt closes, or it leaves the queue,
+    /// with no answer sent. The next request in line shows.
+    fn close_approval(&mut self, run: u64, approval_id: &str) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let key = approval_key(approval_id);
+        if b.shown_consent.as_ref().map(|(id, _)| id.as_str()) == Some(key.as_str()) {
+            // Dropping the prompt's `Dismiss` closes it on screen.
+            b.shown_consent = None;
+            if let Some(next) = b.queued_consents.pop_front() {
+                self.show(run, next);
+            }
+            return;
+        }
+        b.queued_consents
+            .retain(|ask| !matches!(ask, Ask::Approval(r) if r.approval_id == approval_id));
     }
 
     /// The answer to the approval prompt shown; any other is dropped.

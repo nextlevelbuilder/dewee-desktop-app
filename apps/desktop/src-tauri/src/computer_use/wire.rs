@@ -224,12 +224,22 @@ pub struct ConsentRequest {
     pub folder_label: Option<String>,
 }
 
-/// What a write approval shows: where, how and how much, never the content.
+/// What a write approval shows: where, how and how much, and the start of the content
+/// when it is text. The path and the content are the agent's, untrusted.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ApprovalPreview {
     pub path: String,
     pub mode: String,
     pub bytes: u64,
+    /// True when the content goes on past what is shown.
+    #[serde(default)]
+    pub truncated: bool,
+    /// The start of the content, when it is text.
+    #[serde(default)]
+    pub content_head: Option<String>,
+    /// The content is not text, so none is shown.
+    #[serde(default)]
+    pub binary: bool,
 }
 
 /// `approval_request`: one command the Gateway asks the person to approve.
@@ -260,6 +270,11 @@ pub enum BrokerEvent {
     State(BrokerState),
     ConsentRequest(ConsentRequest),
     ApprovalRequest(ApprovalRequest),
+    /// The approval prompt for this request closes unanswered: the Gateway withdrew it, or
+    /// the broker's socket dropped.
+    ApprovalClosed {
+        approval_id: String,
+    },
     Activity {
         action: String,
         at_ms: u64,
@@ -305,6 +320,11 @@ struct ErrorWire {
     code: String,
 }
 
+#[derive(Deserialize)]
+struct ApprovalClosedWire {
+    approval_id: String,
+}
+
 /// Reads one broker line (without its line break).
 pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
     fn body<T: serde::de::DeserializeOwned>(line: &[u8]) -> Option<T> {
@@ -325,6 +345,11 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
         "approval_request" => body::<ApprovalRequest>(line)
             .filter(|a| valid_id(&a.approval_id))
             .map(BrokerEvent::ApprovalRequest),
+        "approval_closed" => body::<ApprovalClosedWire>(line)
+            .filter(|a| valid_id(&a.approval_id))
+            .map(|a| BrokerEvent::ApprovalClosed {
+                approval_id: a.approval_id,
+            }),
         "activity" => body::<ActivityWire>(line).map(|w| BrokerEvent::Activity {
             action: w.action,
             at_ms: w.at_ms,
@@ -472,6 +497,27 @@ mod tests {
             panic!("approval")
         };
         assert_eq!(a.preview.unwrap().bytes, 12);
+        let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
+            "approval_id": "apr-2", "agent_name": "Bot",
+            "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
+            "preview": {"path": "a.md", "mode": "replace", "bytes": 9, "truncated": true,
+                        "content_head": "abc"}}))
+        else {
+            panic!("approval")
+        };
+        let preview = a.preview.unwrap();
+        assert_eq!(preview.content_head.as_deref(), Some("abc"));
+        assert!(preview.truncated && !preview.binary);
+        assert_eq!(
+            p(json!({"type": "approval_closed", "approval_id": "apr-2"})),
+            BrokerEvent::ApprovalClosed {
+                approval_id: "apr-2".into()
+            }
+        );
+        assert_eq!(
+            p(json!({"type": "approval_closed", "approval_id": "apr 2"})),
+            BrokerEvent::Unknown
+        );
         assert_eq!(
             text(approval("apr-1", Answer::Allow)),
             json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"})

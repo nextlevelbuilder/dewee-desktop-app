@@ -318,6 +318,7 @@ fn harness(setup: Setup) -> Harness {
     );
     cfg.ready_timeout = setup.ready_timeout;
     cfg.consent_timeout = setup.consent_timeout;
+    cfg.approval_timeout = setup.consent_timeout;
     cfg.backoff = Backoff {
         first: Duration::from_millis(20),
         max: Duration::from_millis(80),
@@ -1078,7 +1079,40 @@ fn approval_request(id: &str) -> Value {
     json!({"type": "approval_request", "approval_id": id, "agent_name": "Bot",
         "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
         "folder_label": "Meeting notes",
-        "preview": {"path": "draft.md", "mode": "create", "bytes": 5}})
+        "preview": {"path": "draft.md", "mode": "create", "bytes": 5, "truncated": false,
+                    "content_head": "hello"}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_approval_closes_its_prompt_or_leaves_the_queue_unanswered() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    for id in ["apr-1", "apr-2", "apr-3"] {
+        broker.send(approval_request(id)).await;
+    }
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    // A queued one leaves the queue; the one on screen closes, and the next shows.
+    broker
+        .send(json!({"type": "approval_closed", "approval_id": "apr-2"}))
+        .await;
+    broker
+        .send(json!({"type": "approval_closed", "approval_id": "apr-1"}))
+        .await;
+    h.wait("next prompt", |_| {
+        h.prompter.shown.lock().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1", "show 2"]);
+    assert!(h.prompter.shown.lock().unwrap()[1]
+        .message
+        .contains("hello"));
+    // A late answer from the closed prompt is dropped: a withdrawn request gets none.
+    h.prompter.answer_first(true);
+    assert!(broker.quiet().await, "a withdrawn request gets no answer");
+    // The prompt shown is apr-3's: its answer names it.
+    h.prompter.answer_first(true);
+    assert_eq!(broker.recv().await["approval_id"], "apr-3");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1101,6 +1135,7 @@ async fn an_approval_request_gets_its_own_prompt_in_turn_and_its_answer() {
     assert!(shown
         .message
         .contains("File: draft.md (a new file, 5 bytes)."));
+    assert!(shown.message.contains("\nhello\n"), "{}", shown.message);
     h.prompter.answer_first(true);
     assert_eq!(
         broker.recv().await,

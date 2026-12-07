@@ -4,7 +4,7 @@
 //! broker checks it again before anything runs.
 
 use super::process::Os;
-use super::wire::{ApprovalRequest, ConsentRequest};
+use super::wire::{ApprovalPreview, ApprovalRequest, ConsentRequest};
 
 /// The app's language for the prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -111,11 +111,93 @@ fn plain(text: &str, max: usize) -> String {
     out
 }
 
-/// Unicode format characters that can reorder or hide text.
+/// Unicode format characters that can reorder or hide text, the tag block included.
 fn is_format(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
+/// The agent's untrusted text, shown exactly as written but never interpreted: every
+/// control character (other than a line break or tab when `lines` is true), format
+/// character and line or paragraph separator becomes a visible marker such as `⟨U+202E⟩`,
+/// so nothing reorders, hides or overwrites what the person reads. At most `max`
+/// characters of the text are kept, then `…`.
+fn escaped(text: &str, max: usize, lines: bool) -> String {
+    let mut out = String::new();
+    for (i, c) in text.chars().enumerate() {
+        if i == max {
+            out.push('…');
+            break;
+        }
+        let kept = lines && matches!(c, '\n' | '\t');
+        if !kept && (c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}')) {
+            out.push_str(&format!("⟨U+{:04X}⟩", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The most characters of a write's content an approval prompt shows; the broker sends at
+/// most 2048 bytes of it.
+const MAX_CONTENT_CHARS: usize = 2048;
+
+/// The lines a write approval adds: the file, how and how much, then its content between
+/// rules as the agent's own text, or that it is binary.
+fn preview_lines(p: &ApprovalPreview, locale: Locale) -> Vec<String> {
+    let path = escaped(&p.path, MAX_RESOURCE_CHARS, false);
+    let replace = p.mode == "replace";
+    let bytes = p.bytes;
+    let rule = "────────────────";
+    let mut lines = Vec::new();
+    match locale {
+        Locale::En => {
+            let how = if replace {
+                "replaces the file there"
+            } else {
+                "a new file"
+            };
+            lines.push(format!("File: {path} ({how}, {bytes} bytes)."));
+            match &p.content_head {
+                Some(head) if !p.binary => {
+                    let more = if p.truncated { " (only its start)" } else { "" };
+                    lines.push(format!(
+                        "What the agent writes{more}, as it wrote it:\n{rule}\n{}\n{rule}",
+                        escaped(head, MAX_CONTENT_CHARS, true)
+                    ));
+                }
+                _ => lines.push(format!("Content: binary, {bytes} bytes (not shown).")),
+            }
+        }
+        Locale::Vi => {
+            let how = if replace {
+                "thay thế tệp hiện có"
+            } else {
+                "tệp mới"
+            };
+            lines.push(format!("Tệp: {path} ({how}, {bytes} byte)."));
+            match &p.content_head {
+                Some(head) if !p.binary => {
+                    let more = if p.truncated {
+                        " (chỉ phần đầu)"
+                    } else {
+                        ""
+                    };
+                    lines.push(format!(
+                        "Nội dung agent ghi{more}, đúng như agent viết:\n{rule}\n{}\n{rule}",
+                        escaped(head, MAX_CONTENT_CHARS, true)
+                    ));
+                }
+                _ => lines.push(format!(
+                    "Nội dung: nhị phân, {bytes} byte (không hiển thị)."
+                )),
+            }
+        }
+    }
+    lines
 }
 
 /// The prompt for a request, in the app's language. The agent's name and the request come
@@ -238,8 +320,9 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
 }
 
 /// The prompt for one command the Gateway asks the person to approve, in the app's
-/// language: who asks, on what, and for a write where it goes, how and how much; never
-/// the content. The approval is for that one command, once.
+/// language: who asks, on what, and for a write where it goes, how, how much and the start
+/// of what it writes, escaped and apart from the trusted text. The approval is for that one
+/// command, once.
 pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
     let agent = plain(&request.agent_name, MAX_NAME_CHARS);
     let agent = if agent.is_empty() {
@@ -253,11 +336,11 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
     let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
     let action = plain(&request.action, 64);
     let write = request.action == "files.write";
-    let preview = request.preview.as_ref().map(|p| {
-        let path = plain(&p.path, MAX_RESOURCE_CHARS);
-        let replace = p.mode == "replace";
-        (path, replace, p.bytes)
-    });
+    let preview = request
+        .preview
+        .as_ref()
+        .map(|p| preview_lines(p, locale))
+        .unwrap_or_default();
     let StopKeys { global, in_app } = keys;
     let mut lines = Vec::new();
     match locale {
@@ -267,19 +350,12 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             } else {
                 format!("{agent} asks to run {action} on {resource}.")
             });
-            if let Some((path, replace, bytes)) = &preview {
-                let how = if *replace {
-                    "replaces the file there"
-                } else {
-                    "a new file"
-                };
-                lines.push(format!("File: {path} ({how}, {bytes} bytes)."));
-            }
+            lines.extend(preview);
             lines.push("You allow only this one change, once.".to_string());
             lines.push(format!(
                 "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
             ));
-            lines.push("Without an answer within 2 minutes, this is refused.".to_string());
+            lines.push("Without an answer within 5 minutes, this is refused.".to_string());
             Prompt {
                 title: "Allow this change?".into(),
                 message: lines.join("\n\n"),
@@ -293,19 +369,12 @@ pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys
             } else {
                 format!("{agent} xin chạy {action} trên {resource}.")
             });
-            if let Some((path, replace, bytes)) = &preview {
-                let how = if *replace {
-                    "thay thế tệp hiện có"
-                } else {
-                    "tệp mới"
-                };
-                lines.push(format!("Tệp: {path} ({how}, {bytes} byte)."));
-            }
+            lines.extend(preview);
             lines.push("Bạn chỉ cho phép một thay đổi này, một lần.".to_string());
             lines.push(format!(
                 "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
             ));
-            lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
+            lines.push("Nếu bạn không trả lời trong 5 phút, yêu cầu sẽ bị từ chối.".to_string());
             Prompt {
                 title: "Cho phép thay đổi này?".into(),
                 message: lines.join("\n\n"),
@@ -539,33 +608,98 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_approval_names_where_a_write_goes_and_never_its_content() {
-        let request = ApprovalRequest {
+    fn write_request(preview: ApprovalPreview) -> ApprovalRequest {
+        ApprovalRequest {
             approval_id: "apr-1".into(),
             agent_name: "Bot".into(),
             resource: "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             action: "files.write".into(),
             folder_label: Some("Meeting notes".into()),
-            preview: Some(super::super::wire::ApprovalPreview {
-                path: "notes/draft\u{202E}.md".into(),
-                mode: "replace".into(),
-                bytes: 12,
-            }),
-        };
+            preview: Some(preview),
+        }
+    }
+
+    #[test]
+    fn an_approval_shows_where_a_write_goes_and_what_it_writes_escaped() {
+        // The upstream fixture's content: RLO, a zero-width space, ESC and CR.
+        let request = write_request(ApprovalPreview {
+            path: "notes/draft\u{202E}.md".into(),
+            mode: "replace".into(),
+            bytes: 18,
+            truncated: false,
+            content_head: Some("ok\u{202E}\u{200B}\u{1b}[2J\r\nend\n".into()),
+            binary: false,
+        });
         let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
         assert_eq!(p.title, "Allow this change?");
         assert!(p
             .message
             .starts_with("Bot asks to write a file in the folder “Meeting notes”."));
-        assert!(p
+        assert!(
+            p.message
+                .contains("File: notes/draft⟨U+202E⟩.md (replaces the file there, 18 bytes)."),
+            "{}",
+            p.message
+        );
+        assert!(
+            p.message
+                .contains("as it wrote it:\n────────────────\nok⟨U+202E⟩⟨U+200B⟩⟨U+001B⟩[2J⟨U+000D⟩\nend\n\n────────────────"),
+            "{}",
+            p.message
+        );
+        // Nothing that could reorder, hide or overwrite text reaches the dialog.
+        assert!(!p
             .message
-            .contains("File: notes/draft.md (replaces the file there, 12 bytes)."));
+            .chars()
+            .any(|c| (c.is_control() && c != '\n') || is_format(c)));
+        assert!(p.message.contains("within 5 minutes"));
         assert_eq!(p.allow, "Allow once");
         let vi = approval_prompt(&request, Locale::Vi, stop_keys(Os::Linux));
         assert!(vi
             .message
-            .contains("Tệp: notes/draft.md (thay thế tệp hiện có, 12 byte)."));
+            .contains("Tệp: notes/draft⟨U+202E⟩.md (thay thế tệp hiện có, 18 byte)."));
+        assert!(vi.message.contains("đúng như agent viết:"));
         assert_eq!(vi.allow, "Cho phép một lần");
+    }
+
+    #[test]
+    fn an_approval_of_binary_or_long_content_says_so() {
+        let binary = write_request(ApprovalPreview {
+            path: "logo.png".into(),
+            mode: "create".into(),
+            bytes: 12,
+            truncated: true,
+            content_head: None,
+            binary: true,
+        });
+        let p = approval_prompt(&binary, Locale::En, stop_keys(Os::Linux));
+        assert!(p.message.contains("Content: binary, 12 bytes (not shown)."));
+        let vi = approval_prompt(&binary, Locale::Vi, stop_keys(Os::Linux));
+        assert!(vi
+            .message
+            .contains("Nội dung: nhị phân, 12 byte (không hiển thị)."));
+        let long = write_request(ApprovalPreview {
+            path: "a.md".into(),
+            mode: "create".into(),
+            bytes: 4600,
+            truncated: true,
+            content_head: Some("x".repeat(2048)),
+            binary: false,
+        });
+        let p = approval_prompt(&long, Locale::En, stop_keys(Os::Linux));
+        assert!(p
+            .message
+            .contains("What the agent writes (only its start), as it wrote it:"));
+    }
+
+    #[test]
+    fn escaping_keeps_lines_and_tabs_only_where_asked() {
+        assert_eq!(escaped("a\tb\nc", 10, true), "a\tb\nc");
+        assert_eq!(escaped("a\tb\nc", 10, false), "a⟨U+0009⟩b⟨U+000A⟩c");
+        assert_eq!(
+            escaped("a\u{2028}b\u{E0041}", 10, true),
+            "a⟨U+2028⟩b⟨U+E0041⟩"
+        );
+        assert_eq!(escaped("abcdef", 3, true), "abc…");
     }
 }
