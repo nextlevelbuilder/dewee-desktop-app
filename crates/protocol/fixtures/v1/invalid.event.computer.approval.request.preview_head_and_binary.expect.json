@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.event.computer.approval.request.preview_head_and_binary.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

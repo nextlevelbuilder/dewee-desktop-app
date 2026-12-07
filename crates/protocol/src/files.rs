@@ -68,54 +68,93 @@ pub fn is_folder_resource(resource: &str, pick: bool) -> bool {
             .is_some_and(is_folder_id)
 }
 
-/// Checks a path below a folder root, as the Gateway does: UTF-8 relative to the root
-/// with `/` separators; no leading `/`, drive letter, backslash or `:` (which also names
-/// a Windows alternate data stream) and no `..` component (`wrong_resource`, as it would
-/// leave the folder or the file); at most [`MAX_FILE_PATH_BYTES`] bytes and each
-/// component at most [`MAX_FILE_PATH_COMPONENT_BYTES`]; no control character, no empty
-/// or dot-only component, no component ending in `.` or a space and no Windows device
-/// name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, in any case, with or
-/// without an extension) (`invalid_command`), since Windows would open another name or
-/// a device instead. `""` is the root, which only `files.list` takes (`root` true).
+/// Checks a path below a folder root, as the Gateway does, with the first rule that
+/// applies deciding. `""` is the root, which only `files.list` takes (`root` true).
+///
+/// 1. Escapes (`wrong_resource`): a leading `/`, a drive letter, a backslash, a `:`
+///    anywhere (also a Windows alternate data stream), a `..` component, or a Windows
+///    device name as a component, since Windows would open
+///    another name or a device instead.
+/// 2. Length (`invalid_command`): at most [`MAX_FILE_PATH_BYTES`] bytes, each component
+///    at most [`MAX_FILE_PATH_COMPONENT_BYTES`].
+/// 3. Encoding (`invalid_command`): no control character, no format character (bidi
+///    controls, zero-width and invisible characters, the tag block) and no line or
+///    paragraph separator, so the path a dialog shows is the path written.
+/// 4. Components (`invalid_command`): no empty or dot-only component and none ending in
+///    `.` or a space, which Windows drops.
 pub fn validate_file_path(path: &str, root: bool) -> Result<(), FailureCode> {
     let invalid = Err(FailureCode::InvalidCommand);
-    let escape = Err(FailureCode::WrongResource);
     if path.is_empty() {
         return if root { Ok(()) } else { invalid };
     }
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    if path.starts_with('/') || path.contains('\\') || path.contains(':') || drive {
-        return escape;
+    if path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || drive
+        || path.split('/').any(|c| c == ".." || is_device_name(c))
+    {
+        return Err(FailureCode::WrongResource);
     }
-    if path.len() > MAX_FILE_PATH_BYTES {
+    if path.len() > MAX_FILE_PATH_BYTES
+        || path
+            .split('/')
+            .any(|c| c.len() > MAX_FILE_PATH_COMPONENT_BYTES)
+    {
         return invalid;
     }
-    for c in path.split('/') {
-        if c == ".." {
-            return escape;
-        }
-        if c.len() > MAX_FILE_PATH_COMPONENT_BYTES {
-            return invalid;
-        }
-    }
-    if path.chars().any(char::is_control) {
+    if path.chars().any(is_disguising_char) {
         return invalid;
     }
     if path.split('/').any(|c| {
-        c.is_empty()
-            || c.bytes().all(|b| b == b'.')
-            || c.ends_with('.')
-            || c.ends_with(' ')
-            || is_device_name(c)
+        c.is_empty() || c.bytes().all(|b| b == b'.') || c.ends_with('.') || c.ends_with(' ')
     }) {
         return invalid;
     }
     Ok(())
 }
 
-/// True for a Windows device name as a component, in any case, with or without an
-/// extension: `CON.txt` opens the console, not a file.
+/// True for a character that is not shown as itself: a control character (Unicode Cc),
+/// a format character (Unicode Cf: bidi controls, zero-width and invisible characters,
+/// the tag block) or a line or paragraph separator. A path, and any untrusted text a
+/// trusted dialog shows, must never carry one unescaped.
+pub fn is_disguising_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') || is_format_char(c)
+}
+
+/// The Unicode general category Cf (format), as of Unicode 15.1.
+fn is_format_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// True for a Windows device name as a component: `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`,
+/// `CONOUT$`, `COM0`-`COM9` and `LPT0`-`LPT9` (the digit also as superscript `¹`, `²` or
+/// `³`), in any case, alone or before an extension and with trailing spaces before it:
+/// `CON.txt` opens the console, not a file.
 fn is_device_name(component: &str) -> bool {
     let stem = component
         .split('.')
@@ -124,11 +163,19 @@ fn is_device_name(component: &str) -> bool {
         .trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     let numbered = |prefix: &str| {
-        upper
-            .strip_prefix(prefix)
-            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+        upper.strip_prefix(prefix).is_some_and(|n| {
+            let mut chars = n.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '\u{B9}' | '\u{B2}' | '\u{B3}'), None)
+            )
+        })
     };
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT")
 }
 
 /// True for a name a `files.list` entry may carry: one valid path component.
@@ -177,6 +224,21 @@ mod tests {
             "a:b",
             "a\\b",
             "\\\\server\\share",
+            "CON",
+            "con.txt",
+            "Nul",
+            "aux.tar.gz",
+            "a/COM1",
+            "lpt9.log",
+            "CON .txt",
+            "COM0",
+            "lpt0",
+            "COM\u{B9}",
+            "lpt\u{B3}.txt",
+            "CONIN$",
+            "conout$.log",
+            // An escape decides over the length, encoding and component rules.
+            "../a\u{202E}b/",
         ] {
             assert_eq!(
                 validate_file_path(p, true),
@@ -209,13 +271,14 @@ mod tests {
             "a/b./c",
             "a ",
             "a /b",
-            "CON",
-            "con.txt",
-            "Nul",
-            "aux.tar.gz",
-            "a/COM1",
-            "lpt9.log",
-            "CON .txt",
+            "notes/bao-cao\u{202E}txt.cmd",
+            "a\u{200B}b",
+            "a\u{2066}b",
+            "a\u{FEFF}",
+            "a\u{AD}b",
+            "a\u{E0041}",
+            "a\u{2028}b",
+            "a\u{2029}b",
         ] {
             assert_eq!(
                 validate_file_path(p, true),
@@ -243,8 +306,8 @@ mod tests {
             at_limit.as_str(),
             " a",
             "CONSOLE",
-            "COM0",
             "COM10",
+            "COM\u{B4}",
             "LPT",
             "a.CON",
         ] {

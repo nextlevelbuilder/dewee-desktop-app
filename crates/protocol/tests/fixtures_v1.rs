@@ -32,7 +32,7 @@ fn files() -> Vec<String> {
 
 /// SHA-256 of `manifest.json` at the vendored upstream commit. A fixture changed together
 /// with its manifest line still fails here.
-const MANIFEST_SHA256: &str = "f62e68e15b4e8bc3dc050c0296ab1994126348a9d3f2e5b02780365eea6a1cd8";
+const MANIFEST_SHA256: &str = "729198439483a7c9192185d543039446c170e06e42ee00fac4643ef7be7de9c0";
 
 #[test]
 fn every_file_matches_its_manifest_digest() {
@@ -129,6 +129,9 @@ fn every_refusal_fixture_is_covered_by_a_check() {
     // Commands are checked above. Grant-creation requests are refused when the device
     // creates the grant; the broker's contract test checks them. Display updates are
     // sent, never read, by the device; the relay's tests check it never sends one of these.
+    // Approval requests and cancellations are checked by the action-table crate; approval
+    // answers are sent, never read, by the device, and the relay's tests check its answers
+    // against the valid ones.
     let names = files();
     for name in &names {
         let refusal = name.starts_with("invalid.") || name.starts_with("refused.");
@@ -141,6 +144,9 @@ fn every_refusal_fixture_is_covered_by_a_check() {
                 || name.starts_with("invalid.request.computer.grant.create.")
                 || name.starts_with("invalid.request.computer.device.displays.")
                 || name.starts_with("invalid.event.computer.grant.request.")
+                || name.starts_with("invalid.event.computer.approval.request.")
+                || name.starts_with("invalid.event.computer.approval.cancelled.")
+                || name.starts_with("invalid.request.computer.approval.resolve.")
                 || name.starts_with("invalid.device.result."),
             "{name}: no check covers this kind of refusal"
         );

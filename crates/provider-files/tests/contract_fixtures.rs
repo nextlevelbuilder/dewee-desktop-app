@@ -104,6 +104,11 @@ fn every_execute_time_folder_refusal_is_refused_with_its_code() {
             continue; // a desktop refusal, checked in the broker and action-table crates
         };
         assert_eq!(expect["refused_at"], "execute", "{fixture}");
+        // A high-risk command without its approval is the broker's refusal, before any
+        // folder is opened; the broker's folder flow checks it.
+        if expect["code"] == "approval_required" {
+            continue;
+        }
         let given = &expect["given"];
         // A full volume cannot be made here; the error mapping is checked in the crate's
         // unit tests instead.

@@ -2,7 +2,7 @@
 //! answers, which the result itself does not name.
 
 use crate::envelope::ProtocolError;
-use crate::files::{is_file_action, is_file_entry_name, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES};
+use crate::files::{is_file_action, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES};
 use serde_json::{Map, Value};
 
 /// Longest clipboard text, both ways: `clipboard.write`'s `text` and `clipboard.read`'s
@@ -80,7 +80,7 @@ fn count(value: Option<&Value>, hi: u64) -> bool {
 /// Checks the output of a `files.*` action:
 ///
 /// - `files.list`: exactly `entries` and `truncated`; at most [`MAX_FILE_LIST_ENTRIES`]
-///   entries, each exactly `name` (one path component), `kind` (`file`, `dir` or
+///   entries, each exactly `name` (any string; the Gateway drops a name no path could carry), `kind` (`file`, `dir` or
 ///   `other`) and, for a file only, `size_bytes`;
 /// - `files.read`: exactly `content_base64`, `size_bytes` (an integer of 0 or more) and
 ///   `truncated`; the content's bound is checked with the message
@@ -112,7 +112,9 @@ fn validate_file_output(action: &str, output: &Map<String, Value>) -> Result<(),
     }
 }
 
-/// True for one `files.list` entry.
+/// True for one `files.list` entry. A name that is not one valid path component is not
+/// refused: the broker leaves such entries out, and the Gateway drops one that still
+/// arrives, so one odd name never loses the listing.
 fn file_entry(entry: &Value) -> bool {
     let Some(e) = entry.as_object() else {
         return false;
@@ -122,7 +124,7 @@ fn file_entry(entry: &Value) -> bool {
     let sized = e.contains_key("size_bytes");
     let members = if sized { 3 } else { 2 };
     e.len() == members
-        && name.is_some_and(is_file_entry_name)
+        && name.is_some()
         && match kind {
             Some("file") => !sized || count(e.get("size_bytes"), i64::MAX as u64),
             Some("dir" | "other") => !sized,
@@ -187,9 +189,7 @@ mod tests {
         )
         .is_ok());
         for entry in [
-            json!({"name": "a/b", "kind": "file"}),
-            json!({"name": "..", "kind": "dir"}),
-            json!({"name": "", "kind": "dir"}),
+            json!({"name": 1, "kind": "file"}),
             json!({"name": "a", "kind": "symlink"}),
             json!({"name": "a", "kind": "dir", "size_bytes": 1}),
             json!({"name": "a", "kind": "file", "size_bytes": -1}),
@@ -198,6 +198,11 @@ mod tests {
         ] {
             let out = json!({"entries": [entry], "truncated": false});
             assert_eq!(check("files.list", out), bad, "{entry}");
+        }
+        // A name no path could carry is left for the Gateway to drop, not refused.
+        for name in ["CON", "report.pdf:Zone.Identifier", "draft.", "a/b", ".."] {
+            let out = json!({"entries": [{"name": name, "kind": "dir"}], "truncated": false});
+            assert!(check("files.list", out).is_ok(), "{name}");
         }
         let many: Vec<Value> = (0..=MAX_FILE_LIST_ENTRIES)
             .map(|i| json!({"name": format!("f{i}"), "kind": "file"}))

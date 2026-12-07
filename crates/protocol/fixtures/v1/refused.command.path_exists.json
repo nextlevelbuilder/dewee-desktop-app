@@ -23,5 +23,9 @@
   "policy_epoch": 7,
   "lease_generation": 3,
   "issued_at_ms": 1764921600000,
-  "deadline_ms": 1764921630000
+  "deadline_ms": 1764921630000,
+  "approval": {
+    "approval_id": "0193a5b0-7000-4000-8000-0000000000f6",
+    "params_digest": "13b8c20c55a161c6acba6da68ca01c1ee04d0dc6babc970c6cd97270d0539a21"
+  }
 }

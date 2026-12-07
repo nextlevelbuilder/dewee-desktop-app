@@ -35,10 +35,10 @@ pub use envelope::{
 };
 pub use failure::FailureCode;
 pub use files::{
-    is_file_action, is_file_entry_name, is_folder_id, is_folder_resource, validate_file_path,
-    DEFAULT_FILE_READ_BYTES, FILE_ACTIONS, FOLDER_ID_CHARS, FOLDER_ID_PREFIX, FOLDER_PICK,
-    FOLDER_RESOURCE_PREFIX, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES, MAX_FILE_MESSAGE_BYTES,
-    MAX_FILE_PATH_BYTES, MAX_FILE_PATH_COMPONENT_BYTES,
+    is_disguising_char, is_file_action, is_file_entry_name, is_folder_id, is_folder_resource,
+    validate_file_path, DEFAULT_FILE_READ_BYTES, FILE_ACTIONS, FOLDER_ID_CHARS, FOLDER_ID_PREFIX,
+    FOLDER_PICK, FOLDER_RESOURCE_PREFIX, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES,
+    MAX_FILE_MESSAGE_BYTES, MAX_FILE_PATH_BYTES, MAX_FILE_PATH_COMPONENT_BYTES,
 };
 pub use ids::{
     ActionName, AgentId, ApprovalId, CommandId, DeviceId, GrantId, NameError, PrincipalId,

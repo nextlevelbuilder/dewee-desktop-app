@@ -15,12 +15,12 @@ use dewee_device_protocol::{
     ActionName, CommandEnvelope, FailureCode, ParsedCommand, Presence, ResourceRef, TargetId,
     DEFAULT_FILE_READ_BYTES, FILE_ACTIONS, MAX_FILE_BYTES,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
 
 /// How `files.write` treats an existing entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum WriteMode {
     /// The file must not exist yet (`path_exists` otherwise).
@@ -373,6 +373,9 @@ mod tests {
             "C:/x",
             "c:",
             "a\\b",
+            "a:b",
+            "CON",
+            "notes/nul.txt",
         ] {
             for action in ["files.list", "files.read"] {
                 assert_eq!(
@@ -433,17 +436,15 @@ mod tests {
             // Line breaks inside or after the content.
             (
                 "files.write",
-                json!({"path": "a", "content_base64": "aGk=
-aGk=", "mode": "create"}),
+                json!({"path": "a", "content_base64": "aGk=\naGk=", "mode": "create"}),
             ),
             (
                 "files.write",
-                json!({"path": "a", "content_base64": "aGk=
-", "mode": "create"}),
+                json!({"path": "a", "content_base64": "aGk=\r\n", "mode": "create"}),
             ),
-            // A Windows device name or a name Windows would open as another.
-            ("files.read", json!({"path": "CON"})),
+            // A name Windows would open as another, or a character a dialog would hide.
             ("files.read", json!({"path": "notes/draft."})),
+            ("files.read", json!({"path": "notes/a\u{202E}txt.cmd"})),
             // Non-zero bits after the last byte: not the strict encoding.
             (
                 "files.write",
