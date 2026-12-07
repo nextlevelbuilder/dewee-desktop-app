@@ -140,9 +140,19 @@ pub trait Backend {
     /// The on-screen windows of regular apps, frontmost first. Minimised windows are not
     /// on screen, so `windows.list` does not report them.
     fn windows(&self) -> Vec<WindowInfo>;
-    /// Every on-screen window across every layer, frontmost first, for hit-testing the
-    /// pointer. `None` when the list cannot be read.
+    /// Every on-screen window across every layer, frontmost first, for diagnostics and
+    /// default hit-testing. `None` when the list cannot be read.
     fn window_stack(&self) -> Option<Vec<StackedWindow>>;
+    /// The topmost window that receives a pointer event at `at`, or `None` when none lies
+    /// under `at` or hit-testing cannot be determined. Defaults to scanning
+    /// [`Backend::window_stack`]; the real macOS backend uses Accessibility hit-testing
+    /// so click-through overlays (such as the Dock's full-screen backing window or
+    /// window-manager overlays) do not falsely block clicks, while real interactive
+    /// windows, panels and modals still fail closed.
+    fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
+        self.window_stack()
+            .and_then(|stack| dewee_provider_shared::topmost_at(&stack, at).cloned())
+    }
     /// Where keyboard input goes now, read from the OS (the frontmost app's
     /// `AXFocusedWindow`), not inferred from the window order. `None` when it cannot be
     /// read.

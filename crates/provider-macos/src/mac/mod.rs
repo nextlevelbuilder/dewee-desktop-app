@@ -8,6 +8,7 @@ mod capture;
 mod fixture;
 mod hotkey;
 mod input;
+mod takeover;
 mod windows;
 
 pub use fixture::{own_app_id, run_until, FixtureWindow};
@@ -29,14 +30,13 @@ use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
     CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsMain, CGDisplayMode, CGEvent,
-    CGEventSource, CGEventSourceStateID, CGEventType, CGGetActiveDisplayList,
-    CGPreflightScreenCaptureAccess,
+    CGEventSource, CGEventSourceStateID, CGGetActiveDisplayList, CGPreflightScreenCaptureAccess,
 };
 use objc2_foundation::{NSError, NSString};
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 use windows::RawWindow;
 
@@ -60,13 +60,12 @@ const MAX_DISPLAYS: usize = 32;
 /// Longest wait for an app to open.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// `kCGAnyInputEventType`.
-const ANY_INPUT_EVENT: CGEventType = CGEventType(u32::MAX);
-
 /// The macOS backend: CoreGraphics events from a private event source, the window server's
 /// window list, ScreenCaptureKit, Accessibility, NSWorkspace and NSPasteboard.
 pub struct System {
     source: CFRetained<CGEventSource>,
+    own_tag: i64,
+    takeover: Mutex<Option<takeover::Watch>>,
     prompt_owners: Vec<String>,
     last_refusal: Option<String>,
 }
@@ -78,17 +77,31 @@ impl fmt::Debug for System {
 }
 
 impl System {
-    /// The backend, with its own event source, so human input stays told apart from the
-    /// events it posts. [`ProviderError::UnsupportedEnvironment`] when CoreGraphics gives
-    /// no event source (no window server session).
+    /// The backend, with its own tagged event source so human input stays told apart from
+    /// the events it posts. [`ProviderError::UnsupportedEnvironment`] when CoreGraphics
+    /// gives no event source (no window server session).
     pub fn new() -> Result<Self, ProviderError> {
         let source = CGEventSource::new(CGEventSourceStateID::Private)
             .ok_or(ProviderError::UnsupportedEnvironment)?;
+        let own_tag = takeover::next_own_tag();
+        CGEventSource::set_user_data(Some(&source), own_tag);
+        let takeover = takeover::Watch::start(own_tag);
         Ok(Self {
             source,
+            own_tag,
+            takeover: Mutex::new(takeover),
             prompt_owners: PROMPT_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
             last_refusal: None,
         })
+    }
+
+    fn ensure_takeover(&self) {
+        if let Ok(mut slot) = self.takeover.lock() {
+            let alive = slot.as_ref().is_some_and(takeover::Watch::running);
+            if !alive {
+                *slot = takeover::Watch::start(self.own_tag);
+            }
+        }
     }
 
     /// Also treats windows of process `name` as permission or authentication prompts.
@@ -320,6 +333,39 @@ impl Backend for System {
             .collect()
     }
 
+    fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
+        let list = windows::on_screen()?;
+        let contains = |b: Bounds| {
+            let (x0, y0) = (b.x as f64, b.y as f64);
+            at.x >= x0
+                && at.y >= y0
+                && at.x < x0 + f64::from(b.width)
+                && at.y < y0 + f64::from(b.height)
+        };
+        let may_hit_self = i32::try_from(std::process::id())
+            .ok()
+            .is_some_and(|own_pid| list.iter().any(|w| w.pid == own_pid));
+        let (hit_pid, (frame, title)) = windows::hit_test(at.x, at.y, may_hit_self)?;
+        let frame = frame?;
+        let own: Vec<&RawWindow> = list.iter().filter(|w| w.pid == hit_pid).collect();
+        let candidates: Vec<_> = own
+            .iter()
+            .map(|w| (Some(w.bounds), w.title.clone()))
+            .collect();
+        let idx = pick_window(&candidates, frame, title.as_deref()).ok()?;
+        let matched = own[idx];
+        if !contains(matched.bounds) {
+            return None;
+        }
+        let app = NSRunningApplication::runningApplicationWithProcessIdentifier(hit_pid)
+            .and_then(|a| running_app_id(&a));
+        Some(StackedWindow {
+            id: window_id(matched)?,
+            app,
+            bounds: matched.bounds,
+        })
+    }
+
     fn apps(&self) -> Vec<AppInfo> {
         running_apps()
             .iter()
@@ -346,13 +392,9 @@ impl Backend for System {
     }
 
     fn seconds_since_human_input(&self) -> Option<f64> {
-        // The HID state counts hardware input only, not the events posted from this
-        // backend's private source.
-        let secs = CGEventSource::seconds_since_last_event_type(
-            CGEventSourceStateID::HIDSystemState,
-            ANY_INPUT_EVENT,
-        );
-        (secs.is_finite() && secs >= 0.0).then_some(secs)
+        self.ensure_takeover();
+        let slot = self.takeover.lock().ok()?;
+        slot.as_ref()?.seconds_since_human_input()
     }
 
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {

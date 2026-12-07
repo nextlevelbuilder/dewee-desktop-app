@@ -3,6 +3,8 @@
 
 use crate::provider::{pick_window, WindowMatch};
 use dewee_desktop_control::{Bounds, ProviderError};
+use dispatch2::DispatchQueue;
+use objc2::MainThreadMarker;
 use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
@@ -13,6 +15,7 @@ use objc2_core_graphics::{
     kCGWindowOwnerName, kCGWindowOwnerPID, CGRectMakeWithDictionaryRepresentation,
     CGSessionCopyCurrentDictionary, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::ptr::NonNull;
 
 /// A dictionary with string keys, as the window server and the session return them.
@@ -183,10 +186,104 @@ fn ax_app(pid: i32) -> CFRetained<AXUIElement> {
     unsafe { AXUIElement::new_application(pid) }
 }
 
+/// Whether an Accessibility call targeting `pid` must hop to the main thread.
+///
+/// `HIServices` short-circuits Accessibility calls targeting the current process and
+/// invokes AppKit synchronously on the calling thread; on macOS, AppKit window
+/// operations (such as `AXRaise` -> `makeKeyAndOrderFront:`) trap with `SIGTRAP` when
+/// called off the main thread. Remote processes handle AX over Mach IPC on their own
+/// main thread, so remote calls stay on the worker thread and never stall our main
+/// event loop or stop hotkey.
+fn needs_main_thread(pid: i32, own_pid: u32, on_main: bool) -> bool {
+    !on_main && u32::try_from(pid).ok() == Some(own_pid)
+}
+
+/// Runs `f` on the main thread when `needs_main` is true and the caller is on a
+/// background thread.
+///
+/// Precondition: when `needs_main` is true off the main thread, the main thread must be
+/// pumping its run loop (as `mac::run_until` does in `dewee-device-broker` and
+/// `selftest`); otherwise `exec_sync` will wait indefinitely. Panics inside `f` are
+/// caught before crossing the C boundary into libdispatch and resumed on the caller.
+fn run_on_main_if<T: Send>(needs_main: bool, f: impl FnOnce() -> T + Send) -> T {
+    if needs_main && MainThreadMarker::new().is_none() {
+        let mut out = None;
+        DispatchQueue::main().exec_sync(|| {
+            out = Some(catch_unwind(AssertUnwindSafe(f)));
+        });
+        match out.expect("main-thread AX closure ran") {
+            Ok(val) => val,
+            Err(payload) => resume_unwind(payload),
+        }
+    } else {
+        f()
+    }
+}
+
+/// Runs `f` on the main thread when `pid` is this process and the caller is on a
+/// background thread.
+fn run_ax<T: Send>(pid: i32, f: impl FnOnce() -> T + Send) -> T {
+    run_on_main_if(
+        needs_main_thread(pid, std::process::id(), MainThreadMarker::new().is_some()),
+        f,
+    )
+}
+
+/// The process id and containing `AXWindow` (frame and title) that receive a pointer event
+/// at global point `(x, y)`, as reported by WindowServer through
+/// `AXUIElementCopyElementAtPosition`. Click-through overlays (`ignoresMouseEvents = true`,
+/// such as the Dock's full-screen backing window or window-manager snap overlays) are
+/// skipped by the OS itself; any real interactive window, panel or modal at `(x, y)` is
+/// returned. `None` when hit-testing fails or returns no window.
+///
+/// Pass `may_hit_self = true` when this process has an on-screen window covering `(x, y)`
+/// so same-process Accessibility queries run on the main thread.
+pub(super) fn hit_test(x: f64, y: f64, may_hit_self: bool) -> Option<(i32, AxWindow)> {
+    let (xf, yf) = (x as f32, y as f32);
+    if !(xf.is_finite() && yf.is_finite()) {
+        return None;
+    }
+    run_on_main_if(may_hit_self, || {
+        // SAFETY: AXUIElementCreateSystemWide takes no arguments and returns a +1 retained
+        // handle.
+        let system = unsafe { AXUIElement::new_system_wide() };
+        let mut out: *const AXUIElement = std::ptr::null();
+        // SAFETY: `out` is a valid place for the +1 retained element returned on success.
+        let err = unsafe { system.copy_element_at_position(xf, yf, NonNull::from(&mut out)) };
+        let element = NonNull::new(out.cast_mut()).filter(|_| err == AXError::Success)?;
+        // SAFETY: a successful copy_element_at_position returns a +1 retained AXUIElement.
+        let element = unsafe { CFRetained::from_raw(element) };
+        let mut pid: libc::pid_t = 0;
+        // SAFETY: `pid` is a valid writable pid_t.
+        let pid_err = unsafe { element.pid(NonNull::from(&mut pid)) };
+        if pid_err != AXError::Success || pid <= 0 {
+            return None;
+        }
+        let window = match ax_copy(&element, "AXWindow")
+            .ok()
+            .and_then(|w| w.downcast::<AXUIElement>().ok())
+        {
+            Some(win) => win,
+            None => {
+                let role = ax_copy(&element, "AXRole")
+                    .ok()
+                    .and_then(|r| r.downcast::<CFString>().ok())
+                    .map(|r| r.to_string());
+                if role.as_deref() == Some("AXWindow") {
+                    element
+                } else {
+                    return None;
+                }
+            }
+        };
+        Some((pid, (ax_frame(&window), ax_title(&window))))
+    })
+}
+
 /// The frame and title of the window Accessibility says has focus in process `pid`:
 /// `Ok(None)` when the app has no focused window, `Err` when it cannot be read.
 pub(super) fn focused_window(pid: i32) -> Result<Option<AxWindow>, AXError> {
-    match ax_copy(&ax_app(pid), "AXFocusedWindow") {
+    run_ax(pid, || match ax_copy(&ax_app(pid), "AXFocusedWindow") {
         Ok(window) => {
             let window = window
                 .downcast::<AXUIElement>()
@@ -195,7 +292,7 @@ pub(super) fn focused_window(pid: i32) -> Result<Option<AxWindow>, AXError> {
         }
         Err(AXError::NoValue) => Ok(None),
         Err(e) => Err(e),
-    }
+    })
 }
 
 /// An Accessibility window as frame and title, the way windows are matched.
@@ -214,26 +311,44 @@ pub(super) enum RaiseError {
 /// server shares it) and makes it the app's main window. Accessibility windows are matched
 /// by frame, then title, through public attributes only, and never guessed between.
 pub(super) fn raise(pid: i32, bounds: Bounds, title: Option<&str>) -> Result<(), RaiseError> {
-    let gone = RaiseError::Provider(ProviderError::TargetGone);
-    let windows = ax_copy(&ax_app(pid), "AXWindows")
-        .ok()
-        .and_then(|w| w.downcast::<CFArray>().ok())
-        .ok_or(gone)?;
-    // SAFETY: the AXWindows attribute is an array of AXUIElements.
-    let windows: CFRetained<CFArray<AXUIElement>> = unsafe { CFRetained::cast_unchecked(windows) };
-    let windows: Vec<CFRetained<AXUIElement>> = windows.iter().collect();
-    let candidates: Vec<_> = windows.iter().map(|w| (ax_frame(w), ax_title(w))).collect();
-    let window = &windows[pick_window(&candidates, bounds, title).map_err(RaiseError::Match)?];
-    let raise = CFString::from_static_str("AXRaise");
-    let main = CFString::from_static_str("AXMain");
-    // SAFETY: AXRaise is an action every AX window offers; the call only reports an
-    // AXError when it does not.
-    let raised = unsafe { window.perform_action(&raise) };
-    // SAFETY: AXMain takes a CFBoolean, which this passes.
-    let _ = unsafe { window.set_attribute_value(&main, CFBoolean::new(true)) };
-    if raised == AXError::Success {
-        Ok(())
-    } else {
-        Err(RaiseError::Provider(ProviderError::FailedAfterStart))
+    run_ax(pid, || {
+        let gone = RaiseError::Provider(ProviderError::TargetGone);
+        let windows = ax_copy(&ax_app(pid), "AXWindows")
+            .ok()
+            .and_then(|w| w.downcast::<CFArray>().ok())
+            .ok_or(gone)?;
+        // SAFETY: the AXWindows attribute is an array of AXUIElements.
+        let windows: CFRetained<CFArray<AXUIElement>> =
+            unsafe { CFRetained::cast_unchecked(windows) };
+        let windows: Vec<CFRetained<AXUIElement>> = windows.iter().collect();
+        let candidates: Vec<_> = windows.iter().map(|w| (ax_frame(w), ax_title(w))).collect();
+        let window =
+            &windows[pick_window(&candidates, bounds, title).map_err(RaiseError::Match)?];
+        let raise = CFString::from_static_str("AXRaise");
+        let main = CFString::from_static_str("AXMain");
+        // SAFETY: AXRaise is an action every AX window offers; the call only reports an
+        // AXError when it does not.
+        let raised = unsafe { window.perform_action(&raise) };
+        // SAFETY: AXMain takes a CFBoolean, which this passes.
+        let _ = unsafe { window.set_attribute_value(&main, CFBoolean::new(true)) };
+        if raised == AXError::Success {
+            Ok(())
+        } else {
+            Err(RaiseError::Provider(ProviderError::FailedAfterStart))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_main_thread;
+
+    #[test]
+    fn only_same_process_off_main_thread_dispatches_to_main() {
+        assert!(needs_main_thread(42, 42, false));
+        assert!(!needs_main_thread(42, 42, true));
+        assert!(!needs_main_thread(43, 42, false));
+        assert!(!needs_main_thread(-1, 42, false));
+        assert!(!needs_main_thread(0, 42, false));
     }
 }
