@@ -727,7 +727,8 @@ impl<P: DesktopProvider> Broker<P> {
     /// The Gateway asks the person to approve one command before it sends it: the prompt
     /// the host shows. The Gateway sends the requests it holds open again after a
     /// re-attach; one whose prompt is open, or that the person already approved, is not
-    /// shown again (see [`ApprovalAsk`]). Refused while stopped, for another installation,
+    /// shown again (see [`ApprovalAsk`]). Refused while stopped or paused (a command the
+    /// run would refuse is never put to the person), for another installation,
     /// without a connection, for a folder this device never minted for the person signed
     /// in, when it does not pass the checks, and `busy` with [`MAX_PENDING_APPROVALS`]
     /// already open.
@@ -735,6 +736,9 @@ impl<P: DesktopProvider> Broker<P> {
         self.sync_stop();
         if self.is_stopped() {
             return Err(FailureCode::Stopped);
+        }
+        if self.is_paused() {
+            return Err(FailureCode::Paused);
         }
         let request = parse_approval_request(bytes)?;
         if self.device_id.as_ref() != Some(&request.device_id) {

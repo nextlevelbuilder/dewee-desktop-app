@@ -1848,6 +1848,75 @@ fn approval_request(id: &str, resource: &str) -> Value {
 }
 
 #[test]
+fn a_takeover_pause_closes_approval_prompts_and_opens_none() {
+    let provider = FakeProvider {
+        // The person is always active, so the second input finds a takeover.
+        human_idle_ms: Some(0),
+        ..FakeProvider::default()
+    };
+    let (mut broker, _gateway, mut peer, _key) = attached(provider);
+    let dir = tempfile::tempdir().unwrap();
+    let resource = picked_folder(&mut broker, &mut peer, dir.path());
+    // Another agent session's prompt, so it does not hold this session's input.
+    let mut theirs = approval_request("apr-1", &resource);
+    theirs["agent_id"] = json!("agent-2");
+    theirs["session_id"] = json!("sess-2");
+    peer.event("computer.approval.request", theirs);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_request" && l["approval_id"] == "apr-1"
+    });
+    let grant_id = grant(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+    );
+    let typed = |id| {
+        command(
+            id,
+            &grant_id,
+            "control",
+            "keyboard.type",
+            json!({"text": "hi"}),
+            EPOCH,
+            GENERATION,
+        )
+    };
+    let outcome = run_command(&mut peer, typed("cmd-1"));
+    assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    let outcome = run_command(&mut peer, typed("cmd-2"));
+    refused(&outcome, "taken_over");
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "approval_closed" && l["approval_id"] == "apr-1"
+    });
+    let state = peer.expect("computer.control.state");
+    peer.ok(
+        &state,
+        json!({"lease": {"generation": GENERATION + 1, "state": "paused"}}),
+    );
+    // While paused, a request opens no prompt; after the resume, one does.
+    peer.event(
+        "computer.approval.request",
+        approval_request("apr-2", &resource),
+    );
+    broker.host(json!({"type": "resume"}));
+    let state = peer.expect("computer.control.state");
+    peer.ok(
+        &state,
+        json!({"lease": {"generation": GENERATION + 1, "state": "running"}}),
+    );
+    peer.event(
+        "computer.approval.request",
+        approval_request("apr-3", &resource),
+    );
+    let prompt = broker.expect(&mut Some(&mut peer), |l| l["type"] == "approval_request");
+    assert_eq!(prompt["approval_id"], "apr-3");
+    broker.finish();
+}
+
+#[test]
 fn approval_prompts_open_and_close_with_the_gateway_and_the_socket() {
     let (mut broker, gateway, mut peer, key) = attached(FakeProvider::default());
     let dir = tempfile::tempdir().unwrap();

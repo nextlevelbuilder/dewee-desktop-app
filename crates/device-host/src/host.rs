@@ -372,6 +372,15 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             return flow;
         }
         self.sync_lane();
+        // A pause (a takeover) closes every open approval prompt: the command it asks
+        // about would be refused, and the Gateway withdraws or lets the request expire.
+        if self.broker.is_paused() {
+            for id in self.broker.close_approval_prompts() {
+                if self.send(&BrokerMessage::ApprovalClosed(id)).is_err() {
+                    return Flow::Exit(Exit::Failed);
+                }
+            }
+        }
         for request_id in std::mem::take(&mut self.lost_creates) {
             eprintln!("dewee-device-broker: relay: the socket ended before a grant was created");
             if self.grant_not_created(Some(request_id)).is_err() {
