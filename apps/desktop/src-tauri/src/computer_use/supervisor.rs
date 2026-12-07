@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
-use super::consent::{self, Dismiss, Locale, Prompter};
+use super::consent::{self, Dismiss, FolderPicker, Locale, Prompter};
 use super::gateway::{Gateway, GatewayFailure};
 use super::opt_in::OptInStore;
 use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
@@ -115,6 +115,8 @@ pub struct Deps {
     /// None in a build without sign-in.
     pub gateway: Option<Arc<dyn Gateway>>,
     pub prompter: Arc<dyn Prompter>,
+    /// The folder picker for requests that ask the person to pick a folder.
+    pub picker: Arc<dyn FolderPicker>,
     pub opt_in: OptInStore,
     /// Told of every view change.
     pub notify: Arc<dyn Fn(&ComputerUseView) + Send + Sync>,
@@ -196,6 +198,12 @@ enum Input {
         run: u64,
         request_id: String,
     },
+    /// The folder picker closed: `path` is the folder picked, if any.
+    FolderPicked {
+        run: u64,
+        request_id: String,
+        path: Option<String>,
+    },
     Poll,
     SwitchPoll,
 }
@@ -225,6 +233,11 @@ struct Broker {
     /// The request whose prompt is on screen; dropping its `Dismiss` closes the prompt.
     shown_consent: Option<(String, Dismiss)>,
     queued_consents: VecDeque<ConsentRequest>,
+    /// For the request shown, when it asks for a folder: the request while the picker is
+    /// open, then the folder picked while its prompt is on screen. The path goes to the
+    /// broker with an allow and nowhere else.
+    picking: Option<ConsentRequest>,
+    picked_path: Option<String>,
 }
 
 impl Broker {
@@ -411,6 +424,11 @@ impl Actor {
             Input::ConsentTimeout { run, request_id } => {
                 self.answer(run, &request_id, Answer::Deny)
             }
+            Input::FolderPicked {
+                run,
+                request_id,
+                path,
+            } => self.folder_picked(run, &request_id, path),
             Input::Poll => {
                 let session = self.deps.gateway.as_ref().and_then(|g| g.session());
                 if session != self.session && self.session.is_some() {
@@ -452,6 +470,8 @@ impl Actor {
                 if let Some(b) = self.broker.as_mut() {
                     b.shown_consent = None;
                     b.queued_consents.clear();
+                    b.picking = None;
+                    b.picked_path = None;
                     if b.ready_at.is_some() {
                         b.send(wire::stop());
                     }
@@ -587,6 +607,8 @@ impl Actor {
             refused_line: None,
             shown_consent: None,
             queued_consents: VecDeque::new(),
+            picking: None,
+            picked_path: None,
         };
         broker.send(hello);
         self.broker = Some(broker);
@@ -973,7 +995,7 @@ impl Actor {
         };
         if b.shown_consent.is_some() {
             if b.queued_consents.len() >= MAX_QUEUED_CONSENTS {
-                if let Some(line) = wire::consent(&request.request_id, Answer::Deny) {
+                if let Some(line) = wire::consent(&request.request_id, Answer::Deny, None) {
                     b.send(line);
                 }
             } else {
@@ -987,6 +1009,79 @@ impl Actor {
     fn show_consent(&mut self, run: u64, request: ConsentRequest) {
         // A new request supersedes the notice that an earlier approval did not take effect.
         self.view.grant_failed = None;
+        if request.resource == wire::FOLDER_PICK {
+            self.pick_folder(run, request);
+            return;
+        }
+        self.show_prompt(run, request);
+    }
+
+    /// Opens the folder picker for a request asking the person to pick a folder. The
+    /// request's timeout runs from now; closing the picker is a deny.
+    fn pick_folder(&mut self, run: u64, request: ConsentRequest) {
+        let request_id = request.request_id.clone();
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        // The system picker cannot be closed from here; an answer after a timeout or a
+        // stop is dropped.
+        b.shown_consent = Some((request_id.clone(), Dismiss::none()));
+        b.picking = Some(request);
+        let tx = self.tx.clone();
+        let id = request_id.clone();
+        self.deps.picker.pick(
+            consent::picker_title(self.locale),
+            Box::new(move |path| {
+                let _ = tx.send(Input::FolderPicked {
+                    run,
+                    request_id: id,
+                    path,
+                });
+            }),
+        );
+        later(
+            &self.tx,
+            self.cfg.consent_timeout,
+            Input::ConsentTimeout { run, request_id },
+        );
+    }
+
+    /// The picker closed. With a folder, the prompt names it; without, it is a deny.
+    fn folder_picked(&mut self, run: u64, request_id: &str, path: Option<String>) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let shown = b.shown_consent.as_ref().map(|(id, _)| id.as_str()) == Some(request_id);
+        let Some(mut request) = b.picking.take().filter(|_| shown) else {
+            return;
+        };
+        let Some(path) = path else {
+            self.answer(run, request_id, Answer::Deny);
+            return;
+        };
+        request.folder_label = Some(consent::folder_label(&path));
+        let locale = self.locale;
+        let keys = consent::stop_keys(self.cfg.os);
+        let prompt = consent::prompt(&request, locale, keys);
+        let tx = self.tx.clone();
+        let id = request_id.to_owned();
+        let dismiss = self.deps.prompter.ask(
+            prompt,
+            Box::new(move |allow| {
+                let _ = tx.send(Input::Consent {
+                    run,
+                    request_id: id,
+                    allow,
+                });
+            }),
+        );
+        if let Some(b) = self.current_mut(run) {
+            b.shown_consent = Some((request_id.to_owned(), dismiss));
+            b.picked_path = Some(path);
+        }
+    }
+
+    fn show_prompt(&mut self, run: u64, request: ConsentRequest) {
         let prompt = consent::prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
         let request_id = request.request_id.clone();
         let tx = self.tx.clone();
@@ -1022,7 +1117,14 @@ impl Actor {
         }
         // Closes the prompt (after a timeout it is still on screen) before the next shows.
         b.shown_consent = None;
-        if let Some(line) = wire::consent(request_id, answer) {
+        b.picking = None;
+        let path = b.picked_path.take();
+        let line = match wire::consent(request_id, answer, path.as_deref()) {
+            Some(line) => Some(line),
+            // A folder the broker could not take is no folder: the request is denied.
+            None => wire::consent(request_id, Answer::Deny, None),
+        };
+        if let Some(line) = line {
             b.send(line);
         }
         if let Some(next) = b.queued_consents.pop_front() {

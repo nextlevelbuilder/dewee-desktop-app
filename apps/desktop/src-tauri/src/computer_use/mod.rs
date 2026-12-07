@@ -29,7 +29,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::auth::session::SessionManager;
 use consent::Locale;
 use gateway::{Gateway, SessionGateway};
-use native_prompt::NativePrompter;
+use native_prompt::{NativeFolderPicker, NativePrompter};
 use opt_in::OptInStore;
 use process::{sidecar_path, Os, SidecarLauncher};
 use supervisor::{Command, Config, Deps, Handle, CONSENT_TIMEOUT};
@@ -69,6 +69,7 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
             app.clone(),
             CONSENT_TIMEOUT + Duration::from_secs(10),
         )),
+        picker: Arc::new(NativeFolderPicker::new(app.clone())),
         opt_in: OptInStore::new(app_data.map(|dir| dir.join(opt_in::FILE_NAME))),
         notify: Arc::new(move |view: &ComputerUseView| {
             let _ = emitter.emit_to("main", EVENT, view);

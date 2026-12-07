@@ -47,11 +47,22 @@ pub fn stop_keys(os: Os) -> StopKeys {
     }
 }
 
-/// What the request applies to, in words: the whole screen, one app, or one window. A
-/// reference of another kind is shown as it is, made plain.
-fn resource_text(resource: &str, locale: Locale) -> String {
+/// What the request applies to, in words: the whole screen, one app, one window, or a
+/// folder by the name it has on this device (`label`). A reference of another kind is
+/// shown as it is, made plain.
+fn resource_text(resource: &str, label: Option<&str>, locale: Locale) -> String {
     let (kind, id) = resource.split_once(':').unwrap_or(("", resource));
     let id = plain(id, MAX_RESOURCE_CHARS);
+    let label = label
+        .map(|l| plain(l, MAX_LABEL_CHARS))
+        .filter(|l| !l.is_empty());
+    match (kind, locale, label) {
+        ("folder", Locale::En, Some(label)) => return format!("the folder “{label}”"),
+        ("folder", Locale::Vi, Some(label)) => return format!("thư mục “{label}”"),
+        ("folder", Locale::En, None) => return "a folder you choose".into(),
+        ("folder", Locale::Vi, None) => return "một thư mục bạn chọn".into(),
+        _ => {}
+    }
     match (kind, locale) {
         ("desktop", Locale::En) => "the whole screen".into(),
         ("desktop", Locale::Vi) => "toàn bộ màn hình".into(),
@@ -80,6 +91,8 @@ const MAX_REASON_CHARS: usize = 400;
 const MAX_ACTIONS: usize = 12;
 /// The longest resource shown.
 const MAX_RESOURCE_CHARS: usize = 120;
+/// The longest folder name shown, as the broker keeps it.
+const MAX_LABEL_CHARS: usize = 64;
 
 /// Text from the Gateway or the agent, made safe to show as one plain paragraph: no
 /// control, format (bidi, zero-width) or line-separator characters, and at most `max`
@@ -130,22 +143,26 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
         .as_deref()
         .map(|r| plain(r, MAX_REASON_CHARS))
         .filter(|r| !r.is_empty());
-    let resource = resource_text(&request.resource, locale);
+    let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
+    let folder = request.resource.starts_with("folder:");
     let StopKeys { global, in_app } = keys;
     let mut lines = Vec::new();
     match locale {
         Locale::En => {
-            lines.push(if control {
-                format!("{agent} asks to use this computer.")
-            } else {
-                format!("{agent} asks to see this computer.")
+            lines.push(match (folder, control) {
+                (true, true) => format!("{agent} asks to read and change the files in a folder."),
+                (true, false) => format!("{agent} asks to read the files in a folder."),
+                (false, true) => format!("{agent} asks to use this computer."),
+                (false, false) => format!("{agent} asks to see this computer."),
             });
             lines.push(format!("On: {resource}."));
             if !actions.is_empty() {
                 lines.push(format!("It wants to: {}.", actions.join(", ")));
             }
             lines.push(
-                if foreground {
+                if folder {
+                    "It reaches only this folder and what is in it, nothing else on this computer."
+                } else if foreground {
                     "It takes over the screen. You can take it back at any time."
                 } else {
                     "It works in the background. You can keep working."
@@ -163,24 +180,32 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             ));
             lines.push("Without an answer within 2 minutes, this is refused.".to_string());
             Prompt {
-                title: "Allow Computer Use?".into(),
+                title: if folder {
+                    "Allow access to a folder?"
+                } else {
+                    "Allow Computer Use?"
+                }
+                .into(),
                 message: lines.join("\n\n"),
                 allow: "Allow".into(),
                 deny: "Don’t allow".into(),
             }
         }
         Locale::Vi => {
-            lines.push(if control {
-                format!("{agent} xin sử dụng máy tính này.")
-            } else {
-                format!("{agent} xin xem máy tính này.")
+            lines.push(match (folder, control) {
+                (true, true) => format!("{agent} xin đọc và thay đổi các tệp trong một thư mục."),
+                (true, false) => format!("{agent} xin đọc các tệp trong một thư mục."),
+                (false, true) => format!("{agent} xin sử dụng máy tính này."),
+                (false, false) => format!("{agent} xin xem máy tính này."),
             });
             lines.push(format!("Phạm vi: {resource}."));
             if !actions.is_empty() {
                 lines.push(format!("Trợ lý muốn: {}.", actions.join(", ")));
             }
             lines.push(
-                if foreground {
+                if folder {
+                    "Trợ lý chỉ truy cập được thư mục này và những gì bên trong, không gì khác trên máy tính."
+                } else if foreground {
                     "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào."
                 } else {
                     "Chạy nền. Bạn vẫn làm việc bình thường."
@@ -198,7 +223,12 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             ));
             lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
             Prompt {
-                title: "Cho phép điều khiển máy tính?".into(),
+                title: if folder {
+                    "Cho phép truy cập thư mục?"
+                } else {
+                    "Cho phép điều khiển máy tính?"
+                }
+                .into(),
                 message: lines.join("\n\n"),
                 allow: "Cho phép".into(),
                 deny: "Không cho phép".into(),
@@ -239,6 +269,34 @@ impl Drop for Dismiss {
     }
 }
 
+/// Gets the folder the person picked, as an absolute path, or `None` when they closed the
+/// picker without picking one.
+pub type Picked = Box<dyn FnOnce(Option<String>) + Send>;
+
+/// The system's folder picker, for a request asking the person to pick a folder. Nothing
+/// the WebView can call opens it, and the path it returns goes to the broker alone.
+pub trait FolderPicker: Send + Sync {
+    /// Shows the picker titled `title`; `done` gets what the person picked.
+    fn pick(&self, title: String, done: Picked);
+}
+
+/// The folder picker's title.
+pub fn picker_title(locale: Locale) -> String {
+    match locale {
+        Locale::En => "Choose the folder to share with the agent".into(),
+        Locale::Vi => "Chọn thư mục để chia sẻ với agent".into(),
+    }
+}
+
+/// The name the prompt shows for a folder the person picked: its own name, made plain.
+pub fn folder_label(path: &str) -> String {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path);
+    plain(name, MAX_LABEL_CHARS)
+}
+
 /// Shows consent prompts, one at a time.
 pub trait Prompter: Send + Sync {
     /// Shows `prompt`; `done` gets the answer. Dropping what it returns closes the prompt.
@@ -261,6 +319,7 @@ mod tests {
             },
             resource: "desktop:dev-1".into(),
             actions: vec!["pointer.click".into(), "keyboard.type".into()],
+            folder_label: None,
         }
     }
 
@@ -339,22 +398,65 @@ mod tests {
     #[test]
     fn says_what_the_request_applies_to() {
         assert_eq!(
-            resource_text("desktop:dev-1", Locale::En),
+            resource_text("desktop:dev-1", None, Locale::En),
             "the whole screen"
         );
         assert_eq!(
-            resource_text("app:com.apple.Safari", Locale::En),
+            resource_text("app:com.apple.Safari", None, Locale::En),
             "the app com.apple.Safari"
         );
         assert_eq!(
-            resource_text("app:org.gnome.Nautilus", Locale::Vi),
+            resource_text("app:org.gnome.Nautilus", None, Locale::Vi),
             "ứng dụng org.gnome.Nautilus"
         );
-        assert_eq!(resource_text("window:42", Locale::En), "one window");
+        assert_eq!(resource_text("window:42", None, Locale::En), "one window");
         assert_eq!(
-            resource_text("folder:/tmp/\u{202E}x", Locale::En),
-            "folder:/tmp/x"
+            resource_text("folder:fld-x", Some("Báo\u{202E} cáo"), Locale::En),
+            "the folder “Báo cáo”"
         );
-        assert_eq!(resource_text("app:", Locale::En), "app:");
+        assert_eq!(
+            resource_text("folder:pick", None, Locale::Vi),
+            "một thư mục bạn chọn"
+        );
+        assert_eq!(resource_text("app:", None, Locale::En), "app:");
+    }
+
+    #[test]
+    fn a_folder_request_names_the_folder_and_nothing_else() {
+        let mut r = request(None);
+        r.resource = "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+        r.actions = vec![
+            "files.list".into(),
+            "files.read".into(),
+            "files.write".into(),
+        ];
+        r.folder_label = Some("Meeting notes".into());
+        let p = prompt(&r, Locale::En, stop_keys(Os::Linux));
+        assert_eq!(p.title, "Allow access to a folder?");
+        assert!(p
+            .message
+            .starts_with("BillingBot asks to read and change the files in a folder."));
+        assert!(p.message.contains("On: the folder “Meeting notes”."));
+        assert!(p.message.contains("nothing else on this computer"));
+        assert!(!p.message.contains("takes over the screen"));
+        r.mode.access = "observe".into();
+        let vi = prompt(&r, Locale::Vi, stop_keys(Os::Linux));
+        assert_eq!(vi.title, "Cho phép truy cập thư mục?");
+        assert!(vi
+            .message
+            .starts_with("BillingBot xin đọc các tệp trong một thư mục."));
+        assert!(vi.message.contains("Phạm vi: thư mục “Meeting notes”."));
+    }
+
+    #[test]
+    fn a_picked_folder_is_named_by_its_own_plain_name() {
+        assert_eq!(folder_label("/home/someone/Báo cáo"), "Báo cáo");
+        assert_eq!(folder_label("/x/a\u{202E}b"), "ab");
+        assert_eq!(
+            folder_label(&format!("/x/{}", "y".repeat(100)))
+                .chars()
+                .count(),
+            65
+        );
     }
 }

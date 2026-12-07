@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 
-use super::consent::{Dismiss, Done, Locale, Prompt, Prompter};
+use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
 use super::gateway::{Gateway, GatewayFailure, Pending};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
@@ -219,8 +219,30 @@ impl FakePrompter {
     }
 }
 
+/// Folder pickers opened, by title, and their answers still to give.
+#[derive(Default)]
+struct FakePicker {
+    titles: Mutex<Vec<String>>,
+    answers: Mutex<Vec<Picked>>,
+}
+
+impl FolderPicker for FakePicker {
+    fn pick(&self, title: String, done: Picked) {
+        self.titles.lock().unwrap().push(title);
+        self.answers.lock().unwrap().push(done);
+    }
+}
+
+impl FakePicker {
+    fn answer_first(&self, path: Option<&str>) {
+        let done = self.answers.lock().unwrap().remove(0);
+        done(path.map(str::to_owned));
+    }
+}
+
 struct Harness {
     handle: Handle,
+    picker: Arc<FakePicker>,
     server: Arc<Mutex<ServerState>>,
     prompter: Arc<FakePrompter>,
     brokers: mpsc::UnboundedReceiver<FakeBroker>,
@@ -286,6 +308,7 @@ fn harness(setup: Setup) -> Harness {
         tickets: 0,
     }));
     let prompter = Arc::new(FakePrompter::default());
+    let picker = Arc::new(FakePicker::default());
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let mut cfg = Config::new(
@@ -310,11 +333,13 @@ fn harness(setup: Setup) -> Harness {
             .gateway
             .then(|| Arc::new(FakeGateway(server.clone())) as Arc<dyn Gateway>),
         prompter: prompter.clone(),
+        picker: picker.clone(),
         opt_in: OptInStore::new(Some(dir.join("opt-in.json"))),
         notify: Arc::new(move |view: &ComputerUseView| seen.lock().unwrap().push(view.clone())),
     };
     Harness {
         handle: start(cfg, deps),
+        picker,
         server,
         prompter,
         brokers,
@@ -968,6 +993,85 @@ async fn an_unanswered_prompt_is_a_deny_and_a_late_answer_is_dropped() {
     );
     h.prompter.answer_first(true);
     assert!(broker.quiet().await, "the late allow is dropped");
+}
+
+fn folder_pick_request(id: &str) -> Value {
+    json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
+        "mode": {"access": "observe", "presence": "foreground"},
+        "resource": "folder:pick", "actions": ["files.list", "files.read"]})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_request_opens_the_picker_then_names_the_folder_picked() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(folder_pick_request("req-1")).await;
+    h.wait("picker", |_| !h.picker.titles.lock().unwrap().is_empty())
+        .await;
+    // No prompt until a folder is picked.
+    assert!(h.prompter.shown.lock().unwrap().is_empty());
+    h.picker.answer_first(Some("/home/someone/Meeting notes"));
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    let shown = h.prompter.shown.lock().unwrap()[0].clone();
+    assert_eq!(shown.title, "Allow access to a folder?");
+    assert!(
+        shown.message.contains("On: the folder “Meeting notes”."),
+        "{}",
+        shown.message
+    );
+    assert!(!shown.message.contains("/home/someone"));
+    h.prompter.answer_first(true);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "allow",
+            "folder_path": "/home/someone/Meeting notes"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_the_picker_or_denying_the_folder_grants_nothing() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(folder_pick_request("req-1")).await;
+    broker.send(folder_pick_request("req-2")).await;
+    h.wait("picker", |_| !h.picker.titles.lock().unwrap().is_empty())
+        .await;
+    h.picker.answer_first(None);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+    );
+    // The next request opens the picker again; a denied prompt sends no folder.
+    h.wait("second picker", |_| {
+        h.picker.titles.lock().unwrap().len() == 2
+    })
+    .await;
+    h.picker.answer_first(Some("/home/someone/Private"));
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    h.prompter.answer_first(false);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-2", "answer": "deny"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_picked_after_the_timeout_is_dropped() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker.send(folder_pick_request("req-1")).await;
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+    );
+    h.picker.answer_first(Some("/home/someone/Late"));
+    assert!(broker.quiet().await, "the late folder is dropped");
+    assert!(h.prompter.shown.lock().unwrap().is_empty());
 }
 
 fn consent_request(id: &str) -> Value {

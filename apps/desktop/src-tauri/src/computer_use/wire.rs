@@ -118,15 +118,33 @@ pub enum Answer {
     Deny,
 }
 
-pub fn consent(request_id: &str, answer: Answer) -> Option<HostLine> {
+/// The longest folder path the broker takes, in bytes.
+const MAX_FOLDER_PATH_BYTES: usize = 4096;
+
+/// `consent`. `folder_path` is the folder the person picked for a request naming
+/// `folder:pick`, sent only with an allow; it goes to the broker alone and never leaves
+/// the device.
+pub fn consent(request_id: &str, answer: Answer, folder_path: Option<&str>) -> Option<HostLine> {
     if !valid_id(request_id) {
         return None;
     }
-    let answer = match answer {
-        Answer::Allow => "allow",
-        Answer::Deny => "deny",
-    };
-    HostLine::new(json!({ "type": "consent", "request_id": request_id, "answer": answer }))
+    let mut line = json!({ "type": "consent", "request_id": request_id });
+    match answer {
+        Answer::Allow => {
+            line["answer"] = json!("allow");
+            if let Some(path) = folder_path {
+                let ok = !path.is_empty()
+                    && path.len() <= MAX_FOLDER_PATH_BYTES
+                    && !path.chars().any(char::is_control);
+                if !ok {
+                    return None;
+                }
+                line["folder_path"] = json!(path);
+            }
+        }
+        Answer::Deny => line["answer"] = json!("deny"),
+    }
+    HostLine::new(line)
 }
 
 pub fn stop() -> HostLine {
@@ -189,7 +207,13 @@ pub struct ConsentRequest {
     pub mode: Mode,
     pub resource: String,
     pub actions: Vec<String>,
+    /// For a request naming a folder picked before, the name it had when it was picked.
+    #[serde(default)]
+    pub folder_label: Option<String>,
 }
+
+/// The resource of a request asking the person to pick a folder.
+pub const FOLDER_PICK: &str = "folder:pick";
 
 /// A message from the broker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,7 +339,17 @@ mod tests {
             json!({"type": "connect", "ws_url": "wss://gw.example/ws", "relay_key": "rk_value", "device_id": "dev-1"})
         );
         assert_eq!(
-            text(consent("req-1", Answer::Deny)),
+            text(consent("req-1", Answer::Deny, None)),
+            json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
+        );
+        assert_eq!(
+            text(consent("req-1", Answer::Allow, Some("/home/someone/Notes"))),
+            json!({"type": "consent", "request_id": "req-1", "answer": "allow",
+                "folder_path": "/home/someone/Notes"})
+        );
+        // A deny never carries the folder.
+        assert_eq!(
+            text(consent("req-1", Answer::Deny, Some("/home/someone/Notes"))),
             json!({"type": "consent", "request_id": "req-1", "answer": "deny"})
         );
         assert_eq!(text(Some(stop())), json!({"type": "stop", "scope": "all"}));
@@ -344,7 +378,9 @@ mod tests {
         assert!(connect("wss://gw/ws", &Secret::new("has space".into()), "dev-1").is_none());
         assert!(connect("wss://gw/ws", &Secret::new(String::new()), "dev-1").is_none());
         assert!(connect("wss://gw/ws", &key, "dev/1").is_none());
-        assert!(consent("req 1", Answer::Allow).is_none());
+        assert!(consent("req 1", Answer::Allow, None).is_none());
+        assert!(consent("req-1", Answer::Allow, Some("")).is_none());
+        assert!(consent("req-1", Answer::Allow, Some("/a\nb")).is_none());
     }
 
     #[test]
@@ -380,6 +416,16 @@ mod tests {
             panic!("consent")
         };
         assert_eq!((c.request_id.as_str(), c.reason), ("req-1", None));
+        assert_eq!(c.folder_label, None);
+        let BrokerEvent::ConsentRequest(f) =
+            p(json!({"type": "consent_request", "request_id": "req-2",
+            "agent_name": "Bot", "mode": {"access": "observe", "presence": "foreground"},
+            "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "actions": ["files.read"],
+            "folder_label": "Notes"}))
+        else {
+            panic!("consent")
+        };
+        assert_eq!(f.folder_label.as_deref(), Some("Notes"));
         assert_eq!(
             p(
                 json!({"type": "activity", "command_id": "c", "action": "pointer.click", "at_ms": 5})
