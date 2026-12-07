@@ -8,22 +8,27 @@
 //! the native prompt. So with no consented grant, or with the device stopped, every
 //! command is refused; nothing here reaches the provider another way.
 
-use crate::ipc::{ActiveGrant, Answer, ConsentAnswer, ConsentRequest};
+use crate::ipc::{
+    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest,
+};
 use crate::output::encode_output;
+use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
-    action_access, parse_grant_request, Clock, ControlSession, DesktopAction, DesktopProvider,
-    Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received, Request,
-    RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    action_access, parse_approval_request, parse_grant_request, ApprovalRequest, Clock,
+    ControlSession, DesktopAction, DesktopProvider, Enablement, FilesAction, FolderProvider,
+    GrantCreate, GrantRequest, Received, Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS,
+    MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
-    Approval, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId, FolderOwner,
-    GenerationWentBack, Grant, GrantError, GrantStore, JournalError, LaneState, LoadOutcome,
-    Policy, Resolved, Risk, StopLane, StoreJournal, TargetState,
+    Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
+    FolderOwner, GenerationWentBack, Grant, GrantError, GrantStore, JournalError, LaneState,
+    LoadOutcome, Policy, Resolved, Risk, StopLane, StoreJournal, TargetState,
+    MAX_APPROVAL_LIFETIME_MS,
 };
 use dewee_device_protocol::{
-    is_folder_resource, parse_command, Access, CommandEnvelope, CommandId, DeviceId, FailureCode,
-    GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef, TargetId,
-    TenantId, UnknownReason, FOLDER_PICK,
+    is_folder_resource, parse_command, Access, ApprovalId, CommandEnvelope, CommandId, DeviceId,
+    FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef,
+    TargetId, TenantId, UnknownReason, FOLDER_PICK,
 };
 use std::collections::VecDeque;
 use std::fmt;
@@ -37,6 +42,41 @@ pub const MAX_PENDING_CONSENTS: usize = 8;
 /// How long a consent request stays pending without an answer: the Gateway's own grant
 /// request lifetime, after which it no longer creates the grant either.
 pub const CONSENT_REQUEST_TTL_MS: u64 = 120_000;
+
+/// The most approval requests waiting for the person's answer; a new one beyond it
+/// replaces the oldest.
+pub const MAX_PENDING_APPROVALS: usize = 8;
+
+/// How long an approval request waits for the person: the consent prompt's own timeout.
+/// Unanswered, it is a denial.
+pub const APPROVAL_REQUEST_TTL_MS: u64 = CONSENT_REQUEST_TTL_MS;
+
+/// How long an approval the person gave waits for its command, after which it is gone.
+pub const APPROVAL_VALID_MS: u64 = 5 * 60_000;
+
+/// The most approvals given and not used yet; a new one beyond it drops the oldest.
+pub const MAX_GIVEN_APPROVALS: usize = 32;
+
+/// Actions that run only with an approval the person gave in this device's own approval
+/// prompt, whatever the policy's mode: the action table's high-risk folder write.
+const APPROVED_HERE: [&str; 1] = ["files.write"];
+
+/// An approval request waiting for the person's answer in the approval prompt.
+#[derive(Debug)]
+struct PendingApproval {
+    request: ApprovalRequest,
+    owner: FolderOwner,
+    until_ms: u64,
+}
+
+/// An approval the person gave in the approval prompt, waiting for its one command.
+#[derive(Debug)]
+struct GivenApproval {
+    request: ApprovalRequest,
+    /// The person signed in when they gave it.
+    owner: FolderOwner,
+    expires_at_ms: u64,
+}
 
 /// A grant request waiting for the person's answer in the consent prompt.
 #[derive(Debug)]
@@ -230,6 +270,10 @@ pub struct Broker<P: DesktopProvider> {
     /// While any is pending, no input action runs: an agent must never answer the consent
     /// prompt itself by clicking or typing into it.
     pending: VecDeque<PendingConsent>,
+    /// Approval requests waiting for the person; input waits for them too.
+    approvals: VecDeque<PendingApproval>,
+    /// Approvals given and not used yet.
+    given: VecDeque<GivenApproval>,
     grants: Vec<Grant>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
@@ -315,6 +359,8 @@ impl<P: DesktopProvider> Broker<P> {
             device_id: None,
             connection: None,
             pending: VecDeque::new(),
+            approvals: VecDeque::new(),
+            given: VecDeque::new(),
             grants: Vec::new(),
             answered: VecDeque::new(),
             installation_generation: None,
@@ -378,6 +424,8 @@ impl<P: DesktopProvider> Broker<P> {
         self.store.stop_device();
         self.session.halt();
         self.pending.clear();
+        self.approvals.clear();
+        self.given.clear();
         self.grants.clear();
     }
 
@@ -626,12 +674,165 @@ impl<P: DesktopProvider> Broker<P> {
         self.pending.retain(|p| now < p.until_ms);
     }
 
-    /// True while a consent prompt waits for the person and `cmd` would press or move
-    /// input: the prompt is the person's alone to answer.
+    /// True while a consent or approval prompt waits for the person and `cmd` would press
+    /// or move input: the prompt is the person's alone to answer.
     fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
         self.end_unanswered_consents();
-        !self.pending.is_empty()
+        self.end_unanswered_approvals();
+        !(self.pending.is_empty() && self.approvals.is_empty())
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
+    }
+
+    /// The Gateway asks the person to approve one command before it sends it: the prompt
+    /// the host shows. Refused while stopped, for another installation, without a
+    /// connection, for a folder this device never minted for the person signed in, when it
+    /// does not pass the checks, or naming an approval already pending or given.
+    pub fn approval_request(&mut self, bytes: &[u8]) -> Result<ApprovalPrompt, FailureCode> {
+        self.sync_stop();
+        if self.is_stopped() {
+            return Err(FailureCode::Stopped);
+        }
+        let request = parse_approval_request(bytes)?;
+        if self.device_id.as_ref() != Some(&request.device_id) {
+            return Err(FailureCode::WrongDevice);
+        }
+        let owner = self.folder_owner().ok_or(FailureCode::CapabilityOff)?;
+        let folder_label = self.folder_label(&request.resource)?;
+        self.end_unanswered_approvals();
+        let id = &request.approval_id;
+        if self.approvals.iter().any(|p| &p.request.approval_id == id)
+            || self.given.iter().any(|g| &g.request.approval_id == id)
+        {
+            return Err(FailureCode::InvalidCommand);
+        }
+        if self.approvals.len() >= MAX_PENDING_APPROVALS {
+            self.approvals.pop_front();
+        }
+        let prompt = ApprovalPrompt {
+            approval_id: request.approval_id.clone(),
+            agent_name: request.agent_name.clone(),
+            resource: request.resource.clone(),
+            action: request.action.clone(),
+            folder_label,
+            preview: request.preview.as_ref().map(|p| {
+                let mode = match p.mode {
+                    dewee_desktop_control::WriteMode::Create => "create",
+                    dewee_desktop_control::WriteMode::Replace => "replace",
+                };
+                (p.path.clone(), mode, p.bytes)
+            }),
+        };
+        let until_ms = self.clock.now_ms().saturating_add(APPROVAL_REQUEST_TTL_MS);
+        self.approvals.push_back(PendingApproval {
+            request,
+            owner,
+            until_ms,
+        });
+        Ok(prompt)
+    }
+
+    /// The person's answer in the approval prompt, as the decision the relay sends. An
+    /// allow is kept for the one command that names it, for [`APPROVAL_VALID_MS`]; while
+    /// stopped, or for another person than the one now signed in, it is a denial.
+    pub fn answer_approval(
+        &mut self,
+        answer: &ApprovalAnswer,
+    ) -> Result<ApprovalResolve, ConsentAnswerError> {
+        self.sync_stop();
+        self.end_unanswered_approvals();
+        let index = self
+            .approvals
+            .iter()
+            .position(|p| p.request.approval_id == answer.approval_id)
+            .ok_or(ConsentAnswerError::UnknownRequest)?;
+        let Some(PendingApproval { request, owner, .. }) = self.approvals.remove(index) else {
+            return Err(ConsentAnswerError::UnknownRequest);
+        };
+        let approved = answer.answer == Answer::Allow
+            && !self.is_stopped()
+            && self.folder_owner().as_ref() == Some(&owner);
+        let resolve = ApprovalResolve {
+            device_id: request.device_id.clone(),
+            approval_id: request.approval_id.clone(),
+            decision: if approved {
+                Decision::Approved
+            } else {
+                Decision::Denied
+            },
+        };
+        if approved {
+            if self.given.len() >= MAX_GIVEN_APPROVALS {
+                self.given.pop_front();
+            }
+            let expires_at_ms = self.clock.now_ms().saturating_add(APPROVAL_VALID_MS);
+            self.given.push_back(GivenApproval {
+                request,
+                owner,
+                expires_at_ms,
+            });
+        }
+        Ok(resolve)
+    }
+
+    /// The approval requests' ids still waiting for the person, oldest first.
+    pub fn pending_approvals(&mut self) -> Vec<ApprovalId> {
+        self.end_unanswered_approvals();
+        self.approvals
+            .iter()
+            .map(|p| p.request.approval_id.clone())
+            .collect()
+    }
+
+    /// Drops the approval requests whose time ran out unanswered, and the given approvals
+    /// no command used in time.
+    fn end_unanswered_approvals(&mut self) {
+        let now = self.clock.now_ms();
+        self.approvals.retain(|p| now < p.until_ms);
+        self.given.retain(|g| now < g.expires_at_ms);
+    }
+
+    /// The approval `cmd` carries, when this device's prompt gave it for exactly this
+    /// command's resource, action and parameters, to the person signed in, and it is
+    /// still unused and in time. It is used up here: a command sent again under another
+    /// id asks again. Any other approval the command carries counts for nothing.
+    fn take_approval(
+        &mut self,
+        cmd: &CommandEnvelope,
+        connection: &Connection,
+    ) -> Option<Approval> {
+        let carried = cmd.approval.as_ref()?;
+        self.end_unanswered_approvals();
+        let owner = FolderOwner {
+            tenant_id: connection.tenant_id.clone(),
+            principal_id: connection.principal_id.clone(),
+        };
+        let index = self.given.iter().position(|g| {
+            g.request.approval_id == carried.approval_id
+                && g.request.params_digest == carried.params_digest
+                && g.request.resource == cmd.resource
+                && g.request.action == cmd.action
+                && g.request.device_id == cmd.device_id
+                && g.owner == owner
+        })?;
+        let given = self.given.remove(index)?;
+        // Checked here against the prompt's own time; the store records the use, and an
+        // approval given after the store opened outlives anything it may refuse from
+        // before a restart.
+        let expires_at_ms = self.clock.now_ms().saturating_add(MAX_APPROVAL_LIFETIME_MS);
+        Some(Approval {
+            approver_id: owner.principal_id,
+            approver_kind: ApproverKind::Human,
+            command_id: cmd.command_id.clone(),
+            step_up: false,
+            workspace: owner.tenant_id,
+            agent: cmd.agent_id.clone(),
+            device: cmd.device_id.clone(),
+            resource: cmd.resource.clone(),
+            action: cmd.action.clone(),
+            params_digest: given.request.params_digest,
+            policy_epoch: connection.policy.epoch,
+            expires_at_ms,
+        })
     }
 
     /// A grant the Gateway created from the consent `consent_id`. The store accepts it
@@ -751,10 +952,22 @@ impl<P: DesktopProvider> Broker<P> {
         // same command sent again is still refused; a new command runs once the consent
         // has ended (allowed, denied or timed out).
         let consent_pending = self.input_waits_for_consent(parsed.command());
-        let result = match (&self.connection, &self.device_id) {
+        let result = match (self.connection.clone(), self.device_id.clone()) {
             _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
+            // An approval for other arguments is refused before it is looked up, so it
+            // spends nothing.
+            (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
+                Err(RunError::Refused(FailureCode::ApprovalMismatch))
+            }
             (Some(connection), Some(device_id)) => {
-                let ctx = self.context(connection, device_id);
+                let ctx = self.context(&connection, &device_id);
+                // An approval counts only when this device's own prompt gave it. An action
+                // that needs one is never inside the session grant alone.
+                let local = self.take_approval(parsed.command(), &connection);
+                let approval = local.as_ref().or(inputs.approval);
+                let approved_here = APPROVED_HERE.contains(&parsed.action.as_str());
+                let within_session_grant = inputs.within_session_grant && !approved_here;
+                let connection = &connection;
                 // A folder is open only while one of its commands runs, so nothing holds
                 // it open between commands; the run checks the grant and the folder.
                 let opened = open_folder(&mut self.session, &self.store, connection, &parsed);
@@ -764,9 +977,9 @@ impl<P: DesktopProvider> Broker<P> {
                     ctx: &ctx,
                     store: &self.store,
                     policy: &connection.policy,
-                    approval: inputs.approval,
+                    approval,
                     gateway_risk: inputs.gateway_risk,
-                    within_session_grant: inputs.within_session_grant,
+                    within_session_grant,
                 });
                 if let (Some(id), Some(folders)) = (opened, self.session.folders_mut()) {
                     folders.close(&id);

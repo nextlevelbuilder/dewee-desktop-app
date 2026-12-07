@@ -684,6 +684,13 @@ impl Link {
                     },
                 ))
             }
+            Outbound::ApprovalResolve(resolve) => {
+                let params = wire::raw(&resolve)?;
+                Some((
+                    wire::request(id, names::APPROVAL_RESOLVE, &params),
+                    Pending::DeviceMessage,
+                ))
+            }
             // Taken by `serve`, which sends the latest list once the displays settle.
             Outbound::DisplaysChanged => None,
             Outbound::ControlState(state) => {
@@ -925,6 +932,9 @@ impl Link {
             Some(names::COMMAND) => self.post(session, RelayEvent::Command(payload.to_vec())),
             Some(names::GRANT_REQUEST) => {
                 self.post(session, RelayEvent::GrantRequest(payload.to_vec()))
+            }
+            Some(names::APPROVAL_REQUEST) => {
+                self.post(session, RelayEvent::ApprovalRequest(payload.to_vec()))
             }
             Some(names::CANCEL) => {
                 // Recorded here, at once, so a command still queued behind the one running

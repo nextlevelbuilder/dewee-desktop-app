@@ -136,6 +136,8 @@ pub enum RelayEvent {
     Command(Vec<u8>),
     /// A `computer.grant.request`, as sent.
     GrantRequest(Vec<u8>),
+    /// A `computer.approval.request`, as sent.
+    ApprovalRequest(Vec<u8>),
     /// The Gateway created a grant from this device's consent.
     GrantCreated(Box<WireGrant>),
     /// The Gateway refused `computer.grant.create` for this consent id, or answered it
@@ -176,6 +178,8 @@ pub enum Outbound {
     Device(OutgoingMessage),
     /// A grant after the person's consent.
     GrantCreate(GrantCreate),
+    /// The person's decision on an approval request.
+    ApprovalResolve(wire::ApprovalResolve),
     /// The local stop lane's state.
     ControlState(LaneReport),
     /// The displays changed: the link sends the latest list once they settle.

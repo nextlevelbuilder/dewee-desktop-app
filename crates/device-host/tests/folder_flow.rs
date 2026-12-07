@@ -12,9 +12,10 @@ use dewee_device_broker::{
 use dewee_device_host::broker::{
     Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
 };
-use dewee_device_host::ipc::{Answer, BrokerMessage, ConsentAnswer};
+use dewee_device_host::ipc::{Answer, ApprovalAnswer, BrokerMessage, ConsentAnswer};
 use dewee_device_protocol::{
-    DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef, TenantId,
+    params_digest, ApprovalId, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId,
+    RequestId, ResourceRef, TenantId,
 };
 use dewee_provider_files::FileFolders;
 use serde_json::{json, Value};
@@ -94,6 +95,8 @@ impl Env {
         }
         broker.set_device_id(DeviceId::new("dev-1").unwrap());
         broker.set_connection(Some(connection("user-1")));
+        // Time passes after the store opens, as it does before anyone answers a prompt.
+        now.fetch_add(1_000, Ordering::SeqCst);
         Self {
             broker,
             now,
@@ -183,9 +186,72 @@ impl Env {
     }
 
     fn command(&mut self, resource: &ResourceRef, action: &str, args: Value) -> Vec<u8> {
+        self.command_with(resource, action, args, None)
+    }
+
+    /// The Gateway's approval request for `action` with `args` on `resource`.
+    fn approval_request(
+        &self,
+        id: &str,
+        resource: &ResourceRef,
+        action: &str,
+        args: &Value,
+    ) -> Vec<u8> {
+        let mut request = json!({
+            "device_id": "dev-1",
+            "approval_id": id,
+            "agent_name": "Research assistant",
+            "resource": resource.as_str(),
+            "action": action,
+            "params_digest": params_digest(args.as_object().unwrap()),
+        });
+        if action == "files.write" {
+            let bytes = STANDARD
+                .decode(args["content_base64"].as_str().unwrap())
+                .unwrap()
+                .len();
+            request["preview"] =
+                json!({"path": args["path"], "mode": args["mode"], "bytes": bytes});
+        }
+        request.to_string().into_bytes()
+    }
+
+    /// Asks the person to approve `args`, answers `answer`, and returns the command that
+    /// carries the approval.
+    fn approved(
+        &mut self,
+        id: &str,
+        resource: &ResourceRef,
+        args: Value,
+        answer: Answer,
+    ) -> Vec<u8> {
+        let request = self.approval_request(id, resource, "files.write", &args);
+        let prompt = self.broker.approval_request(&request).unwrap();
+        let line = BrokerMessage::ApprovalRequest(prompt).to_line();
+        self.sent.push(line);
+        let resolve = self
+            .broker
+            .answer_approval(&ApprovalAnswer {
+                approval_id: ApprovalId::new(id).unwrap(),
+                answer,
+            })
+            .unwrap();
+        self.sent.push(serde_json::to_string(&resolve).unwrap());
+        let approval =
+            json!({"approval_id": id, "params_digest": params_digest(args.as_object().unwrap())});
+        self.command_with(resource, "files.write", args, Some(approval))
+    }
+
+    fn command_with(
+        &mut self,
+        resource: &ResourceRef,
+        action: &str,
+        args: Value,
+        approval: Option<Value>,
+    ) -> Vec<u8> {
         self.next += 1;
         let issued = self.now.load(Ordering::SeqCst);
-        json!({
+        let mut cmd = json!({
             "v": 1,
             "command_id": format!("cmd-{}", self.next),
             "trace_id": "trace-1",
@@ -204,9 +270,11 @@ impl Env {
             "lease_generation": self.broker.lease_generation(resource),
             "issued_at_ms": issued,
             "deadline_ms": issued + 30_000,
-        })
-        .to_string()
-        .into_bytes()
+        });
+        if let Some(approval) = approval {
+            cmd["approval"] = approval;
+        }
+        cmd.to_string().into_bytes()
     }
 
     fn run_bytes(&mut self, bytes: &[u8]) -> Value {
@@ -232,7 +300,7 @@ impl Env {
             assert!(!line.contains(&parent.replace('\\', "\\\\")), "{line}");
             // The label is shown locally only: in the consent prompt to the host, never
             // in anything sent to the Gateway.
-            if !line.contains("consent_request") {
+            if !line.contains("consent_request") && !line.contains("approval_request") {
                 assert!(
                     !line.contains(folder),
                     "the folder name left the broker: {line}"
@@ -277,11 +345,13 @@ fn a_picked_folder_is_granted_by_its_id_and_its_files_reached_through_it() {
         json!({"content_base64": STANDARD.encode(b"hello folder"), "size_bytes": 12, "truncated": false})
     );
 
-    // A write sent again is answered from memory: it writes once.
-    let write = env.command(
+    // A write runs only with the person's approval from this device's prompt; sent
+    // again, it is answered from memory and writes once.
+    let write = env.approved(
+        "apr-1",
         &resource,
-        "files.write",
         json!({"path": "draft.md", "content_base64": STANDARD.encode(b"draft"), "mode": "create"}),
+        Answer::Allow,
     );
     let first = env.run_bytes(&write);
     assert_eq!(
@@ -292,11 +362,13 @@ fn a_picked_folder_is_granted_by_its_id_and_its_files_reached_through_it() {
     assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"draft");
     assert_eq!(env.run_bytes(&write), first);
     // A new write in create mode finds the file there.
-    let again = env.run(
+    let again = env.approved(
+        "apr-2",
         &resource,
-        "files.write",
         json!({"path": "draft.md", "content_base64": STANDARD.encode(b"other"), "mode": "create"}),
+        Answer::Allow,
     );
+    let again = env.run_bytes(&again);
     assert_eq!(again["outcome"]["code"], "path_exists");
     assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"draft");
 
@@ -426,5 +498,142 @@ fn a_build_without_folder_access_neither_advertises_nor_asks_for_folders() {
     assert_eq!(
         env.ask("req-pick", "folder:pick").err(),
         Some(FailureCode::UnsupportedEnvironment)
+    );
+}
+
+fn draft(text: &[u8]) -> Value {
+    json!({"path": "draft.md", "content_base64": STANDARD.encode(text), "mode": "create"})
+}
+
+#[test]
+fn a_write_runs_only_with_an_approval_given_here_once_for_those_parameters() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    // No approval, or one this device never gave: refused before any effect.
+    let bare = env.run(&resource, "files.write", draft(b"x"));
+    assert_eq!(bare["outcome"]["code"], "approval_required", "{bare}");
+    let foreign = json!({"approval_id": "apr-gw", "params_digest": params_digest(draft(b"x").as_object().unwrap())});
+    let bytes = env.command_with(&resource, "files.write", draft(b"x"), Some(foreign));
+    assert_eq!(
+        env.run_bytes(&bytes)["outcome"]["code"],
+        "approval_required"
+    );
+    // Denied in the prompt.
+    let denied = env.approved("apr-no", &resource, draft(b"x"), Answer::Deny);
+    assert_eq!(
+        env.run_bytes(&denied)["outcome"]["code"],
+        "approval_required"
+    );
+    assert!(!env.granted.join("draft.md").exists());
+    // Approved, then sent with other content: refused, and the approval is not spent.
+    let approved = env.approved("apr-ok", &resource, draft(b"approved"), Answer::Allow);
+    let mut other: Value = serde_json::from_slice(&approved).unwrap();
+    other["args"] = draft(b"something else");
+    other["command_id"] = json!("cmd-other");
+    let refused = env.run_bytes(&other.to_string().into_bytes());
+    assert_eq!(refused["outcome"]["code"], "approval_mismatch", "{refused}");
+    assert!(!env.granted.join("draft.md").exists());
+    // The approved command runs once; the approval is then spent.
+    let fresh = approved;
+    assert_eq!(env.run_bytes(&fresh)["outcome"]["status"], "succeeded");
+    let mut reused: Value = serde_json::from_slice(&fresh).unwrap();
+    reused["command_id"] = json!("cmd-reused");
+    reused["args"]["mode"] = json!("replace");
+    reused["approval"]["params_digest"] = json!(params_digest(reused["args"].as_object().unwrap()));
+    let reused = reused.to_string().into_bytes();
+    assert_eq!(
+        env.run_bytes(&reused)["outcome"]["code"],
+        "approval_required"
+    );
+    assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"approved");
+    env.assert_no_path_sent();
+}
+
+#[test]
+fn an_approval_prompt_names_the_folder_and_what_is_written_never_the_content() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"secret text"));
+    let prompt = env.broker.approval_request(&request).unwrap();
+    assert_eq!(prompt.folder_label.as_deref(), Some("Meeting notes"));
+    assert_eq!(prompt.preview, Some(("draft.md".into(), "create", 11)));
+    let line = BrokerMessage::ApprovalRequest(prompt).to_line();
+    assert!(!line.contains(&STANDARD.encode(b"secret text")));
+    // The same approval asked twice, a folder never minted here, another device.
+    assert_eq!(
+        env.broker.approval_request(&request).err(),
+        Some(FailureCode::InvalidCommand)
+    );
+    let unknown = ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap();
+    let request = env.approval_request("apr-2", &unknown, "files.write", &draft(b"x"));
+    assert_eq!(
+        env.broker.approval_request(&request).err(),
+        Some(FailureCode::WrongResource)
+    );
+    let mut other: Value = serde_json::from_slice(&env.approval_request(
+        "apr-3",
+        &resource,
+        "files.write",
+        &draft(b"x"),
+    ))
+    .unwrap();
+    other["device_id"] = json!("dev-2");
+    assert_eq!(
+        env.broker
+            .approval_request(other.to_string().as_bytes())
+            .err(),
+        Some(FailureCode::WrongDevice)
+    );
+}
+
+#[test]
+fn a_stop_ends_pending_and_given_approvals() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let given = env.approved("apr-1", &resource, draft(b"x"), Answer::Allow);
+    let request = env.approval_request("apr-2", &resource, "files.write", &draft(b"y"));
+    env.broker.approval_request(&request).unwrap();
+    env.broker.stop();
+    assert!(env.broker.pending_approvals().is_empty());
+    assert_eq!(
+        env.broker
+            .answer_approval(&ApprovalAnswer {
+                approval_id: ApprovalId::new("apr-2").unwrap(),
+                answer: Answer::Allow,
+            })
+            .err(),
+        Some(ConsentAnswerError::UnknownRequest)
+    );
+    env.broker.resume().unwrap();
+    assert_eq!(env.run_bytes(&given)["outcome"]["status"], "failed");
+    assert!(!env.granted.join("draft.md").exists());
+    // While stopped, no approval is asked.
+    env.broker.stop();
+    let request = env.approval_request("apr-3", &resource, "files.write", &draft(b"z"));
+    assert_eq!(
+        env.broker.approval_request(&request).err(),
+        Some(FailureCode::Stopped)
+    );
+}
+
+#[test]
+fn an_unanswered_approval_ends_as_a_denial() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"x"));
+    env.broker.approval_request(&request).unwrap();
+    env.now.fetch_add(
+        dewee_device_host::broker::APPROVAL_REQUEST_TTL_MS,
+        Ordering::SeqCst,
+    );
+    assert!(env.broker.pending_approvals().is_empty());
+    assert_eq!(
+        env.broker
+            .answer_approval(&ApprovalAnswer {
+                approval_id: ApprovalId::new("apr-1").unwrap(),
+                answer: Answer::Allow,
+            })
+            .err(),
+        Some(ConsentAnswerError::UnknownRequest)
     );
 }

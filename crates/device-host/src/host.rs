@@ -642,6 +642,14 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     Ok(())
                 }
             },
+            RelayEvent::ApprovalRequest(bytes) => match self.broker.approval_request(&bytes) {
+                Ok(prompt) => self.send(&BrokerMessage::ApprovalRequest(prompt)),
+                Err(code) => {
+                    // Unanswered, the Gateway's request ends as a denial.
+                    eprintln!("dewee-device-broker: relay: approval request refused: {code}");
+                    Ok(())
+                }
+            },
             RelayEvent::GrantCreated(wire) => {
                 let Some(s) = &self.session else {
                     return Ok(());
@@ -862,6 +870,17 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                     eprintln!("dewee-device-broker: {e}");
                     self.error(ErrorCode::ConsentFailed, "consent not recorded")
                 }
+            },
+            HostMessage::Approval(answer) => match self.broker.answer_approval(&answer) {
+                Ok(resolve) => {
+                    // Without an attached socket the decision is not sent; the Gateway's
+                    // request then ends unanswered, as a denial.
+                    if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                        relay.send(session.id, Outbound::ApprovalResolve(resolve));
+                    }
+                    Flow::Continue
+                }
+                Err(_) => self.error(ErrorCode::UnknownRequest, "no pending approval request"),
             },
             HostMessage::Stop => {
                 self.broker.stop();

@@ -9,7 +9,7 @@
 
 use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
-    strict, ActionName, AgentId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
+    strict, ActionName, AgentId, ApprovalId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
 };
 use dewee_relay_url::RelayUrl;
 use serde::de::IgnoredAny;
@@ -187,6 +187,15 @@ impl fmt::Debug for ConsentAnswer {
     }
 }
 
+/// `approval`: the answer to an `approval_request`. Closing the prompt is a deny.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalAnswer {
+    /// The approval answered.
+    pub approval_id: ApprovalId,
+    /// Allow or deny.
+    pub answer: Answer,
+}
+
 /// A message from the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostMessage {
@@ -198,6 +207,8 @@ pub enum HostMessage {
     Connect(Connect),
     /// The person's consent answer.
     Consent(ConsentAnswer),
+    /// The person's answer in the approval prompt.
+    Approval(ApprovalAnswer),
     /// The person pressed stop; `scope` is `all`.
     Stop,
     /// The person resumed.
@@ -252,6 +263,15 @@ struct ConsentWire {
     lifetime_s: Option<u64>,
     #[serde(default)]
     folder_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApprovalWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    approval_id: ApprovalId,
+    answer: Answer,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +360,12 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
                 folder_path: w.folder_path,
             }))
         }
+        "approval" => body::<ApprovalWire>(line).map(|w| {
+            HostMessage::Approval(ApprovalAnswer {
+                approval_id: w.approval_id,
+                answer: w.answer,
+            })
+        }),
         "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
         "resume" => body::<Empty>(line).map(|_| HostMessage::Resume),
         "shutdown" => body::<Empty>(line).map(|_| HostMessage::Shutdown),
@@ -418,6 +444,25 @@ pub struct ConsentRequest {
     /// For a request naming a folder picked before, its name as the person saw it when
     /// they picked it. Never its path.
     pub folder_label: Option<String>,
+}
+
+/// `approval_request`: what the native approval prompt shows for one command. Every
+/// field is the Gateway's and checked; the folder's name is this device's own. No content
+/// is shown, only where a write goes and how much it writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalPrompt {
+    /// The approval; the answer names it.
+    pub approval_id: ApprovalId,
+    /// The agent's name as the Gateway knows it.
+    pub agent_name: String,
+    /// The resource the command acts on.
+    pub resource: ResourceRef,
+    /// The command's action.
+    pub action: ActionName,
+    /// For a folder, its name when it was picked.
+    pub folder_label: Option<String>,
+    /// For a write: the path below the folder, `create` or `replace`, and the size.
+    pub preview: Option<(String, &'static str, u64)>,
 }
 
 /// `activity`: a command reached the provider.
@@ -524,6 +569,8 @@ pub enum BrokerMessage {
     State(StateReport),
     /// Ask the person.
     ConsentRequest(ConsentRequest),
+    /// An approval request the native approval prompt shows.
+    ApprovalRequest(ApprovalPrompt),
     /// A command ran.
     Activity(Activity),
     /// The relay key expired or the socket closed; the host fetches a new one.
@@ -607,6 +654,24 @@ impl BrokerMessage {
                     body.insert("folder_label".into(), Value::String(label.clone()));
                 }
                 Self::typed("consent_request", body)
+            }
+            Self::ApprovalRequest(a) => {
+                let mut body = object(json!({
+                    "approval_id": a.approval_id,
+                    "agent_name": a.agent_name,
+                    "resource": a.resource,
+                    "action": a.action,
+                }));
+                if let Some(label) = &a.folder_label {
+                    body.insert("folder_label".into(), Value::String(label.clone()));
+                }
+                if let Some((path, mode, bytes)) = &a.preview {
+                    body.insert(
+                        "preview".into(),
+                        json!({ "path": path, "mode": mode, "bytes": bytes }),
+                    );
+                }
+                Self::typed("approval_request", body)
             }
             Self::Activity(a) => Self::typed(
                 "activity",
@@ -754,6 +819,13 @@ mod tests {
         assert!(!format!("{p:?}").contains("someone"), "{p:?}");
 
         assert_eq!(
+            parse(json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"})).unwrap(),
+            HostMessage::Approval(ApprovalAnswer {
+                approval_id: ApprovalId::new("apr-1").unwrap(),
+                answer: Answer::Allow,
+            })
+        );
+        assert_eq!(
             parse(json!({"type": "stop", "scope": "all"})).unwrap(),
             HostMessage::Stop
         );
@@ -809,6 +881,9 @@ mod tests {
             json!({"type": "consent", "request_id": "req-1", "answer": "maybe"}),
             json!({"type": "consent", "request_id": "req-1", "answer": "allow", "lifetime_s": -1}),
             json!({"type": "consent", "answer": "allow"}),
+            json!({"type": "approval", "approval_id": "apr 1", "answer": "allow"}),
+            json!({"type": "approval", "approval_id": "apr-1", "answer": "allow", "path": "x"}),
+            json!({"type": "approval", "approval_id": "apr-1"}),
             json!({"type": "consent", "request_id": "req-1", "answer": "allow", "folder_path": ""}),
             json!({"type": "consent", "request_id": "req-1", "answer": "allow", "folder_path": "/a\nb"}),
             json!({"type": "consent", "request_id": "req-1", "answer": "allow", "folder_path": 1}),
@@ -992,6 +1067,22 @@ mod tests {
             ..request
         }));
         assert_eq!(folder["folder_label"], "Reports");
+        let approval = line(BrokerMessage::ApprovalRequest(ApprovalPrompt {
+            approval_id: ApprovalId::new("apr-1").unwrap(),
+            agent_name: "Research assistant".into(),
+            resource: ResourceRef::new(format!("folder:fld-{}", "a".repeat(26))).unwrap(),
+            action: ActionName::new("files.write").unwrap(),
+            folder_label: Some("Reports".into()),
+            preview: Some(("notes/draft.md".into(), "create", 12)),
+        }));
+        assert_eq!(
+            approval,
+            json!({"type": "approval_request", "approval_id": "apr-1",
+                "agent_name": "Research assistant",
+                "resource": format!("folder:fld-{}", "a".repeat(26)),
+                "action": "files.write", "folder_label": "Reports",
+                "preview": {"path": "notes/draft.md", "mode": "create", "bytes": 12}})
+        );
         assert_eq!(
             line(BrokerMessage::Activity(Activity {
                 command_id: "cmd-1".into(),
