@@ -1019,8 +1019,7 @@ impl GrantStore {
         }
         let mut bits = [0u8; 16];
         getrandom::getrandom(&mut bits).map_err(|_| ConsentError::NoRandomness)?;
-        let hex: String = bits.iter().map(|b| format!("{b:02x}")).collect();
-        let id = ConsentId(format!("cns-{hex}"));
+        let id = ConsentId(format!("cns-{}", dewee_device_protocol::lower_hex(&bits)));
         let expires_at_ms = self.consent_clock_ms.saturating_add(CONSENT_TTL_MS);
         let consent = Consent {
             scope,

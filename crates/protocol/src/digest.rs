@@ -19,10 +19,29 @@ use sha2::{Digest, Sha256};
 /// The canonical parameters digest of `args`: 64 lowercase hex characters.
 pub fn params_digest(args: &Map<String, Value>) -> String {
     let canonical = canonical_params(args);
-    Sha256::digest(canonical.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    lower_hex(&Sha256::digest(canonical.as_bytes()))
+}
+
+/// `bytes` as lowercase hex, two characters per byte.
+pub fn lower_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        hex.push(char::from(DIGITS[usize::from(b >> 4)]));
+        hex.push(char::from(DIGITS[usize::from(b & 0x0f)]));
+    }
+    hex
+}
+
+#[cfg(test)]
+mod lower_hex_tests {
+    use super::lower_hex;
+
+    #[test]
+    fn pads_every_byte_to_two_lowercase_digits() {
+        assert_eq!(lower_hex(&[]), "");
+        assert_eq!(lower_hex(&[0x00, 0x0a, 0xff, 0x7b]), "000aff7b");
+    }
 }
 
 /// The RFC 8785 serialization of `args` that [`params_digest`] hashes.

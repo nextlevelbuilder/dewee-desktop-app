@@ -514,7 +514,7 @@ const STALE_TEMP: Duration = Duration::from_secs(3600);
 fn temp_name() -> Option<String> {
     let mut bits = [0u8; 12];
     getrandom::getrandom(&mut bits).ok()?;
-    let hex: String = bits.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = dewee_device_protocol::lower_hex(&bits);
     Some(format!("{TEMP_PREFIX}{hex}.tmp"))
 }
 
