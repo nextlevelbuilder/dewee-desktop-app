@@ -15,6 +15,7 @@
 //! - Secure-store calls run on blocking threads; listing reads a cached copy.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1883,7 +1884,12 @@ fn expiry(expires_in: u64) -> Instant {
 fn new_sign_in_id() -> Option<String> {
     let mut bytes = [0u8; 12];
     getrandom::fill(&mut bytes).ok()?;
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    let mut id = String::with_capacity(24);
+    for b in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    Some(id)
 }
 
 fn now_ms() -> u64 {

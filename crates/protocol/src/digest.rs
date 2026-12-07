@@ -33,17 +33,6 @@ pub fn lower_hex(bytes: &[u8]) -> String {
     hex
 }
 
-#[cfg(test)]
-mod lower_hex_tests {
-    use super::lower_hex;
-
-    #[test]
-    fn pads_every_byte_to_two_lowercase_digits() {
-        assert_eq!(lower_hex(&[]), "");
-        assert_eq!(lower_hex(&[0x00, 0x0a, 0xff, 0x7b]), "000aff7b");
-    }
-}
-
 /// The RFC 8785 serialization of `args` that [`params_digest`] hashes.
 ///
 /// Every `Map` this crate parses is already I-JSON: valid UTF-8, no repeated member names
@@ -166,6 +155,12 @@ fn ecma_number(f: f64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lower_hex_pads_every_byte_to_two_lowercase_digits() {
+        assert_eq!(lower_hex(&[]), "");
+        assert_eq!(lower_hex(&[0x00, 0x0a, 0xff, 0x7b]), "000aff7b");
+    }
 
     /// RFC 8785 Appendix B number vectors, by IEEE 754 bit pattern.
     #[test]
