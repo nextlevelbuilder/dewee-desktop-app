@@ -14,7 +14,8 @@ use cap_std::fs::{Dir, File, Metadata, OpenOptions};
 use dewee_desktop_control::{EntryKind, FolderEntry, Permission, ProviderError, WriteMode};
 use dewee_device_broker::FolderIdentity;
 use dewee_device_protocol::{
-    is_file_entry_name, validate_file_path, MAX_FILE_BYTES, MAX_FILE_LIST_ENTRIES,
+    is_disguising_char, is_file_entry_name, validate_file_path, MAX_FILE_BYTES,
+    MAX_FILE_LIST_ENTRIES,
 };
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -125,7 +126,7 @@ pub fn folder_label(path: &Path) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !is_format(*c))
+        .filter(|c| !is_disguising_char(*c))
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut label: String = collapsed.chars().take(MAX_LABEL_CHARS).collect();
@@ -139,13 +140,6 @@ pub fn folder_label(path: &Path) -> String {
     } else {
         label
     }
-}
-
-/// Unicode format characters that can reorder or hide text.
-fn is_format(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 /// Checks `path` again, as the action table did, so a path that would leave the folder
@@ -520,6 +514,7 @@ mod tests {
     fn labels_are_short_plain_text() {
         assert_eq!(folder_label(Path::new("/home/a/Báo cáo")), "Báo cáo");
         assert_eq!(folder_label(Path::new("/x/a\u{202E}b\n c")), "ab c");
+        assert_eq!(folder_label(Path::new("/x/a\u{06DD}b\u{13430}c")), "abc");
         let long = format!("/x/{}", "y".repeat(100));
         let label = folder_label(Path::new(&long));
         assert_eq!(label.chars().count(), MAX_LABEL_CHARS);

@@ -3,8 +3,8 @@
 //! `folder:<folder_id>`; the folder's path stays on this device and is never sent.
 
 use dewee_device_protocol::{
-    is_folder_id, NameError, PrincipalId, ResourceRef, TenantId, FOLDER_ID_CHARS, FOLDER_ID_PREFIX,
-    FOLDER_RESOURCE_PREFIX,
+    is_disguising_char, is_folder_id, NameError, PrincipalId, ResourceRef, TenantId,
+    FOLDER_ID_CHARS, FOLDER_ID_PREFIX, FOLDER_RESOURCE_PREFIX,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -131,15 +131,8 @@ impl PickedFolder {
             && !self.path.chars().any(char::is_control)
             && (1..=MAX_FOLDER_LABEL_CHARS).contains(&n)
             && self.label.trim() == self.label
-            && !self.label.chars().any(|c| c.is_control() || is_format(c))
+            && !self.label.chars().any(is_disguising_char)
     }
-}
-
-/// Unicode format characters that can reorder or hide text.
-pub(crate) fn is_format(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2028}' | '\u{2029}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 impl fmt::Debug for PickedFolder {
@@ -274,6 +267,10 @@ mod tests {
             ("/tmp/x", ""),
             ("/tmp/x", " x"),
             ("/tmp/x", "a\u{202E}b"),
+            // Every format character of the protocol's list, not only bidi ones.
+            ("/tmp/x", "a\u{0600}b"),
+            ("/tmp/x", "a\u{1D173}b"),
+            ("/tmp/x", "a\u{2028}b"),
             ("/tmp/x", "a\nb"),
             ("/tmp/x", long.as_str()),
             ("/tmp/\u{0}x", "x"),
