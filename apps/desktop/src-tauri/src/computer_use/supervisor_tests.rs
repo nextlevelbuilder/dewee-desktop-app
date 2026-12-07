@@ -1074,6 +1074,56 @@ async fn a_folder_picked_after_the_timeout_is_dropped() {
     assert!(h.prompter.shown.lock().unwrap().is_empty());
 }
 
+fn approval_request(id: &str) -> Value {
+    json!({"type": "approval_request", "approval_id": id, "agent_name": "Bot",
+        "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
+        "folder_label": "Meeting notes",
+        "preview": {"path": "draft.md", "mode": "create", "bytes": 5}})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_request_gets_its_own_prompt_in_turn_and_its_answer() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(consent_request("req-1")).await;
+    broker.send(approval_request("apr-1")).await;
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // One prompt at a time: the approval waits behind the consent.
+    assert_eq!(h.prompter.shown.lock().unwrap().len(), 1);
+    h.prompter.answer_first(false);
+    assert_eq!(broker.recv().await["request_id"], "req-1");
+    h.wait("approval", |_| h.prompter.shown.lock().unwrap().len() == 2)
+        .await;
+    let shown = h.prompter.shown.lock().unwrap()[1].clone();
+    assert_eq!(shown.title, "Allow this change?");
+    assert!(shown
+        .message
+        .contains("File: draft.md (a new file, 5 bytes)."));
+    h.prompter.answer_first(true);
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_approval_is_a_deny() {
+    let mut h = harness(Setup {
+        consent_timeout: Duration::from_millis(100),
+        ..Setup::default()
+    });
+    let mut broker = h.connected().await;
+    broker.send(approval_request("apr-1")).await;
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "approval", "approval_id": "apr-1", "answer": "deny"})
+    );
+    h.prompter.answer_first(true);
+    assert!(broker.quiet().await, "the late allow is dropped");
+}
+
 fn consent_request(id: &str) -> Value {
     json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
         "mode": {"access": "observe", "presence": "background"},

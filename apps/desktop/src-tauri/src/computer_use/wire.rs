@@ -147,6 +147,18 @@ pub fn consent(request_id: &str, answer: Answer, folder_path: Option<&str>) -> O
     HostLine::new(line)
 }
 
+/// `approval`: the person's answer in the approval prompt.
+pub fn approval(approval_id: &str, answer: Answer) -> Option<HostLine> {
+    if !valid_id(approval_id) {
+        return None;
+    }
+    let answer = match answer {
+        Answer::Allow => "allow",
+        Answer::Deny => "deny",
+    };
+    HostLine::new(json!({ "type": "approval", "approval_id": approval_id, "answer": answer }))
+}
+
 pub fn stop() -> HostLine {
     HostLine(String::from("{\"type\":\"stop\",\"scope\":\"all\"}\n"))
 }
@@ -212,6 +224,27 @@ pub struct ConsentRequest {
     pub folder_label: Option<String>,
 }
 
+/// What a write approval shows: where, how and how much, never the content.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ApprovalPreview {
+    pub path: String,
+    pub mode: String,
+    pub bytes: u64,
+}
+
+/// `approval_request`: one command the Gateway asks the person to approve.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ApprovalRequest {
+    pub approval_id: String,
+    pub agent_name: String,
+    pub resource: String,
+    pub action: String,
+    #[serde(default)]
+    pub folder_label: Option<String>,
+    #[serde(default)]
+    pub preview: Option<ApprovalPreview>,
+}
+
 /// The resource of a request asking the person to pick a folder.
 pub const FOLDER_PICK: &str = "folder:pick";
 
@@ -226,6 +259,7 @@ pub enum BrokerEvent {
     },
     State(BrokerState),
     ConsentRequest(ConsentRequest),
+    ApprovalRequest(ApprovalRequest),
     Activity {
         action: String,
         at_ms: u64,
@@ -288,6 +322,9 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
         "consent_request" => body::<ConsentRequest>(line)
             .filter(|c| valid_id(&c.request_id))
             .map(BrokerEvent::ConsentRequest),
+        "approval_request" => body::<ApprovalRequest>(line)
+            .filter(|a| valid_id(&a.approval_id))
+            .map(BrokerEvent::ApprovalRequest),
         "activity" => body::<ActivityWire>(line).map(|w| BrokerEvent::Activity {
             action: w.action,
             at_ms: w.at_ms,
@@ -426,6 +463,20 @@ mod tests {
             panic!("consent")
         };
         assert_eq!(f.folder_label.as_deref(), Some("Notes"));
+        let BrokerEvent::ApprovalRequest(a) = p(json!({"type": "approval_request",
+            "approval_id": "apr-1", "agent_name": "Bot",
+            "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",
+            "folder_label": "Notes",
+            "preview": {"path": "draft.md", "mode": "create", "bytes": 12}}))
+        else {
+            panic!("approval")
+        };
+        assert_eq!(a.preview.unwrap().bytes, 12);
+        assert_eq!(
+            text(approval("apr-1", Answer::Allow)),
+            json!({"type": "approval", "approval_id": "apr-1", "answer": "allow"})
+        );
+        assert!(approval("apr 1", Answer::Deny).is_none());
         assert_eq!(
             p(
                 json!({"type": "activity", "command_id": "c", "action": "pointer.click", "at_ms": 5})

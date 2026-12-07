@@ -4,7 +4,7 @@
 //! broker checks it again before anything runs.
 
 use super::process::Os;
-use super::wire::ConsentRequest;
+use super::wire::{ApprovalRequest, ConsentRequest};
 
 /// The app's language for the prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -237,6 +237,85 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
     }
 }
 
+/// The prompt for one command the Gateway asks the person to approve, in the app's
+/// language: who asks, on what, and for a write where it goes, how and how much; never
+/// the content. The approval is for that one command, once.
+pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
+    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
+    let agent = if agent.is_empty() {
+        match locale {
+            Locale::En => "An agent".to_string(),
+            Locale::Vi => "Một agent".to_string(),
+        }
+    } else {
+        agent
+    };
+    let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
+    let action = plain(&request.action, 64);
+    let write = request.action == "files.write";
+    let preview = request.preview.as_ref().map(|p| {
+        let path = plain(&p.path, MAX_RESOURCE_CHARS);
+        let replace = p.mode == "replace";
+        (path, replace, p.bytes)
+    });
+    let StopKeys { global, in_app } = keys;
+    let mut lines = Vec::new();
+    match locale {
+        Locale::En => {
+            lines.push(if write {
+                format!("{agent} asks to write a file in {resource}.")
+            } else {
+                format!("{agent} asks to run {action} on {resource}.")
+            });
+            if let Some((path, replace, bytes)) = &preview {
+                let how = if *replace {
+                    "replaces the file there"
+                } else {
+                    "a new file"
+                };
+                lines.push(format!("File: {path} ({how}, {bytes} bytes)."));
+            }
+            lines.push("You allow only this one change, once.".to_string());
+            lines.push(format!(
+                "Stop it at any time from any app with the stop shortcut (default: {global}), or with Stop in Dewee ({in_app} while Dewee is in front)."
+            ));
+            lines.push("Without an answer within 2 minutes, this is refused.".to_string());
+            Prompt {
+                title: "Allow this change?".into(),
+                message: lines.join("\n\n"),
+                allow: "Allow once".into(),
+                deny: "Don’t allow".into(),
+            }
+        }
+        Locale::Vi => {
+            lines.push(if write {
+                format!("{agent} xin ghi một tệp trong {resource}.")
+            } else {
+                format!("{agent} xin chạy {action} trên {resource}.")
+            });
+            if let Some((path, replace, bytes)) = &preview {
+                let how = if *replace {
+                    "thay thế tệp hiện có"
+                } else {
+                    "tệp mới"
+                };
+                lines.push(format!("Tệp: {path} ({how}, {bytes} byte)."));
+            }
+            lines.push("Bạn chỉ cho phép một thay đổi này, một lần.".to_string());
+            lines.push(format!(
+                "Bạn có thể dừng bất cứ lúc nào, từ bất kỳ ứng dụng nào, bằng phím dừng (mặc định: {global}), hoặc bằng nút Dừng trong Dewee ({in_app} khi Dewee đang ở phía trước)."
+            ));
+            lines.push("Nếu bạn không trả lời trong 2 phút, yêu cầu sẽ bị từ chối.".to_string());
+            Prompt {
+                title: "Cho phép thay đổi này?".into(),
+                message: lines.join("\n\n"),
+                allow: "Cho phép một lần".into(),
+                deny: "Không cho phép".into(),
+            }
+        }
+    }
+}
+
 /// Gets the person's answer: true only for Allow. Closing the prompt is a deny.
 pub type Done = Box<dyn FnOnce(bool) + Send>;
 
@@ -458,5 +537,35 @@ mod tests {
                 .count(),
             65
         );
+    }
+
+    #[test]
+    fn an_approval_names_where_a_write_goes_and_never_its_content() {
+        let request = ApprovalRequest {
+            approval_id: "apr-1".into(),
+            agent_name: "Bot".into(),
+            resource: "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            action: "files.write".into(),
+            folder_label: Some("Meeting notes".into()),
+            preview: Some(super::super::wire::ApprovalPreview {
+                path: "notes/draft\u{202E}.md".into(),
+                mode: "replace".into(),
+                bytes: 12,
+            }),
+        };
+        let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
+        assert_eq!(p.title, "Allow this change?");
+        assert!(p
+            .message
+            .starts_with("Bot asks to write a file in the folder “Meeting notes”."));
+        assert!(p
+            .message
+            .contains("File: notes/draft.md (replaces the file there, 12 bytes)."));
+        assert_eq!(p.allow, "Allow once");
+        let vi = approval_prompt(&request, Locale::Vi, stop_keys(Os::Linux));
+        assert!(vi
+            .message
+            .contains("Tệp: notes/draft.md (thay thế tệp hiện có, 12 byte)."));
+        assert_eq!(vi.allow, "Cho phép một lần");
     }
 }

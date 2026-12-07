@@ -28,7 +28,7 @@ use super::relay_url::{self, SocketRefused};
 use super::view::{
     ComputerUseView, GrantFailed, LastActivity, NotConnected, ServerSwitch, Status, Unavailable,
 };
-use super::wire::{self, Answer, BrokerEvent, ConsentRequest, HostLine};
+use super::wire::{self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine};
 use crate::auth::session::ComputerTicket;
 
 /// How long the broker may take to say `ready`. On Linux the desktop portal asks the
@@ -198,6 +198,16 @@ enum Input {
         run: u64,
         request_id: String,
     },
+    /// The person's answer in an approval prompt.
+    Approval {
+        run: u64,
+        approval_id: String,
+        allow: bool,
+    },
+    ApprovalTimeout {
+        run: u64,
+        approval_id: String,
+    },
     /// The folder picker closed: `path` is the folder picked, if any.
     FolderPicked {
         run: u64,
@@ -206,6 +216,18 @@ enum Input {
     },
     Poll,
     SwitchPoll,
+}
+
+/// A request for the person's answer in a native prompt.
+enum Ask {
+    Consent(ConsentRequest),
+    Approval(ApprovalRequest),
+}
+
+/// The key of a shown approval prompt: `/` is in no id, so it never names a consent
+/// request.
+fn approval_key(approval_id: &str) -> String {
+    format!("approval/{approval_id}")
 }
 
 /// A broker run.
@@ -232,7 +254,8 @@ struct Broker {
     refused_line: Option<Unavailable>,
     /// The request whose prompt is on screen; dropping its `Dismiss` closes the prompt.
     shown_consent: Option<(String, Dismiss)>,
-    queued_consents: VecDeque<ConsentRequest>,
+    /// Consent and approval requests waiting behind the prompt shown, one prompt at a time.
+    queued_consents: VecDeque<Ask>,
     /// For the request shown, when it asks for a folder: the request while the picker is
     /// open, then the folder picked while its prompt is on screen. The path goes to the
     /// broker with an allow and nowhere else.
@@ -429,6 +452,18 @@ impl Actor {
                 request_id,
                 path,
             } => self.folder_picked(run, &request_id, path),
+            Input::Approval {
+                run,
+                approval_id,
+                allow,
+            } => self.answer_approval(
+                run,
+                &approval_id,
+                if allow { Answer::Allow } else { Answer::Deny },
+            ),
+            Input::ApprovalTimeout { run, approval_id } => {
+                self.answer_approval(run, &approval_id, Answer::Deny)
+            }
             Input::Poll => {
                 let session = self.deps.gateway.as_ref().and_then(|g| g.session());
                 if session != self.session && self.session.is_some() {
@@ -759,7 +794,8 @@ impl Actor {
                 self.view.paused = state.paused;
                 self.view.active_grant = state.active_grant;
             }
-            BrokerEvent::ConsentRequest(request) => self.consent_request(run, request),
+            BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
+            BrokerEvent::ApprovalRequest(request) => self.ask(run, Ask::Approval(request)),
             BrokerEvent::Activity { action, at_ms } => {
                 self.view.last_activity = Some(LastActivity { action, at_ms });
             }
@@ -989,21 +1025,79 @@ impl Actor {
         self.view.not_connected = None;
     }
 
-    fn consent_request(&mut self, run: u64, request: ConsentRequest) {
+    /// Shows the request's prompt, or queues it behind the one on screen. Beyond the queue's
+    /// bound it is denied.
+    fn ask(&mut self, run: u64, ask: Ask) {
         let Some(b) = self.current_mut(run) else {
             return;
         };
         if b.shown_consent.is_some() {
             if b.queued_consents.len() >= MAX_QUEUED_CONSENTS {
-                if let Some(line) = wire::consent(&request.request_id, Answer::Deny, None) {
+                let line = match &ask {
+                    Ask::Consent(r) => wire::consent(&r.request_id, Answer::Deny, None),
+                    Ask::Approval(r) => wire::approval(&r.approval_id, Answer::Deny),
+                };
+                if let Some(line) = line {
                     b.send(line);
                 }
             } else {
-                b.queued_consents.push_back(request);
+                b.queued_consents.push_back(ask);
             }
             return;
         }
-        self.show_consent(run, request);
+        self.show(run, ask);
+    }
+
+    fn show(&mut self, run: u64, ask: Ask) {
+        match ask {
+            Ask::Consent(request) => self.show_consent(run, request),
+            Ask::Approval(request) => self.show_approval(run, request),
+        }
+    }
+
+    /// Shows the approval prompt for one command; unanswered in time, it is a deny.
+    fn show_approval(&mut self, run: u64, request: ApprovalRequest) {
+        let prompt =
+            consent::approval_prompt(&request, self.locale, consent::stop_keys(self.cfg.os));
+        let approval_id = request.approval_id.clone();
+        let tx = self.tx.clone();
+        let id = approval_id.clone();
+        let dismiss = self.deps.prompter.ask(
+            prompt,
+            Box::new(move |allow| {
+                let _ = tx.send(Input::Approval {
+                    run,
+                    approval_id: id,
+                    allow,
+                });
+            }),
+        );
+        if let Some(b) = self.current_mut(run) {
+            b.shown_consent = Some((approval_key(&approval_id), dismiss));
+        }
+        later(
+            &self.tx,
+            self.cfg.consent_timeout,
+            Input::ApprovalTimeout { run, approval_id },
+        );
+    }
+
+    /// The answer to the approval prompt shown; any other is dropped.
+    fn answer_approval(&mut self, run: u64, approval_id: &str, answer: Answer) {
+        let Some(b) = self.current_mut(run) else {
+            return;
+        };
+        let key = approval_key(approval_id);
+        if b.shown_consent.as_ref().map(|(id, _)| id.as_str()) != Some(key.as_str()) {
+            return;
+        }
+        b.shown_consent = None;
+        if let Some(line) = wire::approval(approval_id, answer) {
+            b.send(line);
+        }
+        if let Some(next) = b.queued_consents.pop_front() {
+            self.show(run, next);
+        }
     }
 
     fn show_consent(&mut self, run: u64, request: ConsentRequest) {
@@ -1128,7 +1222,7 @@ impl Actor {
             b.send(line);
         }
         if let Some(next) = b.queued_consents.pop_front() {
-            self.show_consent(run, next);
+            self.show(run, next);
         }
     }
 
