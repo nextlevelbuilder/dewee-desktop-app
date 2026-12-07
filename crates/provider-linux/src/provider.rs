@@ -97,7 +97,9 @@ impl<B: Backend> LinuxProvider<B> {
     }
 
     /// Takes `own` as the processes whose windows input never reaches, instead of this
-    /// process and its parent.
+    /// process and its parent. For tests and the self-test only, which drive their own
+    /// windows; a release build cannot turn the refusal off.
+    #[cfg(any(test, feature = "selftest"))]
     pub fn own_processes(mut self, own: OwnProcesses) -> Self {
         self.own = own;
         self

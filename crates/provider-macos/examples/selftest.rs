@@ -7,7 +7,7 @@
 //! Accessibility (it never prompts for them):
 //!
 //! ```text
-//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-macos --example selftest
+//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-macos --features selftest --example selftest
 //! ```
 //!
 //! Without `DEWEE_SELFTEST=1`, or on another OS, it records why it skipped and exits 0.

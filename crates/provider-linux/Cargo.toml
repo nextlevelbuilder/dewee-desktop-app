@@ -27,6 +27,13 @@ default = ["wayland-capture"]
 ## Captures on Wayland through the portal's PipeWire streams (Linux only; needs
 ## libpipewire-0.3 and libclang to build).
 wayland-capture = ["dep:pipewire"]
+## The self-test only: lets it name no own processes, so it can drive its own fixture
+## windows. A release build never turns off the refusal of Dewee's own windows.
+selftest = []
+
+[[example]]
+name = "selftest-linux"
+required-features = ["selftest"]
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -361,7 +361,7 @@ jobs:
       - if: runner.os == 'Linux'
         env:
           DEWEE_SELFTEST: "1"
-        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo run --locked -p dewee-provider-linux --example selftest-linux
+        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo run --locked -p dewee-provider-linux --features selftest --example selftest-linux
       # Again under a window manager (openbox) and a compositing manager (picom), which
       # reparent windows, activate them through _NET_ACTIVE_WINDOW and draw through the
       # compositor overlay. The run fails if either is missing.
@@ -372,7 +372,7 @@ jobs:
         run: >-
           xvfb-run -a -s "-screen 0 1280x800x24" sh -c
           'openbox & picom --backend xrender & sleep 3;
-          cargo run --locked -p dewee-provider-linux --example selftest-linux'
+          cargo run --locked -p dewee-provider-linux --features selftest --example selftest-linux'
 
   # On every desktop OS: a dependency built only for one target (such as windows-sys on
   # Windows) must not need a newer Rust than the declared minimum either.

@@ -6,8 +6,8 @@
 //! Run it in an X11 session, or under Xvfb, where it needs no window manager:
 //!
 //! ```text
-//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-linux --example selftest-linux
-//! DEWEE_SELFTEST=1 xvfb-run -a cargo run -p dewee-provider-linux --example selftest-linux
+//! DEWEE_SELFTEST=1 cargo run -p dewee-provider-linux --features selftest --example selftest-linux
+//! DEWEE_SELFTEST=1 xvfb-run -a cargo run -p dewee-provider-linux --features selftest --example selftest-linux
 //! ```
 //!
 //! It presses the stop hotkey itself through XTest, so it needs no one at the keyboard.
