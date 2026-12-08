@@ -272,3 +272,7 @@ Each child issue contains dependencies, user journey, allowed authority, explici
 ## 11. First execution wave / fresh-context handoff
 
 Start with F01, F02, F05 in parallel on fresh branches; an independent review lane validates each accepted slice; use synthetic fixtures. D/E agree bootstrap and room/event DTOs; E builds minimal shell and declarative registry, D builds real auth/room proof after contract review; F03/F04 risk spikes run independently with no production secrets. Keep a daily engineering log with measured evidence and decision changes. First demo: new user -> Dewee SSO -> create/join -> resume setup -> first useful conversation/native test room -> send/receive -> extension panel install/disable -> reconnect/revoke. Next demo: DevBox TUI in right sidebar. No code is started by this plan.
+
+## Adaptive Intelligence handoff
+
+[Design](../docs/ADAPTIVE-INTELLIGENCE.md), #342. Recheck active owners/branches; one journey, baseline, minimal integration, matched eval, independent review, per-consumer activation/rollback. #329/#330/#331 retain timeline/composer, #343 suggestions, #344 node. Reuse catalog and existing task/authority. No MVP dependency expansion or automatic implementation.
