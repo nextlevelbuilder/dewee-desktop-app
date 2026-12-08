@@ -559,7 +559,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BUNDLE=$(find apps/desktop target -type d -path '*/universal-apple-darwin/release/bundle' 2>/dev/null | head -n1)
+          BUNDLE=$(find apps/desktop -type d -path '*/universal-apple-darwin/release/bundle' -print -quit)
           [ -n "$BUNDLE" ] || { echo "::error::No universal-apple-darwin bundle directory found"; exit 1; }
           APP=$(find "$BUNDLE/macos" -maxdepth 1 -name '*.app' | head -n1)
           DMG=$(find "$BUNDLE/dmg" -maxdepth 1 -name '*.dmg' | head -n1)
