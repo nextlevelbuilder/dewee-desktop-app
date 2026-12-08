@@ -112,8 +112,8 @@ jobs:
             echo "tag=v$VERSION"
           } >> "$GITHUB_OUTPUT"
       - name: macOS signing secrets are set
-        # Beta signs macOS with the stable Developer ID only when all six APPLE_* secrets
-        # are set. This job and the desktop job have no environment, so both read the same
+        # Beta signs macOS with the stable Developer ID only when the certificate and one
+        # notarization credential set are complete (.github/scripts/apple-signing-mode.sh). This job and the desktop job have no environment, so both read the same
         # repository and organization secrets, and the beta release notes match the build.
         # Only presence is checked; no value is printed.
         id: signing
@@ -124,11 +124,14 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
         run: |
+          MODE=$(.github/scripts/apple-signing-mode.sh | sed -n 's/^mode=//p')
+          echo "macOS notarization: $MODE"
           SIGNING=true
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            [ -n "${!v}" ] || SIGNING=false
-          done
+          [ "$MODE" != none ] || SIGNING=false
           echo "macos_signing=$SIGNING" >> "$GITHUB_OUTPUT"
 
   full-suite:
@@ -152,11 +155,16 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
         run: |
           MISSING=0
-          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            if [ -z "${!v}" ]; then echo "::error::Stable macOS builds need the $v repository secret"; MISSING=1; fi
-          done
+          RESULT=$(.github/scripts/apple-signing-mode.sh)
+          if [ "$(echo "$RESULT" | sed -n 's/^mode=//p')" = none ]; then
+            echo "::error::Stable macOS builds need these repository secrets: $(echo "$RESULT" | sed -n 's/^missing=//p') (see docs/MACOS-SIGNING.md)"
+            MISSING=1
+          fi
           # Windows signing needs bundle.windows signCommand or certificateThumbprint.
           if ! node -e "
             const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
@@ -451,7 +459,10 @@ jobs:
       - name: Signing variables (macOS)
         # Tauri treats a defined but empty APPLE_* variable as configured and fails,
         # so they are exported only where they are used, right before the build so
-        # setup and install steps never see them, and only when all six are set.
+        # setup and install steps never see them, and only when the certificate and one
+        # notarization set are complete. The API key path writes the .p8 to a runner temp
+        # file (APPLE_API_KEY_PATH) and does not export the Apple ID variables, so Tauri
+        # uses notarytool with the key.
         # Stable needs them (full-suite checked them). Beta without them builds
         # unsigned with a warning, and its release notes say so.
         if: runner.os == 'macOS'
@@ -464,20 +475,33 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
         run: |
-          NAMES="APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"
-          MISSING=""
-          for v in $NAMES; do
-            [ -n "${!v}" ] || MISSING="$MISSING $v"
-          done
-          if [ -n "$MISSING" ]; then
+          set -euo pipefail
+          RESULT=$(.github/scripts/apple-signing-mode.sh)
+          MODE=$(echo "$RESULT" | sed -n 's/^mode=//p')
+          MISSING=$(echo "$RESULT" | sed -n 's/^missing=//p')
+          if [ "$MODE" = none ]; then
             if [ "$CHANNEL" = stable ]; then
-              echo "::error::Stable macOS builds need these repository secrets:$MISSING"
+              echo "::error::Stable macOS builds need these repository secrets: $MISSING (see docs/MACOS-SIGNING.md)"
               exit 1
             fi
-            echo "::warning::This beta macOS build is unsigned; these repository secrets are not set:$MISSING"
+            echo "::warning::This beta macOS build is unsigned; these repository secrets are not set: $MISSING"
             exit 0
           fi
+          echo "macOS notarization: $MODE"
+          NAMES="APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY"
+          if [ "$MODE" = api ]; then
+            KEY_PATH="$RUNNER_TEMP/AuthKey_notary.p8"
+            ( umask 077; printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$KEY_PATH" )
+            echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+            NAMES="$NAMES APPLE_API_KEY APPLE_API_ISSUER"
+          else
+            NAMES="$NAMES APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID"
+          fi
+          echo "MACOS_SIGNED=true" >> "$GITHUB_ENV"
           for v in $NAMES; do
             DELIM="EOF_$(openssl rand -hex 16)"
             { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
@@ -526,6 +550,34 @@ jobs:
             ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
             ${{ needs.version.outputs.channel == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
             ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.channel == 'beta' && '.beta' || '') || '' }}
+
+      - name: Verify signature, Gatekeeper and notarization ticket (macOS)
+        # Runs only when this build was signed. Fails the release if the app or the
+        # disk image is not signed with hardened runtime, rejected by Gatekeeper, or
+        # missing a stapled notarization ticket.
+        if: runner.os == 'macOS' && env.MACOS_SIGNED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE=$(find apps/desktop target -type d -path '*/universal-apple-darwin/release/bundle' 2>/dev/null | head -n1)
+          [ -n "$BUNDLE" ] || { echo "::error::No universal-apple-darwin bundle directory found"; exit 1; }
+          APP=$(find "$BUNDLE/macos" -maxdepth 1 -name '*.app' | head -n1)
+          DMG=$(find "$BUNDLE/dmg" -maxdepth 1 -name '*.dmg' | head -n1)
+          [ -n "$APP" ] || { echo "::error::No .app under $BUNDLE/macos"; exit 1; }
+          echo "App: $APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --display --verbose=2 "$APP" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime Version|flags)=' || true
+          codesign --display --verbose=2 "$APP" 2>&1 | grep -q 'flags=.*runtime' \
+            || { echo "::error::The app is not signed with the hardened runtime"; exit 1; }
+          spctl --assess --type execute -vv "$APP"
+          xcrun stapler validate "$APP"
+          if [ -n "$DMG" ]; then
+            echo "Disk image: $DMG"
+            codesign --verify --strict --verbose=2 "$DMG"
+            spctl --assess --type open --context context:primary-signature -vv "$DMG"
+            xcrun stapler validate "$DMG" \
+              || echo "::warning::The disk image has no stapled ticket; the app inside it does."
+          fi
 
   publish:
     needs: [version, draft, web, desktop]
