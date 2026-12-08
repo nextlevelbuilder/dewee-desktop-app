@@ -73,7 +73,7 @@ After `tauri-action` signs, notarizes and staples, the step *Verify signature, G
 - `codesign --verify --deep --strict` on the `.app`, and the signature must carry the hardened runtime flag;
 - `spctl --assess --type execute` (Gatekeeper accepts the app as notarized Developer ID);
 - `xcrun stapler validate` on the `.app`;
-- `codesign --verify` and `spctl --assess --type open` on the `.dmg`, plus `stapler validate` (a warning only if the disk image itself has no ticket).
+- the `.dmg` is notarized and stapled in this step (Tauri notarizes only the app), then `codesign --verify`, `spctl --assess --type open` and `stapler validate` run on it and it replaces the asset on the draft release.
 
 Any failure fails the desktop job, and the release stays a draft.
 

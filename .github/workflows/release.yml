@@ -554,9 +554,14 @@ jobs:
       - name: Verify signature, Gatekeeper and notarization ticket (macOS)
         # Runs only when this build was signed. Fails the release if the app or the
         # disk image is not signed with hardened runtime, rejected by Gatekeeper, or
-        # missing a stapled notarization ticket.
+        # missing a stapled notarization ticket. Tauri notarizes the app, not the disk
+        # image, so the disk image is notarized and stapled here and re-uploaded over
+        # the asset tauri-action attached to the draft.
         if: runner.os == 'macOS' && env.MACOS_SIGNED == 'true'
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
           BUNDLE=$(find apps/desktop -type d -path '*/universal-apple-darwin/release/bundle' -print -quit)
@@ -574,9 +579,16 @@ jobs:
           if [ -n "$DMG" ]; then
             echo "Disk image: $DMG"
             codesign --verify --strict --verbose=2 "$DMG"
+            if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+              AUTH=(--key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+            else
+              AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID")
+            fi
+            xcrun notarytool submit "$DMG" "${AUTH[@]}" --wait --timeout 30m
+            xcrun stapler staple "$DMG"
             spctl --assess --type open --context context:primary-signature -vv "$DMG"
-            xcrun stapler validate "$DMG" \
-              || echo "::warning::The disk image has no stapled ticket; the app inside it does."
+            xcrun stapler validate "$DMG"
+            gh release upload "$TAG" "$DMG" --clobber -R "$GITHUB_REPOSITORY"
           fi
 
   publish:
