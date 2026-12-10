@@ -1,4 +1,10 @@
-import { COMPUTER_USE_OFF, type ComputerUseHost, type ComputerUseView, parseComputerUseView } from "@dewee/app-core";
+import {
+  COMPUTER_USE_OFF,
+  type ComputerUseHost,
+  type ComputerUseView,
+  parseComputerUsePermissions,
+  parseComputerUseView,
+} from "@dewee/app-core";
 import type { Locale, ServerCapabilities } from "@dewee/core";
 import type { HostBridge } from "./desktop-session";
 
@@ -43,6 +49,13 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
     resume: () => send("computer_use_resume"),
     retry: () => send("computer_use_retry"),
     dismissGrantFailed: () => send("computer_use_dismiss_grant_failed"),
+    async permissions() {
+      return parseComputerUsePermissions(await bridge.invoke<unknown>("computer_use_permissions"));
+    },
+    async requestPermission(permission) {
+      await bridge.invoke("computer_use_request_permission", { permission });
+    },
+    restartApp: () => send("computer_use_restart_app"),
   };
 }
 

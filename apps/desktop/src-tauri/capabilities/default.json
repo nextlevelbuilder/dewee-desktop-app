@@ -32,6 +32,9 @@
     "allow-computer-use-stop",
     "allow-computer-use-resume",
     "allow-computer-use-retry",
-    "allow-computer-use-dismiss-grant-failed"
+    "allow-computer-use-dismiss-grant-failed",
+    "allow-computer-use-permissions",
+    "allow-computer-use-request-permission",
+    "allow-computer-use-restart-app"
   ]
 }

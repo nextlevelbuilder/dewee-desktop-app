@@ -8,6 +8,7 @@ mod capture;
 mod fixture;
 mod hotkey;
 mod input;
+pub mod permissions;
 mod takeover;
 mod windows;
 

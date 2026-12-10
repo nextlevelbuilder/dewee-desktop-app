@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
-import { COMPUTER_USE_OFF, type ComputerUseHost, type ComputerUseView, parseComputerUseView } from "./host";
+import { COMPUTER_USE_OFF, type ComputerUseHost, type ComputerUseView, parseComputerUsePermissions, parseComputerUseView } from "./host";
 import { ComputerUseBar, ComputerUseSection } from "./host-controls";
 
 class TestHost implements ComputerUseHost {
@@ -291,5 +291,120 @@ describe("reading the host's view", () => {
     const unknown = parseComputerUseView({ ...base, grantFailed: "something-new" });
     expect(unknown?.status).toBe("running");
     expect(unknown && "grantFailed" in unknown).toBe(false);
+  });
+});
+
+describe("the macOS permission steps", () => {
+  class MacHost extends TestHost {
+    steps: { accessibility: string; screenRecording: string } | null;
+    constructor(view: Partial<ComputerUseView>, steps: MacHost["steps"]) {
+      super(view);
+      this.steps = steps;
+    }
+    permissions = vi.fn(async () => this.steps as never);
+    requestPermission = vi.fn(async (_p: string) => {});
+    restartApp = vi.fn();
+  }
+  const MAC_ON: Partial<ComputerUseView> = { platform: "macos", optIn: true, serverSwitch: "on", status: "running" };
+
+  it("asks for each missing permission with one primary action", async () => {
+    const host = new MacHost(MAC_ON, { accessibility: "needed", screenRecording: "needed" });
+    mount(<ComputerUseSection />, { host });
+    const allow = await screen.findByRole("button", { name: /Allow: Accessibility/ });
+    expect(allow.className).toContain("btn-p");
+    expect(screen.getByRole("button", { name: /Allow: Screen Recording/ }).className).not.toContain("btn-p");
+    expect(screen.getAllByText("Not allowed")).toHaveLength(2);
+    await act(async () => fireEvent.click(allow));
+    expect(host.requestPermission).toHaveBeenCalledWith("accessibility");
+    expect(host.permissions.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("points to System Settings once asked, and offers a restart for Screen Recording", async () => {
+    const host = new MacHost(MAC_ON, { accessibility: "granted", screenRecording: "asked" });
+    mount(<ComputerUseSection />, { host });
+    const open = await screen.findByRole("button", { name: /Open System Settings: Screen Recording/ });
+    expect(open.className).toContain("btn-p");
+    expect(screen.getByText(/restart Dewee so macOS applies it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Restart Dewee" }));
+    expect(host.restartApp).toHaveBeenCalled();
+  });
+
+  it("rechecks while one is off and moves on when it is allowed", async () => {
+    vi.useFakeTimers();
+    try {
+      const host = new MacHost(MAC_ON, { accessibility: "asked", screenRecording: "granted" });
+      mount(<ComputerUseSection />, { host });
+      await act(async () => {});
+      expect(screen.getByText(/Privacy & Security › Accessibility/)).toBeTruthy();
+      host.steps = { accessibility: "granted", screenRecording: "granted" };
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(screen.getByText("Both permissions are allowed.")).toBeTruthy();
+      const calls = host.permissions.mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(10000);
+      });
+      expect(host.permissions.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the broker again once both are on after it could not reach the desktop", async () => {
+    const host = new MacHost(
+      { platform: "macos", optIn: true, serverSwitch: "on", status: "unavailable", unavailable: "provider-unavailable" },
+      { accessibility: "granted", screenRecording: "granted" },
+    );
+    mount(<ComputerUseSection />, { host });
+    await screen.findByText("Both permissions are allowed.");
+    expect(host.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows a recovery line when the request fails", async () => {
+    const host = new MacHost(MAC_ON, { accessibility: "needed", screenRecording: "granted" });
+    host.requestPermission.mockRejectedValueOnce(new Error("no"));
+    mount(<ComputerUseSection />, { host });
+    const allow = await screen.findByRole("button", { name: /Allow: Accessibility/ });
+    await act(async () => fireEvent.click(allow));
+    expect(screen.getByRole("alert").textContent).toMatch(/open System Settings yourself/);
+  });
+
+  it("shows nothing when off, on another system, or with nothing to show", async () => {
+    for (const [view, steps] of [
+      [
+        { ...MAC_ON, optIn: false },
+        { accessibility: "needed", screenRecording: "needed" },
+      ],
+      [
+        { ...MAC_ON, platform: "linux" },
+        { accessibility: "needed", screenRecording: "needed" },
+      ],
+      [MAC_ON, null],
+    ] as const) {
+      const host = new MacHost(view as Partial<ComputerUseView>, steps);
+      mount(<ComputerUseSection />, { host });
+      await act(async () => {});
+      expect(screen.queryByText("macOS permissions")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("speaks Vietnamese", async () => {
+    const host = new MacHost(MAC_ON, { accessibility: "needed", screenRecording: "asked" });
+    mount(<ComputerUseSection />, { host, locale: "vi" });
+    expect(await screen.findByText("Quyền trên macOS")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Cho phép: Trợ năng/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Khởi động lại Dewee" })).toBeTruthy();
+  });
+
+  it("reads only known steps from the host", () => {
+    expect(parseComputerUsePermissions({ accessibility: "granted", screenRecording: "asked" })).toEqual({
+      accessibility: "granted",
+      screenRecording: "asked",
+    });
+    for (const bad of [null, "x", {}, { accessibility: "denied", screenRecording: "granted" }, { accessibility: "granted" }]) {
+      expect(parseComputerUsePermissions(bad)).toBeNull();
+    }
   });
 });

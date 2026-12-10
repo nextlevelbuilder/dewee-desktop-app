@@ -24,6 +24,27 @@ function bridge(view: unknown) {
 const RUNNING = { platform: "linux", optIn: true, serverSwitch: "on", status: "running", stopped: false, paused: false, relay: "attached" };
 
 describe("the host's Computer Use", () => {
+  it("reads the macOS permission steps and passes on the person's press", async () => {
+    const host = bridge(RUNNING);
+    const answers: Record<string, unknown> = { computer_use_permissions: { accessibility: "asked", screenRecording: "granted" } };
+    const invoke = host.invoke.bind(host);
+    host.invoke = async <T>(command: string, args?: Record<string, unknown>) => {
+      if (!(command in answers)) return invoke<T>(command, args);
+      host.calls.push([command, args]);
+      return answers[command] as T;
+    };
+    const cu = await createComputerUseHost(host);
+    expect(await cu.permissions?.()).toEqual({ accessibility: "asked", screenRecording: "granted" });
+    answers.computer_use_permissions = null;
+    expect(await cu.permissions?.()).toBeNull();
+    answers.computer_use_permissions = { accessibility: "denied", screenRecording: "granted" };
+    expect(await cu.permissions?.()).toBeNull();
+    await cu.requestPermission?.("screen-recording");
+    cu.restartApp?.();
+    expect(host.calls).toContainEqual(["computer_use_request_permission", { permission: "screen-recording" }]);
+    expect(host.calls).toContainEqual(["computer_use_restart_app", undefined]);
+  });
+
   it("shows the host's view and follows its changes", async () => {
     const host = bridge({ optIn: false, serverSwitch: "unknown", status: "off", stopped: false, paused: false });
     const cu = await createComputerUseHost(host);

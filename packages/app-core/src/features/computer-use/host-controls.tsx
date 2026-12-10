@@ -7,6 +7,7 @@ import { STOP_SHORTCUT } from "../../shell/device-control";
 import { useLaneStopShortcut } from "./controls";
 import { type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
 import { computerUseMessages } from "./messages";
+import { PermissionSteps } from "./permission-steps";
 // The bar shares the sharing feature's status bar look, whichever screen loaded first.
 import "../sharing/sharing.css";
 import "./computer-use.css";
@@ -79,6 +80,7 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
     <section className="card pad col" style={{ gap: 12 }} aria-labelledby="settings-computer-use">
       <b id="settings-computer-use">{t("section")}</b>
       <ToggleRow label={t("optIn")} hint={t("optInHint")} checked={view.optIn && !fixed} off={fixed} onChange={change} />
+      {!fixed && <PermissionSteps host={host} view={view} />}
       <div className="row wrap s13" style={{ gap: 8 }}>
         <span className="grow" role="status">
           {statusLine(view, t)}

@@ -68,6 +68,38 @@ mod platform {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
+    /// `--permissions [status|request-accessibility|request-screen-recording]`: reads (or
+    /// asks for) the macOS permissions from this binary, prints one JSON line and ends. The
+    /// desktop host starts it the same way it starts the broker, so the answer is the one the
+    /// broker gets. Only `request-*` shows a system prompt.
+    const PERMISSIONS_FLAG: &str = "--permissions";
+
+    fn permissions(args: &[String]) -> ExitCode {
+        use dewee_provider_macos::mac::permissions;
+        let requested = match args.first().map(String::as_str) {
+            None | Some("status") => None,
+            Some("request-accessibility") => {
+                Some(permissions::request_accessibility as fn() -> bool)
+            }
+            Some("request-screen-recording") => {
+                Some(permissions::request_screen_recording as fn() -> bool)
+            }
+            Some(_) => {
+                eprintln!("dewee-device-broker: unknown permissions command");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(request) = requested {
+            let _ = request();
+        }
+        let now = permissions::status();
+        println!(
+            "{{\"accessibility\":{},\"screenRecording\":{}}}",
+            now.accessibility, now.screen_recording
+        );
+        ExitCode::SUCCESS
+    }
+
     /// Set once the provider is built, which happens only after `hello` passed every
     /// check; the main thread then registers the stop hotkey.
     static HOTKEY_WANTED: AtomicBool = AtomicBool::new(false);
@@ -82,6 +114,10 @@ mod platform {
     /// thread, which runs the event loop that delivers the stop hotkey. The hotkey is
     /// registered only once the provider is built, never for a `hello` that is refused.
     pub fn main() -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if args.first().map(String::as_str) == Some(PERMISSIONS_FLAG) {
+            return permissions(&args[1..]);
+        }
         let Some(main) = MainThreadMarker::new() else {
             eprintln!("dewee-device-broker: must start on the main thread");
             return ExitCode::FAILURE;
