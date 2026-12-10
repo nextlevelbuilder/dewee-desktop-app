@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+
 import {
   type CapabilityMap,
   createCapabilities,
@@ -14,6 +15,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import tokensCss from "../../../ui/src/tokens.css?raw";
 import { App, buildRoutes, Gate } from "../app";
 import { Composer } from "../features/conversation/composer";
 import { peekDraft } from "../features/conversation/drafts";
@@ -388,6 +390,56 @@ function app(rt: Runtime, path = "/") {
   render(<App runtime={rt} router={router} />);
   return router;
 }
+
+describe("routed screen frame", () => {
+  it("puts a screen's side column and its main in one row frame", () => {
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            {
+              path: "/settings",
+              handle: { screen: "settings" },
+              element: (
+                <>
+                  <nav className="side" aria-label="Settings sections" />
+                  <main className="main">settings body</main>
+                </>
+              ),
+            },
+          ],
+        },
+      ],
+      { initialEntries: ["/settings"] },
+    );
+    render(<App runtime={runtime({})} router={router} />);
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    const main = screen.getByText("settings body");
+    expect(nav.parentElement?.className).toBe("shell-route");
+    expect(main.parentElement).toBe(nav.parentElement);
+  });
+
+  // jsdom draws nothing, so the layout contract is read from the shared stylesheet: the shell
+  // column stacks banners above the screen, and the screen frame lays its children out in a row.
+  it("lays the screen frame out as a row inside the shell column", () => {
+    const css = tokensCss;
+    const rule = (selector: string) => {
+      const at = css.indexOf(`\n${selector} {`);
+      expect(at, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(at, css.indexOf("}", at));
+    };
+    expect(rule(".shell-main")).toContain("flex-direction: column");
+    const frame = rule(".shell-route");
+    expect(frame).toContain("display: flex");
+    expect(frame).not.toContain("column");
+    expect(frame).toContain("min-height: 0");
+  });
+});
 
 const pressStop = () => fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
 const NOTHING = "Nothing is running, so there was nothing to stop.";
