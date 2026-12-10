@@ -106,6 +106,11 @@ impl Unsent {
         refused.map_or(Ok(()), Err)
     }
 
+    /// Whether the open page last reported unsent work that ending the app would lose.
+    pub(crate) fn has_unsent(&self) -> bool {
+        self.report().reason.is_some()
+    }
+
     /// A page starts loading: the last page's unsent work is gone with it, and its reports
     /// are no longer taken, even late ones, until the new page opens.
     pub(crate) fn clear(&self) {

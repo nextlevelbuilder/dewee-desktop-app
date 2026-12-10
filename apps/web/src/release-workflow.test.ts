@@ -1,4 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import workflow from "../../../.github/workflows/release.yml?raw";
 
@@ -115,5 +119,130 @@ describe("desktop release workflow", () => {
     ]) {
       expect(passes(bad), bad).toBe(false);
     }
+  });
+});
+
+describe("desktop updates", () => {
+  const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+  const SCRIPT = join(ROOT, ".github/scripts/updater-manifest.mjs");
+  const config = (name: string) =>
+    JSON.parse(readFileSync(join(ROOT, "apps/desktop/src-tauri", name), "utf8")) as {
+      bundle?: { createUpdaterArtifacts?: boolean };
+      plugins?: { updater?: { pubkey?: string; endpoints?: string[] } };
+    };
+  const run = (args: string[], cwd?: string) => spawnSync("node", [SCRIPT, ...args], { cwd, encoding: "utf8" });
+
+  it("stops every release before its tag when the updater key is missing", () => {
+    const guard = steps(job("version")).find((s) => s.includes("name: Updater signing key is set")) ?? "";
+    expect(guard).toContain("if: steps.v.outputs.release == 'true'");
+    const draft = steps(job("version")).findIndex((s) => s.includes("name: macOS signing secrets are set"));
+    expect(steps(job("version")).indexOf(guard)).toBeLessThan(draft);
+    const script = guard.split(/\n {8}run: \|\n/)[1]?.replace(/^ {10}/gm, "");
+    expect(script).toBeTruthy();
+    const passes = (env: Record<string, string>) =>
+      spawnSync("bash", ["-c", script ?? ""], {
+        env: { PATH: process.env.PATH ?? "", TAURI_SIGNING_PRIVATE_KEY: "", TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "", ...env },
+      }).status === 0;
+    expect(passes({ TAURI_SIGNING_PRIVATE_KEY: "k", TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "p" })).toBe(true);
+    expect(passes({ TAURI_SIGNING_PRIVATE_KEY: "k" })).toBe(false);
+    expect(passes({ TAURI_SIGNING_PRIVATE_KEY_PASSWORD: "p" })).toBe(false);
+    expect(passes({})).toBe(false);
+  });
+
+  it("signs update archives and bakes in the build's own channel manifest", () => {
+    const build = steps(job("desktop")).find((s) => s.includes("tauri-apps/tauri-action")) ?? "";
+    expect(build).toContain(`TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}`);
+    expect(build).toContain(`TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}`);
+    expect(build).toContain("includeUpdaterJson: false");
+    expect(build).toContain(
+      `--config \${{ github.workspace }}/apps/desktop/src-tauri/tauri.updater.\${{ needs.version.outputs.channel }}.conf.json`,
+    );
+  });
+
+  it("gives each channel its own manifest, and local builds none", () => {
+    const base = config("tauri.conf.json");
+    expect(base.plugins?.updater?.pubkey).toMatch(/^[A-Za-z0-9+/=]{100,}$/);
+    expect(base.plugins?.updater?.endpoints).toEqual([]);
+    // A local `tauri build` has no signing key, so only release overlays create update archives.
+    expect(base.bundle?.createUpdaterArtifacts).toBeUndefined();
+    for (const channel of ["beta", "public-beta", "stable"]) {
+      const overlay = config(`tauri.updater.${channel}.conf.json`);
+      expect(overlay.bundle?.createUpdaterArtifacts).toBe(true);
+      expect(overlay.plugins?.updater?.endpoints).toEqual([
+        `https://github.com/nextlevelbuilder/dewee-desktop-app/releases/download/updater/latest-${channel}.json`,
+      ]);
+      expect(overlay.plugins?.updater?.pubkey).toBeUndefined();
+    }
+  });
+
+  it("points the manifest at the release only once it is published", () => {
+    const manifest = job("updater-manifest");
+    expect(manifest).toContain("needs: [version, publish]");
+    expect(manifest).toContain("needs.publish.result == 'success'");
+    expect(manifest).toContain(`gh release upload updater "\${FILES[@]}" --clobber`);
+    expect(manifest).toContain("--prerelease --latest=false");
+    // A stable release moves public-beta installs on unless a newer rc is already there.
+    expect(manifest).toContain('if [ "$CHANNEL" = stable ]; then');
+    expect(manifest).toContain('cp "latest-$CHANNEL.json" latest-public-beta.json');
+  });
+
+  describe("manifest script", () => {
+    const BASE = "https://github.com/nextlevelbuilder/dewee-desktop-app/releases/download/v1.2.0";
+    const ASSETS = [
+      "Dewee_universal.app.tar.gz",
+      "Dewee_universal.app.tar.gz.sig",
+      "Dewee_1.2.0_universal.dmg",
+      "Dewee_1.2.0_x64-setup.exe",
+      "Dewee_1.2.0_x64-setup.exe.sig",
+      "Dewee_1.2.0_x64_en-US.msi",
+      "Dewee_1.2.0_x64_en-US.msi.sig",
+      "Dewee_1.2.0_amd64.AppImage",
+      "Dewee_1.2.0_amd64.AppImage.sig",
+      "Dewee_1.2.0_amd64.deb",
+    ];
+    function fixture(names: string[]) {
+      const dir = mkdtempSync(join(tmpdir(), "updater-manifest-"));
+      mkdirSync(join(dir, "sigs"));
+      writeFileSync(join(dir, "assets.json"), JSON.stringify(names.map((name) => ({ name, url: `${BASE}/${name}` }))));
+      for (const name of names.filter((n) => n.endsWith(".sig"))) writeFileSync(join(dir, "sigs", name), `sig of ${name}\n`);
+      return dir;
+    }
+    const manifest = (dir: string) =>
+      run(["manifest", "--assets", "assets.json", "--sigs", "sigs", "--version", "1.2.0", "--notes", "Dewee v1.2.0"], dir);
+
+    it("covers both Mac architectures with the universal app, Windows with NSIS, Linux with the AppImage", () => {
+      const result = manifest(fixture(ASSETS));
+      expect(result.stderr).toBe("");
+      expect(result.status).toBe(0);
+      const json = JSON.parse(result.stdout);
+      expect(json.version).toBe("1.2.0");
+      expect(Object.keys(json.platforms).sort()).toEqual(["darwin-aarch64", "darwin-x86_64", "linux-x86_64", "windows-x86_64"]);
+      expect(json.platforms["darwin-aarch64"]).toEqual(json.platforms["darwin-x86_64"]);
+      expect(json.platforms["darwin-x86_64"]).toEqual({
+        url: `${BASE}/Dewee_universal.app.tar.gz`,
+        signature: "sig of Dewee_universal.app.tar.gz.sig",
+      });
+      expect(json.platforms["windows-x86_64"].url).toBe(`${BASE}/Dewee_1.2.0_x64-setup.exe`);
+      expect(json.platforms["linux-x86_64"].url).toBe(`${BASE}/Dewee_1.2.0_amd64.AppImage`);
+    });
+
+    it("fails when a platform's installer or signature is missing", () => {
+      for (const drop of ["Dewee_universal.app.tar.gz.sig", "Dewee_1.2.0_x64-setup.exe", "Dewee_1.2.0_amd64.AppImage.sig"]) {
+        const result = manifest(fixture(ASSETS.filter((n) => n !== drop)));
+        expect(result.status, drop).toBe(1);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("::error::The updater manifest needs");
+      }
+    });
+
+    it("orders versions as semver, a release after its prereleases", () => {
+      const newer = (a: string, b: string) => run(["newer", a, b]).status === 0;
+      expect(newer("1.2.0", "1.2.0-rc.3")).toBe(true);
+      expect(newer("1.2.0-rc.3", "1.2.0")).toBe(false);
+      expect(newer("1.2.0-rc.10", "1.2.0-rc.9")).toBe(true);
+      expect(newer("1.3.0-rc.1", "1.2.0")).toBe(true);
+      expect(newer("1.2.0", "1.2.0")).toBe(false);
+      expect(newer("1.10.0", "1.9.9")).toBe(true);
+    });
   });
 });

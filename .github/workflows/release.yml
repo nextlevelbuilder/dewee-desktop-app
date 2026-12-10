@@ -135,6 +135,21 @@ jobs:
             echo "version=$VERSION"
             echo "tag=v$VERSION"
           } >> "$GITHUB_OUTPUT"
+      - name: Updater signing key is set
+        # Every channel ships signed update archives (tauri.updater.<channel>.conf.json), so a
+        # release without the updater key stops here, before any tag or draft exists. They are
+        # repository secrets: this job and the desktop job have no environment. Only presence
+        # is checked; no value is printed.
+        if: steps.v.outputs.release == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          MISSING=0
+          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
+            [ -n "${!v}" ] || { echo "::error::Releases sign their updates: set the repository secret $v (see docs/RELEASE-CHANNELS.md)"; MISSING=1; }
+          done
+          exit $MISSING
       - name: macOS signing secrets are set
         # Beta signs macOS with the stable Developer ID only when the certificate and one
         # notarization credential set are complete (.github/scripts/apple-signing-mode.sh). This job and the desktop job have no environment, so both read the same
@@ -584,8 +599,14 @@ jobs:
           # Read at compile time by the host (auth/issuer.rs) and the WebView (sign-in-flow.ts).
           # Empty on stable: production.
           VITE_DEWEE_CLOUD_ISSUER: ${{ needs.version.outputs.channel == 'beta' && vars.DEWEE_STAGING_ISSUER || '' }}
+          # Signs the update archives (the version job checked both are set).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
+          # The channel's manifest is written once, after publishing (updater-manifest), not by
+          # three parallel legs merging one latest.json into a draft.
+          includeUpdaterJson: false
           # The workspace uses pnpm; without this the action runs `npm run tauri`.
           tauriScript: pnpm tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
@@ -593,13 +614,15 @@ jobs:
           # NSIS only. Beta builds take the beta identity, so they install beside stable,
           # never over it; public-beta takes the production identity. macOS and Linux bundle
           # the device broker sidecar built above, named per identity. Windows is
-          # Authenticode-signed with SSL.com on public-beta and stable only.
+          # Authenticode-signed with SSL.com on public-beta and stable only. Every build bakes in
+          # its own channel's update manifest and writes signed update archives.
           args: >-
             ${{ matrix.args }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'stable' && '--bundles nsis' || '' }}
             ${{ needs.version.outputs.identity == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
             ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.identity == 'beta' && '.beta' || '') || '' }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.windows-signing.conf.json', github.workspace) || '' }}
+            --config ${{ github.workspace }}/apps/desktop/src-tauri/tauri.updater.${{ needs.version.outputs.channel }}.conf.json
 
       - name: Verify signature, Gatekeeper and notarization ticket (macOS)
         # Runs only when this build was signed. Fails the release if the app or the
@@ -675,6 +698,59 @@ jobs:
             echo "::error::Release $TAG stays a draft: web=$WEB desktop=$DESKTOP. Re-run the workflow to finish it."; exit 1
           fi
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false > /dev/null
+
+  updater-manifest:
+    # Points the channel's update manifest at the release once it is published (draft assets
+    # cannot be downloaded). Manifests live on the fixed `updater` release, so prerelease
+    # channels have a stable address: releases/download/updater/latest-<channel>.json.
+    # A stable release also becomes the public-beta manifest unless a newer rc is already
+    # there, so public-beta installs move on to stable. Re-run this job to retry.
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - name: Write and upload the update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          CHANNEL: ${{ needs.version.outputs.channel }}
+        run: |
+          set -euo pipefail
+          SCRIPT=.github/scripts/updater-manifest.mjs
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '[.assets[] | {name, url: .browser_download_url}]' > assets.json
+          mkdir -p sigs
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sig' --dir sigs
+          node "$SCRIPT" manifest --assets assets.json --sigs sigs --version "$VERSION" \
+            --notes "Dewee $TAG: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" > "latest-$CHANNEL.json"
+          FILES=("latest-$CHANNEL.json")
+          if ! gh release view updater --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # Created once. A prerelease that is never "latest", so it never replaces a
+            # stable release on the releases page or at releases/latest.
+            gh release create updater --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Update manifests" --notes "Update manifests for each channel, read by the desktop app. Not a release; do not delete."
+          fi
+          if [ "$CHANNEL" = stable ]; then
+            CURRENT=""
+            if gh release download updater --repo "$GITHUB_REPOSITORY" --pattern latest-public-beta.json --dir current 2>/dev/null; then
+              CURRENT=$(jq -r .version current/latest-public-beta.json)
+            fi
+            if [ -z "$CURRENT" ] || node "$SCRIPT" newer "$VERSION" "$CURRENT" || [ "$VERSION" = "$CURRENT" ]; then
+              cp "latest-$CHANNEL.json" latest-public-beta.json
+              FILES+=(latest-public-beta.json)
+            else
+              echo "public-beta stays on $CURRENT, newer than $VERSION"
+            fi
+          fi
+          gh release upload updater "${FILES[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          echo "Updated ${FILES[*]} for $TAG"
 
   web-production:
     # chat.dewee.sh goes live only once the stable release is published (owner approval,

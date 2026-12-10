@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/nextlevelbuilder/dewee-desktop-app/releases/download/updater/latest-beta.json"]
+    }
+  }
+}

@@ -18,6 +18,7 @@ import { createContext, type ReactNode, useCallback, useContext, useEffect, useM
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { ComputerUseHost } from "./features/computer-use/host";
 import type { ManagedServer } from "./features/start/managed-server";
+import type { UpdaterHost } from "./features/updates/host";
 import type { PwaHost } from "./shell/pwa";
 
 export type Platform = "web" | "desktop";
@@ -62,6 +63,11 @@ export interface Runtime {
    * and resume). The host keeps the consent prompt itself. Unset: no Computer Use.
    */
   computerUse?: ComputerUseHost;
+  /**
+   * Desktop only: in-app updates as the native host runs them (check, background download,
+   * Restart to update). Unset: updates are not offered here (web/PWA, demo builds).
+   */
+  updater?: UpdaterHost;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

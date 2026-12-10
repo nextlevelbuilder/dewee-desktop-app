@@ -23,6 +23,21 @@ Before any tag or draft exists, the `full-suite` job runs lint, typecheck, unit 
 
 After the macOS build, the workflow also asserts that the app and every bundled executable have a designated requirement made only of their identifier and the Team ID (no cdhash). Screen Recording and Accessibility grants are keyed on that requirement, so a grant survives updates.
 
+## Updates
+
+The desktop app updates itself from GitHub Releases. Each build bakes in its channel's manifest (`apps/desktop/src-tauri/tauri.updater.<channel>.conf.json`), so a build only ever sees its own channel:
+
+| Channel | Manifest |
+| --- | --- |
+| beta | `releases/download/updater/latest-beta.json` |
+| public-beta | `releases/download/updater/latest-public-beta.json` |
+| stable | `releases/download/updater/latest-stable.json` |
+
+- Manifests live on the fixed `updater` release (a prerelease that is never "latest"), because prerelease channels have no `releases/latest` address. The `updater-manifest` job writes the channel's manifest once the release is published, from its assets: the universal macOS app archive for both Mac architectures, the Windows NSIS installer and the Linux AppImage. It fails when an installer or its signature is missing. Do not delete the `updater` release.
+- Public-beta and stable are the same app identity. A stable release also writes the public-beta manifest unless a newer rc is already there, so public-beta installs move on to stable. Once on a stable build, an install reads the stable manifest from then on; the public beta is joined by installing an rc again.
+- Update archives are signed with the updater key (repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`); every channel's release stops in the `version` job without them. The public key is in `tauri.conf.json`. Changing the key strands every installed app, which then has to be reinstalled by hand.
+- The app checks about 20 seconds after launch and from Settings, downloads in the background, verifies the signature, and installs only when the person presses Restart to update. It refuses while unsent work would be lost. Linux deb and rpm installs update through the package manager; only the AppImage updates itself. Local and development builds have no manifest and say updates are not configured.
+
 ## Running a signed release
 
 1. Merge the reviewed `dev → main` pull request.

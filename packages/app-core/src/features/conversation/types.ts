@@ -3,7 +3,7 @@
  * transport boundary (see parse.ts); UI code never reads raw Gateway frames.
  */
 
-import type { ClientReason, MediaRef } from "@dewee/core";
+import type { ClientReason, HistoryAttachment, MediaRef } from "@dewee/core";
 import type { TurnRefusal } from "./errors";
 import type { TypeRefusal } from "./use-attachments";
 
@@ -67,6 +67,8 @@ export interface ChatMessage {
    * turn that uses it.
    */
   media?: MediaRef[];
+  /** Files a history turn holds (an agent's screenshot, say): kind and name only. */
+  attachments?: HistoryAttachment[];
   /**
    * The names of the files sent with an own message in history, carried over from its copy
    * typed on this device: history does not list a turn's files. Memory only.
