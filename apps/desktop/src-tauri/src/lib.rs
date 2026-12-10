@@ -218,6 +218,9 @@ pub fn run() {
             // in shows it as unavailable.
             app.manage(computer_use::init(app.handle(), session.manager()));
             app.manage(Started(refused.is_none()));
+            // In-app updates: a background check shortly after launch (src/updater.rs).
+            app.manage(updater::Updates::default());
+            updater::check_after_launch(app.handle());
             app.manage(session);
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
@@ -225,8 +228,6 @@ pub fn run() {
             // Ask before the OS ends the app (the macOS Dock's Quit, logging out, shutting
             // down) while unsent work would be lost.
             end_session::guard(app.handle());
-            app.manage(updater::Updates::default());
-            updater::check_after_launch(app.handle());
             Ok(())
         })
         // A page that starts loading has lost the last one's unsent work, and reports again.
