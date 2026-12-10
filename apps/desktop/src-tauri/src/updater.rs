@@ -92,7 +92,7 @@ struct Inner {
 pub(crate) struct Updates(Mutex<Inner>);
 
 impl Updates {
-    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -117,7 +117,7 @@ fn initial_phase() -> Phase {
 
 fn view<R: Runtime>(app: &AppHandle<R>) -> View {
     let state = app.state::<Updates>();
-    let phase = state.inner().phase.clone().unwrap_or_else(initial_phase);
+    let phase = state.lock().phase.clone().unwrap_or_else(initial_phase);
     View {
         current_version: app.package_info().version.to_string(),
         phase,
@@ -125,7 +125,7 @@ fn view<R: Runtime>(app: &AppHandle<R>) -> View {
 }
 
 fn set<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
-    app.state::<Updates>().inner().phase = Some(phase);
+    app.state::<Updates>().lock().phase = Some(phase);
     let _ = app.emit_to("main", EVENT, view(app));
 }
 
@@ -134,7 +134,7 @@ fn set<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
 async fn check_and_download<R: Runtime>(app: AppHandle<R>) {
     {
         let state = app.state::<Updates>();
-        let mut inner = state.inner();
+        let mut inner = state.lock();
         let current = inner.phase.clone().unwrap_or_else(initial_phase);
         let settled = matches!(
             current,
@@ -173,7 +173,7 @@ async fn check_and_download<R: Runtime>(app: AppHandle<R>) {
                     // `download` verifies the signature before it returns the bytes.
                     match update.download(|_, _| {}, || {}).await {
                         Ok(bytes) => {
-                            app.state::<Updates>().inner().pending = Some((update, bytes));
+                            app.state::<Updates>().lock().pending = Some((update, bytes));
                             Phase::Ready { version }
                         }
                         Err(_) => Phase::Failed {
@@ -184,7 +184,7 @@ async fn check_and_download<R: Runtime>(app: AppHandle<R>) {
             }
         }
     };
-    app.state::<Updates>().inner().busy = false;
+    app.state::<Updates>().lock().busy = false;
     set(&app, phase);
 }
 
@@ -217,7 +217,7 @@ pub(crate) fn update_install(app: AppHandle) -> Result<(), String> {
     if app.state::<Unsent>().has_unsent() {
         return Err(UNSENT_WORK.into());
     }
-    let pending = app.state::<Updates>().inner().pending.take();
+    let pending = app.state::<Updates>().lock().pending.take();
     let Some((update, bytes)) = pending else {
         return Err("No update is ready.".into());
     };
