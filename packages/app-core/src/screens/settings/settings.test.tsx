@@ -16,6 +16,7 @@ import {
   TEST_USER,
   TEST_WORKSPACE,
 } from "../../features/start/test-runtime.test-utils";
+import type { UpdaterHost, UpdateView } from "../../features/updates/host";
 import { useSession } from "../../shell/session";
 import SettingsScreen from "./index";
 
@@ -186,6 +187,69 @@ describe("settings", () => {
     expect(screen.queryByText(/restart to update/i)).toBeNull();
     fireEvent.click(screen.getByText("Release notes"));
     expect(opened).toEqual(["https://github.com/nextlevelbuilder/dewee-desktop-app/releases"]);
+  });
+
+  describe("in-app updates", () => {
+    /** A host whose view the test sets, recording checks and installs. */
+    function fakeUpdater(initial: UpdateView, outcome: "restarting" | "unsent-work" | "fail" = "restarting") {
+      let view = initial;
+      const listeners = new Set<() => void>();
+      const calls: string[] = [];
+      const updater: UpdaterHost = {
+        view: () => view,
+        subscribe: (l) => {
+          listeners.add(l);
+          return () => listeners.delete(l);
+        },
+        check: () => void calls.push("check"),
+        install: async () => {
+          calls.push("install");
+          if (outcome === "fail") throw new Error("no");
+          return outcome;
+        },
+      };
+      const set = (next: UpdateView) => {
+        view = next;
+        for (const l of listeners) l();
+      };
+      return { updater, calls, set };
+    }
+
+    it("checks on request and offers Restart to update only once a version is ready", async () => {
+      const { runtime } = createTestRuntime({ demo: false });
+      const { updater, calls, set } = fakeUpdater({ currentVersion: "1.2.3", phase: "up-to-date" });
+      renderScreen({ ...runtime, updater }, <SettingsScreen version="1.2.3" />, "/settings");
+      expect(screen.getByText("Dewee 1.2.3")).toBeTruthy();
+      expect(screen.getByText("You're up to date.")).toBeTruthy();
+      expect(screen.queryByText("Restart to update")).toBeNull();
+      fireEvent.click(screen.getByText("Check for updates"));
+      expect(calls).toEqual(["check"]);
+      act(() => set({ currentVersion: "1.2.3", phase: "downloading", version: "1.3.0" }));
+      expect(screen.getByText("Downloading Dewee 1.3.0 in the background…")).toBeTruthy();
+      expect((screen.getByText("Check for updates") as HTMLButtonElement).disabled).toBe(true);
+      act(() => set({ currentVersion: "1.2.3", phase: "ready", version: "1.3.0" }));
+      expect(screen.getByText("Dewee 1.3.0 is ready. Restart whenever it suits you.")).toBeTruthy();
+      fireEvent.click(screen.getByText("Restart to update"));
+      expect(calls).toEqual(["check", "install"]);
+      expect(await screen.findByText("Restarting…")).toBeTruthy();
+    });
+
+    it("keeps the update ready and explains when unsent work holds the restart", async () => {
+      const { runtime } = createTestRuntime({ demo: false });
+      const { updater } = fakeUpdater({ currentVersion: "1.2.3", phase: "ready", version: "1.3.0" }, "unsent-work");
+      renderScreen({ ...runtime, updater }, <SettingsScreen version="1.2.3" />, "/settings");
+      fireEvent.click(screen.getByText("Restart to update"));
+      expect(await screen.findByText("Send or discard your unsent work first, then restart to update.")).toBeTruthy();
+      expect((screen.getByText("Restart to update") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("says why updates are not offered, in Vietnamese too", () => {
+      const { runtime } = createTestRuntime({ demo: false, locale: "vi" });
+      const { updater } = fakeUpdater({ currentVersion: "1.2.3", phase: "unavailable", reason: "manual-install" });
+      renderScreen({ ...runtime, updater }, <SettingsScreen version="1.2.3" />, "/settings");
+      expect(screen.getByText(/qua trình quản lý gói/)).toBeTruthy();
+      expect(screen.queryByText("Kiểm tra cập nhật")).toBeNull();
+    });
   });
 
   it("offers sign-in instead of sign-out when nobody is signed in", () => {
