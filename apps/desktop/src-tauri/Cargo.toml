@@ -50,6 +50,8 @@ base64 = "0.23"
 # Used from Rust only, to say why a build cannot start; the WebView gets no dialog
 # permission.
 tauri-plugin-dialog = "2"
+# In-app updates, signed with the updater key; driven from Rust only (src/updater.rs).
+tauri-plugin-updater = "2"
 # Pinning a server to a CA (auth/pinning.rs). The same rustls and features reqwest already
 # uses, so `tls_backend_preconfigured` recognises the config and no second crypto provider
 # is built; the platform verifier stays the base check; webpki builds the path through the

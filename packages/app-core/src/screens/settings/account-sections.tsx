@@ -10,6 +10,7 @@ import { presetServer } from "../../features/start/managed-server";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
+import { type UpdaterHost, useUpdateView } from "../../features/updates/host";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { settingsMessages } from "./messages";
 
@@ -93,16 +94,82 @@ function ManagedServerRow() {
 /** Version and update status. It never claims a signer or channel this build does not have. */
 export function UpdateSection({ version }: { version: string }) {
   const t = useT(settingsMessages);
-  const { openExternal } = useRuntime();
+  const { openExternal, updater } = useRuntime();
   return (
     <section className="card pad row wrap drum-corner" aria-labelledby="settings-update">
       <img src={logoUrl} alt="" style={{ width: 40 }} />
-      <div className="grow">
-        <b id="settings-update">{t("appName", { version })}</b>
-        <div className="small muted">{t("updatesNotConfigured")}</div>
-      </div>
+      {updater ? (
+        <UpdaterStatus updater={updater} />
+      ) : (
+        <div className="grow">
+          <b id="settings-update">{t("appName", { version })}</b>
+          <div className="small muted">{t("updatesNotConfigured")}</div>
+        </div>
+      )}
       <Button onClick={() => openExternal(RELEASE_NOTES_URL)}>{t("releaseNotes")}</Button>
     </section>
+  );
+}
+
+const UPDATE_STATUS = {
+  idle: "updateIdle",
+  checking: "updateChecking",
+  "up-to-date": "updateUpToDate",
+  downloading: "updateDownloading",
+  ready: "updateReady",
+} as const;
+const UPDATE_FAILED = { check: "updateCheckFailed", download: "updateDownloadFailed", install: "updateInstallFailed" } as const;
+const UPDATE_UNAVAILABLE = { "not-configured": "updatesNotConfigured", "manual-install": "updateManual" } as const;
+
+/** The host's update state: Check for updates, and Restart to update once one is ready. */
+function UpdaterStatus({ updater }: { updater: UpdaterHost }) {
+  const t = useT(settingsMessages);
+  const view = useUpdateView(updater);
+  const [note, setNote] = useState<"unsent" | "failed" | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const status =
+    view.phase === "failed"
+      ? t(UPDATE_FAILED[view.reason])
+      : view.phase === "unavailable"
+        ? t(UPDATE_UNAVAILABLE[view.reason])
+        : t(UPDATE_STATUS[view.phase], { version: "version" in view ? view.version : "" });
+  const restart = () => {
+    setNote(null);
+    setRestarting(true);
+    updater.install().then(
+      (outcome) => {
+        if (outcome === "unsent-work") {
+          setNote("unsent");
+          setRestarting(false);
+        }
+      },
+      () => {
+        setNote("failed");
+        setRestarting(false);
+      },
+    );
+  };
+  return (
+    <>
+      <div className="grow">
+        <b id="settings-update">{t("appName", { version: view.currentVersion })}</b>
+        <div className="small muted" role="status">
+          {status}
+        </div>
+        {note && <div className="small">{t(note === "unsent" ? "updateUnsent" : "updateInstallFailed")}</div>}
+      </div>
+      {view.phase === "ready" ? (
+        <Button variant="primary" onClick={restart} disabled={restarting}>
+          {t(restarting ? "updateRestarting" : "restartToUpdate")}
+        </Button>
+      ) : (
+        view.phase !== "unavailable" && (
+          <Button onClick={() => updater.check()} disabled={view.phase === "checking" || view.phase === "downloading"}>
+            {t("checkForUpdates")}
+          </Button>
+        )
+      )}
+    </>
   );
 }
 

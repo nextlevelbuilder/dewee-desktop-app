@@ -8,6 +8,7 @@ import {
   type Runtime,
   RuntimeProvider,
   SignInAdapterProvider,
+  type UpdaterHost,
 } from "@dewee/app-core";
 import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
@@ -17,6 +18,7 @@ import { createComputerUseHost, followWorkspace } from "./computer-use";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
+import { createUpdaterHost } from "./updater";
 import { createUnsentReporter, onCloseRequested } from "./window-close";
 
 const storage: PreferenceStorage = {
@@ -54,6 +56,16 @@ async function loadComputerUse(session: DesktopSession | null, locale: () => Loc
   }
 }
 
+/** The host's in-app updates; without them Settings says updates are not configured. */
+async function loadUpdater(): Promise<UpdaterHost | null> {
+  try {
+    return await createUpdaterHost(hostBridge);
+  } catch (error) {
+    console.warn("Dewee went on without in-app updates", error);
+    return null;
+  }
+}
+
 async function boot(): Promise<void> {
   // Development builds (and CI checks built with VITE_DEWEE_DEMO=1) show labelled demo
   // data; stable and beta release builds sign in through the native host. The condition is
@@ -67,6 +79,8 @@ async function boot(): Promise<void> {
   // The organization's server policy, read by the host at start; a demo build keeps none.
   const managedServer = demo ? null : await loadManagedServer(hostBridge);
   const computerUse = await loadComputerUse(session, () => preferences.getState().locale);
+  // Demo builds are never released, so they offer no updates.
+  const updater = demo ? null : await loadUpdater();
   const parts = demo
     ? (await import("@dewee/app-core/demo")).createDemoParts()
     : session
@@ -83,8 +97,9 @@ async function boot(): Promise<void> {
     ...(appViewOrigin ? { appViewOrigin } : {}),
     ...(managedServer ? { managedServer } : {}),
     ...(computerUse ? { computerUse } : {}),
-    // No `pwa`: the desktop app is installed and updated natively, so install and
-    // service-worker prompts stay hidden.
+    ...(updater ? { updater } : {}),
+    // No `pwa`: the desktop app is installed and updated natively (`updater`), so install
+    // and service-worker prompts stay hidden.
   };
   const router = createRouter("hash");
   // Settings… (Cmd+,) in the macOS app menu opens the Settings screen. Without a native host

@@ -15,6 +15,7 @@ mod auth_commands;
 mod browser;
 mod computer_use;
 mod end_session;
+mod updater;
 
 use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
 
@@ -202,6 +203,8 @@ pub fn run() {
         // capabilities do not grant, so they fail: the WebView must use its own dialogs.
         .plugin(tauri_plugin_dialog::init())
         .plugin(app_view_scheme::guard())
+        // Used from Rust only (src/updater.rs); the WebView is granted none of its commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // The title is the product name, so beta's window reads "Dewee Beta" (a config
             // overlay cannot change one window's title without restating the whole list).
@@ -222,6 +225,8 @@ pub fn run() {
             // Ask before the OS ends the app (the macOS Dock's Quit, logging out, shutting
             // down) while unsent work would be lost.
             end_session::guard(app.handle());
+            app.manage(updater::Updates::default());
+            updater::check_after_launch(app.handle());
             Ok(())
         })
         // A page that starts loading has lost the last one's unsent work, and reports again.
@@ -265,6 +270,9 @@ pub fn run() {
             computer_use::computer_use_permissions,
             computer_use::computer_use_request_permission,
             computer_use::computer_use_restart_app,
+            updater::update_view,
+            updater::update_check,
+            updater::update_install,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]
