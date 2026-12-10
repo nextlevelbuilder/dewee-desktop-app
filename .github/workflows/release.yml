@@ -1,12 +1,16 @@
 name: Release
 
-# dev  -> beta prerelease  vX.Y.Z-beta.N  (fast: builds and publishes what changed)
-# main -> stable release   vX.Y.Z         (full suite first, owner approval to publish)
+# dev  push                -> beta prerelease        vX.Y.Z-beta.N (internal: staging identity, Windows unsigned)
+# main dispatch public-beta -> public beta prerelease vX.Y.Z-rc.N   (production identity, signed)
+# main dispatch stable      -> stable release         vX.Y.Z        (production identity, signed)
+# public-beta and stable run the full suite first and wait for the owner's approval.
+# A push to main releases nothing: SSL.com Windows signatures are a yearly quota, so
+# each signed release is started on purpose (Actions > Release > Run workflow on main).
 # The version comes from Conventional Commits since the last stable tag (git-cliff),
 # and release notes are generated from the same commits. Nothing is committed back.
 on:
   push:
-    branches: [dev, main]
+    branches: [dev]
     paths:
       - "apps/**"
       - "packages/**"
@@ -18,6 +22,12 @@ on:
       - ".github/workflows/release.yml"
       - ".github/scripts/**"
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "beta (from dev), or public-beta / stable (from main)"
+        type: choice
+        options: [beta, public-beta, stable]
+        default: beta
 
 permissions:
   contents: read
@@ -37,6 +47,9 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       version: ${{ steps.v.outputs.version }}
       channel: ${{ steps.v.outputs.channel }}
+      # beta: the staging app identity (tauri.beta.conf.json); stable: the production
+      # identity, used by both public-beta and stable.
+      identity: ${{ steps.v.outputs.identity }}
       macos_signing: ${{ steps.signing.outputs.macos_signing }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -50,17 +63,27 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REF: ${{ github.ref_name }}
+          # A push has no inputs; it releases beta from dev.
+          REQUESTED: ${{ inputs.channel || 'beta' }}
         run: |
           set -euo pipefail
-          case "$REF" in
-            dev) CHANNEL=beta; SAME_CHANNEL='^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' ;;
-            main) CHANNEL=stable; SAME_CHANNEL='^v[0-9]+\.[0-9]+\.[0-9]+$' ;;
-            *) echo "::error::Releases run only from dev or main"; exit 1 ;;
+          case "$REF:$REQUESTED" in
+            dev:beta) CHANNEL=beta; SUFFIX=beta ;;
+            main:public-beta) CHANNEL=public-beta; SUFFIX=rc ;;
+            main:stable) CHANNEL=stable; SUFFIX="" ;;
+            *) echo "::error::Channel $REQUESTED is not released from $REF: beta comes from dev, public-beta and stable from main"; exit 1 ;;
           esac
+          if [ -n "$SUFFIX" ]; then
+            SAME_CHANNEL="^v[0-9]+\\.[0-9]+\\.[0-9]+-${SUFFIX}\\.[0-9]+$"
+          else
+            SAME_CHANNEL='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          fi
+          IDENTITY=stable
+          [ "$CHANNEL" = beta ] && IDENTITY=beta
           # A same-channel tag on HEAD means a release of this commit was started.
           # Published: nothing to do. Still a draft (a failed or re-run release):
           # finish that same version instead of skipping or minting a new one.
-          # A beta tag on HEAD never blocks the stable release of that commit.
+          # A tag of another channel on HEAD never blocks this channel's release of it.
           EXISTING=$(git tag --points-at HEAD | grep -E "$SAME_CHANNEL" | head -1 || true)
           if [ -n "$EXISTING" ]; then
             # Only "not found" means unpublished; any other API error stops the run.
@@ -94,9 +117,9 @@ jobs:
               exit 1
             fi
             BASE=${BASE#v}
-            if [ "$CHANNEL" = beta ]; then
-              N=$(git tag -l "v${BASE}-beta.*" | sed -E 's/.*-beta\.([0-9]+)$/\1/' | sort -n | tail -1)
-              VERSION="${BASE}-beta.$(( ${N:-0} + 1 ))"
+            if [ -n "$SUFFIX" ]; then
+              N=$(git tag -l "v${BASE}-${SUFFIX}.*" | sed -E "s/.*-${SUFFIX}\.([0-9]+)$/\1/" | sort -n | tail -1)
+              VERSION="${BASE}-${SUFFIX}.$(( ${N:-0} + 1 ))"
             else
               VERSION="$BASE"
               if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
@@ -108,6 +131,7 @@ jobs:
           {
             echo "release=true"
             echo "channel=$CHANNEL"
+            echo "identity=$IDENTITY"
             echo "version=$VERSION"
             echo "tag=v$VERSION"
           } >> "$GITHUB_OUTPUT"
@@ -136,7 +160,7 @@ jobs:
 
   full-suite:
     needs: version
-    if: needs.version.outputs.release == 'true' && needs.version.outputs.channel == 'stable'
+    if: needs.version.outputs.release == 'true' && needs.version.outputs.channel != 'beta'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -147,7 +171,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - name: Code signing is configured
-        # Runs before the draft job, so a stable release without signing never pushes a tag.
+        # Runs before the draft job, so a public-beta or stable release without signing
+        # never pushes a tag. Only presence is checked; no value is printed.
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -158,19 +183,21 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          SSL_ESIGNER_USERNAME: ${{ secrets.SSL_ESIGNER_USERNAME }}
+          SSL_ESIGNER_PASSWORD: ${{ secrets.SSL_ESIGNER_PASSWORD }}
+          SSL_ESIGNER_TOTP_SECRET: ${{ secrets.SSL_ESIGNER_TOTP_SECRET }}
+          SSL_ESIGNER_CREDENTIAL_ID: ${{ secrets.SSL_ESIGNER_CREDENTIAL_ID }}
         run: |
           MISSING=0
           RESULT=$(.github/scripts/apple-signing-mode.sh)
           if [ "$(echo "$RESULT" | sed -n 's/^mode=//p')" = none ]; then
-            echo "::error::Stable macOS builds need these repository secrets: $(echo "$RESULT" | sed -n 's/^missing=//p') (see docs/MACOS-SIGNING.md)"
+            echo "::error::Signed macOS builds need these repository secrets: $(echo "$RESULT" | sed -n 's/^missing=//p') (see docs/MACOS-SIGNING.md)"
             MISSING=1
           fi
-          # Windows signing needs bundle.windows signCommand or certificateThumbprint.
-          if ! node -e "
-            const w = require('./apps/desktop/src-tauri/tauri.conf.json').bundle?.windows ?? {};
-            process.exit(w.signCommand || w.certificateThumbprint ? 0 : 1)"; then
-            echo "::error::Stable Windows builds need code signing configured in tauri.conf.json"; MISSING=1
-          fi
+          # Windows is signed by .github/scripts/sign-windows.sh (SSL.com eSigner).
+          for v in SSL_ESIGNER_USERNAME SSL_ESIGNER_PASSWORD SSL_ESIGNER_TOTP_SECRET SSL_ESIGNER_CREDENTIAL_ID; do
+            [ -n "${!v}" ] || { echo "::error::Signed Windows builds need the repository secret $v"; MISSING=1; }
+          done
           exit $MISSING
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
@@ -195,14 +222,14 @@ jobs:
           cargo test
 
   draft:
-    # Runs only after the stable full suite passed. Stable also waits here for the
-    # owner's approval (environment stable-release), so no tag or draft exists
-    # until the release is both tested and approved.
+    # Runs only after the full suite passed (public-beta and stable). Those also wait here
+    # for the owner's approval (environments public-beta-release and stable-release), so
+    # no tag or draft exists until the release is both tested and approved.
     needs: [version, full-suite]
     if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.full-suite.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: ${{ needs.version.outputs.channel == 'stable' && 'stable-release' || 'beta-release' }}
+    environment: ${{ format('{0}-release', needs.version.outputs.channel) }}
     permissions:
       contents: write
     outputs:
@@ -238,7 +265,7 @@ jobs:
             echo "::error::git-cliff could not write the release notes after 3 attempts (exit $status): ${reason:-see its output above}"
             exit 1
           }
-          if [ "$CHANNEL" = beta ]; then
+          if [ "$CHANNEL" != stable ]; then
             # Notes start after the last published release, so a failed draft beta
             # never hides commits from the next one.
             PUBLISHED=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 200 --json tagName --jq '.[].tagName')
@@ -249,7 +276,9 @@ jobs:
             notes ${PREV:+"$PREV..HEAD"} --tag "$TAG" --strip all
             {
               printf '\n## About this beta\n\n'
-              if [ "$MACOS_SIGNING" = true ]; then
+              if [ "$CHANNEL" = public-beta ]; then
+                printf -- '- Public beta for macOS and Windows, both signed (macOS notarized), connected to Dewee. Linux builds are a preview.\n'
+              elif [ "$MACOS_SIGNING" = true ]; then
                 printf -- '- Built from `dev`. The macOS app is signed and notarized; the Windows and Linux installers are unsigned in this channel.\n'
               else
                 printf -- '- Built from `dev`. Desktop installers are unsigned in this channel; signing starts with the stable channel.\n'
@@ -285,7 +314,7 @@ jobs:
           ID=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
           if [ -z "$ID" ]; then
             PRERELEASE=false
-            [ "$CHANNEL" = beta ] && PRERELEASE=true
+            [ "$CHANNEL" != stable ] && PRERELEASE=true
             ID=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
               -f tag_name="$TAG" -f name="Dewee $TAG" -F body=@notes.md \
               -F draft=true -F prerelease="$PRERELEASE" --jq .id)
@@ -365,7 +394,7 @@ jobs:
           workspaces: crates
       - name: Build the device broker sidecar
         env:
-          CHANNEL: ${{ needs.version.outputs.channel }}
+          CHANNEL: ${{ needs.version.outputs.identity }}
         run: .github/scripts/build-device-broker.sh "$CHANNEL"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -433,7 +462,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
-          CHANNEL: ${{ needs.version.outputs.channel }}
+          CHANNEL: ${{ needs.version.outputs.identity }}
         run: .github/scripts/build-device-broker.sh "$CHANNEL" aarch64-apple-darwin x86_64-apple-darwin
       - name: Device broker sidecar (Linux, built on Ubuntu 24.04)
         if: runner.os == 'Linux'
@@ -446,7 +475,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         env:
-          CHANNEL: ${{ needs.version.outputs.channel }}
+          CHANNEL: ${{ needs.version.outputs.identity }}
         run: |
           set -euo pipefail
           NAME=dewee-device-broker
@@ -484,8 +513,8 @@ jobs:
           MODE=$(echo "$RESULT" | sed -n 's/^mode=//p')
           MISSING=$(echo "$RESULT" | sed -n 's/^missing=//p')
           if [ "$MODE" = none ]; then
-            if [ "$CHANNEL" = stable ]; then
-              echo "::error::Stable macOS builds need these repository secrets: $MISSING (see docs/MACOS-SIGNING.md)"
+            if [ "$CHANNEL" != beta ]; then
+              echo "::error::Signed macOS builds need these repository secrets: $MISSING (see docs/MACOS-SIGNING.md)"
               exit 1
             fi
             echo "::warning::This beta macOS build is unsigned; these repository secrets are not set: $MISSING"
@@ -503,6 +532,24 @@ jobs:
           fi
           echo "MACOS_SIGNED=true" >> "$GITHUB_ENV"
           for v in $NAMES; do
+            DELIM="EOF_$(openssl rand -hex 16)"
+            { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
+          done
+      - name: Signing variables (Windows, public-beta and stable)
+        # Exported only for the signed channels and only right before the build; the
+        # full-suite job already checked they are set. No value is printed.
+        if: runner.os == 'Windows' && needs.version.outputs.channel != 'beta'
+        shell: bash
+        env:
+          SSL_ESIGNER_USERNAME: ${{ secrets.SSL_ESIGNER_USERNAME }}
+          SSL_ESIGNER_PASSWORD: ${{ secrets.SSL_ESIGNER_PASSWORD }}
+          SSL_ESIGNER_TOTP_SECRET: ${{ secrets.SSL_ESIGNER_TOTP_SECRET }}
+          SSL_ESIGNER_CREDENTIAL_ID: ${{ secrets.SSL_ESIGNER_CREDENTIAL_ID }}
+        run: |
+          set -euo pipefail
+          command -v java >/dev/null || { echo "::error::Java is required by CodeSignTool"; exit 1; }
+          for v in SSL_ESIGNER_USERNAME SSL_ESIGNER_PASSWORD SSL_ESIGNER_TOTP_SECRET SSL_ESIGNER_CREDENTIAL_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set"; exit 1; }
             DELIM="EOF_$(openssl rand -hex 16)"
             { echo "$v<<$DELIM"; printf '%s\n' "${!v}"; echo "$DELIM"; } >> "$GITHUB_ENV"
           done
@@ -542,14 +589,17 @@ jobs:
           # The workspace uses pnpm; without this the action runs `npm run tauri`.
           tauriScript: pnpm tauri
           releaseId: ${{ needs.draft.outputs.release_id }}
-          # Windows MSI rejects non-numeric prerelease versions; beta ships NSIS only. Beta
-          # builds take the beta identity, so they install beside stable, never over it.
-          # macOS and Linux bundle the device broker sidecar built above, named per channel.
+          # Windows MSI rejects non-numeric prerelease versions; beta and public-beta ship
+          # NSIS only. Beta builds take the beta identity, so they install beside stable,
+          # never over it; public-beta takes the production identity. macOS and Linux bundle
+          # the device broker sidecar built above, named per identity. Windows is
+          # Authenticode-signed with SSL.com on public-beta and stable only.
           args: >-
             ${{ matrix.args }}
-            ${{ runner.os == 'Windows' && needs.version.outputs.channel == 'beta' && '--bundles nsis' || '' }}
-            ${{ needs.version.outputs.channel == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
-            ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.channel == 'beta' && '.beta' || '') || '' }}
+            ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'stable' && '--bundles nsis' || '' }}
+            ${{ needs.version.outputs.identity == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
+            ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.identity == 'beta' && '.beta' || '') || '' }}
+            ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.windows-signing.conf.json', github.workspace) || '' }}
 
       - name: Verify signature, Gatekeeper and notarization ticket (macOS)
         # Runs only when this build was signed. Fails the release if the app or the
@@ -576,6 +626,20 @@ jobs:
             || { echo "::error::The app is not signed with the hardened runtime"; exit 1; }
           spctl --assess --type execute -vv "$APP"
           xcrun stapler validate "$APP"
+          # Permission grants (Screen Recording, Accessibility) are keyed on the designated
+          # requirement. It must name only the identifier and the Team ID, never a build
+          # hash, or every update would lose the person's grants.
+          TEAM=$(codesign --display --verbose=2 "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+          for BIN in "$APP" "$APP"/Contents/MacOS/*; do
+            DR=$(codesign --display --requirements - "$BIN" 2>&1 | sed -n 's/^designated => //p')
+            ID=$(codesign --display --verbose=2 "$BIN" 2>&1 | sed -n 's/^Identifier=//p')
+            echo "Designated requirement of $(basename "$BIN"): $DR"
+            case "$DR" in
+              *cdhash*) echo "::error::$(basename "$BIN") pins a cdhash; grants would not survive updates"; exit 1 ;;
+              "identifier \"$ID\" and anchor apple generic and "*"certificate leaf[subject.OU] = $TEAM") ;;
+              *) echo "::error::$(basename "$BIN") has an unexpected designated requirement; grants may not survive updates"; exit 1 ;;
+            esac
+          done
           if [ -n "$DMG" ]; then
             echo "Disk image: $DMG"
             codesign --verify --strict --verbose=2 "$DMG"
