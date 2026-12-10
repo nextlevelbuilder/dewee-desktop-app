@@ -1,0 +1,466 @@
+//! The Gateway relay: the `/ws` socket opened with the relay key, the attach signed with
+//! the install key, heartbeats, and commands and grant requests passed to the broker.
+//!
+//! Each `connect` from the host starts a [`Relay`]: a thread that owns the socket
+//! ([`link`]) and posts what the Gateway sends into the broker's own event queue as
+//! [`RelayNote`]s, so the broker handles them one at a time on its thread, in order with
+//! the host's messages and the stop control. The broker queues what goes back
+//! ([`Outbound`]) through [`Relay::send`]. A later `connect` (the relay key rotates at
+//! least every ten minutes) replaces the relay; the old thread ends on its own.
+//!
+//! The socket is `wss://`, or `ws://` to this machine's loopback only ([`url`]). The relay
+//! key is presented once, in `connect`, and is never logged: neither the key nor the frame
+//! carrying it is ever printed.
+//!
+//! What the Gateway sends besides the command envelope and the grant request is read with
+//! the shapes in [`wire`].
+//!
+//! The device's own check of a command ([`authority`] and [`COMMAND_INPUTS`]) adds nothing
+//! the Gateway did not already decide: a command runs only under a live grant the person
+//! consented to, whose actions include it, in a mode that covers it, at the current policy
+//! epoch and lease generation, with an approval digest that matches its arguments when it
+//! carries an approval. The lease generation is the Gateway's: the store adopts it from the
+//! attach answer and from every fence, and it only goes up.
+
+mod link;
+
+pub(crate) use link::SharedBackoff;
+pub mod wire;
+
+use crate::broker::{local_ms, CommandInputs};
+use crate::host::Event;
+use crate::install_key::InstallKey;
+use crate::ipc::RelayKey;
+use dewee_desktop_control::{Clock, DisplayInfo, GrantCreate};
+use dewee_device_broker::{GovernanceMode, Grant, Policy, PolicyLayer, Risk, UnknownRisk};
+use dewee_device_protocol::{CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, TenantId};
+use dewee_relay_url::RelayUrl;
+use std::collections::VecDeque;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use wire::{LaneReport, Lease, WireGrant};
+
+/// How often an attached broker heartbeats: every 20 s, and the Gateway detaches an
+/// installation after 60 s without one (`adr-039`, section 3).
+pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+
+/// How many cancelled command ids are remembered until the command arrives.
+pub const MAX_CANCELLED: usize = 256;
+
+/// Gateway events kept while the attach is answered: the Gateway registers the
+/// installation just before it answers, so a command or grant request can arrive first.
+/// Past this many, later ones are dropped (a command never acknowledged ends
+/// `device_offline` at the Gateway, not run).
+pub const MAX_EARLY_EVENTS: usize = 32;
+
+/// The relay's timings.
+#[derive(Debug, Clone)]
+pub struct RelayOptions {
+    /// Between heartbeats; three intervals with nothing from the Gateway end the socket.
+    pub heartbeat: Duration,
+    /// The first delay before opening a socket again.
+    pub backoff_min: Duration,
+    /// The longest delay; the delay doubles up to it and resets after an attach.
+    pub backoff_max: Duration,
+    /// Opening the socket, and each step of the attach.
+    pub io_timeout: Duration,
+    /// How often an attached link looks for queued messages and a stop.
+    pub poll: Duration,
+    /// How often the broker compares the provider's display generation while attached.
+    pub display_poll: Duration,
+    /// How long the displays must stay unchanged before an update is sent, so a burst of
+    /// changes sends only the last list. An update waits at most four times this.
+    pub displays_debounce: Duration,
+    /// The first wait before an update the Gateway refused as over its limit is sent
+    /// again; it doubles up to `displays_retry_max` and resets after an accepted update.
+    /// Random jitter only lengthens a wait, so none is shorter than its base.
+    pub displays_retry_min: Duration,
+    /// The longest wait before a refused update is sent again.
+    pub displays_retry_max: Duration,
+}
+
+impl Default for RelayOptions {
+    fn default() -> Self {
+        Self {
+            heartbeat: HEARTBEAT_INTERVAL,
+            backoff_min: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(30),
+            io_timeout: Duration::from_secs(10),
+            poll: Duration::from_millis(100),
+            display_poll: Duration::from_secs(1),
+            displays_debounce: Duration::from_millis(500),
+            // The Gateway allows 30 updates a minute: one more every 2 s.
+            displays_retry_min: Duration::from_secs(2),
+            displays_retry_max: Duration::from_secs(60),
+        }
+    }
+}
+
+/// What the broker's loop gives each relay: its own event queue and the timings.
+#[derive(Debug, Clone)]
+pub struct RelaySetup {
+    /// The broker's event queue.
+    pub events: Sender<Event>,
+    /// The timings.
+    pub options: RelayOptions,
+}
+
+/// An attach the Gateway accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    /// The relay key's tenant, from the Gateway's answer to `connect`.
+    pub tenant_id: TenantId,
+    /// The relay key's member, from the same answer.
+    pub principal_id: PrincipalId,
+    /// The policy epoch commands are issued under.
+    pub policy_epoch: u64,
+    /// The installation's lease.
+    pub lease: Lease,
+    /// The grants that still authorize; any other held grant ended.
+    pub grants: Vec<GrantId>,
+    /// The Gateway's clock minus the broker's, in milliseconds, at the attach.
+    pub clock_offset_ms: i128,
+}
+
+/// What a relay tells the broker.
+#[derive(Debug)]
+pub enum RelayEvent {
+    /// Opening a socket and attaching.
+    Connecting,
+    /// Attached; a new session.
+    Attached(Box<Attached>),
+    /// A `computer.command` envelope, as sent.
+    Command(Vec<u8>),
+    /// A `computer.grant.request`, as sent.
+    GrantRequest(Vec<u8>),
+    /// A `computer.approval.request`, as sent.
+    ApprovalRequest(Vec<u8>),
+    /// A `computer.approval.cancelled`, as sent.
+    ApprovalCancelled(Vec<u8>),
+    /// The Gateway created a grant from this device's consent.
+    GrantCreated(Box<WireGrant>),
+    /// The Gateway refused `computer.grant.create` for this consent id, or answered it
+    /// with a grant that does not match the consent.
+    GrantNotCreated(String),
+    /// A grant ended.
+    GrantRevoked(GrantId),
+    /// A new policy epoch.
+    PolicyEpoch(u64),
+    /// The installation's lease generation, from a fence or a control state answer.
+    Generation {
+        /// The Gateway's generation.
+        generation: u64,
+        /// The lane the Gateway applied, named only by a control state answer.
+        lane: Option<LaneReport>,
+    },
+    /// The socket ended; the relay opens a new one after a backoff.
+    Offline,
+    /// The Gateway refused the relay key; the relay ended.
+    NeedTicket,
+}
+
+/// A [`RelayEvent`] from one relay's socket session.
+#[derive(Debug)]
+pub struct RelayNote {
+    /// The relay it came from; the broker ignores a replaced relay's notes.
+    pub link: u64,
+    /// The attached socket it came from, numbered from 1; 0 outside one.
+    pub session: u64,
+    /// What happened.
+    pub event: RelayEvent,
+}
+
+/// What the broker sends the Gateway.
+#[derive(Debug)]
+pub enum Outbound {
+    /// A command's ACK, result or `outcome_unknown`.
+    Device(OutgoingMessage),
+    /// A grant after the person's consent.
+    GrantCreate(GrantCreate),
+    /// The person's decision on an approval request.
+    ApprovalResolve(wire::ApprovalResolve),
+    /// The local stop lane's state.
+    ControlState(LaneReport),
+    /// The displays changed: the link sends the latest list once they settle.
+    DisplaysChanged,
+}
+
+/// A message for one socket session. One queued for a socket that already ended is never
+/// sent on a later one: the Gateway ended that session's commands itself.
+#[derive(Debug)]
+pub(crate) struct Queued {
+    session: u64,
+    body: Outbound,
+}
+
+/// The displays the relay reports: at attach, and in `computer.device.displays` when they
+/// change while attached. The host refreshes them from the provider, which only its own
+/// thread may call, when a relay starts, whenever a socket ends, and when the provider's
+/// display generation changes while attached. Where the person chooses what to share (the
+/// Wayland portal), only the screens they shared count, and none before they first shared
+/// one; the list is then `[]`.
+#[derive(Debug, Clone, Default)]
+pub struct DisplaySnapshot(Arc<Mutex<Vec<wire::Display>>>);
+
+impl DisplaySnapshot {
+    /// Replaces the list with `list`, filtered as [`wire::displays`] does.
+    pub fn set(&self, list: &[DisplayInfo]) {
+        let displays = wire::displays(list);
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = displays;
+    }
+
+    /// The list as last set.
+    pub fn get(&self) -> Vec<wire::Display> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// Commands the Gateway cancelled before they started, recorded by the relay's thread as
+/// soon as the cancel arrives.
+#[derive(Debug, Default)]
+pub struct CancelledCommands(Mutex<VecDeque<CommandId>>);
+
+impl CancelledCommands {
+    fn insert(&self, id: CommandId) {
+        let mut ids = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if ids.len() >= MAX_CANCELLED {
+            ids.pop_front();
+        }
+        ids.push_back(id);
+    }
+
+    /// True, once, when `id` was cancelled.
+    fn take(&self, id: &CommandId) -> bool {
+        let mut ids = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match ids.iter().position(|c| c == id) {
+            Some(i) => {
+                ids.remove(i);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// What one relay connects with.
+pub struct RelayParams {
+    /// The Gateway socket.
+    pub url: RelayUrl,
+    /// The relay key.
+    pub key: RelayKey,
+    /// This installation.
+    pub device_id: DeviceId,
+    /// The install key that signs the attach.
+    pub install_key: InstallKey,
+    /// `macos` or `linux`.
+    pub platform: String,
+    /// This broker's version.
+    pub broker_version: String,
+    /// The provider's actions.
+    pub actions: Vec<String>,
+    /// The displays each attach reports.
+    pub displays: DisplaySnapshot,
+    /// How long to wait before the first attempt: after a refused relay key, the next
+    /// key is tried no sooner than the backoff allows.
+    pub first_delay: Duration,
+    /// The backoff every attempt to reach the Gateway shares.
+    pub(crate) backoff: SharedBackoff,
+}
+
+/// A running relay. Dropping it stops its thread, which then closes its socket.
+#[derive(Debug)]
+pub struct Relay {
+    link: u64,
+    outbound: Sender<Queued>,
+    stop: Arc<AtomicBool>,
+    cancelled: Arc<CancelledCommands>,
+}
+
+impl Relay {
+    /// Starts relay `link` on a thread of its own.
+    pub fn start(
+        link: u64,
+        params: RelayParams,
+        setup: &RelaySetup,
+        clock: Clock,
+    ) -> io::Result<Self> {
+        let (outbound, queue) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(CancelledCommands::default());
+        let thread = link::Link {
+            url: params.url,
+            key: params.key,
+            device_id: params.device_id,
+            install_key: params.install_key,
+            platform: params.platform,
+            broker_version: params.broker_version,
+            actions: params.actions,
+            displays: params.displays,
+            options: setup.options.clone(),
+            first_delay: params.first_delay,
+            backoff: params.backoff,
+            clock,
+            events: setup.events.clone(),
+            link,
+            outbound: queue,
+            stop: Arc::clone(&stop),
+            cancelled: Arc::clone(&cancelled),
+        };
+        std::thread::Builder::new()
+            .name("gateway-relay".into())
+            .spawn(move || thread.run())?;
+        Ok(Self {
+            link,
+            outbound,
+            stop,
+            cancelled,
+        })
+    }
+
+    /// This relay's number.
+    pub fn link(&self) -> u64 {
+        self.link
+    }
+
+    /// Queues `body` for socket session `session`.
+    pub fn send(&self, session: u64, body: Outbound) {
+        // The thread ended only if it was stopped or the key was refused; either way
+        // nothing more is sent.
+        let _ = self.outbound.send(Queued { session, body });
+    }
+
+    /// True, once, when the Gateway cancelled `id` before it started.
+    pub fn take_cancelled(&self, id: &CommandId) -> bool {
+        self.cancelled.take(id)
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The policy the device checks a relayed command against at `epoch`: the session mode,
+/// so a command inside the grant needs no approval of its own, and unknown risk denied.
+/// It never allows more than the grant: the grant check, the mode, the epoch, the lease
+/// generation and the approval digest still apply, and the action table's risk floor
+/// (restricted key combinations denied, critical ones asking for an approval the device
+/// does not have) can only refuse.
+pub fn authority(epoch: u64) -> Policy {
+    Policy {
+        epoch,
+        layers: vec![PolicyLayer {
+            mode: Some(GovernanceMode::Session),
+            unknown_risk: UnknownRisk::Deny,
+            rules: Vec::new(),
+        }],
+    }
+}
+
+/// The inputs of a relayed command: the Gateway already evaluated its policy and sends
+/// no risk class, so the lowest is given and only the local floor applies; a command
+/// runs only under its grant, so it is inside the session grant; and the device holds no
+/// approval of its own beyond the one the envelope carries.
+pub const COMMAND_INPUTS: CommandInputs<'static> = CommandInputs {
+    gateway_risk: Risk::Low,
+    approval: None,
+    within_session_grant: true,
+};
+
+/// A grant the Gateway created, as the store holds it: the connection's tenant and
+/// member, and its times on the broker's clock. The Gateway's times are moved by
+/// `clock_offset_ms`, and the expiry is capped at the grant's own lifetime from `now_ms`,
+/// so a clock that runs ahead never lengthens it.
+pub fn local_grant(
+    wire: &WireGrant,
+    tenant_id: &TenantId,
+    principal_id: &PrincipalId,
+    clock_offset_ms: i128,
+    now_ms: u64,
+) -> Grant {
+    let local = |ms: u64| local_ms(ms, clock_offset_ms);
+    let lifetime = wire.expires_at_ms.saturating_sub(wire.issued_at_ms);
+    let expires_at_ms = local(wire.expires_at_ms).min(now_ms.saturating_add(lifetime));
+    Grant {
+        grant_id: wire.grant_id.clone(),
+        tenant_id: tenant_id.clone(),
+        principal_id: principal_id.clone(),
+        device_id: wire.device_id.clone(),
+        agent_id: wire.agent_id.clone(),
+        session_id: wire.session_id.clone(),
+        mode: wire.mode,
+        resource: wire.resource.clone(),
+        actions: wire.actions.iter().cloned().collect(),
+        issued_at_ms: expires_at_ms.saturating_sub(lifetime),
+        expires_at_ms,
+        policy_epoch: wire.policy_epoch,
+        lease_generation: wire.lease_generation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dewee_device_protocol::{strict, ActionName};
+
+    fn wire_grant() -> WireGrant {
+        strict::from_slice(
+            br#"{"grant_id":"g-1","device_id":"dev-1","agent_id":"agent-1",
+                "session_id":"sess-1","mode":{"access":"control","presence":"foreground"},
+                "resource":"desktop:dev-1","actions":["screen.capture","pointer.click"],
+                "consent_id":"cns-1","policy_epoch":7,"lease_generation":3,
+                "issued_at_ms":100000,"expires_at_ms":400000}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_wire_grant_moves_to_the_broker_clock() {
+        let tenant = TenantId::new("t-1").unwrap();
+        let member = PrincipalId::new("usr-1").unwrap();
+        // The Gateway runs 5 s ahead.
+        let g = local_grant(&wire_grant(), &tenant, &member, 5_000, 95_000);
+        assert_eq!((g.issued_at_ms, g.expires_at_ms), (95_000, 395_000));
+        assert_eq!(
+            (g.tenant_id, g.principal_id),
+            (tenant.clone(), member.clone())
+        );
+        assert_eq!(g.lease_generation, 3);
+        assert!(g
+            .actions
+            .contains(&ActionName::new("pointer.click").unwrap()));
+        // An offset that would lengthen it is capped at its lifetime from now.
+        let g = local_grant(&wire_grant(), &tenant, &member, -50_000, 100_000);
+        assert_eq!((g.issued_at_ms, g.expires_at_ms), (100_000, 400_000));
+    }
+
+    #[test]
+    fn cancelled_ids_are_taken_once_and_bounded() {
+        let c = CancelledCommands::default();
+        let id = |n: usize| CommandId::new(format!("cmd-{n}")).unwrap();
+        c.insert(id(0));
+        assert!(c.take(&id(0)));
+        assert!(!c.take(&id(0)));
+        for n in 0..=MAX_CANCELLED {
+            c.insert(id(n));
+        }
+        assert!(!c.take(&id(0)));
+        assert!(c.take(&id(MAX_CANCELLED)));
+    }
+
+    #[test]
+    fn the_authority_is_the_session_mode_at_the_epoch() {
+        let p = authority(9);
+        assert_eq!(p.epoch, 9);
+        assert_eq!(p.layers.len(), 1);
+        assert_eq!(p.layers[0].mode, Some(GovernanceMode::Session));
+        assert_eq!(p.layers[0].unknown_risk, UnknownRisk::Deny);
+    }
+}

@@ -1,0 +1,226 @@
+// @vitest-environment jsdom
+import { App, createRouter, type Runtime, SignInAdapterProvider, useSession } from "@dewee/app-core";
+import { createPreferences, memoryStorage } from "@dewee/core";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { type BffParts, probeBff } from "./bff-runtime";
+import { CONFIRM_RETRY_MS, connectWorkspaces } from "./workspace-bridge";
+
+const SESSION = {
+  signIn: "available",
+  issuer: "https://issuer.example",
+  session: { user: { id: "u_1", email: "an@example.com", displayName: "An" }, expiresAt: "" },
+  csrfToken: "c".repeat(43),
+};
+const ACME = { id: "ws_1", name: "Acme", status: "active" };
+const BETA = { id: "ws_2", name: "Beta", status: "ready" };
+
+beforeAll(() => {
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+});
+
+let disconnect: () => void = () => {};
+afterEach(() => {
+  disconnect();
+  cleanup();
+  useSession.getState().setSession(null, null);
+});
+
+/** The real app on BFF parts with the bridge connected; `list(n)` answers the n-th fresh workspace read. */
+async function mount(list: (n: number) => Response | Promise<Response>) {
+  const calls: string[] = [];
+  let fresh = 0;
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const path = String(input);
+    calls.push(path);
+    if (path === "/bff/session") return Response.json(SESSION);
+    if (path === "/bff/api/workspaces?fresh=1") {
+      fresh += 1;
+      return list(fresh);
+    }
+    if (path === "/bff/api/workspaces") return list(0);
+    if (path.endsWith("/capabilities")) return Response.json({ features: { chat: { state: "on" } } });
+    if (path.endsWith("/agents")) return Response.json({ agents: [] });
+    return Response.json({ sessions: [] });
+  };
+  const probe = await probeBff({ fetch, nav: { assign: () => {}, returnPath: () => "/", reload: () => {} }, timeoutMs: 1_000 });
+  if (probe.status !== "ready") throw new Error("probe");
+  const bff: BffParts = probe.bff;
+  disconnect = connectWorkspaces(bff.adapter);
+  const runtime: Runtime = {
+    platform: "web",
+    demo: false,
+    ...bff.parts,
+    preferences: createPreferences(memoryStorage(), "en"),
+    openExternal: () => {},
+  };
+  window.history.pushState(null, "", "/agents");
+  render(
+    <SignInAdapterProvider adapter={bff.adapter}>
+      <App runtime={runtime} router={createRouter("browser")} />
+    </SignInAdapterProvider>,
+  );
+  return { bff, calls };
+}
+
+async function pick(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole("menuitemradio", { name: new RegExp(name) }));
+  });
+}
+
+describe("workspace menu on the web", () => {
+  it("lists every open workspace and switches through the BFF adapter", async () => {
+    const { bff, calls } = await mount(() => Response.json({ workspaces: [ACME, BETA] }));
+    await pick("Beta");
+    expect(await screen.findByRole("button", { name: "Switch workspace: Beta" })).toBeTruthy();
+    expect(bff.adapter.workspaceId()).toBe("ws_2");
+    expect(useSession.getState().workspaceUnconfirmed).toBe(false);
+    // Membership was read again for the switch, and the screen now reads the new workspace.
+    expect(calls.filter((c) => c === "/bff/api/workspaces?fresh=1")).toHaveLength(2);
+    await waitFor(() => expect(calls).toContain("/bff/api/workspaces/ws_2/agents"));
+  });
+
+  it("stays in the current workspace and says so when the server refuses the switch", async () => {
+    await mount((n) => Response.json({ workspaces: n === 1 ? [ACME, BETA] : [ACME] }));
+    await pick("Beta");
+    expect(await screen.findAllByText("Couldn't switch to Beta. You're still in Acme.")).not.toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Switch workspace: Acme" })).toBeTruthy();
+    expect(useSession.getState().workspaceUnconfirmed).toBe(false);
+    // The menu no longer offers the workspace that was refused.
+    expect(useSession.getState().workspaces.map((w) => w.id)).toEqual(["ws_1"]);
+  });
+
+  it("holds side effects after a switch without a definite answer until the active workspace is confirmed", async () => {
+    let release: () => void = () => {};
+    const confirmed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { bff } = await mount((n) => {
+      if (n === 2) return Response.json({ error: { code: "internal" } }, { status: 503 });
+      if (n === 3) release();
+      return Response.json({ workspaces: [ACME, BETA] });
+    });
+    const held: boolean[] = [];
+    const unsubscribe = useSession.subscribe((s) => held.push(s.workspaceUnconfirmed));
+    await pick("Beta");
+    await confirmed;
+    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
+    unsubscribe();
+    // Held while unknown, released once the adapter re-read the list and reported Acme.
+    expect(held).toContain(true);
+    expect(bff.adapter.workspaceId()).toBe("ws_1");
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+  });
+});
+
+describe("workspace menu timeout", () => {
+  /** The shell's switch time limit (`LOAD_TIMEOUT_MS` in the app-core shell). */
+  const SHELL_SWITCH_TIMEOUT_MS = 15_000;
+
+  it("keeps the confirmed workspace when a switch the shell gave up on answers late", async () => {
+    let answerSwitch: () => void = () => {};
+    const { bff } = await mount((n) => {
+      if (n !== 2) return Response.json({ workspaces: [ACME, BETA] });
+      // The switch's membership read stalls until the test answers it.
+      return new Promise<Response>((resolve) => {
+        answerSwitch = () => resolve(Response.json({ workspaces: [ACME, BETA] }));
+      });
+    });
+    const held: boolean[] = [];
+    const unsubscribe = useSession.subscribe((s) => held.push(s.workspaceUnconfirmed));
+    fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Beta/ }));
+      await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
+    } finally {
+      vi.useRealTimers();
+    }
+    // The bridge re-read the list and confirmed Acme: side effects are released.
+    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+    unsubscribe();
+    expect(held).toContain(true);
+    // The stalled switch answers now; it was overtaken and changes nothing.
+    await act(async () => {
+      answerSwitch();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(bff.adapter.workspaceId()).toBe("ws_1");
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+    expect(useSession.getState().lateSwitch).toBeNull();
+  });
+});
+
+describe("workspace bridge", () => {
+  it("retries confirming with backoff until the list can be read", async () => {
+    const timers: { fn: () => void; ms: number }[] = [];
+    const confirm = vi.fn();
+    let attempts = 0;
+    const adapter = {
+      getSession: () => ({ status: "signed-in" as const, account: {} as never }),
+      subscribe: () => () => {},
+      listWorkspaces: () => [{ id: "ws_1", name: "Acme" }],
+      onWorkspacesChanged: () => () => {},
+      switchWorkspace: async () => ({ id: "ws_1", name: "Acme" }),
+      confirmWorkspace: vi.fn(async () => {
+        attempts += 1;
+        if (attempts < 3) throw new Error("offline");
+        return { id: "ws_1", name: "Acme" };
+      }),
+    };
+    useSession.getState().setSession({ id: "u_1", name: "An" }, { id: "ws_1", name: "Acme" });
+    disconnect = connectWorkspaces(adapter, {
+      confirm: (ws) => {
+        confirm(ws);
+        useSession.setState({ workspaceUnconfirmed: false });
+      },
+      setTimer: (fn, ms) => {
+        timers.push({ fn, ms });
+        return () => {};
+      },
+    });
+    expect(useSession.getState().workspacesListed).toBe(true);
+    useSession.setState({ workspaceUnconfirmed: true });
+    await waitFor(() => expect(timers).toHaveLength(1));
+    // Other store changes while a retry waits do not start another read.
+    useSession.getState().setInboxCount(2);
+    expect(adapter.confirmWorkspace).toHaveBeenCalledTimes(1);
+    timers[0]?.fn();
+    await waitFor(() => expect(timers).toHaveLength(2));
+    timers[1]?.fn();
+    await waitFor(() => expect(confirm).toHaveBeenCalledWith({ id: "ws_1", name: "Acme" }));
+    expect(timers.map((t) => t.ms)).toEqual([CONFIRM_RETRY_MS[0], CONFIRM_RETRY_MS[1]]);
+  });
+
+  it("publishes the list again after the shell resets it", () => {
+    const adapter = {
+      getSession: () => ({ status: "signed-in" as const, account: {} as never }),
+      subscribe: () => () => {},
+      listWorkspaces: () => [
+        { id: "ws_1", name: "Acme" },
+        { id: "ws_2", name: "Beta" },
+      ],
+      onWorkspacesChanged: () => () => {},
+      switchWorkspace: async (id: string) => ({ id, name: id }),
+      confirmWorkspace: async () => null,
+    };
+    useSession.getState().setSession({ id: "u_1", name: "An" }, { id: "ws_1", name: "Acme" });
+    disconnect = connectWorkspaces(adapter);
+    useSession.setState({ workspaces: [], workspacesListed: false, switcher: null });
+    expect(useSession.getState().workspacesListed).toBe(true);
+    expect(useSession.getState().switcher).toBe(adapter.switchWorkspace);
+    expect(useSession.getState().workspaces.map((w) => w.id)).toEqual(["ws_1", "ws_2"]);
+  });
+});

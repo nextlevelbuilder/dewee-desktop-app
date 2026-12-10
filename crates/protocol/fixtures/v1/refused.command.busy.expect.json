@@ -1,0 +1,16 @@
+{
+  "fixture": "refused.command.busy.json",
+  "code": "busy",
+  "refused_at": "execute",
+  "retryable": true,
+  "given": {
+    "in_flight": [
+      {
+        "command_id": "0193a5b0-7000-4000-8000-000000000c0b",
+        "action": "keyboard.type",
+        "access": "control",
+        "acked": true
+      }
+    ]
+  }
+}

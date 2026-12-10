@@ -1,0 +1,115 @@
+import {
+  App,
+  ComputerUseBar,
+  type ComputerUseHost,
+  createRouter,
+  createSignedOutParts,
+  guardFileDrops,
+  type Runtime,
+  RuntimeProvider,
+  SignInAdapterProvider,
+} from "@dewee/app-core";
+import { createPreferences, detectLocale, type Locale, type PreferenceStorage } from "@dewee/core";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { followAppMenu } from "./app-menu";
+import { createComputerUseHost, followWorkspace } from "./computer-use";
+import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
+import { loadManagedServer } from "./managed-server";
+import { hostBridge, openUrl } from "./native";
+import { createUnsentReporter, onCloseRequested } from "./window-close";
+
+const storage: PreferenceStorage = {
+  get: (k) => window.localStorage.getItem(k),
+  set: (k, v) => window.localStorage.setItem(k, v),
+};
+
+// The window's native drop handling is off (`dragDropEnabled: false`), so the WebView would
+// open a file dropped outside the composer in place of the app; the host's navigation guard
+// refuses that too.
+guardFileDrops();
+
+/** The native session, loaded before the first render; without one nobody is signed in. */
+async function loadSession(locale: () => Locale): Promise<DesktopSession | null> {
+  try {
+    return await createDesktopSession(hostBridge, locale);
+  } catch (error) {
+    console.error("Dewee could not load the native session", error);
+    return null;
+  }
+}
+
+/**
+ * The host's Computer Use: shown whether or not someone is signed in (it then reads as off or
+ * unavailable), and told the open workspace only while someone is.
+ */
+async function loadComputerUse(session: DesktopSession | null, locale: () => Locale): Promise<ComputerUseHost | null> {
+  try {
+    const host = await createComputerUseHost(hostBridge);
+    if (session) followWorkspace(hostBridge, session.capabilities, (signal) => session.workspace(signal), locale);
+    return host;
+  } catch (error) {
+    console.warn("Dewee went on without Computer Use", error);
+    return null;
+  }
+}
+
+async function boot(): Promise<void> {
+  // Development builds (and CI checks built with VITE_DEWEE_DEMO=1) show labelled demo
+  // data; stable and beta release builds sign in through the native host. The condition is
+  // a build-time constant, so release bundles contain no demo module, and the host keeps
+  // its session off in the same builds.
+  const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
+  const preferences = createPreferences(storage, detectLocale(navigator.languages));
+  const session = demo ? null : await loadSession(() => preferences.getState().locale);
+  // Mini-app views open only where the host serves their sandbox origin (Windows today).
+  const appViewOrigin = await loadAppViewOrigin(hostBridge, window.location.origin);
+  // The organization's server policy, read by the host at start; a demo build keeps none.
+  const managedServer = demo ? null : await loadManagedServer(hostBridge);
+  const computerUse = await loadComputerUse(session, () => preferences.getState().locale);
+  const parts = demo
+    ? (await import("@dewee/app-core/demo")).createDemoParts()
+    : session
+      ? { transport: session.transport, capabilities: session.capabilities }
+      : createSignedOutParts("desktop");
+  const runtime: Runtime = {
+    platform: "desktop",
+    demo,
+    ...parts,
+    preferences,
+    openExternal: (url) => void openUrl(url),
+    onCloseRequested,
+    reportUnsent: createUnsentReporter(hostBridge.invoke),
+    ...(appViewOrigin ? { appViewOrigin } : {}),
+    ...(managedServer ? { managedServer } : {}),
+    ...(computerUse ? { computerUse } : {}),
+    // No `pwa`: the desktop app is installed and updated natively, so install and
+    // service-worker prompts stay hidden.
+  };
+  const router = createRouter("hash");
+  // Settings… (Cmd+,) in the macOS app menu opens the Settings screen. Without a native host
+  // (a demo page in a plain browser) there is no menu to follow.
+  followAppMenu(hostBridge.listen, (path) => void router.navigate(path)).catch((error: unknown) =>
+    console.warn("Dewee could not follow the app menu", error),
+  );
+  const app = <App runtime={runtime} router={router} />;
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      {session ? <SignInAdapterProvider adapter={session.adapter}>{app}</SignInAdapterProvider> : app}
+      {/* Outside the app's screens: the Computer Use stop bar shows on every screen while it runs. */}
+      {computerUse && (
+        <RuntimeProvider runtime={runtime}>
+          <ComputerUseBar host={computerUse} />
+        </RuntimeProvider>
+      )}
+    </StrictMode>,
+  );
+}
+
+boot().catch((error: unknown) => {
+  console.error("Dewee failed to start", error);
+  document.getElementById("root")!.textContent =
+    detectLocale(navigator.languages) === "vi"
+      ? "Không khởi động được Dewee. Hãy mở lại ứng dụng."
+      : "Dewee couldn't start. Quit and open it again.";
+});

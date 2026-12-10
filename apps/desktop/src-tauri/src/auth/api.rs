@@ -1,0 +1,1031 @@
+//! HTTP calls to the issuer's client API (`/api/client/v1`). Token bodies are exact
+//! structs, because the server refuses unknown keys. Redirects are never followed: a
+//! redirected POST would resend a code or refresh token to another location.
+
+use std::collections::HashMap;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use bytes::Bytes;
+
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::CryptoProvider;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::issuer::Issuer;
+use super::managed::CertificatePin;
+use super::media::UploadMeta;
+use super::pinning::{pin_refusal, PinnedVerifier};
+use super::secret::Secret;
+
+pub const CLIENT_ID: &str = "dewee-desktop";
+/// Largest JSON answer accepted from the server.
+const MAX_JSON: usize = 4 * 1024 * 1024;
+/// Largest single server-sent event accepted during a chat stream.
+const MAX_EVENT: usize = 1024 * 1024;
+/// Bytes of a chat file handed to the connection at a time; progress moves by this much.
+const UPLOAD_CHUNK: usize = 64 * 1024;
+
+/// Told how many bytes of a file have left so far, and of how many.
+pub type Progress = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+/// A failed call: an answer from the server, an answer that could not be read, or no
+/// answer at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiError {
+    /// The server answered with this status and its error envelope (`code` is empty
+    /// when the body was not an envelope).
+    Status {
+        status: u16,
+        code: String,
+        message: String,
+        retry_after_seconds: Option<u64>,
+        /// `details.reason` when it is one of the codes a refused file type says why with
+        /// (`MEDIA_REFUSAL_REASONS`); the server's free text is never kept.
+        reason: Option<String>,
+    },
+    /// No answer arrived: the request failed before the server's status line (connect,
+    /// TLS, a timeout before the status line, or a connection reset). A timeout while the
+    /// body is still arriving is an unexpected answer, not this.
+    Network,
+    /// The server answered with a success status, but its body could not be read: not
+    /// JSON, too large, broken off, or not a valid event stream.
+    Unreadable,
+    /// The server's chain did not run through a CA pinned for its origin, so the
+    /// connection was refused before any request was sent.
+    CertificateChanged,
+}
+
+impl ApiError {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            ApiError::Status { status, .. } => Some(*status),
+            ApiError::Network | ApiError::Unreadable | ApiError::CertificateChanged => None,
+        }
+    }
+}
+
+/// Exchange and refresh answer. Tokens stay in `Secret`s.
+pub struct TokenSet {
+    pub access: Secret,
+    pub refresh: Secret,
+    pub expires_in: u64,
+}
+
+#[derive(Deserialize)]
+struct TokenWire {
+    access_token: String,
+    refresh_token: String,
+    expires_in: u64,
+}
+
+#[derive(Serialize)]
+struct ExchangeBody<'a> {
+    grant_type: &'a str,
+    code: &'a str,
+    code_verifier: &'a str,
+    redirect_uri: &'a str,
+    client_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefreshBody<'a> {
+    refresh_token: &'a str,
+    client_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct RevokeBody<'a> {
+    token: &'a str,
+    client_id: &'a str,
+    token_type_hint: &'a str,
+}
+
+/// Whether a server offers this app's sign-in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Probe {
+    Available,
+    NotOffered,
+    Unreachable,
+    /// The server's chain does not run through the CA pinned for it.
+    CertificateChanged,
+}
+
+/// One server-sent event from `chat/stream`, forwarded to the WebView unchanged.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StreamFrame {
+    pub event: String,
+    pub data: Value,
+}
+
+/// The clients every request to one origin goes through.
+#[derive(Clone)]
+struct Clients {
+    http: reqwest::Client,
+    stream_http: reqwest::Client,
+    upload_http: reqwest::Client,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// Requests and reads: 30 s in total.
+    Http,
+    /// The chat stream: no total timeout, 90 s between reads.
+    Stream,
+    /// A chat file: 600 s in total.
+    Upload,
+}
+
+/// How clients verify servers. Production uses the operating system's verifier, which
+/// reqwest builds itself for unpinned origins; tests pass their own base verifier.
+#[derive(Clone)]
+struct Tls {
+    provider: Arc<CryptoProvider>,
+    /// `None`: the operating system's verifier (`rustls-platform-verifier`).
+    base: Option<Arc<dyn ServerCertVerifier>>,
+}
+
+/// One pinned origin's clients, or `None` when they could not be built: that origin is
+/// then refused, never sent through the unpinned clients.
+type PinnedClients = Option<Clients>;
+
+#[derive(Clone)]
+pub struct Api {
+    default: Clients,
+    tls: Tls,
+    /// Clients of each pinned origin, by origin as `Issuer::as_str` writes it.
+    pinned: Arc<RwLock<HashMap<String, PinnedClients>>>,
+}
+
+/// The only place a `reqwest` client is built, so no client can skip an origin's pin:
+/// `clippy.toml` refuses client and TLS connector construction everywhere else, and a test
+/// in `tests/capabilities.rs` checks the source too. `tls` is a rustls config for that
+/// client alone; `None` lets reqwest use the operating system's verifier.
+#[allow(clippy::disallowed_methods)]
+fn build_client(kind: Kind, tls: Option<rustls::ClientConfig>) -> Result<reqwest::Client, String> {
+    let user_agent = concat!("DeweeDesktop/", env!("CARGO_PKG_VERSION"));
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(10));
+    builder = match kind {
+        Kind::Http => builder.timeout(Duration::from_secs(30)),
+        // A stream may be quiet while an agent works; the server sends frames at least
+        // every few seconds, so a long silence means the connection is gone.
+        Kind::Stream => builder.read_timeout(Duration::from_secs(90)),
+        // A file of up to 10 MiB still has to leave on a slow connection (about 140 kbit/s
+        // within this bound) and be stored.
+        Kind::Upload => builder.timeout(Duration::from_secs(600)),
+    };
+    if let Some(tls) = tls {
+        builder = builder.tls_backend_preconfigured(tls);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+impl Tls {
+    /// A fresh rustls config with `verifier`: its own session cache, so a TLS session set
+    /// up under one verifier is never resumed under another (a resumed session skips
+    /// certificate verification).
+    fn config(
+        &self,
+        verifier: Arc<dyn ServerCertVerifier>,
+    ) -> Result<rustls::ClientConfig, String> {
+        let mut config = rustls::ClientConfig::builder_with_provider(self.provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        // reqwest sets these itself only for configs it builds.
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        Ok(config)
+    }
+
+    fn base_verifier(&self) -> Result<Arc<dyn ServerCertVerifier>, String> {
+        match &self.base {
+            Some(base) => Ok(base.clone()),
+            None => Ok(Arc::new(
+                rustls_platform_verifier::Verifier::new(self.provider.clone())
+                    .map_err(|e| e.to_string())?,
+            )),
+        }
+    }
+
+    /// The unpinned clients: unchanged in production; over the test verifier in tests.
+    fn default_clients(&self) -> Result<Clients, String> {
+        let config = || match &self.base {
+            None => Ok(None),
+            Some(base) => self.config(base.clone()).map(Some),
+        };
+        Ok(Clients {
+            http: build_client(Kind::Http, config()?)?,
+            stream_http: build_client(Kind::Stream, config()?)?,
+            upload_http: build_client(Kind::Upload, config()?)?,
+        })
+    }
+
+    /// An origin's clients: the base verifier narrowed to `pins`.
+    fn pinned_clients(&self, pins: &[CertificatePin]) -> Result<Clients, String> {
+        let config = || -> Result<rustls::ClientConfig, String> {
+            let verifier =
+                PinnedVerifier::new(self.base_verifier()?, pins.to_vec(), &self.provider);
+            self.config(Arc::new(verifier))
+        };
+        Ok(Clients {
+            http: build_client(Kind::Http, Some(config()?))?,
+            stream_http: build_client(Kind::Stream, Some(config()?))?,
+            upload_http: build_client(Kind::Upload, Some(config()?))?,
+        })
+    }
+}
+
+/// A request that got no answer: refused by an origin's pin, or no answer at all.
+fn send_error(error: reqwest::Error) -> ApiError {
+    if pin_refusal(&error).is_some() {
+        ApiError::CertificateChanged
+    } else {
+        ApiError::Network
+    }
+}
+
+impl Api {
+    pub fn new() -> Result<Self, String> {
+        let provider = CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+        Self::with_tls(Tls {
+            provider,
+            base: None,
+        })
+    }
+
+    /// Clients that check servers with `base` instead of the operating system.
+    #[cfg(test)]
+    pub fn with_base_verifier(base: Arc<dyn ServerCertVerifier>) -> Result<Self, String> {
+        Self::with_tls(Tls {
+            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            base: Some(base),
+        })
+    }
+
+    fn with_tls(tls: Tls) -> Result<Self, String> {
+        Ok(Self {
+            default: tls.default_clients()?,
+            tls,
+            pinned: Arc::new(RwLock::new(HashMap::new())),
+        })
+    }
+
+    /// Pin `origin` to `pins` (1 to 3), or, with none, remove its pins. The origin is keyed
+    /// as requests name it (`Issuer::as_str`), so a pin can never miss its own requests. New
+    /// clients are built each time, so nothing set up before carries over. If they cannot
+    /// be built, the origin is refused rather than left unpinned.
+    pub fn set_pins(&self, origin: &Issuer, pins: &[CertificatePin]) {
+        let clients = (!pins.is_empty()).then(|| self.tls.pinned_clients(pins).ok());
+        self.set_clients(origin, clients);
+    }
+
+    /// `Some(None)` pins `origin` to clients that could not be built; `None` unpins it.
+    fn set_clients(&self, origin: &Issuer, clients: Option<PinnedClients>) {
+        let mut pinned = self.pinned.write().unwrap_or_else(PoisonError::into_inner);
+        match clients {
+            None => pinned.remove(origin.as_str()),
+            Some(clients) => pinned.insert(origin.as_str().to_string(), clients),
+        };
+    }
+
+    /// Whether `issuer` has pins.
+    pub fn is_pinned(&self, issuer: &Issuer) -> bool {
+        self.pinned
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(issuer.as_str())
+    }
+
+    /// The clients for `issuer`: its pinned pair, or the default pair if it has no pins.
+    fn clients(&self, issuer: &Issuer) -> Result<Clients, ApiError> {
+        match self
+            .pinned
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(issuer.as_str())
+        {
+            None => Ok(self.default.clone()),
+            Some(Some(clients)) => Ok(clients.clone()),
+            // Pinned, but its clients could not be built: refused, never unpinned.
+            Some(None) => Err(ApiError::Network),
+        }
+    }
+
+    fn http(&self, issuer: &Issuer) -> Result<reqwest::Client, ApiError> {
+        self.clients(issuer).map(|c| c.http)
+    }
+
+    pub async fn probe(&self, issuer: &Issuer) -> Probe {
+        let Ok(http) = self.http(issuer) else {
+            return Probe::Unreachable;
+        };
+        // Without a token, an enabled client API answers 401 `unauthenticated`; a
+        // server without it (switched off, older, self-hosted without it) answers 404.
+        match http.get(issuer.url("/api/client/v1/me")).send().await {
+            Err(error) => match send_error(error) {
+                ApiError::CertificateChanged => Probe::CertificateChanged,
+                _ => Probe::Unreachable,
+            },
+            Ok(resp) => match resp.status().as_u16() {
+                401 => match read_error(resp).await {
+                    ApiError::Status { code, .. } if code == "unauthenticated" => Probe::Available,
+                    _ => Probe::NotOffered,
+                },
+                404 => Probe::NotOffered,
+                _ => Probe::Unreachable,
+            },
+        }
+    }
+
+    pub async fn exchange(
+        &self,
+        issuer: &Issuer,
+        code: &Secret,
+        verifier: &Secret,
+        redirect_uri: &str,
+    ) -> Result<TokenSet, ApiError> {
+        let body = ExchangeBody {
+            grant_type: "authorization_code",
+            code: code.expose(),
+            code_verifier: verifier.expose(),
+            redirect_uri,
+            client_id: CLIENT_ID,
+        };
+        self.tokens(issuer, "/api/client/v1/auth/exchange", &body)
+            .await
+    }
+
+    pub async fn refresh(&self, issuer: &Issuer, refresh: &Secret) -> Result<TokenSet, ApiError> {
+        let body = RefreshBody {
+            refresh_token: refresh.expose(),
+            client_id: CLIENT_ID,
+        };
+        self.tokens(issuer, "/api/client/v1/auth/refresh", &body)
+            .await
+    }
+
+    /// Revoke the whole sign-in this refresh token belongs to.
+    pub async fn revoke(&self, issuer: &Issuer, refresh: &Secret) -> Result<(), ApiError> {
+        let body = RevokeBody {
+            token: refresh.expose(),
+            client_id: CLIENT_ID,
+            token_type_hint: "refresh_token",
+        };
+        let resp = self
+            .http(issuer)?
+            .post(issuer.url("/api/client/v1/auth/revoke"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(read_error(resp).await)
+        }
+    }
+
+    async fn tokens<B: Serialize>(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &B,
+    ) -> Result<TokenSet, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .post(issuer.url(path))
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        let bytes = read_limited(resp, MAX_JSON).await?;
+        let wire: TokenWire = serde_json::from_slice(&bytes).map_err(|_| ApiError::Unreadable)?;
+        Ok(TokenSet {
+            access: Secret::new(wire.access_token),
+            refresh: Secret::new(wire.refresh_token),
+            expires_in: wire.expires_in,
+        })
+    }
+
+    pub async fn get_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        query: &[(&str, String)],
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let mut url = issuer.url(path);
+        if !query.is_empty() {
+            url.query_pairs_mut()
+                .extend_pairs(query.iter().map(|(k, v)| (*k, v.as_str())));
+        }
+        let resp = self
+            .http(issuer)?
+            .get(url)
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
+    pub async fn post_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
+    /// Upload one chat file as a form with a single `file` part, under `file`'s name and type, and read
+    /// the JSON answer. The parts are slices of `bytes`, never copies. `progress` counts the
+    /// bytes the connection has taken: a chunk is counted when the next one is asked for (or
+    /// the body ends), so all bytes counted means all bytes taken, and the answer is still to come.
+    pub async fn upload(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        file: &UploadMeta,
+        bytes: Bytes,
+        token: &Secret,
+        progress: Progress,
+    ) -> Result<Value, ApiError> {
+        let total = bytes.len();
+        let chunks = futures_util::stream::unfold(0usize, move |at| {
+            let (bytes, progress) = (bytes.clone(), progress.clone());
+            async move {
+                progress(at as u64, total as u64);
+                (at < total).then(|| {
+                    let end = (at + UPLOAD_CHUNK).min(total);
+                    (Ok::<Bytes, std::io::Error>(bytes.slice(at..end)), end)
+                })
+            }
+        });
+        let part = reqwest::multipart::Part::stream_with_length(
+            reqwest::Body::wrap_stream(chunks),
+            total as u64,
+        )
+        .file_name(file.file_name.clone())
+        .mime_str(&file.mime_type)
+        .map_err(|_| ApiError::Network)?;
+        let resp = self
+            .clients(issuer)?
+            .upload_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .multipart(reqwest::multipart::Form::new().part("file", part))
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
+    /// Send a chat turn and forward each event while `keep_going` holds. An error
+    /// before any event means the turn was refused; after one, it is part of the stream.
+    /// `Stopped` means `keep_going` ended the forwarding before the stream did.
+    pub async fn stream(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        keep_going: &(dyn Fn() -> bool + Send + Sync),
+        on_frame: &mut (dyn FnMut(StreamFrame) + Send),
+    ) -> Result<StreamEnd, ApiError> {
+        let mut resp = self
+            .clients(issuer)?
+            .stream_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        let mut parser = SseParser::default();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
+            if !keep_going() {
+                return Ok(StreamEnd::Stopped);
+            }
+            for frame in parser.push(&chunk)? {
+                on_frame(frame);
+            }
+        }
+        Ok(StreamEnd::Finished)
+    }
+}
+
+/// How a chat stream's forwarding ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The server closed the stream.
+    Finished,
+    /// Forwarding stopped first, because the session changed.
+    Stopped,
+}
+
+impl Api {
+    /// Like `get_json`, but a success answer that is a page is `None`, not an error: an older
+    /// server answers a path it does not have with one. Decided by content type: a body whose
+    /// content type is not JSON is a page. An empty body, a JSON body that does not parse (cut
+    /// off) and a body too large are still `Unreadable`.
+    pub async fn get_json_if_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        token: &Secret,
+    ) -> Result<Option<Value>, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .get(issuer.url(path))
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(send_error)?;
+        if !resp.status().is_success() {
+            return Err(read_error(resp).await);
+        }
+        let json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+            });
+        let bytes = read_limited(resp, MAX_JSON).await?;
+        if bytes.iter().all(u8::is_ascii_whitespace) {
+            return Err(ApiError::Unreadable);
+        }
+        if !json {
+            return Ok(None);
+        }
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| ApiError::Unreadable)
+    }
+}
+
+async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {
+    if !resp.status().is_success() {
+        return Err(read_error(resp).await);
+    }
+    let bytes = read_limited(resp, MAX_JSON).await?;
+    serde_json::from_slice(&bytes).map_err(|_| ApiError::Unreadable)
+}
+
+async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
+        if out.len() + chunk.len() > max {
+            return Err(ApiError::Unreadable);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    error: EnvelopeError,
+}
+
+#[derive(Deserialize)]
+struct EnvelopeError {
+    code: String,
+    #[serde(default)]
+    message: String,
+    retry_after_seconds: Option<u64>,
+    /// Any shape: only a known `reason` code in it is kept; anything else leaves the code intact.
+    #[serde(default)]
+    details: Option<Value>,
+}
+
+/// The codes a refused file type gives as `details.reason`; any other value is dropped.
+/// Keep in step with `MEDIA_REFUSAL_REASONS` in the web client (apps/web/src/bff/bff-client.ts)
+/// and `TYPE_REFUSALS` in app-core
+/// (packages/app-core/src/features/conversation/use-attachments.ts).
+const MEDIA_REFUSAL_REASONS: [&str; 5] = [
+    "type_not_allowed",
+    "declared_type_mismatch",
+    "content_mismatch",
+    "macro_content",
+    "text_encoding_unsupported",
+];
+
+/// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
+/// code made from the status when the body is not one.
+async fn read_error(resp: reqwest::Response) -> ApiError {
+    let status = resp.status().as_u16();
+    let parsed = read_limited(resp, 64 * 1024)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Envelope>(&bytes).ok());
+    match parsed {
+        Some(Envelope { error }) => ApiError::Status {
+            status,
+            code: error.code,
+            message: error.message,
+            retry_after_seconds: error.retry_after_seconds,
+            reason: error
+                .details
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(Value::as_str)
+                .filter(|r| MEDIA_REFUSAL_REASONS.contains(r))
+                .map(str::to_owned),
+        },
+        // Not the server's envelope (a proxy, or a plain 404): no code to act on.
+        None => ApiError::Status {
+            status,
+            code: String::new(),
+            message: String::new(),
+            retry_after_seconds: None,
+            reason: None,
+        },
+    }
+}
+
+/// Incremental `text/event-stream` parser.
+#[derive(Default)]
+pub struct SseParser {
+    buffer: String,
+    pending: Vec<u8>,
+}
+
+impl SseParser {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<StreamFrame>, ApiError> {
+        // Keep an incomplete UTF-8 sequence until its remaining bytes arrive.
+        self.pending.extend_from_slice(bytes);
+        let valid = match std::str::from_utf8(&self.pending) {
+            Ok(text) => text.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => return Err(ApiError::Unreadable),
+        };
+        let text = String::from_utf8(self.pending.drain(..valid).collect())
+            .map_err(|_| ApiError::Unreadable)?;
+        self.buffer.push_str(&text.replace("\r\n", "\n"));
+        if self.buffer.len() > MAX_EVENT {
+            return Err(ApiError::Unreadable);
+        }
+        let mut frames = Vec::new();
+        while let Some(end) = self.buffer.find("\n\n") {
+            let block: String = self.buffer.drain(..end + 2).collect();
+            if let Some(frame) = parse_block(&block) {
+                frames.push(frame);
+            }
+        }
+        Ok(frames)
+    }
+}
+
+fn parse_block(block: &str) -> Option<StreamFrame> {
+    let mut event = String::from("message");
+    let mut data: Vec<&str> = Vec::new();
+    for line in block.lines() {
+        if line.starts_with(':') {
+            continue;
+        }
+        let (field, value) = line
+            .split_once(':')
+            .map_or((line, ""), |(f, v)| (f, v.strip_prefix(' ').unwrap_or(v)));
+        match field {
+            "event" => event = value.to_string(),
+            "data" => data.push(value),
+            _ => {}
+        }
+    }
+    if data.is_empty() {
+        return None;
+    }
+    let raw = data.join("\n");
+    let data = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    Some(StreamFrame { event, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A server that reads one request, writes `answer` as is and closes the connection;
+    /// with an empty `answer` it closes without answering.
+    async fn serve_once(answer: &'static [u8]) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let _ = stream.write_all(answer).await;
+        });
+        port
+    }
+
+    async fn error_of(answer: &'static [u8]) -> ApiError {
+        let port = serve_once(answer).await;
+        let resp = build_client(Kind::Http, None)
+            .unwrap()
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        read_error(resp).await
+    }
+
+    #[tokio::test]
+    async fn an_error_keeps_a_known_reason_code_and_its_code_whatever_the_details_hold() {
+        // Each known reason code is kept with the refusal.
+        for (body, kept) in [
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"type_not_allowed\"}}}"[..],
+                "type_not_allowed",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"declared_type_mismatch\"}}}"[..],
+                "declared_type_mismatch",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"content_mismatch\"}}}"[..],
+                "content_mismatch",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"macro_content\"}}}"[..],
+                "macro_content",
+            ),
+            (
+                &b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"text_encoding_unsupported\"}}}"[..],
+                "text_encoding_unsupported",
+            ),
+        ] {
+            let refused = error_of(body).await;
+            assert!(
+                matches!(
+                    refused,
+                    ApiError::Status { status: 415, ref code, reason: Some(ref r), .. }
+                        if code == "media_type_refused" && r == kept
+                ),
+                "{kept} must be kept"
+            );
+        }
+        // Free text, or a code this build does not know: the code still counts, with no reason.
+        let free_text = error_of(
+            b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"Executables are not allowed\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            free_text,
+            ApiError::Status { status: 415, ref code, reason: None, .. } if code == "media_type_refused"
+        ));
+        let unknown = error_of(
+            b"HTTP/1.1 415 Unsupported Media Type
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"media_type_refused\",\"details\":{\"reason\":\"archive_nested\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            unknown,
+            ApiError::Status { status: 415, ref code, reason: None, .. } if code == "media_type_refused"
+        ));
+        // An older server, or details of another shape: the code still counts, with no reason.
+        let other = error_of(
+            b"HTTP/1.1 400 Bad Request
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"invalid_request\",\"details\":\"text\"}}",
+        )
+        .await;
+        assert!(matches!(
+            other,
+            ApiError::Status { status: 400, ref code, reason: None, .. } if code == "invalid_request"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_pinned_origin_whose_clients_could_not_be_built_is_refused_without_connecting() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let issuer = Issuer::local_for_tests(listener.local_addr().unwrap().port());
+        let api = Api::new().unwrap();
+        api.set_clients(&issuer, Some(None));
+        assert!(api.is_pinned(&issuer));
+        let token = Secret::new("t".into());
+        assert_eq!(api.probe(&issuer).await, Probe::Unreachable);
+        assert_eq!(
+            api.get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
+                .await,
+            Err(ApiError::Network)
+        );
+        let streamed = api
+            .stream(
+                &issuer,
+                "/x",
+                &serde_json::json!({}),
+                &token,
+                &|| true,
+                &mut |_| {},
+            )
+            .await;
+        assert_eq!(streamed, Err(ApiError::Network));
+        // Nothing connected: the default clients were not used in its place.
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(accepted.is_err(), "no connection reached the server");
+    }
+
+    #[test]
+    fn the_operating_system_verifier_builds_a_pinned_pair() {
+        let api = Api::new().unwrap();
+        let origin = Issuer::parse("https://chat.example.com").unwrap();
+        api.set_pins(&origin, &[CertificatePin([7; 32])]);
+        let pinned = api.pinned.read().unwrap();
+        assert!(matches!(pinned.get(origin.as_str()), Some(Some(_))));
+        drop(pinned);
+        api.set_pins(&origin, &[]);
+        assert!(!api.is_pinned(&origin));
+    }
+
+    async fn get(answer: &'static [u8]) -> Result<Value, ApiError> {
+        let issuer = Issuer::local_for_tests(serve_once(answer).await);
+        let token = Secret::new("t".into());
+        Api::new()
+            .unwrap()
+            .get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
+            .await
+    }
+
+    async fn get_if_json(answer: &'static [u8]) -> Result<Option<Value>, ApiError> {
+        let issuer = Issuer::local_for_tests(serve_once(answer).await);
+        let token = Secret::new("t".into());
+        Api::new()
+            .unwrap()
+            .get_json_if_json(
+                &issuer,
+                "/api/client/v1/workspaces/ws_acme/capabilities",
+                &token,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_page_is_none_and_an_empty_or_cut_json_answer_is_unreadable() {
+        let html: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+        assert_eq!(get_if_json(html).await, Ok(None));
+        let json: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        assert_eq!(get_if_json(json).await, Ok(Some(serde_json::json!({}))));
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n[\"features\", ";
+        assert_eq!(get_if_json(cut).await, Err(ApiError::Unreadable));
+        // Cut off by a clean close, with no length to tell: decided by the content type.
+        let closed: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n[\"features\", ";
+        assert_eq!(get_if_json(closed).await, Err(ApiError::Unreadable));
+        let empty: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        assert_eq!(get_if_json(empty).await, Err(ApiError::Unreadable));
+        let missing: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+        assert_eq!(get_if_json(missing).await.unwrap_err().status(), Some(404));
+        assert_eq!(get_if_json(b"").await, Err(ApiError::Network));
+    }
+
+    #[tokio::test]
+    async fn only_a_request_that_got_no_status_line_has_no_answer() {
+        assert_eq!(get(b"").await, Err(ApiError::Network));
+        let html: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>";
+        assert_eq!(get(html).await, Err(ApiError::Unreadable));
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n[\"ws_acme\", ";
+        assert_eq!(get(cut).await, Err(ApiError::Unreadable));
+    }
+
+    #[tokio::test]
+    async fn a_stream_cut_off_after_its_first_frame_is_an_unreadable_answer() {
+        let cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nevent: chat.started\ndata: {}\n\n";
+        let issuer = Issuer::local_for_tests(serve_once(cut).await);
+        let token = Secret::new("t".into());
+        let mut frames = Vec::new();
+        let ended = Api::new()
+            .unwrap()
+            .stream(
+                &issuer,
+                "/api/client/v1/workspaces/ws_acme/chat/stream",
+                &serde_json::json!({}),
+                &token,
+                &|| true,
+                &mut |frame: StreamFrame| frames.push(frame),
+            )
+            .await;
+        assert_eq!(ended, Err(ApiError::Unreadable));
+        assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn a_stream_that_is_not_text_is_an_unreadable_answer() {
+        let mut parser = SseParser::default();
+        assert_eq!(parser.push(&[0xFF, b'\n']), Err(ApiError::Unreadable));
+    }
+
+    #[test]
+    fn parses_events_across_chunks() {
+        let mut parser = SseParser::default();
+        assert!(parser
+            .push(b"event: chat.started\ndata: {\"run_")
+            .unwrap()
+            .is_empty());
+        let frames = parser
+            .push(b"id\":\"r1\"}\n\n: keep-alive\n\nevent: message.completed\r\ndata: {}\r\n\r\n")
+            .unwrap();
+        assert_eq!(
+            frames,
+            vec![
+                StreamFrame {
+                    event: "chat.started".into(),
+                    data: serde_json::json!({"run_id": "r1"})
+                },
+                StreamFrame {
+                    event: "message.completed".into(),
+                    data: serde_json::json!({})
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_a_split_utf8_character() {
+        let mut parser = SseParser::default();
+        let text = "data: \"xin chào\"\n\n".as_bytes();
+        let split = text.iter().position(|b| *b == 0xC3).unwrap() + 1;
+        assert!(parser.push(&text[..split]).unwrap().is_empty());
+        let frames = parser.push(&text[split..]).unwrap();
+        assert_eq!(frames[0].data, serde_json::json!("xin chào"));
+    }
+
+    #[test]
+    fn token_bodies_carry_exactly_the_contract_keys() {
+        let body = serde_json::to_value(RefreshBody {
+            refresh_token: "r",
+            client_id: CLIENT_ID,
+        })
+        .unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"refresh_token": "r", "client_id": "dewee-desktop"})
+        );
+        let body = serde_json::to_value(ExchangeBody {
+            grant_type: "authorization_code",
+            code: "c",
+            code_verifier: "v",
+            redirect_uri: "http://127.0.0.1:1/callback",
+            client_id: CLIENT_ID,
+        })
+        .unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 5);
+    }
+}

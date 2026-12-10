@@ -1,0 +1,86 @@
+import type { SVGProps } from "react";
+
+/** Stroke icon set drawn from the Dewee design canvas. Decorative by default. */
+const PATHS = {
+  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
+  chat: "M4 5h16v11H9l-5 4z",
+  inbox: "M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z",
+  tasks: "M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2",
+  knowledge: "M5 4h10l4 4v12H5zM14 4v5h5M8 13h8M8 17h6",
+  workbench: "M4 5h16v14H4zM7 10l3 2-3 2M12 15h5",
+  devices: "M3 5h18v11H3zM8 20h8M12 16v4",
+  bell: "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4",
+  plus: "M12 5v14M5 12h14",
+  close: "M6 6l12 12M18 6 6 18",
+  attach: "M20 11.5 12.5 19a5 5 0 0 1-7-7L13 4.5a3.5 3.5 0 0 1 5 5L10.5 17a2 2 0 0 1-3-3L14.5 7",
+  send: "M4 12l16-8-6 16-2-7z",
+  pin: "M9 4h6l-1 6 4 4H6l4-4zM12 14v6",
+  expand: "M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7",
+  lock: "M8 11V8a4 4 0 0 1 8 0v3",
+  shield: "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z",
+  check: "M5 12l5 5 9-10",
+  chevron: "M9 6l6 6-6 6",
+  back: "M15 6l-6 6 6 6",
+  stop: "M7 7h10v10H7z",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20a8 8 0 0 1 16 0",
+  search: "",
+  agents: "",
+  apps: "",
+  settings: "",
+} as const;
+
+export type IconName = keyof typeof PATHS;
+
+export function Icon({
+  name,
+  size = 20,
+  label,
+  strokeWidth = 1.8,
+  ...rest
+}: { name: IconName; size?: number; label?: string } & SVGProps<SVGSVGElement>) {
+  const a11y = label ? { role: "img", "aria-label": label } : { "aria-hidden": true as const };
+  return (
+    // biome-ignore lint/a11y/noSvgWithoutTitle: labelled via role="img" + aria-label, or aria-hidden when decorative
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      {...a11y}
+      {...rest}
+    >
+      {name === "search" && (
+        <>
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </>
+      )}
+      {name === "agents" && (
+        <>
+          <rect x="5" y="7" width="14" height="11" rx="3" />
+          <path d="M12 3v4M9 12h.01M15 12h.01" />
+        </>
+      )}
+      {name === "apps" && (
+        <>
+          <rect x="4" y="4" width="7" height="7" rx="2" />
+          <rect x="13" y="4" width="7" height="7" rx="2" />
+          <rect x="4" y="13" width="7" height="7" rx="2" />
+          <path d="M16.5 13v7M13 16.5h7" />
+        </>
+      )}
+      {name === "settings" && (
+        <>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2" />
+        </>
+      )}
+      {name === "lock" && <rect x="5" y="11" width="14" height="9" rx="2" />}
+      {PATHS[name] && <path d={PATHS[name]} />}
+    </svg>
+  );
+}

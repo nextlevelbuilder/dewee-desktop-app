@@ -1,0 +1,120 @@
+import { Dialog, formatShortcut, Icon } from "@dewee/ui";
+import { useId, useMemo, useState } from "react";
+import { useNavigate } from "react-router";
+import { useRuntime, useT } from "../runtime";
+import { shellMessages } from "./messages";
+import { RAIL_ITEMS, SETTINGS_ITEM } from "./nav";
+
+interface Command {
+  id: string;
+  label: string;
+  hint?: string;
+  run(): void;
+}
+
+/**
+ * Global Cmd/Ctrl+K palette (combobox + listbox pattern). Search updates as you type;
+ * arrows move the active option, announced through aria-activedescendant.
+ * Every page stays listed: one the server does not offer opens its explanation.
+ */
+export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boolean; onClose: () => void; onShowShortcuts(): void }) {
+  const t = useT(shellMessages);
+  const navigate = useNavigate();
+  const { preferences } = useRuntime();
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const listId = useId();
+
+  const commands = useMemo<Command[]>(() => {
+    const nav = [...RAIL_ITEMS, SETTINGS_ITEM].map((r) => ({
+      id: `go-${r.label}`,
+      label: t("goTo", { page: t(r.label) }),
+      run: () => navigate(r.to),
+    }));
+    const prefs = preferences.getState();
+    return [
+      ...nav,
+      {
+        id: "theme",
+        label: t("toggleTheme"),
+        run: () => prefs.setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"),
+      },
+      { id: "lang", label: t("toggleLanguage"), run: () => prefs.setLocale(prefs.locale === "vi" ? "en" : "vi") },
+      { id: "shortcuts", label: t("shortcuts"), hint: formatShortcut("?"), run: onShowShortcuts },
+    ];
+  }, [t, navigate, preferences, onShowShortcuts]);
+
+  const q = query.trim().toLowerCase();
+  const results = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  const optionId = (i: number) => `${listId}-opt-${i}`;
+  const close = () => {
+    setQuery("");
+    setActive(0);
+    onClose();
+  };
+  const pick = (c: Command | undefined) => {
+    if (!c) return;
+    close();
+    c.run();
+  };
+
+  return (
+    <Dialog open={open} onClose={close} title={t("paletteTitle")}>
+      <div className="row" style={{ padding: "12px 16px", borderBottom: "1px solid var(--rule)" }}>
+        <Icon name="search" size={16} strokeWidth={2} />
+        <input
+          className="grow"
+          style={{ border: 0, outline: 0, background: "transparent", fontSize: 15 }}
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-activedescendant={results[active] ? optionId(active) : undefined}
+          placeholder={t("palettePlaceholder")}
+          aria-label={t("palettePlaceholder")}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActive((a) => Math.min(a + 1, results.length - 1));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((a) => Math.max(a - 1, 0));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              pick(results[active]);
+            }
+          }}
+        />
+      </div>
+      {results.length === 0 ? (
+        <p className="small muted" role="status" style={{ padding: "10px 18px", margin: 0 }}>
+          {t("paletteEmpty")}
+        </p>
+      ) : null}
+      <div id={listId} role="listbox" aria-label={t("paletteResults")} style={{ padding: 8 }}>
+        {results.map((c, i) => (
+          // biome-ignore lint/a11y/useKeyWithClickEvents: options are chosen from the combobox input with arrows and Enter
+          <div
+            key={c.id}
+            id={optionId(i)}
+            role="option"
+            tabIndex={-1}
+            aria-selected={i === active}
+            className={i === active ? "list-i on" : "list-i"}
+            style={{ cursor: "pointer" }}
+            onMouseMove={() => setActive(i)}
+            onClick={() => pick(c)}
+          >
+            <span className="grow">{c.label}</span>
+            {c.hint && <span className="kbd">{c.hint}</span>}
+          </div>
+        ))}
+      </div>
+    </Dialog>
+  );
+}

@@ -1,0 +1,230 @@
+/**
+ * One keyboard-shortcut formatter for every surface. Shortcuts are written once in a
+ * platform-neutral form ("Mod+K", "Mod+Shift+.", "Alt+Enter", "?") and rendered with
+ * macOS glyphs (⌘ ⌥ ⇧ ⌃) on Apple platforms and Ctrl/Alt/Shift names elsewhere.
+ * `Mod` is Command on macOS and Control everywhere else.
+ */
+export type ShortcutPlatform = "mac" | "other";
+
+interface NavigatorLike {
+  platform?: string;
+  userAgent?: string;
+  userAgentData?: { platform?: string };
+}
+
+export function detectShortcutPlatform(nav: NavigatorLike | undefined = globalThis.navigator): ShortcutPlatform {
+  const p = `${nav?.userAgentData?.platform ?? ""} ${nav?.platform ?? ""} ${nav?.userAgent ?? ""}`.toLowerCase();
+  return /mac|iphone|ipad|ipod/.test(p) ? "mac" : "other";
+}
+
+type Modifier = "mod" | "ctrl" | "alt" | "shift";
+const MODIFIERS: Record<string, Modifier> = {
+  mod: "mod",
+  cmd: "mod",
+  ctrl: "ctrl",
+  control: "ctrl",
+  alt: "alt",
+  option: "alt",
+  shift: "shift",
+};
+/** Apple orders ⌃⌥⇧⌘; Windows and Linux order Ctrl, Alt, Shift. */
+const ORDER: Record<ShortcutPlatform, Modifier[]> = { mac: ["ctrl", "alt", "shift", "mod"], other: ["mod", "ctrl", "alt", "shift"] };
+
+const GLYPH: Record<ShortcutPlatform, Record<Modifier, string>> = {
+  mac: { mod: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧" },
+  other: { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift" },
+};
+const KEY_GLYPH: Record<ShortcutPlatform, Record<string, string>> = {
+  mac: { enter: "↵", escape: "Esc", esc: "Esc", backspace: "⌫", tab: "⇥", up: "↑", down: "↓", left: "←", right: "→", space: "Space" },
+  other: {
+    enter: "Enter",
+    escape: "Esc",
+    esc: "Esc",
+    backspace: "Backspace",
+    tab: "Tab",
+    up: "↑",
+    down: "↓",
+    left: "←",
+    right: "→",
+    space: "Space",
+  },
+};
+
+interface ParsedShortcut {
+  modifiers: Set<Modifier>;
+  key: string;
+}
+
+/** Parse "Mod+Shift+K"; the last segment is the key ("+" itself is written "Plus"). */
+export function parseShortcut(shortcut: string): ParsedShortcut {
+  const parts = shortcut.split("+").map((s) => s.trim());
+  const rawKey = parts.pop() ?? "";
+  const modifiers = new Set<Modifier>();
+  for (const p of parts) {
+    const m = MODIFIERS[p.toLowerCase()];
+    if (!m) throw new Error(`Unknown modifier "${p}" in shortcut "${shortcut}"`);
+    modifiers.add(m);
+  }
+  const key = rawKey.toLowerCase() === "plus" ? "+" : rawKey;
+  if (!key) throw new Error(`Shortcut "${shortcut}" has no key`);
+  return { modifiers, key };
+}
+
+function keyText(key: string, platform: ShortcutPlatform): string {
+  return KEY_GLYPH[platform][key.toLowerCase()] ?? (key.length === 1 ? key.toUpperCase() : key);
+}
+
+/** Visible form: "⌘K" / "⌘⇧." on macOS, "Ctrl+K" / "Ctrl+Shift+." elsewhere. */
+export function formatShortcut(shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): string {
+  const { modifiers, key } = parseShortcut(shortcut);
+  const mods = ORDER[platform].filter((m) => modifiers.has(m)).map((m) => GLYPH[platform][m]);
+  // On non-mac platforms Mod and Ctrl are the same key; show it once.
+  const unique = [...new Set(mods)];
+  const parts = [...unique, keyText(key, platform)];
+  return platform === "mac" ? parts.join("") : parts.join("+");
+}
+
+/**
+ * WAI-ARIA 1.2 names for `aria-keyshortcuts`: modifiers and named keys as UI Events
+ * KeyboardEvent key values, and "Space" for the space bar. ("Plus" names a plus key that
+ * types "+" unmodified; on the US layout "+" is Shift+=, so SHIFTED below handles it.)
+ */
+const ARIA_MODIFIER: Record<Modifier, string> = { mod: "Control", ctrl: "Control", alt: "Alt", shift: "Shift" };
+const ARIA_KEY: Record<string, string> = {
+  esc: "Escape",
+  escape: "Escape",
+  enter: "Enter",
+  backspace: "Backspace",
+  tab: "Tab",
+  up: "ArrowUp",
+  down: "ArrowDown",
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  space: "Space",
+};
+/**
+ * Characters typed with Shift on a US layout, and the key that types them. ARIA names the
+ * key pressed, not the character it makes: "?" is "Shift+/", never "?" or "Shift+?".
+ */
+const SHIFTED: Record<string, string> = {
+  "~": "`",
+  "!": "1",
+  "@": "2",
+  "#": "3",
+  $: "4",
+  "%": "5",
+  "^": "6",
+  "&": "7",
+  "*": "8",
+  "(": "9",
+  ")": "0",
+  _: "-",
+  "+": "=",
+  "{": "[",
+  "}": "]",
+  "|": "\\",
+  ":": ";",
+  '"': "'",
+  "<": ",",
+  ">": ".",
+  "?": "/",
+};
+
+/**
+ * `aria-keyshortcuts` value for the same shortcut the label shows: "Meta+K" on macOS,
+ * "Control+K" elsewhere, so assistive technology announces the keys this platform uses.
+ */
+export function ariaKeyShortcut(shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): string {
+  const { modifiers, key } = parseShortcut(shortcut);
+  const unshifted = SHIFTED[key];
+  const mods = new Set(modifiers);
+  if (unshifted !== undefined) mods.add("shift");
+  const names = ORDER.other.filter((m) => mods.has(m)).map((m) => (m === "mod" && platform === "mac" ? "Meta" : ARIA_MODIFIER[m]));
+  const k = unshifted ?? key;
+  const named = ARIA_KEY[k.toLowerCase()] ?? (k.length === 1 ? k.toUpperCase() : k);
+  return [...new Set(names), named].join("+");
+}
+
+/** Spoken key names for screen-reader text, where glyphs such as ⌘ or ↵ may be read oddly or not at all. */
+const SPOKEN_MODIFIER: Record<ShortcutPlatform, Record<Modifier, string>> = {
+  mac: { mod: "Command", ctrl: "Control", alt: "Option", shift: "Shift" },
+  other: { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift" },
+};
+const SPOKEN_KEY: Record<ShortcutPlatform, Record<string, string>> = {
+  mac: {
+    enter: "Return",
+    escape: "Escape",
+    esc: "Escape",
+    backspace: "Delete",
+    tab: "Tab",
+    up: "Up Arrow",
+    down: "Down Arrow",
+    left: "Left Arrow",
+    right: "Right Arrow",
+    space: "Space",
+    "+": "Plus",
+  },
+  other: {
+    enter: "Enter",
+    escape: "Esc",
+    esc: "Esc",
+    backspace: "Backspace",
+    tab: "Tab",
+    up: "Up Arrow",
+    down: "Down Arrow",
+    left: "Left Arrow",
+    right: "Right Arrow",
+    space: "Space",
+    "+": "Plus",
+  },
+};
+
+/**
+ * Screen-reader form of a shortcut, in words: "Shift+Command+." and "Shift+Return" on
+ * macOS, "Ctrl+Shift+." and "Shift+Enter" elsewhere. Visible labels use `formatShortcut`.
+ */
+export function spokenShortcut(shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): string {
+  const { modifiers, key } = parseShortcut(shortcut);
+  const mods = ORDER[platform].filter((m) => modifiers.has(m)).map((m) => SPOKEN_MODIFIER[platform][m]);
+  const named = SPOKEN_KEY[platform][key.toLowerCase()] ?? (key.length === 1 ? key.toUpperCase() : key);
+  return [...new Set(mods), named].join("+");
+}
+
+const PUNCTUATION_CODE: Record<string, string> = {
+  ".": "Period",
+  ",": "Comma",
+  "/": "Slash",
+  ";": "Semicolon",
+  "-": "Minus",
+  "=": "Equal",
+  "[": "BracketLeft",
+  "]": "BracketRight",
+};
+
+interface KeyEventLike {
+  key: string;
+  /** Physical key; used for punctuation whose `key` changes with Shift (Shift+. gives ">"). */
+  code?: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+}
+
+/**
+ * True when a keyboard event matches the shortcut on this platform. Shift is only
+ * compared when the shortcut names it, so symbol keys such as "?" match however the
+ * keyboard layout produces them.
+ */
+export function matchesShortcut(event: KeyEventLike, shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): boolean {
+  const { modifiers, key } = parseShortcut(shortcut);
+  const wantMeta = platform === "mac" && modifiers.has("mod");
+  const wantCtrl = modifiers.has("ctrl") || (platform === "other" && modifiers.has("mod"));
+  if (event.metaKey !== wantMeta || event.ctrlKey !== wantCtrl || event.altKey !== modifiers.has("alt")) return false;
+  if (modifiers.has("shift") && !event.shiftKey) return false;
+  const k = key.toLowerCase();
+  const ek = event.key.toLowerCase();
+  if (k === "esc" || k === "escape") return ek === "escape";
+  const code = PUNCTUATION_CODE[k];
+  return ek === k || (code !== undefined && event.code === code);
+}

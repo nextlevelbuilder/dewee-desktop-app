@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.files_action_outside_folder.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

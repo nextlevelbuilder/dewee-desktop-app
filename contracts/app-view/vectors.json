@@ -1,0 +1,212 @@
+{
+  "$comment": "Shared test vectors for the MCP Apps view proxy. Every host that serves contracts/app-view/proxy.html checks its policy header and origin handling against these.",
+  "placeholder": "__DEWEE_APP_VIEW_HOST_ORIGIN__",
+  "csp": [
+    {
+      "frameAncestors": "https://chat.dewee.sh",
+      "header": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors https://chat.dewee.sh"
+    },
+    {
+      "frameAncestors": "http://localhost:5173",
+      "header": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors http://localhost:5173"
+    },
+    {
+      "frameAncestors": "http://tauri.localhost",
+      "header": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors http://tauri.localhost"
+    },
+    {
+      "frameAncestors": "tauri://localhost",
+      "header": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors tauri://localhost"
+    }
+  ],
+  "origins": [
+    {
+      "value": "https://apps-sandbox.chat.dewee.sh",
+      "valid": true
+    },
+    {
+      "value": "https://example.com:8443",
+      "valid": true
+    },
+    {
+      "value": "http://127.0.0.1:5174",
+      "valid": true
+    },
+    {
+      "value": "http://localhost:5174",
+      "valid": true
+    },
+    {
+      "value": "http://dewee-app.localhost",
+      "valid": true
+    },
+    {
+      "value": "http://[::1]:8787",
+      "valid": true
+    },
+    {
+      "value": "dewee-app://localhost",
+      "valid": true
+    },
+    {
+      "value": "tauri://localhost",
+      "valid": true
+    },
+    {
+      "value": "http://apps.example.com",
+      "valid": false
+    },
+    {
+      "value": "http://localhost.example.com",
+      "valid": false
+    },
+    {
+      "value": "https://.",
+      "valid": false
+    },
+    {
+      "value": "https://a..b",
+      "valid": false
+    },
+    {
+      "value": "https://.example",
+      "valid": false
+    },
+    {
+      "value": "https://-a.example",
+      "valid": false
+    },
+    {
+      "value": "https://a-.example",
+      "valid": false
+    },
+    {
+      "value": "https://apps.example.",
+      "valid": false
+    },
+    {
+      "value": "http://dewee-app.localhost.",
+      "valid": false
+    },
+    {
+      "value": "https://xn--bcher-kva.example",
+      "valid": true
+    },
+    {
+      "value": "https://example.com/",
+      "valid": false
+    },
+    {
+      "value": "https://example.com/path",
+      "valid": false
+    },
+    {
+      "value": "https://example.com?x=1",
+      "valid": false
+    },
+    {
+      "value": "https://user@example.com",
+      "valid": false
+    },
+    {
+      "value": "https://Example.com",
+      "valid": false
+    },
+    {
+      "value": "https://example.com:0",
+      "valid": false
+    },
+    {
+      "value": "https://example.com:443",
+      "valid": false
+    },
+    {
+      "value": "http://localhost:80",
+      "valid": false
+    },
+    {
+      "value": "https://example.com:08443",
+      "valid": false
+    },
+    {
+      "value": "http://localhost:443",
+      "valid": true
+    },
+    {
+      "value": "https://example.com:70000",
+      "valid": false
+    },
+    {
+      "value": "dewee-app://evil.example",
+      "valid": false
+    },
+    {
+      "value": "javascript://localhost:1",
+      "valid": false
+    },
+    {
+      "value": "tauri://localhost:1420",
+      "valid": false
+    },
+    {
+      "value": "https://[::1]x",
+      "valid": false
+    },
+    {
+      "value": "https://[::1]\"; x",
+      "valid": false
+    },
+    {
+      "value": "https://[]",
+      "valid": false
+    },
+    {
+      "value": "http://a.b.localhost",
+      "valid": false
+    },
+    {
+      "value": "javascript://localhost",
+      "valid": false
+    },
+    {
+      "value": "data://localhost",
+      "valid": false
+    },
+    {
+      "value": "vbscript://localhost",
+      "valid": false
+    },
+    {
+      "value": "blob://localhost",
+      "valid": false
+    },
+    {
+      "value": "file://localhost",
+      "valid": false
+    },
+    {
+      "value": "about://localhost",
+      "valid": false
+    },
+    {
+      "value": "null",
+      "valid": false
+    },
+    {
+      "value": "*",
+      "valid": false
+    },
+    {
+      "value": "https://a.example https://b.example",
+      "valid": false
+    },
+    {
+      "value": "https://example.com'",
+      "valid": false
+    },
+    {
+      "value": "",
+      "valid": false
+    }
+  ]
+}

@@ -1,0 +1,2106 @@
+//! The signed-in session, owned by the native host. The WebView sees only display
+//! identity (`SessionView`, `AccountView`) and relay answers; tokens never leave here.
+//!
+//! - Sign-in: RFC 8252 loopback with PKCE S256 and `state`, through the system browser.
+//! - One refresh at a time: every use of the tokens goes through one async lock, because
+//!   the server ends the whole sign-in when a refresh token is used twice.
+//! - Rotated refresh tokens are written to the secure store before they are used; when
+//!   that fails the session ends instead of continuing on a token no restart could use.
+//! - Only a definitive refusal (400/401 from refresh) ends a session; 5xx and 429 keep
+//!   it. A refresh whose answer never arrived is sent once more with the same token: if
+//!   the first one did reach the server, the server reads the second as reuse and ends
+//!   the sign-in, so the session ends here too, with a notice saying why.
+//! - A request and its retry run as one account: when the active account changed in
+//!   between, the retry is not sent and the answer is not handed back.
+//! - Secure-store calls run on blocking threads; listing reads a cached copy.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::{oneshot, Mutex};
+
+use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
+use super::issuer::{valid_agent_key, valid_segment, Issuer};
+use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
+use super::managed::{ManagedConfig, PolicyView};
+use super::media::{check_file, check_media, MediaRef, UploadMeta};
+use super::peer::{self, Lookup};
+use super::reads::{Reads, Running};
+use super::secret::{random_token, Pkce, Secret};
+use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::tls_pins::{self, PinStore};
+use super::tombstones::{LoadError, Mark, Tombstones};
+
+/// Refresh this long before the access token's stated expiry.
+const EXPIRY_SKEW: Duration = Duration::from_secs(60);
+/// How long a sign-in waits for the browser.
+pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Refresh refusals that mean the sign-in is over. Anything else, including a bare 400
+/// or 401 without the server's error envelope, keeps the session.
+const ENDED_SIGN_IN: [&str; 5] = [
+    "invalid_grant",
+    "invalid_client",
+    "unauthenticated",
+    "token_expired",
+    "token_revoked",
+];
+
+/// Where this platform's secure store keeps the sign-in, so the app can name it.
+pub const SECURE_STORE: &str = if cfg!(target_os = "macos") {
+    "keychain"
+} else if cfg!(windows) {
+    "credential-manager"
+} else {
+    "secret-service"
+};
+
+/// Something the person should know about a session that ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SignedOutNotice {
+    /// Signed out, but the secure store refused to delete the saved sign-in. A marker
+    /// keeps it from being restored; it is revoked and deleted the next time the app
+    /// can use the store, at the latest at the next start.
+    LocalCopyPending,
+    /// Signed out, but neither the deletion nor the marker could be written: this
+    /// device may still hold the sign-in and restore it at the next start.
+    LocalCopyKept,
+    /// The record of signed-out accounts is damaged, so every sign-in stored on this
+    /// device was treated as signed out to be safe.
+    RecordUnreadable,
+    /// The record of signed-out accounts could not be opened just now (another program
+    /// holds it), so no account was signed back in. Nothing was signed out.
+    RecordUnavailable,
+    /// A refresh answer was lost and the server then read the retry as token reuse,
+    /// which ends the sign-in to protect the account.
+    EndedForSafety,
+}
+
+/// The session as the WebView sees it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum SessionView {
+    SignedOut {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        notice: Option<SignedOutNotice>,
+    },
+    SignedIn {
+        account: AccountView,
+    },
+}
+
+impl SessionView {
+    pub const SIGNED_OUT: Self = Self::SignedOut { notice: None };
+}
+
+/// The session with a number that grows on every change, so the WebView can drop an
+/// older notification that arrives after a newer answer.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSnapshot {
+    pub generation: u64,
+    pub session: SessionView,
+    /// Which secure store this platform uses, for messages that name it.
+    pub secure_store: &'static str,
+    /// The name of this app's entries in that store (its identifier), when it keeps any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secure_store_entry: Option<&'static str>,
+}
+
+impl SessionSnapshot {
+    /// The answer when this build keeps no session at all.
+    pub fn signed_out() -> Self {
+        Self {
+            generation: 0,
+            session: SessionView::SIGNED_OUT,
+            secure_store: SECURE_STORE,
+            secure_store_entry: None,
+        }
+    }
+}
+
+/// Display identity of an account. Never a token.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AccountView {
+    pub id: String,
+    pub user: UserView,
+    pub workspace: Option<WorkspaceView>,
+    pub server: &'static str,
+    #[serde(rename = "where")]
+    pub location: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UserView {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WorkspaceView {
+    pub id: String,
+    pub name: String,
+}
+
+/// What discovery reports about a server.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerView {
+    pub origin: String,
+    pub host: String,
+    pub kind: &'static str,
+    /// The client API does not report a version; the app shows availability instead.
+    pub version: String,
+    pub required_version: String,
+    pub compatible: bool,
+    pub sign_in_method: &'static str,
+    pub private_ca: bool,
+}
+
+/// The organization's policy as the sign-in screen shows it (`auth_managed_server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedServerView {
+    #[serde(flatten)]
+    pub policy: PolicyView,
+    /// The server of the account the start did not restore because the policy does not
+    /// allow it, as accounts store it.
+    pub restore_skipped: Option<String>,
+    /// Stored accounts on servers the policy does not allow: listed, never switched to.
+    pub excluded_accounts: Vec<String>,
+    /// The local log file that holds the start-up line, when the app has a log folder.
+    pub log: Option<String>,
+    /// The organization set certificate pins that this build does not enforce.
+    pub pin_not_enforced: bool,
+}
+
+impl ManagedServerView {
+    /// No managed policy: a demo build, or a build that could not start a session.
+    pub fn absent() -> Self {
+        Self {
+            policy: PolicyView::Absent,
+            restore_skipped: None,
+            excluded_accounts: Vec::new(),
+            log: None,
+            pin_not_enforced: false,
+        }
+    }
+}
+
+/// Why a sign-in step failed, as the start screens explain it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthFailure {
+    Unreachable,
+    /// The server does not offer this app's sign-in (switched off or not supported).
+    NotOffered,
+    Expired,
+    Denied,
+    Cancelled,
+    /// The OS secure store is unavailable, so the app will not keep a session.
+    SecureStore,
+    /// The device already keeps the most accounts it can.
+    AccountLimit,
+    /// The system does not let the app check which account a connection to its sign-in
+    /// listener comes from, so the sign-in does not start.
+    LocalCheck,
+    /// The organization's managed policy allows only its own server on this device.
+    ManagedServer,
+    /// The server's chain does not run through the CA pinned for it, so nothing was sent.
+    CertificateChanged,
+    Failed,
+}
+
+#[derive(Serialize)]
+pub struct AuthError {
+    pub reason: AuthFailure,
+}
+
+impl From<AuthFailure> for AuthError {
+    fn from(reason: AuthFailure) -> Self {
+        Self { reason }
+    }
+}
+
+/// A relay failure in the client's error shape (`@dewee/core` `ErrorShape`), so the
+/// WebView classifies it with `classifyError` like any Gateway error.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientError {
+    pub code: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
+
+impl ClientError {
+    fn new(code: &'static str, message: &str) -> Self {
+        Self {
+            code,
+            message: message.to_string(),
+            retryable: None,
+            retry_after_ms: None,
+            details: None,
+        }
+    }
+
+    fn with_relay_code(mut self, relay_code: &str) -> Self {
+        self.details = Some(json!({ "relay_code": relay_code }));
+        self
+    }
+
+    pub fn signed_out() -> Self {
+        Self::new("UNAUTHENTICATED", "Sign in to Dewee to continue.")
+    }
+
+    pub(crate) fn invalid(message: &str) -> Self {
+        Self::new("INVALID_REQUEST", message)
+    }
+
+    fn secure_store() -> Self {
+        Self::new(
+            "UNAUTHENTICATED",
+            "The secure store is unavailable, so the sign-in was not kept.",
+        )
+        .with_relay_code("secure_store_unavailable")
+    }
+
+    fn ended_for_safety() -> Self {
+        Self::new(
+            "UNAUTHENTICATED",
+            "Dewee signed you out to keep your account safe. Sign in again to continue.",
+        )
+        .with_relay_code("signed_out_for_safety")
+    }
+
+    /// The active account changed while the request ran, so nothing more was sent and
+    /// the answer, if any, was dropped. The screen that sent it decides what to do.
+    pub fn account_changed() -> Self {
+        Self::new(
+            "ACCOUNT_CHANGED",
+            "You switched accounts while this was running, so Dewee stopped it. Check the result before you try again.",
+        )
+        .with_relay_code("account_changed")
+    }
+
+    /// The app stopped waiting for this read and cancelled it. The WebView has already
+    /// moved on, so nobody sees this answer.
+    fn cancelled() -> Self {
+        Self::new("CANCELLED", "The app stopped waiting for this.").with_relay_code("cancelled")
+    }
+
+    /// This build keeps no session (demo and beta builds use sample data).
+    pub fn not_in_this_build() -> Self {
+        Self::new("NOT_IMPLEMENTED", "Sign-in is off in this build.")
+    }
+}
+
+/// Map a relay answer to the client's error codes. `side_effect` marks calls whose
+/// outcome is unknown when no usable answer arrives (a chat turn, a stop). A call that
+/// got no answer at all carries the `no_answer` relay code, so the app can say the
+/// server did not answer instead of explaining it as the server's own failure. An
+/// answer that came but could not be read carries `unexpected_answer`, as the web
+/// client names it.
+pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
+    let ApiError::Status {
+        status,
+        code,
+        message,
+        retry_after_seconds,
+        reason,
+    } = error
+    else {
+        if matches!(error, ApiError::CertificateChanged) {
+            // Refused before any request was sent, so the outcome is known: nothing happened.
+            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            let mut refused = ClientError::new(
+                "UNAVAILABLE",
+                "Nothing was sent: the server's certificate does not match the CA pinned for it.",
+            );
+            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            return refused;
+        }
+        let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
+            (
+                "The server gave an unexpected answer.",
+                "The server's answer could not be read; the outcome is unknown.",
+                UNEXPECTED_ANSWER,
+            )
+        } else {
+            (
+                "The server could not be reached.",
+                "No answer from the server; the outcome is unknown.",
+                NO_ANSWER,
+            )
+        };
+        let failed = if side_effect {
+            ClientError::new("INTERNAL", effect)
+        } else {
+            ClientError::new("UNAVAILABLE", read)
+        };
+        return failed.with_relay_code(relay_code);
+    };
+    let mapped = match (*status, code.as_str()) {
+        (401, _) => "UNAUTHENTICATED",
+        (_, "membership_suspended") => "TENANT_ACCESS_REVOKED",
+        (_, "forbidden" | "scope_required" | "origin_not_allowed" | "admin_required") => {
+            "PERMISSION_DENIED"
+        }
+        (_, "client_unavailable") => "NOT_IMPLEMENTED",
+        (403, _) => "PERMISSION_DENIED",
+        (404, _) => "NOT_FOUND",
+        (409, "run_in_progress") => "SESSION_CONFLICT",
+        (429, _) => "RATE_LIMITED",
+        (400, _) => "INVALID_REQUEST",
+        (s, _) if s >= 500 && side_effect => "INTERNAL",
+        (s, _) if s >= 500 => "UNAVAILABLE",
+        _ => "INVALID_REQUEST",
+    };
+    let mut out = ClientError::new(mapped, message);
+    if *status == 429 {
+        // The server refused before doing anything and said when to come back, so
+        // sending the same request again later is safe, even for a chat turn.
+        out.retryable = Some(true);
+        out.retry_after_ms = retry_after_seconds.map(|s| s.saturating_mul(1000));
+    }
+    if code == MEDIA_TYPE_REFUSED {
+        // The server will not take this kind of file: sending it again cannot help.
+        out.retryable = Some(false);
+    }
+    out.details = Some(match reason {
+        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
+        None => json!({ "relay_code": code, "status": status }),
+    });
+    out
+}
+
+/// Relay code of an upload whose file type the server does not take.
+pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
+
+/// Relay code of a call that got no answer at all (see `map_api_error`).
+pub const NO_ANSWER: &str = "no_answer";
+
+/// Relay code of a call whose answer came but could not be read (see `map_api_error`).
+pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
+
+/// What a relay call is. Only a read can be cancelled; a side effect that was sent
+/// cannot be withdrawn, so it has no way to take a cancel.
+enum Call<'a> {
+    Read(Option<&'a Running<'a>>),
+    SideEffect,
+}
+
+/// Wait for `work` unless `read` is cancelled first; then `work` is dropped, unsent or
+/// mid-flight, which ends its request. A read cancelled before it starts is never polled,
+/// so nothing of it is sent.
+pub(crate) async fn unless_cancelled<T>(
+    read: Option<&Running<'_>>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, ClientError> {
+    let Some(read) = read else {
+        return Ok(work.await);
+    };
+    tokio::select! {
+        biased;
+        () = read.cancelled() => Err(ClientError::cancelled()),
+        out = work => Ok(out),
+    }
+}
+
+type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+type Notifier = Box<dyn Fn(&SessionSnapshot) + Send + Sync>;
+type Resolver = Box<dyn Fn(&str, &str) -> Result<Issuer, String> + Send + Sync>;
+/// Writes one line to the app's local log.
+pub type Logger = Box<dyn Fn(&str) + Send + Sync>;
+
+/// What the session manager needs from its host: a browser, a way to announce
+/// session changes, the secure store and the issuer rules.
+pub struct Host {
+    pub api: Api,
+    pub accounts: Accounts,
+    pub open_browser: Opener,
+    pub notify: Notifier,
+    pub resolve_issuer: Resolver,
+    pub callback_timeout: Duration,
+    /// Accounts signed out whose stored copy is not deleted yet, kept across restarts.
+    pub tombstones: Tombstones,
+    /// Ways to look up whether a connection to the sign-in listener is owned by this
+    /// app's OS account, preferred first; each sign-in uses the first that works.
+    pub owner_lookups: Vec<Lookup>,
+    /// Open the browser at the listener's `/start`, which redirects to the authorization
+    /// URL, instead of at that URL itself.
+    pub start_page: bool,
+    /// The secure-store service the accounts are kept under, for messages that name it.
+    pub secure_store_entry: &'static str,
+    /// The organization's managed policy (`auth::managed`), read once at start. It decides
+    /// which servers this device may use: sign in, switch to or restore an account there.
+    pub managed: ManagedConfig,
+    /// The person's certificate pins (`auth::tls_pins`).
+    pub pins: PinStore,
+    /// Whether this build applies certificate pins (`tls_pins::BUILD_ALLOWS`).
+    pub pinning: bool,
+    /// The app's local log, for each pin decision.
+    pub log: Logger,
+}
+
+/// What happened to an account's stored copy at sign-out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Deleted,
+    /// The store refused; the tombstone keeps the account from being restored.
+    Marked,
+    /// The store refused and the tombstone could not be written either.
+    Kept,
+}
+
+/// Whether the tombstone file has been read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordState {
+    /// Read: `doomed` holds every mark.
+    Known,
+    /// Could not be opened; it is read again at the next store access.
+    Unavailable,
+    /// Read but not valid: what it held is lost, so every stored sign-in is marked once
+    /// the store can list them.
+    Damaged,
+}
+
+struct Active {
+    record: AccountRecord,
+    issuer: Issuer,
+    refresh: Secret,
+    access: Option<(Secret, Instant)>,
+}
+
+struct Pending {
+    attempt: u64,
+    cancel: oneshot::Sender<()>,
+    url: String,
+}
+
+enum RefreshError {
+    /// The server refused the refresh token: this sign-in is over.
+    Definitive,
+    /// The first answer was lost and the server refused the same token again: the
+    /// first refresh did reach it, and it ended the sign-in as reuse.
+    LostThenRefused,
+    /// The rotated token could not be stored; it was revoked.
+    StoreFailed,
+    Other(ApiError),
+}
+
+/// The stored account list as last read. `version` grows on every store write, so a
+/// read that raced a write is not cached.
+#[derive(Default)]
+struct Listed {
+    version: u64,
+    index: Option<AccountIndex>,
+}
+
+pub struct SessionManager {
+    host: Host,
+    active: Mutex<Option<Active>>,
+    view: SyncMutex<SessionSnapshot>,
+    /// Changes whenever the session changes; a running stream stops forwarding then,
+    /// and a request's retry or answer is dropped.
+    generation: AtomicU64,
+    pending: SyncMutex<Option<Pending>>,
+    attempts: AtomicU64,
+    listed: SyncMutex<Listed>,
+    /// Sign-ins ended while the secure store refused to delete them, by account. Such a
+    /// sign-in is hidden, never restored, and revoked and deleted at the next store
+    /// access that succeeds. Mirrored in `Host::tombstones`.
+    doomed: SyncMutex<HashMap<String, Mark>>,
+    /// Whether the tombstone file has been read. Until it has, a sign-in stored before
+    /// this run may have been signed out, so it is neither restored nor offered.
+    record: SyncMutex<RecordState>,
+    /// Sign-in ids stored in this run. No tombstone from an earlier run can name them.
+    stored_this_run: SyncMutex<HashSet<String>>,
+    /// The tombstone file does not hold `doomed` (a rewrite failed); the next store
+    /// access retries it.
+    tombstones_stale: AtomicBool,
+    /// Reads the app may cancel, by request id.
+    reads: Reads,
+    /// The organization set certificate pins that this build does not enforce.
+    organization_pin_not_enforced: bool,
+    /// The server of the stored active account the start did not restore because the
+    /// managed policy does not allow it.
+    restore_skipped: SyncMutex<Option<String>>,
+}
+
+/// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
+/// value behind these locks stays valid if a holder panicked.
+fn lock<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl SessionManager {
+    pub fn new(host: Host) -> Self {
+        let view = SessionSnapshot {
+            secure_store_entry: Some(host.secure_store_entry),
+            ..SessionSnapshot::signed_out()
+        };
+        // Pins apply before any request: every client to a pinned origin is built with them.
+        let plan = tls_pins::plan(host.pinning, &host.managed, host.pins.load());
+        for line in &plan.log {
+            (host.log)(line);
+        }
+        for applied in &plan.applied {
+            host.api.set_pins(&applied.origin, &applied.pins);
+        }
+        Self {
+            organization_pin_not_enforced: plan.organization_pin_not_enforced,
+            host,
+            active: Mutex::new(None),
+            view: SyncMutex::new(view),
+            generation: AtomicU64::new(0),
+            pending: SyncMutex::new(None),
+            attempts: AtomicU64::new(0),
+            listed: SyncMutex::new(Listed::default()),
+            doomed: SyncMutex::new(HashMap::new()),
+            record: SyncMutex::new(RecordState::Known),
+            stored_this_run: SyncMutex::new(HashSet::new()),
+            tombstones_stale: AtomicBool::new(false),
+            reads: Reads::default(),
+            restore_skipped: SyncMutex::new(None),
+        }
+    }
+
+    /// The managed policy for the sign-in screen, with the account the start did not
+    /// restore and the stored accounts the policy excludes. The secure store is read only
+    /// when the policy can exclude a server; if it cannot be read, no account is named and
+    /// switching to one is still refused.
+    pub async fn managed_server(&self) -> ManagedServerView {
+        let excluded_accounts = if self.host.managed.restricts() {
+            match self.store(|a| a.index()).await {
+                Ok(index) => index
+                    .accounts
+                    .iter()
+                    .filter(|record| !self.is_withheld(record))
+                    .filter(|record| {
+                        (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                            .map_or(true, |issuer| self.check_server(&issuer).is_err())
+                    })
+                    .map(|record| record.id.clone())
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        ManagedServerView {
+            policy: self.host.managed.view(),
+            restore_skipped: lock(&self.restore_skipped).clone(),
+            excluded_accounts,
+            log: None,
+            pin_not_enforced: self.organization_pin_not_enforced,
+        }
+    }
+
+    /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are
+    /// removed, here and on disk, so its connections are checked by the operating system
+    /// alone. An organization's pins stay until its policy changes.
+    fn server_trust_off(&self, issuer: &Issuer) {
+        if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
+            return;
+        }
+        let stored = match self.host.pins.remove(issuer) {
+            Ok(removed) => removed,
+            Err(problem) => {
+                (self.host.log)(&format!("TLS pins: {problem}"));
+                false
+            }
+        };
+        if stored || self.host.api.is_pinned(issuer) {
+            self.host.api.set_pins(issuer, &[]);
+            (self.host.log)(&format!(
+                "TLS pins: the person's pins for {} removed: the server turned tls_server_trust off",
+                issuer.as_str()
+            ));
+        }
+    }
+
+    /// Before the browser opens for a pinned origin, check that the host still reaches it
+    /// through its pins. The browser's own connection cannot be pinned; this shows only that
+    /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
+    async fn pin_preflight(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if !self.host.api.is_pinned(issuer) {
+            return Ok(());
+        }
+        match self.host.api.probe(issuer).await {
+            Probe::Available => Ok(()),
+            Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => {
+                (self.host.log)(&format!(
+                    "TLS pins: sign-in to {} stopped: its certificate does not match its pins",
+                    issuer.as_str()
+                ));
+                Err(AuthFailure::CertificateChanged)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn api(&self) -> &Api {
+        &self.host.api
+    }
+
+    /// Refuses a server the managed policy does not allow. Accounts there stay listed and
+    /// can still be signed out.
+    fn check_server(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if self.host.managed.allows(issuer) {
+            Ok(())
+        } else {
+            Err(AuthFailure::ManagedServer)
+        }
+    }
+
+    /// Run a secure-store call on a blocking thread, so an OS prompt or a slow store
+    /// never stalls the async runtime or the main thread.
+    async fn store<T, F>(&self, call: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Accounts) -> Result<T, StoreError> + Send + 'static,
+    {
+        let accounts = self.host.accounts.clone();
+        tokio::task::spawn_blocking(move || call(&accounts))
+            .await
+            .unwrap_or(Err(StoreError::Unavailable))
+    }
+
+    /// Drop the cached list after a store write.
+    fn forget_list(&self) {
+        let mut listed = lock(&self.listed);
+        listed.version += 1;
+        listed.index = None;
+    }
+
+    fn record_known(&self) -> bool {
+        *lock(&self.record) == RecordState::Known
+    }
+
+    /// Whether this exact sign-in was signed out.
+    fn is_marked(&self, record: &AccountRecord) -> bool {
+        lock(&self.doomed)
+            .get(&record.id)
+            .is_some_and(|mark| mark.sign_in == record.sign_in)
+    }
+
+    /// Whether a stored sign-in must not be used: it was signed out, or it was stored
+    /// before a tombstone file this run could not read.
+    fn is_withheld(&self, record: &AccountRecord) -> bool {
+        self.is_marked(record)
+            || (!self.record_known() && !lock(&self.stored_this_run).contains(&record.sign_in))
+    }
+
+    /// Whether a store access has sign-out work to finish first.
+    fn needs_flush(&self) -> bool {
+        !lock(&self.doomed).is_empty()
+            || !self.record_known()
+            || self.tombstones_stale.load(Ordering::SeqCst)
+    }
+
+    /// Write the marked sign-ins to the tombstone file. Nothing is written until the file
+    /// has been read (or found damaged and every stored sign-in marked), so a rewrite
+    /// never drops marks it has not seen.
+    fn save_tombstones(&self) -> bool {
+        if !self.record_known() {
+            return false;
+        }
+        let marked = lock(&self.doomed).clone();
+        let saved = self.host.tombstones.save(&marked).is_ok();
+        self.tombstones_stale.store(!saved, Ordering::SeqCst);
+        saved
+    }
+
+    /// After a damaged tombstone file: once the store can list the accounts, mark the
+    /// exact sign-in of every account stored before this run, then rewrite the file. No
+    /// sign-in that may have been signed out comes back, and a sign-in stored in this
+    /// run is never marked. Runs once; returns how many sign-ins it marked, or `None`
+    /// while the store cannot list them. The caller holds the session lock.
+    async fn recover_damaged(&self) -> Option<usize> {
+        let index = self.store(|a| a.index()).await.ok()?;
+        let fresh = lock(&self.stored_this_run).clone();
+        let now = now_ms();
+        let mut marked = 0;
+        {
+            let mut doomed = lock(&self.doomed);
+            for account in index
+                .accounts
+                .iter()
+                .filter(|a| !fresh.contains(&a.sign_in))
+            {
+                doomed.entry(account.id.clone()).or_insert_with(|| Mark {
+                    sign_in: account.sign_in.clone(),
+                    since: now,
+                });
+                marked += 1;
+            }
+        }
+        *lock(&self.record) = RecordState::Known;
+        self.save_tombstones();
+        Some(marked)
+    }
+
+    /// Bring the marks up to date with the tombstone file: read a file that could not
+    /// be opened before (keeping the marks made since), or recover from a damaged one.
+    /// The caller holds the session lock.
+    async fn sync_record(&self) {
+        if *lock(&self.record) == RecordState::Unavailable {
+            match self.host.tombstones.load() {
+                Ok(file) => {
+                    {
+                        let mut doomed = lock(&self.doomed);
+                        for (id, mark) in file {
+                            doomed.entry(id).or_insert(mark);
+                        }
+                    }
+                    *lock(&self.record) = RecordState::Known;
+                    self.save_tombstones();
+                    // The notice stays: it still explains why nobody was signed back in.
+                    return;
+                }
+                Err(LoadError::Damaged) => *lock(&self.record) = RecordState::Damaged,
+                Err(LoadError::Unavailable) => return,
+            }
+        }
+        if *lock(&self.record) == RecordState::Damaged {
+            self.recover_damaged().await;
+        }
+    }
+
+    /// Finish the sign-out of accounts whose stored copy the store refused to delete:
+    /// revoke with the stored token when the store can read it (best effort, bounded),
+    /// then delete the entries. A mark that names another sign-in than the stored one is
+    /// stale (the account signed in again since) and is dropped without touching that
+    /// sign-in. A mark is cleared only once its deletion succeeded. The caller holds the
+    /// session lock, so this never races another store write.
+    async fn flush_removals(&self, active: &Option<Active>) {
+        self.sync_record().await;
+        let marked: Vec<(String, Mark)> = lock(&self.doomed)
+            .iter()
+            .map(|(id, mark)| (id.clone(), mark.clone()))
+            .collect();
+        let mut changed = false;
+        for (id, mark) in marked {
+            let target = id.clone();
+            match self.store(move |a| a.account(&target)).await {
+                Ok(Some((record, _))) if record.sign_in != mark.sign_in => {
+                    lock(&self.doomed).remove(&id);
+                    changed = true;
+                    continue;
+                }
+                Ok(Some((record, token))) => {
+                    if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
+                        self.revoke(&issuer, &token).await;
+                    }
+                }
+                Ok(None) => {}
+                // Whether the mark is stale is unknown: keep it for the next access.
+                Err(_) => continue,
+            }
+            let target = id.clone();
+            if self.store(move |a| a.remove(&target)).await.is_ok() {
+                lock(&self.doomed).remove(&id);
+                changed = true;
+            }
+        }
+        // When this rewrite fails, the file keeps marks that no longer apply. They stay
+        // harmless: an account deleted already has nothing left to delete, and one that
+        // signed in again carries a sign-in id no old mark names.
+        if changed || self.tombstones_stale.load(Ordering::SeqCst) {
+            self.save_tombstones();
+        }
+        if !changed {
+            return;
+        }
+        self.forget_list();
+        let notice_shown = matches!(
+            self.snapshot().session,
+            SessionView::SignedOut {
+                notice: Some(SignedOutNotice::LocalCopyPending | SignedOutNotice::LocalCopyKept)
+            }
+        );
+        if active.is_none() && notice_shown && lock(&self.doomed).is_empty() {
+            self.publish(active, None);
+        }
+    }
+
+    /// Load the active account stored on this device, without contacting the server.
+    /// Reads the tombstones, then only the list, the active record and its token. A
+    /// sign-in that was signed out is never restored. When the tombstones cannot be
+    /// read, nothing is restored and the person is told why: a damaged file marks every
+    /// stored sign-in signed out; a file that cannot be opened just now marks nothing
+    /// and is read again at the next store access.
+    pub async fn restore(&self) {
+        let mut active = self.active.lock().await;
+        match self.host.tombstones.load() {
+            Ok(marked) => *lock(&self.doomed) = marked,
+            Err(error) => {
+                // Worth explaining only when a sign-in may have been kept from the person.
+                let notice = match error {
+                    LoadError::Damaged => {
+                        *lock(&self.record) = RecordState::Damaged;
+                        (self.recover_damaged().await != Some(0))
+                            .then_some(SignedOutNotice::RecordUnreadable)
+                    }
+                    LoadError::Unavailable => {
+                        *lock(&self.record) = RecordState::Unavailable;
+                        let none_stored = self
+                            .store(|a| a.index())
+                            .await
+                            .is_ok_and(|index| index.accounts.is_empty());
+                        (!none_stored).then_some(SignedOutNotice::RecordUnavailable)
+                    }
+                };
+                if notice.is_some() {
+                    self.publish(&active, notice);
+                }
+                return;
+            }
+        }
+        let Ok(Some((record, refresh))) = self.store(|a| a.active()).await else {
+            return;
+        };
+        let mark = lock(&self.doomed)
+            .get(&record.id)
+            .map(|mark| mark.sign_in == record.sign_in);
+        match mark {
+            Some(true) => return,
+            Some(false) => {
+                // Signed in again after that sign-out: the mark names an older sign-in.
+                lock(&self.doomed).remove(&record.id);
+                self.save_tombstones();
+            }
+            None => {}
+        }
+        let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) else {
+            return;
+        };
+        // The lock covers every session, the one restored at start included: an account on
+        // a server the policy does not allow is kept on this device, listed and never used
+        // or refreshed, and the person starts at sign-in.
+        if self.check_server(&issuer).is_err() {
+            *lock(&self.restore_skipped) = Some(issuer.as_str().to_string());
+            return;
+        }
+        *active = Some(Active {
+            record,
+            issuer,
+            refresh,
+            access: None,
+        });
+        self.publish(&active, None);
+    }
+
+    pub fn snapshot(&self) -> SessionSnapshot {
+        lock(&self.view).clone()
+    }
+
+    #[cfg(test)]
+    pub fn session(&self) -> SessionView {
+        self.snapshot().session
+    }
+
+    /// Announce the session. Callers hold the session lock, so publications never
+    /// interleave. `notice` applies only when nobody is signed in.
+    fn publish(&self, active: &Option<Active>, notice: Option<SignedOutNotice>) {
+        let view = match active {
+            Some(a) => SessionView::SignedIn {
+                account: account_view(&a.record),
+            },
+            None => SessionView::SignedOut { notice },
+        };
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let snapshot = SessionSnapshot {
+            generation,
+            session: view,
+            secure_store: SECURE_STORE,
+            secure_store_entry: Some(self.host.secure_store_entry),
+        };
+        *lock(&self.view) = snapshot.clone();
+        (self.host.notify)(&snapshot);
+    }
+
+    pub async fn discover(&self, origin: &str, kind: &str) -> Result<ServerView, AuthFailure> {
+        let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
+        match self.host.api.probe(&issuer).await {
+            Probe::Available => Ok(ServerView {
+                origin: issuer.as_str().to_string(),
+                host: issuer.host(),
+                kind: if issuer.is_cloud() {
+                    "cloud"
+                } else {
+                    "self-hosted"
+                },
+                version: String::new(),
+                required_version: String::new(),
+                compatible: true,
+                // The app explains the browser step in the person's language.
+                sign_in_method: "",
+                private_ca: false,
+            }),
+            Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
+        }
+    }
+
+    /// Sign in through the system browser. `on_waiting` gets the time (ms since the
+    /// epoch) when the pending browser step expires; `on_hint` gets what the person
+    /// should know while it is pending; `locale` is the language of the page the
+    /// browser shows when it returns.
+    pub async fn begin(
+        &self,
+        origin: &str,
+        kind: &str,
+        locale: PageLocale,
+        on_waiting: impl FnOnce(u64),
+        on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
+    ) -> Result<AccountView, AuthFailure> {
+        let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
+        self.pin_preflight(&issuer).await?;
+        // Refuse before the browser opens: a session we could not keep is no session,
+        // and a full device is explained before the person consents.
+        self.store(|a| a.check_can_add())
+            .await
+            .map_err(|e| match e {
+                StoreError::Full => AuthFailure::AccountLimit,
+                StoreError::Unavailable => AuthFailure::SecureStore,
+            })?;
+        // The store answers: finish any deletion it refused earlier.
+        if self.needs_flush() {
+            let active = self.active.lock().await;
+            self.flush_removals(&active).await;
+        }
+        // The listener must be able to turn away other accounts' connections, and still
+        // know the person's own browser; otherwise the browser does not open.
+        let lookups = self.host.owner_lookups.clone();
+        let same_user = tokio::task::spawn_blocking(move || peer::choose(&lookups))
+            .await
+            .map_err(|_| AuthFailure::LocalCheck)?
+            .map_err(|_| AuthFailure::LocalCheck)?;
+        let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
+        let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
+        let mut loopback = Loopback::bind(same_user)
+            .await
+            .map_err(|_| AuthFailure::Failed)?;
+        loopback.on_hint(Arc::new(on_hint));
+        let redirect_uri = loopback.redirect_uri();
+        let mut url = issuer.url("/oauth/client/authorize");
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", CLIENT_ID)
+            .append_pair("redirect_uri", &redirect_uri)
+            .append_pair("code_challenge", &pkce.challenge)
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", &state)
+            // `computer` is granted only while the workspace has Computer Use on; otherwise
+            // the server drops it and every other feature works as before.
+            .append_pair("scope", "workspaces chat computer");
+        // With a start page, the browser opens a loopback address without the secrets and
+        // is redirected from there, so they never travel as a process argument.
+        let open_at = if self.host.start_page {
+            loopback.serve_start(url.as_str())
+        } else {
+            url.to_string()
+        };
+
+        let (cancel, cancelled) = oneshot::channel();
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        // A newer sign-in replaces an older one; dropping its sender cancels it.
+        *lock(&self.pending) = Some(Pending {
+            attempt,
+            cancel,
+            url: open_at.clone(),
+        });
+        let outcome = async {
+            (self.host.open_browser)(&open_at).map_err(|_| AuthFailure::Failed)?;
+            on_waiting(now_ms().saturating_add(duration_ms(self.host.callback_timeout)));
+            let code = loopback
+                .wait(&state, self.host.callback_timeout, cancelled, locale)
+                .await
+                .map_err(|e| match e {
+                    CallbackError::Denied => AuthFailure::Denied,
+                    CallbackError::Expired => AuthFailure::Expired,
+                    CallbackError::Cancelled => AuthFailure::Cancelled,
+                    CallbackError::Unchecked => AuthFailure::LocalCheck,
+                    CallbackError::Refused(_) => AuthFailure::Failed,
+                })?;
+            self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
+                .await
+        }
+        .await;
+        let mut pending = lock(&self.pending);
+        if pending.as_ref().is_some_and(|p| p.attempt == attempt) {
+            *pending = None;
+        }
+        outcome
+    }
+
+    fn is_pending(&self, attempt: u64) -> bool {
+        lock(&self.pending)
+            .as_ref()
+            .is_some_and(|p| p.attempt == attempt)
+    }
+
+    async fn revoke(&self, issuer: &Issuer, token: &Secret) {
+        let _ = tokio::time::timeout(REVOKE_TIMEOUT, self.host.api.revoke(issuer, token)).await;
+    }
+
+    async fn complete(
+        &self,
+        issuer: &Issuer,
+        code: &Secret,
+        verifier: &Secret,
+        redirect_uri: &str,
+        attempt: u64,
+    ) -> Result<AccountView, AuthFailure> {
+        let sign_in = new_sign_in_id().ok_or(AuthFailure::Failed)?;
+        let tokens = self
+            .host
+            .api
+            .exchange(issuer, code, verifier, redirect_uri)
+            .await
+            .map_err(|e| match e {
+                ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
+                ApiError::CertificateChanged => AuthFailure::CertificateChanged,
+                ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
+                ApiError::Status { .. } => AuthFailure::Failed,
+            })?;
+        let record = match self.identify(issuer, &tokens.access).await {
+            Ok(record) => record,
+            Err(failure) => {
+                self.revoke(issuer, &tokens.refresh).await;
+                return Err(failure);
+            }
+        };
+        let mut active = self.active.lock().await;
+        // A cancel that arrived while the code was exchanged wins: nothing is kept.
+        if !self.is_pending(attempt) {
+            drop(active);
+            self.revoke(issuer, &tokens.refresh).await;
+            return Err(AuthFailure::Cancelled);
+        }
+        self.flush_removals(&active).await;
+        // A new sign-in id: no mark from an earlier sign-out can name this sign-in.
+        let mut record = record;
+        record.sign_in = sign_in;
+        lock(&self.stored_this_run).insert(record.sign_in.clone());
+        let (id, saved, token) = (record.id.clone(), record.clone(), tokens.refresh.clone());
+        let saved = self
+            .store(move |a| {
+                let replaced = a.refresh_token(&id)?;
+                a.save_active(&saved, &token)?;
+                Ok(replaced)
+            })
+            .await;
+        self.forget_list();
+        let replaced = match saved {
+            Ok(replaced) => replaced,
+            Err(error) => {
+                drop(active);
+                self.revoke(issuer, &tokens.refresh).await;
+                return Err(match error {
+                    StoreError::Unavailable => AuthFailure::SecureStore,
+                    StoreError::Full => AuthFailure::AccountLimit,
+                });
+            }
+        };
+        // An earlier mark for this account names the sign-in just replaced; drop it so
+        // the file stays short. If the rewrite fails, the old mark still never matches.
+        if lock(&self.doomed).remove(&record.id).is_some() {
+            self.save_tombstones();
+        }
+        *active = Some(Active {
+            record: record.clone(),
+            issuer: issuer.clone(),
+            refresh: tokens.refresh,
+            access: Some((tokens.access, expiry(tokens.expires_in))),
+        });
+        self.publish(&active, None);
+        drop(active);
+        // One sign-in per account on this device: end the one this sign-in replaced.
+        if let Some(old) = replaced {
+            self.revoke(issuer, &old).await;
+        }
+        Ok(account_view(&record))
+    }
+
+    /// The signed-in person and the workspace to open: the first one open now, if any.
+    async fn identify(
+        &self,
+        issuer: &Issuer,
+        access: &Secret,
+    ) -> Result<AccountRecord, AuthFailure> {
+        let api = &self.host.api;
+        let me = api
+            .get_json(issuer, "/api/client/v1/me", &[], access)
+            .await
+            .map_err(|_| AuthFailure::Failed)?;
+        let user = &me["user"];
+        let user_id = user["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(AuthFailure::Failed)?;
+        let name = user["display_name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| user["email"].as_str())
+            .unwrap_or(user_id);
+        let workspaces = api
+            .get_json(issuer, "/api/client/v1/workspaces", &[], access)
+            .await
+            .map_err(|_| AuthFailure::Failed)?;
+        let list = workspaces["workspaces"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Ok(AccountRecord::new(
+            issuer.as_str(),
+            user_id,
+            name,
+            first_open(&list),
+        ))
+    }
+
+    /// Stop the pending sign-in; its listener closes and nothing is stored.
+    pub fn cancel(&self) {
+        if let Some(p) = lock(&self.pending).take() {
+            let _ = p.cancel.send(());
+        }
+    }
+
+    /// Open the pending sign-in page again.
+    pub fn reopen(&self) -> Result<(), AuthFailure> {
+        let url = lock(&self.pending)
+            .as_ref()
+            .map(|p| p.url.clone())
+            .ok_or(AuthFailure::Failed)?;
+        (self.host.open_browser)(&url).map_err(|_| AuthFailure::Failed)
+    }
+
+    /// The accounts stored on this device, from the cached list when it is current.
+    pub async fn accounts(&self) -> Result<Vec<AccountView>, AuthFailure> {
+        if self.needs_flush() {
+            let active = self.active.lock().await;
+            self.flush_removals(&active).await;
+        }
+        let (version, cached) = {
+            let listed = lock(&self.listed);
+            (listed.version, listed.index.clone())
+        };
+        let index = match cached {
+            Some(index) => index,
+            None => {
+                let index = self
+                    .store(|a| a.index())
+                    .await
+                    .map_err(|_| AuthFailure::SecureStore)?;
+                let mut listed = lock(&self.listed);
+                if listed.version == version {
+                    listed.index = Some(index.clone());
+                }
+                index
+            }
+        };
+        Ok(index
+            .accounts
+            .iter()
+            .filter(|a| !self.is_withheld(a))
+            .map(account_view)
+            .collect())
+    }
+
+    /// Make a stored account active, after the server confirms its sign-in still holds.
+    pub async fn switch_to(&self, id: &str) -> Result<AccountView, AuthFailure> {
+        let mut active = self.active.lock().await;
+        self.flush_removals(&active).await;
+        let target = id.to_string();
+        let (record, refresh) = self
+            .store(move |a| a.account(&target))
+            .await
+            .map_err(|_| AuthFailure::SecureStore)?
+            .ok_or(AuthFailure::Failed)?;
+        if self.is_withheld(&record) {
+            return Err(AuthFailure::Failed);
+        }
+        let issuer = (self.host.resolve_issuer)("self-hosted", &record.issuer)
+            .map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
+        let mut candidate = Active {
+            record: record.clone(),
+            issuer,
+            refresh,
+            access: None,
+        };
+        let refreshed = self.refresh(&mut candidate).await;
+        let target = id.to_string();
+        match refreshed {
+            Ok(_) => {
+                self.store(move |a| a.set_active(Some(&target)))
+                    .await
+                    .map_err(|_| AuthFailure::SecureStore)?;
+                self.forget_list();
+                *active = Some(candidate);
+                self.publish(&active, None);
+                Ok(account_view(&record))
+            }
+            Err(RefreshError::Definitive | RefreshError::LostThenRefused) => {
+                self.remove_stored(&record).await;
+                Err(AuthFailure::Expired)
+            }
+            Err(RefreshError::StoreFailed) => {
+                self.remove_stored(&record).await;
+                Err(AuthFailure::SecureStore)
+            }
+            Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
+                Err(AuthFailure::Unreachable)
+            }
+            Err(RefreshError::Other(ApiError::CertificateChanged)) => {
+                Err(AuthFailure::CertificateChanged)
+            }
+            Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
+        }
+    }
+
+    /// Delete an account's stored entries. When the store refuses, hide this sign-in,
+    /// write a tombstone naming it so no restart restores it, and finish the deletion at
+    /// the next store access that succeeds. Callers hold the session lock.
+    async fn remove_stored(&self, record: &AccountRecord) -> Removal {
+        let target = record.id.clone();
+        let removed = self.store(move |a| a.remove(&target)).await.is_ok();
+        self.forget_list();
+        if removed {
+            return Removal::Deleted;
+        }
+        let mark = Mark {
+            sign_in: record.sign_in.clone(),
+            since: now_ms(),
+        };
+        lock(&self.doomed).insert(record.id.clone(), mark);
+        if self.save_tombstones() {
+            Removal::Marked
+        } else {
+            Removal::Kept
+        }
+    }
+
+    /// Sign an account out of this device. For the active account the session ends
+    /// here first, whatever the secure store does: the app stops using it, tells the
+    /// WebView, deletes the stored copy (or marks it for deletion when the store
+    /// refuses), then revokes the sign-in on the server with the token it held, within
+    /// a bounded wait. A stored account not in use needs the store to read its token;
+    /// when it cannot, nothing is signed out and this fails with `SecureStore`.
+    ///
+    /// Resolves with what is left on the device when the store refused the deletion:
+    /// `LocalCopyPending` (marked, never restored) or `LocalCopyKept` (not even marked,
+    /// so a restart may bring it back). The active account's session carries the same
+    /// notice. None when the copy was deleted.
+    pub async fn sign_out(&self, id: &str) -> Result<Option<SignedOutNotice>, AuthFailure> {
+        let mut active = self.active.lock().await;
+        let notice;
+        let held = if let Some(ended) = active.take_if(|a| a.record.id == id) {
+            // Tell the WebView at once; the store call below can block.
+            self.publish(&active, None);
+            notice = notice_for(self.remove_stored(&ended.record).await);
+            if notice.is_some() {
+                self.publish(&active, notice);
+            }
+            Some((ended.issuer, ended.refresh))
+        } else {
+            let target = id.to_string();
+            let (record, refresh) = self
+                .store(move |a| a.account(&target))
+                .await
+                .map_err(|_| AuthFailure::SecureStore)?
+                .ok_or(AuthFailure::Failed)?;
+            if self.is_marked(&record) {
+                // Already signed out; only the local deletion is waiting for the store.
+                // The mark may exist only in memory (its tombstone write failed): write it
+                // again and say whether a restart could still bring the account back.
+                let removal = if self.save_tombstones() {
+                    Removal::Marked
+                } else {
+                    Removal::Kept
+                };
+                return Ok(notice_for(removal));
+            }
+            notice = notice_for(self.remove_stored(&record).await);
+            (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                .ok()
+                .map(|issuer| (issuer, refresh))
+        };
+        drop(active);
+        if let Some((issuer, refresh)) = held {
+            self.revoke(&issuer, &refresh).await;
+        }
+        Ok(notice)
+    }
+
+    /// Rotate `account`'s tokens. Callers hold the session lock, so refreshes never overlap.
+    async fn refresh(&self, account: &mut Active) -> Result<Secret, RefreshError> {
+        let api = &self.host.api;
+        let mut answer = api.refresh(&account.issuer, &account.refresh).await;
+        // An answer that could not be read is as good as lost: the token may have rotated.
+        let lost = matches!(answer, Err(ApiError::Network | ApiError::Unreadable));
+        if lost {
+            // The server may have rotated the token and the answer been lost on the way.
+            // Asking again with the same token settles it now: either the first request
+            // never arrived and this one works, or the server reads it as reuse and ends
+            // the sign-in, which nothing on this side can prevent.
+            answer = api.refresh(&account.issuer, &account.refresh).await;
+        }
+        match answer {
+            Ok(tokens) => {
+                let (id, token) = (account.record.id.clone(), tokens.refresh.clone());
+                if self
+                    .store(move |a| a.set_refresh_token(&id, &token))
+                    .await
+                    .is_err()
+                {
+                    self.revoke(&account.issuer, &tokens.refresh).await;
+                    return Err(RefreshError::StoreFailed);
+                }
+                account.refresh = tokens.refresh;
+                account.access = Some((tokens.access.clone(), expiry(tokens.expires_in)));
+                Ok(tokens.access)
+            }
+            Err(ApiError::Status {
+                status: 400 | 401,
+                code,
+                ..
+            }) if ENDED_SIGN_IN.contains(&code.as_str()) => Err(if lost {
+                RefreshError::LostThenRefused
+            } else {
+                RefreshError::Definitive
+            }),
+            Err(other) => Err(RefreshError::Other(other)),
+        }
+    }
+
+    /// Confirm a restored session with the server, so a sign-in that ended while the
+    /// app was closed (signed out elsewhere, expired, revoked) ends here too. Only a
+    /// definitive refusal ends it; an unreachable server keeps it. First it finishes
+    /// sign-outs whose stored copy is still waiting for deletion.
+    pub async fn confirm(&self) {
+        {
+            let active = self.active.lock().await;
+            self.flush_removals(&active).await;
+        }
+        let _ = self.bearer(None).await;
+    }
+
+    /// A valid access token for the active session, refreshing it when needed.
+    /// `retry` is set when the server just refused a token: the generation the request
+    /// was first sent under, and the refused token, which is not handed out again. A
+    /// retry for a session that changed since is refused before anything is refreshed.
+    async fn bearer(
+        &self,
+        retry: Option<(u64, &Secret)>,
+    ) -> Result<(Issuer, Secret, u64), ClientError> {
+        let mut guard = self.active.lock().await;
+        let generation = self.generation.load(Ordering::SeqCst);
+        let account = guard.as_mut().ok_or_else(ClientError::signed_out)?;
+        let failed = match retry {
+            Some((sent_under, _)) if sent_under != generation => {
+                return Err(ClientError::account_changed())
+            }
+            Some((_, token)) => Some(token),
+            None => None,
+        };
+        if let Some((token, expires)) = &account.access {
+            let refused = failed.is_some_and(|f| f.same_as(token));
+            if !refused && Instant::now() + EXPIRY_SKEW < *expires {
+                return Ok((account.issuer.clone(), token.clone(), generation));
+            }
+        }
+        account.access = None;
+        match self.refresh(account).await {
+            Ok(token) => Ok((account.issuer.clone(), token, generation)),
+            Err(RefreshError::Other(e)) => Err(map_api_error(&e, false)),
+            Err(ended) => {
+                let mut notice = None;
+                if let Some(account) = guard.take() {
+                    notice = notice_for(self.remove_stored(&account.record).await);
+                }
+                if matches!(ended, RefreshError::LostThenRefused) {
+                    notice = Some(SignedOutNotice::EndedForSafety);
+                }
+                self.publish(&guard, notice);
+                Err(match ended {
+                    RefreshError::StoreFailed => ClientError::secure_store(),
+                    RefreshError::LostThenRefused => ClientError::ended_for_safety(),
+                    _ => ClientError::signed_out(),
+                })
+            }
+        }
+    }
+
+    /// Fails when the session changed since `generation`: an answer for an account
+    /// that is no longer active is never handed back.
+    fn check_unchanged(&self, generation: u64) -> Result<(), ClientError> {
+        if self.generation.load(Ordering::SeqCst) == generation {
+            return Ok(());
+        }
+        Err(match self.snapshot().session {
+            SessionView::SignedIn { .. } => ClientError::account_changed(),
+            SessionView::SignedOut { .. } => ClientError::signed_out(),
+        })
+    }
+
+    /// Start a read the app may cancel under `id`; a read without an id runs to the end.
+    fn start_read(&self, id: Option<&str>) -> Result<Option<Running<'_>>, ClientError> {
+        id.map(|id| self.reads.start(id))
+            .transpose()
+            .map_err(ClientError::invalid)
+    }
+
+    /// Cancel the read started under `id`, or the one that starts under it next: its
+    /// request is dropped, which ends it. Side effects never have an id.
+    pub fn cancel_read(&self, id: &str) {
+        self.reads.cancel(id);
+    }
+
+    /// Run a relay call with the current token; after a 401 retry once with a fresh
+    /// one, as the same account only. A cancelled read drops only its request to the
+    /// client API, never a token refresh: a refresh dropped after the server rotated the
+    /// token would lose the sign-in.
+    async fn call<T, F, Fut>(&self, kind: Call<'_>, request: F) -> Result<T, ClientError>
+    where
+        F: Fn(Issuer, Secret) -> Fut,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
+    {
+        let (side_effect, read) = match kind {
+            Call::Read(read) => (false, read),
+            Call::SideEffect => (true, None),
+        };
+        let (issuer, token, generation) = self.bearer(None).await?;
+        let answer = match unless_cancelled(read, request(issuer, token.clone())).await? {
+            Err(e) if e.status() == Some(401) => {
+                let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
+                unless_cancelled(read, request(issuer, token)).await?
+            }
+            other => other,
+        };
+        self.check_unchanged(generation)?;
+        answer.map_err(|e| map_api_error(&e, side_effect))
+    }
+
+    pub async fn workspaces(&self, id: Option<&str>) -> Result<Value, ClientError> {
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| async move {
+            api.get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
+                .await
+        })
+        .await
+    }
+
+    pub async fn agents(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "agents")?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
+    /// The workspace's capability read. Advisory: the app shows or explains features from
+    /// it, and every route still re-checks its scope, permission and flags. A success answer
+    /// whose whole body is not JSON (an older server without the route answering with a page)
+    /// fails with the relay code `not_json`, which the app reads as "no such route".
+    pub async fn capabilities(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "capabilities")?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        let answer = self
+            .call(Call::Read(read.as_ref()), |issuer, token| {
+                let path = path.clone();
+                async move {
+                    let answer = api.get_json_if_json(&issuer, &path, &token).await;
+                    // Only for the server this read went to.
+                    if let Ok(Some(read)) = &answer {
+                        if tls_pins::capability_off(read) {
+                            self.server_trust_off(&issuer);
+                        }
+                    }
+                    answer
+                }
+            })
+            .await?;
+        answer.ok_or_else(|| {
+            ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+                .with_relay_code("not_json")
+        })
+    }
+
+    pub async fn sessions(
+        &self,
+        request: &SessionsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "sessions")?;
+        let mut query = vec![
+            (
+                "limit",
+                request.limit.unwrap_or(20).clamp(1, 50).to_string(),
+            ),
+            (
+                "offset",
+                request.offset.unwrap_or(0).min(100_000).to_string(),
+            ),
+        ];
+        if let Some(agent_key) = &request.agent_key {
+            if !valid_agent_key(agent_key) {
+                return Err(ClientError::invalid("invalid agent key"));
+            }
+            query.push(("agent_key", agent_key.clone()));
+        }
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, query) = (path.clone(), query.clone());
+            async move { api.get_json(&issuer, &path, &query, &token).await }
+        })
+        .await
+    }
+
+    pub async fn history(
+        &self,
+        request: &HistoryRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "chat/history")?;
+        check_session_key(&request.session_key)?;
+        let mut body = json!({ "session_key": request.session_key });
+        if let Some(cursor) = &request.cursor {
+            check_text(cursor, 512, "cursor")?;
+            body["cursor"] = json!(cursor);
+        }
+        if let Some(limit) = request.limit {
+            body["limit"] = json!(limit.clamp(1, 200));
+        }
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
+    }
+
+    /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key
+    /// is the one path segment the app supplies, so it is checked and encoded here.
+    pub async fn run_status(
+        &self,
+        request: &RunStatusRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let segment = session_key_segment(&request.session_key)?;
+        let path = workspace_path(&request.workspace_id, &format!("sessions/{segment}/status"))?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
+    pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "chat/abort")?;
+        check_session_key(&request.session_key)?;
+        let mut body = json!({ "session_key": request.session_key });
+        if let Some(run_id) = &request.run_id {
+            check_text(run_id, 256, "run id")?;
+            body["run_id"] = json!(run_id);
+        }
+        if let Some(agent_key) = &request.agent_key {
+            if !valid_agent_key(agent_key) {
+                return Err(ClientError::invalid("invalid agent key"));
+            }
+            body["agent_key"] = json!(agent_key);
+        }
+        self.post(path, body, Call::SideEffect).await
+    }
+
+    async fn post(&self, path: String, body: Value, kind: Call<'_>) -> Result<Value, ClientError> {
+        let api = &self.host.api;
+        self.call(kind, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move { api.post_json(&issuer, &path, &body, &token).await }
+        })
+        .await
+    }
+
+    /// Upload one chat file and answer the server's reference to it. Cancellable under
+    /// `meta.request_id` like a read: its only effect is a stored file that nothing names
+    /// until a turn does, so a stopped upload leaves nothing a person sees. A 401 sends it
+    /// once more with a fresh token, as the same account only; the refused request stored
+    /// nothing.
+    pub async fn upload(
+        &self,
+        meta: &UploadMeta,
+        bytes: Bytes,
+        progress: Progress,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&meta.workspace_id, "chat/media")?;
+        check_file(&bytes).map_err(ClientError::invalid)?;
+        let read = self.start_read(Some(&meta.request_id))?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, bytes, progress) = (path.clone(), bytes.clone(), progress.clone());
+            async move {
+                api.upload(&issuer, &path, meta, bytes, &token, progress)
+                    .await
+            }
+        })
+        .await
+    }
+
+    /// Send a chat turn and forward its events. Forwarding stops when the session
+    /// changes. Only a 401 before any event is retried, and only while the same account
+    /// is active: any other failure leaves the turn's outcome unknown, so it is
+    /// reported, never resent.
+    pub async fn stream(
+        &self,
+        request: &StreamRequest,
+        on_frame: &mut (dyn FnMut(StreamFrame) + Send),
+    ) -> Result<(), ClientError> {
+        let path = workspace_path(&request.workspace_id, "chat/stream")?;
+        check_text(&request.message, 32 * 1024, "message")?;
+        let mut body = json!({ "message": request.message });
+        if let Some(agent_key) = &request.agent_key {
+            if !valid_agent_key(agent_key) {
+                return Err(ClientError::invalid("invalid agent key"));
+            }
+            body["agent_key"] = json!(agent_key);
+        }
+        if let Some(session_key) = &request.session_key {
+            check_session_key(session_key)?;
+            body["session_key"] = json!(session_key);
+        }
+        // An empty list is no media: a plain turn never names `media`.
+        if let Some(media) = request.media.as_deref().filter(|m| !m.is_empty()) {
+            check_media(media).map_err(ClientError::invalid)?;
+            body["media"] = json!(media);
+        }
+        let api = &self.host.api;
+        let (issuer, token, generation) = self.bearer(None).await?;
+        let same_session = || self.generation.load(Ordering::SeqCst) == generation;
+        let ended = match api
+            .stream(&issuer, &path, &body, &token, &same_session, on_frame)
+            .await
+        {
+            Err(e) if e.status() == Some(401) => {
+                // Refused before the turn was accepted: send it again, as the same account only.
+                let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
+                api.stream(&issuer, &path, &body, &token, &same_session, on_frame)
+                    .await
+            }
+            other => other,
+        };
+        match ended.map_err(|e| map_api_error(&e, true))? {
+            StreamEnd::Finished => Ok(()),
+            // Cut off by a session change: never reported as a turn that ended.
+            StreamEnd::Stopped => Err(self
+                .check_unchanged(generation)
+                .err()
+                .unwrap_or_else(ClientError::account_changed)),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionsRequest {
+    pub workspace_id: String,
+    pub agent_key: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStatusRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AbortRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+    pub run_id: Option<String>,
+    pub agent_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StreamRequest {
+    pub workspace_id: String,
+    pub message: String,
+    pub agent_key: Option<String>,
+    pub session_key: Option<String>,
+    /// Files uploaded for this turn, by the references the server answered.
+    #[serde(default)]
+    pub media: Option<Vec<MediaRef>>,
+}
+
+/// The first workspace this member can open now (active or ready), as the web app picks.
+/// One still being set up is skipped: the app lists workspaces again until one opens.
+pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
+    list.iter()
+        .filter(|w| w["status"] == "active" || w["status"] == "ready")
+        .find_map(|w| {
+            let id = w["id"].as_str()?;
+            valid_segment(id).then(|| WorkspaceRef {
+                id: id.to_string(),
+                name: w["name"].as_str().unwrap_or(id).to_string(),
+            })
+        })
+}
+
+fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
+    if !valid_segment(workspace_id) {
+        return Err(ClientError::invalid("invalid workspace id"));
+    }
+    Ok(format!("/api/client/v1/workspaces/{workspace_id}/{tail}"))
+}
+
+/// The longest session key taken, in a body or a path, as the web relay takes it.
+const SESSION_KEY_MAX: usize = 512;
+
+/// The one session-key rule, as the web clients and the Worker apply it
+/// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
+/// control character or dot segment; and no `%` that does not begin an escape of two hex
+/// digits. Sending, history, stop and the status read all take a key under it.
+fn check_session_key(key: &str) -> Result<(), ClientError> {
+    let bytes = key.as_bytes();
+    let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
+        b == b'%'
+            && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    });
+    if key.is_empty()
+        || key.chars().count() > SESSION_KEY_MAX
+        || key == "."
+        || key == ".."
+        || bare_percent
+        || key.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(ClientError::invalid("invalid session key"));
+    }
+    Ok(())
+}
+
+/// A session key as one path segment. Keys hold colons, so every byte outside the
+/// unreserved set is percent-encoded; a key outside the rule (`check_session_key`) is refused
+/// rather than escaped, because it could only ever name another path.
+pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+    check_session_key(key)?;
+    let mut segment = String::with_capacity(key.len() * 3);
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            segment.push(char::from(byte));
+        } else {
+            segment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(segment)
+}
+
+fn check_text(value: &str, max: usize, what: &str) -> Result<(), ClientError> {
+    if value.is_empty()
+        || value.len() > max
+        || value
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err(ClientError::invalid(&format!("invalid {what}")));
+    }
+    Ok(())
+}
+
+fn notice_for(removal: Removal) -> Option<SignedOutNotice> {
+    match removal {
+        Removal::Deleted => None,
+        Removal::Marked => Some(SignedOutNotice::LocalCopyPending),
+        Removal::Kept => Some(SignedOutNotice::LocalCopyKept),
+    }
+}
+
+fn account_view(record: &AccountRecord) -> AccountView {
+    let cloud = Issuer::parse(&record.issuer).is_ok_and(|i| i.is_cloud());
+    AccountView {
+        id: record.id.clone(),
+        user: UserView {
+            id: record.user_id.clone(),
+            name: record.name.clone(),
+        },
+        workspace: record.workspace.as_ref().map(|w| WorkspaceView {
+            id: w.id.clone(),
+            name: w.name.clone(),
+        }),
+        server: if cloud { "cloud" } else { "self-hosted" },
+        location: url::Url::parse(&record.issuer)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default(),
+    }
+}
+
+fn expiry(expires_in: u64) -> Instant {
+    Instant::now() + Duration::from_secs(expires_in.min(24 * 60 * 60))
+}
+
+/// A random id for one sign-in: 24 hex characters, like an account id.
+fn new_sign_in_id() -> Option<String> {
+    let mut bytes = [0u8; 12];
+    getrandom::fill(&mut bytes).ok()?;
+    let mut id = String::with_capacity(24);
+    for b in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    Some(id)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(duration_ms)
+        .unwrap_or(0)
+}
+
+fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// What enrolling this installation for Computer Use sends: the install key's public half
+/// (`ed25519:` and standard base64) and what the installation is.
+pub struct ComputerEnrollment<'a> {
+    pub public_key: &'a str,
+    pub platform: &'a str,
+    pub broker_version: &'a str,
+}
+
+/// A relay key for one enrolled installation. The key is a credential: it has no `Display`
+/// or `Serialize`, its `Debug` shows nothing of it, and it goes only to the broker.
+pub struct ComputerTicket {
+    pub device_id: String,
+    pub relay_key: Secret,
+    /// The Gateway's socket, when the server names one.
+    pub ws_url: Option<String>,
+}
+
+impl std::fmt::Debug for ComputerTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComputerTicket")
+            .field("device_id", &self.device_id)
+            .field("relay_key", &"..")
+            .field("ws_url", &self.ws_url)
+            .finish()
+    }
+}
+
+/// The longest relay key taken, as the broker bounds it.
+const MAX_RELAY_KEY_BYTES: usize = 4096;
+/// The longest socket URL taken, as the broker bounds it.
+const MAX_WS_URL_BYTES: usize = 2048;
+
+impl SessionManager {
+    /// Enrol this installation's install key in a workspace for the signed-in person and
+    /// answer its device id. Enrolling the same key again answers the same device.
+    pub async fn computer_enroll(
+        &self,
+        workspace_id: &str,
+        enrollment: &ComputerEnrollment<'_>,
+    ) -> Result<String, ClientError> {
+        let path = workspace_path(workspace_id, "computer/enroll")?;
+        let body = json!({
+            "public_key": enrollment.public_key,
+            "platform": enrollment.platform,
+            "broker_version": enrollment.broker_version,
+        });
+        let answer = self
+            .post(path, body, Call::SideEffect)
+            .await
+            .map_err(computer_error)?;
+        enrolled_device(&answer).ok_or_else(computer_unreadable)
+    }
+
+    /// A short-lived relay key for an enrolled installation. The key it replaces is revoked
+    /// by the server.
+    pub async fn computer_ticket(
+        &self,
+        workspace_id: &str,
+        device_id: &str,
+    ) -> Result<ComputerTicket, ClientError> {
+        let path = workspace_path(workspace_id, "computer/ticket")?;
+        if !valid_device_id(device_id) {
+            return Err(ClientError::invalid("invalid device id"));
+        }
+        let body = json!({ "device_id": device_id });
+        let answer = self
+            .post(path, body, Call::SideEffect)
+            .await
+            .map_err(computer_error)?;
+        computer_ticket_from(&answer, device_id).ok_or_else(computer_unreadable)
+    }
+}
+
+/// A Computer Use refusal in fixed words: the code and the relay code stay, so the host can
+/// tell an off switch from a failure, and nothing of the server's text is kept.
+fn computer_error(error: ClientError) -> ClientError {
+    let relay = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("relay_code"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let status = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("status"))
+        .cloned();
+    let mut out = ClientError::new(error.code, "The server refused the Computer Use request.");
+    out.retryable = error.retryable;
+    out.retry_after_ms = error.retry_after_ms;
+    out.details = Some(match status {
+        Some(status) => json!({ "relay_code": relay, "status": status }),
+        None => json!({ "relay_code": relay }),
+    });
+    out
+}
+
+fn computer_unreadable() -> ClientError {
+    ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+        .with_relay_code(UNEXPECTED_ANSWER)
+}
+
+/// An id the broker takes as a device id: ASCII letters, digits and `.` `_` `:` `-`, at
+/// most 128 bytes.
+fn valid_device_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `{device: {id, ...}, created}`: the enrolled device id.
+fn enrolled_device(answer: &Value) -> Option<String> {
+    let id = answer.get("device")?.get("id")?.as_str()?;
+    valid_device_id(id).then(|| id.to_string())
+}
+
+/// `{device_id, api_key: {id, key, expires_at}, ws_url?}`, for the device asked about. The
+/// key must be printable ASCII within the broker's bound; `ws_url` is kept as given, within
+/// its bound, for the host to check.
+fn computer_ticket_from(answer: &Value, device_id: &str) -> Option<ComputerTicket> {
+    if answer.get("device_id")?.as_str()? != device_id {
+        return None;
+    }
+    let key = answer.get("api_key")?.get("key")?.as_str()?;
+    if !(1..=MAX_RELAY_KEY_BYTES).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    let ws_url = match answer.get("ws_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(url)) if url.len() <= MAX_WS_URL_BYTES => Some(url.clone()),
+        Some(_) => return None,
+    };
+    Some(ComputerTicket {
+        device_id: device_id.to_string(),
+        relay_key: Secret::new(key.to_string()),
+        ws_url,
+    })
+}
+
+#[cfg(test)]
+mod computer_tests {
+    use super::*;
+
+    const DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+
+    #[test]
+    fn reads_the_enrolled_device_id() {
+        let answer = json!({ "device": { "id": DEVICE, "name": "Mac", "platform": "macos" }, "created": true });
+        assert_eq!(enrolled_device(&answer).as_deref(), Some(DEVICE));
+        assert_eq!(enrolled_device(&json!({ "device": { "id": "a b" } })), None);
+        assert_eq!(enrolled_device(&json!({ "id": DEVICE })), None);
+    }
+
+    #[test]
+    fn reads_a_ticket_and_never_shows_its_key() {
+        let answer = json!({ "device_id": DEVICE, "api_key": { "id": "k1", "key": "rk_secret_value", "expires_at": "x" }, "ws_url": "wss://gw.example/ws" });
+        let ticket = computer_ticket_from(&answer, DEVICE).unwrap();
+        assert_eq!(ticket.relay_key.expose(), "rk_secret_value");
+        assert_eq!(ticket.ws_url.as_deref(), Some("wss://gw.example/ws"));
+        let shown = format!("{ticket:?}");
+        assert!(!shown.contains("rk_secret_value"), "{shown}");
+
+        let no_url = json!({ "device_id": DEVICE, "api_key": { "key": "rk" } });
+        assert_eq!(computer_ticket_from(&no_url, DEVICE).unwrap().ws_url, None);
+        // Another device, a key with a space or none, or a ws_url that is not text: refused.
+        assert!(computer_ticket_from(&answer, "other").is_none());
+        for bad in [
+            json!({ "device_id": DEVICE, "api_key": { "key": "has space" } }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "" } }),
+            json!({ "device_id": DEVICE, "api_key": {} }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "rk" }, "ws_url": 7 }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "k".repeat(MAX_RELAY_KEY_BYTES + 1) } }),
+        ] {
+            assert!(computer_ticket_from(&bad, DEVICE).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_codes_and_none_of_the_server_text() {
+        let server = ApiError::Status {
+            status: 404,
+            code: "client_unavailable".into(),
+            message: "server text rk_secret_value".into(),
+            retry_after_seconds: None,
+            reason: Some("computer_use_disabled".into()),
+        };
+        let refused = computer_error(map_api_error(&server, true));
+        assert_eq!(refused.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            refused.message,
+            "The server refused the Computer Use request."
+        );
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
+}

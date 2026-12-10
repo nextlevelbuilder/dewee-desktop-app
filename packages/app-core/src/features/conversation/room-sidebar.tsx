@@ -1,0 +1,276 @@
+import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { Link, NavLink, useSearchParams } from "react-router";
+import { useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { RetryAction } from "../../shared/retry-action";
+import { laneMessages } from "../agents/messages";
+import { panelHref, safeAppId } from "../apps/panel/panel-link";
+import { useReadReason } from "./errors";
+import { AuthorAvatar } from "./message-item";
+import { convMessages, roomMessages } from "./messages";
+import { useConversationSamples } from "./samples";
+import { SignInLink } from "./sign-in-link";
+import type { AgentSummary } from "./types";
+
+/** Further conversations the list can read on request. */
+export interface MoreEntries {
+  loading: boolean;
+  /** The last read failed; its Try again stays in place. */
+  failed: boolean;
+  error?: unknown;
+  load(): unknown;
+}
+
+/**
+ * "Show more" under the list, with a failed read explained by the shared read rule. While
+ * loading it stays focusable (`aria-disabled`, the press is ignored). Focus that was on it
+ * is kept when it changes: on the retry once a read failed, and on the last conversation
+ * listed once the list ends.
+ */
+function ShowMore({ more, listRef }: { more?: MoreEntries; listRef: RefObject<HTMLElement | null> }) {
+  const t = useT(roomMessages);
+  const box = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  const failed = !!more?.failed;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the control changes shape
+  useLayoutEffect(() => {
+    if (!focused.current) return;
+    const now = document.activeElement;
+    if (now && now !== document.body) return;
+    const target = more
+      ? box.current?.querySelector<HTMLElement>("button, a")
+      : [...(listRef.current?.querySelectorAll<HTMLElement>("a.list-i") ?? [])].at(-1);
+    if (!more) focused.current = false;
+    target?.focus();
+  }, [!!more, failed]);
+  const present = !!more;
+  // Focus anywhere in it (the button, or a failure's retry) counts; only a move to another
+  // element ends it, as a control removed while focused moves focus nowhere.
+  useEffect(() => {
+    const el = box.current;
+    if (!present || !el) return;
+    const onIn = () => {
+      focused.current = true;
+    };
+    const onOut = (e: FocusEvent) => {
+      if (e.relatedTarget) focused.current = false;
+    };
+    el.addEventListener("focusin", onIn);
+    el.addEventListener("focusout", onOut);
+    return () => {
+      el.removeEventListener("focusin", onIn);
+      el.removeEventListener("focusout", onOut);
+    };
+  }, [present]);
+  if (!more) return null;
+  return (
+    <div ref={box}>
+      {more.failed ? (
+        <ListFailure error={more.error} generic={t("moreError")} onRetry={() => void more.load()} busy={more.loading} />
+      ) : (
+        <button
+          type="button"
+          className="btn-g btn-sm"
+          style={{ alignSelf: "flex-start", margin: "4px 10px" }}
+          onClick={() => {
+            if (!more.loading) void more.load();
+          }}
+          aria-disabled={more.loading}
+          aria-busy={more.loading}
+        >
+          {more.loading ? t("loadingMore") : t("showMore")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export interface ConversationEntry {
+  id: string;
+  label: string;
+  href: string;
+  unread?: number;
+  hasTask?: boolean;
+  shared?: boolean;
+}
+
+function Heading({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="row" style={{ padding: "0 10px 6px" }}>
+      <h2 className="eyebrow grow" style={{ margin: 0 }}>
+        {children}
+      </h2>
+      {action}
+    </div>
+  );
+}
+
+/**
+ * A list failed to load, explained by the shared read rule: sign in again, no access, no
+ * membership or an unreadable reply; otherwise the list's own words. Try again only when
+ * it can help, after any wait the server asked for, and in place while it runs (`busy`).
+ */
+export function ListFailure({ error, generic, onRetry, busy }: { error: unknown; generic: string; onRetry(): void; busy: boolean }) {
+  const t = useT(roomMessages);
+  const tl = useT(laneMessages);
+  const failure = useReadFailure(error);
+  const reasonOf = useReadReason();
+  const text =
+    failure.kind === "signed-out"
+      ? tl("signedOutBody")
+      : failure.kind === "denied"
+        ? t("listDenied")
+        : failure.kind === "not-member"
+          ? tl("notMemberBody")
+          : failure.kind === "unreadable"
+            ? t("listUnreadable")
+            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error, failure)].filter(Boolean).join(" ");
+  return (
+    <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
+      <span className="grow">{text}</span>
+      {failure.kind === "signed-out" ? (
+        <SignInLink />
+      ) : failure.kind === "not-member" ? (
+        <Link className="btn btn-sm" to="/">
+          {tl("backHome")}
+        </Link>
+      ) : (
+        failure.retryable && <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} className="btn btn-sm" />
+      )}
+    </div>
+  );
+}
+
+/** Rooms, direct messages and agents for the chat surface (design board 04, left column). */
+export function RoomSidebar({
+  title,
+  entries,
+  status,
+  error,
+  onRetry,
+  busy,
+  agents,
+  agentsStatus,
+  agentsError,
+  onRetryAgents,
+  agentsBusy,
+  workingAgent,
+  alone,
+  more,
+}: {
+  title: string;
+  entries: ConversationEntry[];
+  status: "pending" | "error" | "success";
+  error?: unknown;
+  onRetry(): void;
+  /** A person's Try again of the list is in flight; its failure stays shown meanwhile. */
+  busy?: boolean;
+  agents: AgentSummary[];
+  agentsStatus: "pending" | "error" | "success";
+  agentsError?: unknown;
+  onRetryAgents(): void;
+  agentsBusy?: boolean;
+  /** Name of the agent currently answering in the open conversation. */
+  workingAgent?: string;
+  /** Compact layout: the list is its own full-width view. */
+  alone?: boolean;
+  /** Further conversations exist past those listed. */
+  more?: MoreEntries;
+}) {
+  const t = useT(roomMessages);
+  const listRef = useRef<HTMLElement>(null);
+  const tc = useT(convMessages);
+  const { samples } = useConversationSamples();
+  // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
+  // for with `?app=` stays open in the room picked next.
+  const [search] = useSearchParams();
+  const carriedApp = alone ? safeAppId(search.get("app")) : null;
+  const roomHref = (href: string) => {
+    const [pathname = "", query = ""] = href.split("?");
+    return carriedApp && pathname.startsWith("/chat/") ? panelHref(carriedApp, { pathname, search: query }) : href;
+  };
+  return (
+    <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title}>
+      <nav ref={listRef} className="col" style={{ gap: 2 }} aria-label={title}>
+        <Heading
+          action={
+            <Link to="/rooms/new" aria-label={t("newRoom")} title={t("newRoom")} className="btn-g" style={{ padding: 2 }}>
+              <Icon name="plus" size={14} />
+            </Link>
+          }
+        >
+          {title}
+        </Heading>
+        {status === "pending" && <Skeleton lines={3} />}
+        {status === "error" && <ListFailure error={error} generic={t("listError")} onRetry={onRetry} busy={!!busy} />}
+        {status === "success" && entries.length === 0 && (
+          <div className="small muted" style={{ padding: "0 10px" }}>
+            {t("noSessionsBody")}
+          </div>
+        )}
+        {entries.map((e) => (
+          <NavLink key={e.id} to={roomHref(e.href)} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
+            <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {e.label}
+            </span>
+            {e.hasTask && <Chip>{t("taskRunning")}</Chip>}
+            {!!e.unread && (
+              <span className="chip chip-n">
+                <span aria-hidden="true">{e.unread}</span>
+                <span className="sr">{t("unread", { n: e.unread })}</span>
+              </span>
+            )}
+            {e.shared && <Tag bronze>{t("shared")}</Tag>}
+          </NavLink>
+        ))}
+        {status === "success" && <ShowMore more={more} listRef={listRef} />}
+      </nav>
+      {samples && (
+        <nav className="col" style={{ gap: 2 }} aria-label={t("direct")}>
+          <Heading>{t("direct")}</Heading>
+          {samples.DEMO_PEERS.filter((p) => p.kind === "person").map((p) => (
+            <Link key={p.id} className="list-i" to={`/dm/${p.id}`}>
+              <AuthorAvatar author={{ kind: "person", name: p.name }} small />
+              <span className="grow">{p.name}</span>
+              {p.online && (
+                <>
+                  <span className="live" aria-hidden="true" />
+                  <span className="sr">{t("online")}</span>
+                </>
+              )}
+            </Link>
+          ))}
+        </nav>
+      )}
+      <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
+        <Heading>{t("agents")}</Heading>
+        {agentsStatus === "pending" && <Skeleton lines={2} />}
+        {agentsStatus === "error" && (
+          <ListFailure error={agentsError} generic={t("agentsError")} onRetry={onRetryAgents} busy={!!agentsBusy} />
+        )}
+        {agentsStatus === "success" && agents.length === 0 && (
+          <div className="small muted" style={{ padding: "0 10px" }}>
+            {tc("noAgents")}
+          </div>
+        )}
+        {agents.map((a) => (
+          <Link key={a.id} className="list-i" to={`/agents/${encodeURIComponent(a.id)}`}>
+            <Avatar name={a.name} kind="agent" small />
+            <span className="grow">{a.name}</span>
+            {workingAgent === a.name && (
+              <span className="small" style={{ color: "var(--accent-ink)" }}>
+                {t("working")}
+              </span>
+            )}
+          </Link>
+        ))}
+      </nav>
+      {samples && (
+        <Link to="/onboarding" className="card pad small sub" style={{ marginTop: "auto", textDecoration: "none", borderStyle: "dashed" }}>
+          {t("setup", samples.DEMO_SETUP)} · <span style={{ color: "var(--accent-ink)" }}>{t("setupNext")}</span>
+        </Link>
+      )}
+    </aside>
+  );
+}

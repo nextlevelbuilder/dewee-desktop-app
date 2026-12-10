@@ -1,0 +1,455 @@
+/**
+ * Same-origin calls to the chat web BFF (`/bff/*`). The browser holds no token: the
+ * HttpOnly session cookie travels with each request, and state-changing requests add
+ * the CSRF token the BFF handed out in `/bff/session`. Errors become `RpcError`s with
+ * the client's error codes, so `classifyError` explains them like any other failure.
+ *
+ * Every tab of a browser shares the one session cookie, so another tab can sign this
+ * page's account out and another one in. The page is bound to the account of the first
+ * session it read and names it on every request (`x-dewee-account`); the BFF refuses a
+ * state-changing request for any other account. Once the page learns the account changed
+ * (a refusal, an answer for another account, or a session read), it sends nothing more,
+ * never adopts the other account's CSRF token, and discards answers for that account.
+ */
+import { ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
+
+export interface BffUser {
+  id: string;
+  email: string;
+  displayName: string;
+}
+
+export interface BffSessionInfo {
+  signIn: "available" | "unavailable";
+  /** The Dewee server this BFF signs in to; null while sign-in is unavailable. */
+  issuer: string | null;
+  session: { user: BffUser; expiresAt: string } | null;
+  csrfToken: string | null;
+  /** The origin this deployment serves mini-app views from; null while views are off. The panel validates it again. */
+  appViewOrigin: string | null;
+}
+
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+/** Reads `/bff/session`; anything malformed reads as "sign-in unavailable", never as signed in. */
+export function parseSessionInfo(v: unknown): BffSessionInfo {
+  const appViewOrigin = (isRec(v) && str(v.appViewOrigin)) || null;
+  const unavailable: BffSessionInfo = { signIn: "unavailable", issuer: null, session: null, csrfToken: null, appViewOrigin };
+  if (!isRec(v) || v.signIn !== "available") return unavailable;
+  const issuer = str(v.issuer);
+  if (!issuer || !/^https?:\/\/[^/]+$/.test(issuer)) return unavailable;
+  const s = isRec(v.session) ? v.session : null;
+  const u = s && isRec(s.user) ? s.user : null;
+  const id = u ? str(u.id) : undefined;
+  const csrf = str(v.csrfToken);
+  const session =
+    u && id && csrf
+      ? { user: { id, email: str(u.email) ?? "", displayName: str(u.displayName) ?? "" }, expiresAt: str(s?.expiresAt) ?? "" }
+      : null;
+  return { signIn: "available", issuer, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };
+}
+
+/**
+ * The client's error code when the request was not made because this browser's session
+ * belongs to another account than the page's. Shared with the desktop host, which fails a
+ * request with it when the active account changed while it ran.
+ */
+export const ACCOUNT_CHANGED = "ACCOUNT_CHANGED";
+
+/** The refusal raised in this page once it knows the account changed: nothing was sent. */
+export const accountChangedError = () =>
+  new ClientError("account-changed", {
+    code: ACCOUNT_CHANGED,
+    message: "This page is signed in as another account. Reload the page.",
+    retryable: false,
+    details: { relayCode: ACCOUNT_CHANGED_CODE },
+  });
+
+/** The client's error code when the BFF refused a request because this page is older than it. */
+export const CLIENT_OUTDATED = "CLIENT_OUTDATED";
+
+/** Relay and BFF error codes, mapped to the client's RPC error codes. */
+const CODE_MAP: Record<string, string> = {
+  unauthenticated: "UNAUTHENTICATED",
+  token_expired: "UNAUTHENTICATED",
+  token_revoked: "UNAUTHENTICATED",
+  session_ended: "UNAUTHENTICATED",
+  membership_suspended: "TENANT_ACCESS_REVOKED",
+  forbidden: "PERMISSION_DENIED",
+  scope_required: "PERMISSION_DENIED",
+  origin_not_allowed: "PERMISSION_DENIED",
+  csrf_failed: "PERMISSION_DENIED",
+  not_found: "NOT_FOUND",
+  client_unavailable: "UNAVAILABLE",
+  client_api_unavailable: "UNAVAILABLE",
+  sign_in_unavailable: "UNAVAILABLE",
+  invalid_request: "INVALID_REQUEST",
+  unsupported_media_type: "INVALID_REQUEST",
+  // The server does not take this kind of file (`details.reason` says why, as a code).
+  media_type_refused: "INVALID_REQUEST",
+  request_too_large: "REQUEST_TOO_LARGE",
+  method_not_allowed: "METHOD_NOT_FOUND",
+  rate_limited: "RATE_LIMITED",
+  run_in_progress: "SESSION_CONFLICT",
+  // The desktop host's code for the same outcome: the request was not made for this account.
+  [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
+  [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
+};
+
+/** Retrying will not help: a feature switched off until an admin turns it on, or a page that must reload. */
+const PERMANENTLY_OFF = new Set([
+  "client_unavailable",
+  "client_api_unavailable",
+  "sign_in_unavailable",
+  "media_type_refused",
+  CLIENT_OUTDATED_CODE,
+]);
+
+/** Bounds for a server-requested wait, so a bad value never leaves Retry idle for long. */
+export const MIN_RETRY_AFTER_MS = 1_000;
+export const MAX_RETRY_AFTER_MS = 300_000;
+
+/**
+ * The codes a refused file type gives as `details.reason`; anything else is not passed on.
+ * Keep in step with `MEDIA_REFUSAL_REASONS` in the desktop host (apps/desktop/src-tauri/src/auth/api.rs)
+ * and `TYPE_REFUSALS` in app-core (packages/app-core/src/features/conversation/use-attachments.ts).
+ */
+const MEDIA_REFUSAL_REASONS: ReadonlySet<string> = new Set([
+  "type_not_allowed",
+  "declared_type_mismatch",
+  "content_mismatch",
+  "macro_content",
+  "text_encoding_unsupported",
+]);
+
+const boundedWait = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
+
+/**
+ * `retryAfterHeader` is the answer's `Retry-After` value, read only when the body gives no
+ * wait (an edge throttle answers without the BFF's JSON body); only whole seconds are used.
+ * Either wait is kept between 1 second and 5 minutes.
+ */
+export function toRpcError(status: number, body: unknown, retryAfterHeader?: string | null): RpcError {
+  const e = isRec(body) && isRec(body.error) ? body.error : {};
+  const relayCode = str(e.code) ?? "";
+  const message = str(e.message) ?? "";
+  // Only a known refusal code is passed on, never the server's text.
+  const given = isRec(e.details) ? str(e.details.reason) : undefined;
+  const reason = given !== undefined && MEDIA_REFUSAL_REASONS.has(given) ? given : undefined;
+  const retryAfter =
+    typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
+      ? boundedWait(e.retry_after_seconds * 1000)
+      : retryAfterHeader && /^\d{1,6}$/.test(retryAfterHeader)
+        ? boundedWait(Number(retryAfterHeader) * 1000)
+        : undefined;
+  let code = CODE_MAP[relayCode];
+  if (!code) {
+    if (status === 401) code = "UNAUTHENTICATED";
+    else if (status === 403) code = "PERMISSION_DENIED";
+    else if (status === 404) code = "NOT_FOUND";
+    else if (status === 429) code = "RATE_LIMITED";
+    else if (status >= 500) code = "UNAVAILABLE";
+    else if (status === 409) code = "SESSION_CONFLICT";
+    else code = "INVALID_REQUEST";
+  }
+  return new RpcError({
+    code,
+    message,
+    details: relayCode ? { relayCode, ...(reason === undefined ? {} : { reason }) } : undefined,
+    retryAfterMs: retryAfter,
+    // The relay never sends a retryable flag; only a switched-off feature is known not to recover by retrying.
+    ...(PERMANENTLY_OFF.has(relayCode) ? { retryable: false } : {}),
+  });
+}
+
+export interface BffClientOptions {
+  fetch?: typeof fetch;
+  /** Called once a request finds the session gone (any 401). */
+  onSessionEnded?: () => void;
+  /**
+   * Called once when this browser's session is found to belong to another account than the
+   * one this page acts for, with that account's display identity (null when it could not be
+   * read). From then on the client sends nothing until `forget`.
+   */
+  onAccountChanged?: (to: BffUser | null) => void;
+  /** Called when the BFF refused a request because this page is older than it (`client_outdated`). */
+  onClientOutdated?: () => void;
+  /** Makes the request an upload is sent with (an `XMLHttpRequest`, which reports upload progress). */
+  xhr?: () => XMLHttpRequest;
+}
+
+/** How an upload reports and stops. */
+export interface UploadOptions {
+  signal?: AbortSignal;
+  onProgress?: (sent: number, total: number) => void;
+}
+
+/** Answer headers an upload reads; the others are never looked at. */
+const UPLOAD_HEADERS = ["content-type", "retry-after", ACCOUNT_HEADER] as const;
+
+const abortError = () => new DOMException("The upload was stopped.", "AbortError");
+
+/** The error code of an answer's envelope, read from a copy so the answer itself stays unread. */
+async function errorCode(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.clone().json()) as { error?: { code?: unknown } };
+    return typeof body.error?.code === "string" ? body.error.code : null;
+  } catch {
+    return null;
+  }
+}
+
+export class BffClient {
+  private readonly fetchFn: typeof fetch;
+  private readonly xhrFn: () => XMLHttpRequest;
+  private csrf: string | null = null;
+  /** The account this page acts for: bound by the first session read that reports one, until `forget`. */
+  private account: string | null = null;
+  /** Set once the session is known to belong to another account; every call is then refused here. */
+  private changed = false;
+  onSessionEnded: () => void;
+  onAccountChanged: (to: BffUser | null) => void;
+  onClientOutdated: () => void;
+
+  constructor(opts: BffClientOptions = {}) {
+    this.fetchFn = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.xhrFn = opts.xhr ?? (() => new XMLHttpRequest());
+    this.onSessionEnded = opts.onSessionEnded ?? (() => {});
+    this.onAccountChanged = opts.onAccountChanged ?? (() => {});
+    this.onClientOutdated = opts.onClientOutdated ?? (() => {});
+  }
+
+  /**
+   * Names the bound account, so a session read for another account is answered from what the
+   * BFF has stored and never makes that account's token refresh.
+   */
+  private async readSession(signal?: AbortSignal): Promise<BffSessionInfo> {
+    const headers: Record<string, string> = {};
+    if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
+    const res = await this.fetchFn("/bff/session", { headers, credentials: "same-origin", cache: "no-store", signal });
+    if (!res.ok) throw toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
+    return parseSessionInfo(await res.json().catch(() => null));
+  }
+
+  /**
+   * Reads who is signed in. A session for another account than the bound one is reported
+   * (`onAccountChanged`) and its CSRF token is never kept, so this page cannot act for it.
+   */
+  async session(signal?: AbortSignal): Promise<BffSessionInfo> {
+    const info = await this.readSession(signal);
+    const user = info.session?.user ?? null;
+    if (this.changed) return info;
+    if (user && this.account !== null && user.id !== this.account) {
+      this.latch(user);
+      return info;
+    }
+    this.csrf = info.csrfToken;
+    if (user) this.account = user.id;
+    return info;
+  }
+
+  /** True while the last `/bff/session` reported a session and no request found it gone since. */
+  get hasSession(): boolean {
+    return this.csrf !== null;
+  }
+
+  /** True once this browser's session is known to belong to another account than this page's. */
+  get accountChanged(): boolean {
+    return this.changed;
+  }
+
+  /** Drops the session and the account binding (signed out, or the session ended). */
+  forget(): void {
+    this.csrf = null;
+    this.account = null;
+    this.changed = false;
+  }
+
+  /** Stops every further call and reports who is signed in now. Only the first report counts. */
+  private latch(to: BffUser | null): void {
+    if (this.changed) return;
+    this.changed = true;
+    this.onAccountChanged(to);
+  }
+
+  /**
+   * A request was refused, or answered, for another account. Calls stop at once; then the
+   * session is read to learn who is signed in now, without keeping its token. A session that
+   * is gone altogether ends this one like any other ended session. A session that belongs to
+   * this page's account again (the other account signed out and this one back in, between
+   * the refusal and the read) is this page's to go on with: its token is taken, as any
+   * session read for this account does, and calls resume.
+   */
+  private accountMismatch(): void {
+    if (this.changed) return;
+    this.changed = true;
+    this.readSession()
+      .then((info) => {
+        if (!info.session) {
+          this.csrf = null;
+          this.onSessionEnded();
+          return;
+        }
+        if (this.account !== null && info.session.user.id === this.account) {
+          this.csrf = info.csrfToken;
+          this.changed = false;
+          return;
+        }
+        this.onAccountChanged(info.session.user);
+      })
+      .catch(() => this.onAccountChanged(null));
+  }
+
+  /**
+   * Reads the session again to learn whether it still belongs to this page's account, which
+   * another tab may have signed out (and another account in) while this page sat idle.
+   * Another account is reported as a change (`session`); no session at all ends this one, as
+   * a 401 would. Does nothing before the page is bound or once the change is known.
+   */
+  async recheck(signal?: AbortSignal): Promise<void> {
+    if (this.changed || this.account === null) return;
+    const info = await this.session(signal);
+    if (info.session || this.changed || this.account === null) return;
+    this.csrf = null;
+    this.onSessionEnded();
+  }
+
+  /**
+   * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
+   * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
+   */
+  async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+    if (this.changed) throw accountChangedError();
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
+    if (method === "POST") {
+      headers["content-type"] = "application/json";
+      if (this.csrf) headers["x-dewee-csrf"] = this.csrf;
+    }
+    let res: Response;
+    try {
+      res = await this.fetchFn(path, {
+        method,
+        headers,
+        body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+      });
+    } catch (error) {
+      // The caller cancelled: not a failure of the request. Anything else (no network, a
+      // deadline's TimeoutError) means no answer arrived.
+      if (isAbortError(error)) throw error;
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+    }
+    return this.answer(res);
+  }
+
+  /**
+   * An answer to a call or an upload: returned when it is this page's and a success; otherwise
+   * the matching error, after noting what it says about the session.
+   */
+  private async answer(res: Response): Promise<Response> {
+    // Learned meanwhile that the account changed: whatever came back is not this page's to use.
+    if (this.changed) {
+      void res.body?.cancel().catch(() => undefined);
+      throw accountChangedError();
+    }
+    // An answer for another account, whatever its status (an error says something about that
+    // account too), is discarded unread.
+    const owner = res.headers.get(ACCOUNT_HEADER);
+    if (owner !== null && this.account !== null && owner !== accountHeaderValue(this.account)) {
+      void res.body?.cancel().catch(() => undefined);
+      this.accountMismatch();
+      throw accountChangedError();
+    }
+    if (res.ok) return res;
+    const err = toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
+    if (err.code === ACCOUNT_CHANGED) {
+      this.accountMismatch();
+      throw err;
+    }
+    if (err.code === CLIENT_OUTDATED) {
+      this.onClientOutdated();
+      throw err;
+    }
+    if (res.status === 401) {
+      this.csrf = null;
+      this.onSessionEnded();
+    }
+    throw err;
+  }
+
+  /**
+   * Uploads one file as a form with a single `file` part, reporting progress as its bytes
+   * leave the browser, and resolves with the answer's JSON. Goes with the same account and
+   * CSRF headers as `call`, and its answer is checked the same way. All bytes sent is not
+   * done: the BFF and the server still store the file before they answer.
+   */
+  async upload<T = unknown>(path: string, file: Blob, fileName: string, options: UploadOptions = {}): Promise<T> {
+    let res = await this.sendFile(path, file, fileName, options);
+    // The BFF refreshed a refused token, but the file went with the refused call: send it once more.
+    if (res.status === 409 && (await errorCode(res)) === "upload_retry") res = await this.sendFile(path, file, fileName, options);
+    res = await this.answer(res);
+    try {
+      return (await res.json()) as T;
+    } catch {
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+    }
+  }
+
+  /** Sends `file` as a form with one `file` part over XHR, for its upload progress; resolves with the raw answer. */
+  private sendFile(path: string, file: Blob, fileName: string, { signal, onProgress }: UploadOptions): Promise<Response> {
+    if (this.changed) return Promise.reject(accountChangedError());
+    if (signal?.aborted) return Promise.reject(abortError());
+    const form = new FormData();
+    form.append("file", file, fileName);
+    const xhr = this.xhrFn();
+    return new Promise<Response>((resolve, reject) => {
+      const stop = () => xhr.abort();
+      const done = () => signal?.removeEventListener("abort", stop);
+      xhr.open("POST", path);
+      xhr.setRequestHeader("accept", "application/json");
+      if (this.account !== null) xhr.setRequestHeader(ACCOUNT_HEADER, accountHeaderValue(this.account));
+      if (this.csrf) xhr.setRequestHeader("x-dewee-csrf", this.csrf);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+      };
+      xhr.onload = () => {
+        done();
+        const headers = new Headers();
+        for (const name of UPLOAD_HEADERS) {
+          const value = xhr.getResponseHeader(name);
+          if (value !== null) headers.set(name, value);
+        }
+        try {
+          resolve(new Response(xhr.responseText, { status: xhr.status, headers }));
+        } catch {
+          // A status a Response cannot carry: no answer this page can read.
+          reject(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." }));
+        }
+      };
+      xhr.onerror = xhr.ontimeout = () => {
+        done();
+        reject(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." }));
+      };
+      xhr.onabort = () => {
+        done();
+        reject(abortError());
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      xhr.send(form);
+    });
+  }
+
+  async json<T = unknown>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    const res = await this.call(method, path, body, signal);
+    try {
+      return (await res.json()) as T;
+    } catch {
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+    }
+  }
+}

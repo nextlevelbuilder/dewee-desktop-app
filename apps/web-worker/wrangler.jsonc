@@ -1,0 +1,68 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The top level is for local `wrangler dev` only (port 5173 matches the upstream local
+  // redirect). Deploys always name an environment: `--env staging` or `--env production`.
+  "name": "dewee-chat-web-local",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // The web/PWA build. Every request runs the Worker first, so assets get the security
+  // headers and cache policy, and /bff/* never falls back to index.html.
+  // `html_handling: none` serves /index.html as itself: the default (auto-trailing-slash)
+  // answers it with a 307 to /, and the service worker precaches /index.html.
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+  // Throttles checked before any Durable Object is created or read: sign-in per client
+  // address and per pending sign-in, and session reads per client address. Namespace ids are
+  // this Worker's own; one set per environment.
+  "ratelimits": [
+    { "name": "AUTH_IP_LIMIT", "namespace_id": "3601", "simple": { "limit": 20, "period": 60 } },
+    { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3602", "simple": { "limit": 5, "period": 60 } },
+    { "name": "SESSION_IP_LIMIT", "namespace_id": "3603", "simple": { "limit": 600, "period": 60 } }
+  ],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BffSession"] }],
+  "dev": { "port": 5173 },
+  // Secrets, never committed (`wrangler secret put <NAME> --env <env>`, or .dev.vars locally):
+  //   DEWEE_ISSUER                  Dewee issuer origin of the environment
+  //   DEWEE_CHAT_WEB_CLIENT_SECRET  confidential client secret (dcs_...)
+  "vars": { "APP_ORIGIN": "http://localhost:5173", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" },
+  "env": {
+    "staging": {
+      "name": "dewee-chat-web-staging",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "staging.chat.dewee.sh", "custom_domain": true }],
+      "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+      "ratelimits": [
+        { "name": "AUTH_IP_LIMIT", "namespace_id": "3611", "simple": { "limit": 20, "period": 60 } },
+        { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3612", "simple": { "limit": 5, "period": 60 } },
+        { "name": "SESSION_IP_LIMIT", "namespace_id": "3613", "simple": { "limit": 600, "period": 60 } }
+      ],
+      // Sign-in is offered on staging only, and only while both secrets are set (otherwise
+      // the app says sign-in is not available). Roll back by setting "0" here; the config test
+      // accepts "0" or "1" for staging, so this one-line change passes CI on its own. It does
+      // not revoke existing sign-ins: see "Rollback" in README.md.
+      "vars": { "APP_ORIGIN": "https://staging.chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "1" }
+    },
+    "production": {
+      "name": "dewee-chat-web",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "chat.dewee.sh", "custom_domain": true }],
+      "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "BffSession" }] },
+      "ratelimits": [
+        { "name": "AUTH_IP_LIMIT", "namespace_id": "3621", "simple": { "limit": 20, "period": 60 } },
+        { "name": "AUTH_PENDING_LIMIT", "namespace_id": "3622", "simple": { "limit": 5, "period": 60 } },
+        { "name": "SESSION_IP_LIMIT", "namespace_id": "3623", "simple": { "limit": 600, "period": 60 } }
+      ],
+      "vars": { "APP_ORIGIN": "https://chat.dewee.sh", "DEWEE_CHAT_SIGN_IN_ENABLED": "0" }
+    }
+  }
+}

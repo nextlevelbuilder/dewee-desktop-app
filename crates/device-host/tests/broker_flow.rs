@@ -1,0 +1,571 @@
+//! The broker core over the fake provider and a file journal: consent, commands, stop and
+//! resume, and refusals.
+
+use dewee_desktop_control::{Clock, Enablement, FakeProvider, GrantCreate};
+use dewee_device_broker::{
+    FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
+};
+use dewee_device_host::broker::{
+    Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
+    CONSENT_REQUEST_TTL_MS,
+};
+use dewee_device_host::ipc::{Answer, ConsentAnswer};
+use dewee_device_protocol::{
+    DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef, TenantId,
+};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+const NOW: u64 = 1_800_000_000_000;
+
+const ON: Enablement = Enablement {
+    staging_build: true,
+    server_switch_on: true,
+    device_consent: true,
+};
+
+struct Env {
+    broker: Broker<FakeProvider>,
+    now: Arc<AtomicU64>,
+    switch: StopSwitch,
+    next_command: u32,
+    next_grant: u32,
+    _dir: tempfile::TempDir,
+}
+
+fn connection() -> Connection {
+    Connection {
+        tenant_id: TenantId::new("ws-1").unwrap(),
+        principal_id: PrincipalId::new("user-1").unwrap(),
+        policy: Policy {
+            epoch: 3,
+            layers: vec![PolicyLayer {
+                mode: Some(GovernanceMode::Session),
+                ..Default::default()
+            }],
+        },
+        capability_enabled: true,
+        clock_offset_ms: 0,
+    }
+}
+
+fn inputs() -> CommandInputs<'static> {
+    CommandInputs {
+        gateway_risk: Risk::Low,
+        approval: None,
+        within_session_grant: true,
+    }
+}
+
+fn value(message: &OutgoingMessage) -> Value {
+    serde_json::from_slice(message.as_bytes()).unwrap()
+}
+
+fn failure(message: &OutgoingMessage) -> Option<String> {
+    let v = value(message);
+    (v["outcome"]["status"] == "failed").then(|| v["outcome"]["code"].as_str().unwrap().into())
+}
+
+impl Env {
+    fn new(enablement: Enablement) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let journal: Arc<dyn StoreJournal> =
+            Arc::new(FileJournal::open(dir.path().join("grants.journal")).unwrap());
+        let now = Arc::new(AtomicU64::new(NOW));
+        let read = Arc::clone(&now);
+        let clock = Clock::new(move || read.load(Ordering::SeqCst));
+        let switch = StopSwitch::new(|| {});
+        let (mut broker, _) = Broker::open(
+            FakeProvider::default(),
+            journal,
+            enablement,
+            clock,
+            switch.clone(),
+        )
+        .unwrap();
+        broker.set_device_id(DeviceId::new("dev-1").unwrap());
+        broker.set_connection(Some(connection()));
+        Self {
+            broker,
+            now,
+            switch,
+            next_command: 0,
+            next_grant: 0,
+            _dir: dir,
+        }
+    }
+
+    /// The lease generation the Gateway holds for the desktop.
+    fn generation(&self) -> u64 {
+        self.broker
+            .lease_generation(&ResourceRef::new("desktop:dev-1").unwrap())
+    }
+
+    fn command_bytes(&mut self, grant: &str, action: &str, args: Value) -> Vec<u8> {
+        self.next_command += 1;
+        let issued = self.now.load(Ordering::SeqCst);
+        let generation = self.generation();
+        json!({
+            "v": 1,
+            "command_id": format!("cmd-{}", self.next_command),
+            "trace_id": "trace-1",
+            "tenant_id": "ws-1",
+            "principal_id": "user-1",
+            "device_id": "dev-1",
+            "target_id": "screen",
+            "grant_id": grant,
+            "agent_id": "agent-1",
+            "session_id": "sess-1",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": "desktop:dev-1",
+            "action": action,
+            "args": args,
+            "policy_epoch": 3,
+            "lease_generation": generation,
+            "issued_at_ms": issued,
+            "deadline_ms": issued + 30_000,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// Runs `bytes` as a fresh command and returns its outcome message.
+    fn run_bytes(&mut self, bytes: &[u8]) -> OutgoingMessage {
+        let Inbound::Fresh(pending) = self.broker.receive_command(bytes).unwrap() else {
+            panic!("a fresh command")
+        };
+        let ack = value(pending.ack());
+        assert_eq!(ack["kind"], "ack");
+        self.broker.run_command(pending, inputs()).message
+    }
+
+    fn run(&mut self, grant: &str, action: &str) -> OutgoingMessage {
+        let bytes = self.command_bytes(grant, action, json!({}));
+        self.run_bytes(&bytes)
+    }
+
+    fn request_bytes(request_id: &str, device: &str) -> Vec<u8> {
+        json!({
+            "device_id": device,
+            "request_id": request_id,
+            "agent_id": "agent-1",
+            "agent_name": "Research assistant",
+            "session_id": "sess-1",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": format!("desktop:{device}"),
+            "actions": ["displays.list", "screen.capture", "keyboard.type"],
+            "reason": "Fill in the form",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn answer(
+        &mut self,
+        request_id: &str,
+        answer: Answer,
+        lifetime_s: Option<u64>,
+    ) -> Result<Option<GrantCreate>, ConsentAnswerError> {
+        self.broker.answer_consent(&ConsentAnswer {
+            request_id: RequestId::new(request_id).unwrap(),
+            answer,
+            lifetime_s,
+            folder_path: None,
+        })
+    }
+
+    /// The grant the Gateway creates from `create`, accepted by the broker. Returns its id.
+    fn gateway_grants(&mut self, create: &GrantCreate) -> String {
+        self.next_grant += 1;
+        let id = format!("g-{}", self.next_grant);
+        let now = self.now.load(Ordering::SeqCst);
+        let grant = Grant {
+            grant_id: GrantId::new(id.as_str()).unwrap(),
+            tenant_id: TenantId::new("ws-1").unwrap(),
+            principal_id: PrincipalId::new("user-1").unwrap(),
+            device_id: create.device_id.clone(),
+            agent_id: create.agent_id.clone(),
+            session_id: create.session_id.clone(),
+            mode: create.mode,
+            resource: create.resource.clone(),
+            actions: create.actions.iter().cloned().collect(),
+            issued_at_ms: now,
+            expires_at_ms: now + create.ttl_seconds * 1000,
+            policy_epoch: 3,
+            lease_generation: self.generation(),
+        };
+        self.broker.accept_grant(grant, &create.consent_id).unwrap();
+        id
+    }
+
+    /// Asks, allows and accepts a grant; returns its id.
+    fn consented_grant(&mut self, request_id: &str) -> String {
+        let prompt = self
+            .broker
+            .consent_request(&Self::request_bytes(request_id, "dev-1"))
+            .unwrap();
+        assert_eq!(prompt.request_id.as_str(), request_id);
+        let create = self
+            .answer(request_id, Answer::Allow, Some(600))
+            .unwrap()
+            .unwrap();
+        self.gateway_grants(&create)
+    }
+}
+
+#[test]
+fn no_command_runs_without_a_consented_grant() {
+    let mut env = Env::new(ON);
+    let refused = env.run("g-1", "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("grant_unknown"));
+    assert!(env.broker.session().provider().performed.is_empty());
+}
+
+#[test]
+fn consent_then_a_command_is_allowed() {
+    let mut env = Env::new(ON);
+    let prompt = env
+        .broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    assert_eq!(prompt.agent_name, "Research assistant");
+    assert_eq!(prompt.reason.as_deref(), Some("Fill in the form"));
+    assert_eq!(prompt.resource.as_str(), "desktop:dev-1");
+
+    let create = env
+        .answer("req-1", Answer::Allow, Some(600))
+        .unwrap()
+        .unwrap();
+    assert_eq!(create.ttl_seconds, 600);
+    assert!(create.consent_id.starts_with("cns-"));
+    assert!(create.check().is_ok());
+    let grant = env.gateway_grants(&create);
+    assert_eq!(
+        env.broker.active_grant().unwrap().grant_id.as_str(),
+        grant.as_str()
+    );
+
+    let bytes = env.command_bytes(&grant, "displays.list", json!({}));
+    let Inbound::Fresh(pending) = env.broker.receive_command(&bytes).unwrap() else {
+        panic!("fresh")
+    };
+    let outcome = env.broker.run_command(pending, inputs());
+    let v = value(&outcome.message);
+    assert_eq!(v["kind"], "result");
+    assert_eq!(v["outcome"]["status"], "succeeded");
+    assert_eq!(v["outcome"]["output"]["displays"][0]["id"], "main");
+    let activity = outcome.activity.unwrap();
+    assert_eq!(activity.action.as_str(), "displays.list");
+    assert_eq!(env.broker.session().provider().performed, ["displays.list"]);
+}
+
+#[test]
+fn a_control_command_sent_again_is_answered_not_run_again() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let bytes = env.command_bytes(&grant, "keyboard.type", json!({"text": "hi"}));
+    let first = env.run_bytes(&bytes);
+    assert!(failure(&first).is_none(), "{:?}", value(&first));
+    let Inbound::Repeat(again) = env.broker.receive_command(&bytes).unwrap() else {
+        panic!("a repeat")
+    };
+    assert_eq!(again, first);
+    assert_eq!(env.broker.session().provider().performed, ["keyboard.type"]);
+}
+
+#[test]
+fn an_observation_sent_again_runs_again_and_no_capture_is_kept() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let bytes = env.command_bytes(&grant, "screen.capture", json!({"target": "screen"}));
+    for _ in 0..2 {
+        let result = env.run_bytes(&bytes);
+        let v = value(&result);
+        assert_eq!(v["outcome"]["status"], "succeeded", "{v}");
+        assert!(v["outcome"]["output"]["image"]["data_base64"].is_string());
+    }
+    assert_eq!(
+        env.broker.session().provider().performed,
+        ["screen.capture", "screen.capture"]
+    );
+}
+
+#[test]
+fn input_waits_while_a_consent_prompt_is_open() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let typing = |env: &mut Env| {
+        let bytes = env.command_bytes(&grant, "keyboard.type", json!({"text": "hi"}));
+        failure(&env.run_bytes(&bytes))
+    };
+    let request = |env: &mut Env, id: &str| {
+        env.broker
+            .consent_request(&Env::request_bytes(id, "dev-1"))
+            .unwrap();
+    };
+    assert_eq!(typing(&mut env), None);
+
+    // While a prompt is open no input runs, so an agent cannot answer it by clicking or
+    // typing; an observation still runs.
+    request(&mut env, "req-2");
+    assert_eq!(typing(&mut env).as_deref(), Some("busy"));
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+    // Denied: input runs again.
+    env.answer("req-2", Answer::Deny, None).unwrap();
+    assert_eq!(typing(&mut env), None);
+
+    // Allowed: input runs again, under the earlier grant and the new one.
+    request(&mut env, "req-3");
+    assert_eq!(typing(&mut env).as_deref(), Some("busy"));
+    let create = env
+        .answer("req-3", Answer::Allow, Some(600))
+        .unwrap()
+        .unwrap();
+    env.gateway_grants(&create);
+    assert_eq!(typing(&mut env), None);
+
+    // Unanswered: the request ends with the Gateway's request lifetime, and input runs
+    // again; a late answer finds nothing to grant.
+    request(&mut env, "req-4");
+    env.now
+        .fetch_add(CONSENT_REQUEST_TTL_MS - 1, Ordering::SeqCst);
+    assert_eq!(typing(&mut env).as_deref(), Some("busy"));
+    env.now.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(typing(&mut env), None);
+    assert!(env.broker.pending_consents().is_empty());
+    assert!(matches!(
+        env.answer("req-4", Answer::Allow, Some(600)),
+        Err(ConsentAnswerError::UnknownRequest)
+    ));
+
+    // No input reached the desktop while a prompt was open.
+    let typed = env
+        .broker
+        .session()
+        .provider()
+        .performed
+        .iter()
+        .filter(|a| **a == "keyboard.type")
+        .count();
+    assert_eq!(typed, 4);
+}
+
+#[test]
+fn deny_leaves_no_grant() {
+    let mut env = Env::new(ON);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    assert_eq!(env.answer("req-1", Answer::Deny, None), Ok(None));
+    assert!(env.broker.pending_consents().is_empty());
+    // The answer was used up.
+    assert_eq!(
+        env.answer("req-1", Answer::Allow, None),
+        Err(ConsentAnswerError::UnknownRequest)
+    );
+    let refused = env.run("g-1", "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("grant_unknown"));
+    assert!(env.broker.active_grant().is_none());
+}
+
+#[test]
+fn stop_refuses_then_resume_needs_new_consent() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    assert!(failure(&env.run(&grant, "displays.list")).is_none());
+    let before = env.generation();
+
+    env.broker.stop();
+    assert!(env.broker.is_stopped());
+    // The stop fences the desktop: anything issued at the old generation is stale.
+    let after = env.generation();
+    assert!(after > before, "{before} -> {after}");
+    assert!(env.broker.active_grant().is_none());
+    let refused = env.run(&grant, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("stopped"));
+    assert_eq!(
+        env.broker
+            .consent_request(&Env::request_bytes("req-2", "dev-1")),
+        Err(FailureCode::Stopped)
+    );
+    assert!(env.broker.session().provider().releases > 0);
+
+    env.broker.resume().unwrap();
+    assert!(!env.broker.is_stopped());
+    // Every grant from before the stop is gone.
+    let refused = env.run(&grant, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("grant_unknown"));
+
+    let fresh = env.consented_grant("req-3");
+    let allowed = env.run(&fresh, "displays.list");
+    assert!(failure(&allowed).is_none(), "{:?}", value(&allowed));
+
+    // A command under the new grant that still carries the generation from before the
+    // stop is refused.
+    let mut old: Value =
+        serde_json::from_slice(&env.command_bytes(&fresh, "displays.list", json!({}))).unwrap();
+    old["lease_generation"] = json!(before);
+    let refused = env.run_bytes(old.to_string().as_bytes());
+    assert_eq!(failure(&refused).as_deref(), Some("stale_generation"));
+}
+
+#[test]
+fn a_stop_from_another_thread_lands_before_the_next_command() {
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    let switch = env.switch.clone();
+    std::thread::spawn(move || switch.trip()).join().unwrap();
+    let refused = env.run(&grant, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("stopped"));
+    assert!(env.broker.is_stopped());
+    // The provider's interrupt lane is not running while stopped.
+    assert_ne!(
+        env.switch.interrupt_lane().state(),
+        dewee_device_broker::LaneState::Running
+    );
+    env.broker.resume().unwrap();
+    assert_eq!(
+        env.switch.interrupt_lane().state(),
+        dewee_device_broker::LaneState::Running
+    );
+    let fresh = env.consented_grant("req-2");
+    assert!(failure(&env.run(&fresh, "displays.list")).is_none());
+}
+
+#[test]
+fn a_grant_consented_before_a_stop_is_refused_after_resume() {
+    let mut env = Env::new(ON);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    let create = env
+        .answer("req-1", Answer::Allow, Some(600))
+        .unwrap()
+        .unwrap();
+    env.broker.stop();
+    env.broker.resume().unwrap();
+    // The Gateway's grant for the consent from before the stop arrives afterwards.
+    let now = env.now.load(Ordering::SeqCst);
+    let generation = env.generation();
+    let late = Grant {
+        grant_id: GrantId::new("g-late").unwrap(),
+        tenant_id: TenantId::new("ws-1").unwrap(),
+        principal_id: PrincipalId::new("user-1").unwrap(),
+        device_id: create.device_id.clone(),
+        agent_id: create.agent_id.clone(),
+        session_id: create.session_id.clone(),
+        mode: create.mode,
+        resource: create.resource.clone(),
+        actions: create.actions.iter().cloned().collect(),
+        issued_at_ms: now,
+        expires_at_ms: now + 600_000,
+        policy_epoch: 3,
+        lease_generation: generation,
+    };
+    // The store opened at resume forgot every consent from before the stop.
+    let refused = env
+        .broker
+        .accept_grant(late, &create.consent_id)
+        .unwrap_err();
+    assert_eq!(refused.code(), FailureCode::InvalidCommand, "{refused}");
+    let refused = env.run("g-late", "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("grant_unknown"));
+}
+
+#[test]
+fn every_command_is_refused_unless_enabled() {
+    for enablement in [
+        Enablement {
+            staging_build: false,
+            ..ON
+        },
+        Enablement {
+            server_switch_on: false,
+            ..ON
+        },
+        Enablement {
+            device_consent: false,
+            ..ON
+        },
+    ] {
+        let mut env = Env::new(enablement);
+        let grant = env.consented_grant("req-1");
+        let refused = env.run(&grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("capability_off"));
+        assert!(env.broker.session().provider().performed.is_empty());
+    }
+    // Without the Gateway connection nothing runs either.
+    let mut env = Env::new(ON);
+    let grant = env.consented_grant("req-1");
+    env.broker.set_connection(None);
+    let refused = env.run(&grant, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("capability_off"));
+}
+
+#[test]
+fn consent_requests_and_answers_are_checked() {
+    let mut env = Env::new(ON);
+    assert_eq!(
+        env.broker
+            .consent_request(&Env::request_bytes("req-1", "dev-2")),
+        Err(FailureCode::WrongDevice)
+    );
+    assert_eq!(
+        env.broker.consent_request(b"{\"device_id\":\"dev-1\"}"),
+        Err(FailureCode::InvalidCommand)
+    );
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    // The same request twice is refused.
+    assert_eq!(
+        env.broker
+            .consent_request(&Env::request_bytes("req-1", "dev-1")),
+        Err(FailureCode::InvalidCommand)
+    );
+    for lifetime in [59, 3601] {
+        assert_eq!(
+            env.answer("req-1", Answer::Allow, Some(lifetime)),
+            Err(ConsentAnswerError::Lifetime)
+        );
+    }
+    // Still pending after a refused answer; the default lifetime is an hour.
+    let create = env.answer("req-1", Answer::Allow, None).unwrap().unwrap();
+    assert_eq!(create.ttl_seconds, 3600);
+    assert_eq!(
+        env.answer("req-9", Answer::Allow, None),
+        Err(ConsentAnswerError::UnknownRequest)
+    );
+
+    // The oldest prompt gives way once too many are pending.
+    for i in 0..=dewee_device_host::broker::MAX_PENDING_CONSENTS {
+        env.broker
+            .consent_request(&Env::request_bytes(&format!("req-p{i}"), "dev-1"))
+            .unwrap();
+    }
+    let pending = env.broker.pending_consents();
+    assert_eq!(
+        pending.len(),
+        dewee_device_host::broker::MAX_PENDING_CONSENTS
+    );
+    assert_eq!(pending[0].as_str(), "req-p1");
+}
+
+#[test]
+fn a_command_that_does_not_parse_gets_no_ack() {
+    let mut env = Env::new(ON);
+    assert_eq!(
+        env.broker.receive_command(b"{}").map(|_| ()),
+        Err(FailureCode::InvalidCommand)
+    );
+    let mut bytes: Value =
+        serde_json::from_slice(&env.command_bytes("g-1", "x", json!({}))).unwrap();
+    bytes["v"] = json!(2);
+    assert_eq!(
+        env.broker
+            .receive_command(bytes.to_string().as_bytes())
+            .map(|_| ()),
+        Err(FailureCode::UnsupportedVersion)
+    );
+}

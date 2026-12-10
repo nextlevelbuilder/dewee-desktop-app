@@ -1,0 +1,499 @@
+name: CI
+
+# Fast PR gate: only the blast radius of a change is checked. Changed workspace
+# packages and their dependents are typechecked and tested; the Rust host is
+# compiled on Linux, macOS and Windows only when it or a workflow changes. The
+# full suite runs in the stable release.
+# The PR title check lives in pr-title.yml so it re-runs when a title is edited.
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      js: ${{ steps.f.outputs.js }}
+      rust: ${{ steps.f.outputs.rust }}
+      crates: ${{ steps.f.outputs.crates }}
+      escape: ${{ steps.f.outputs.escape }}
+      workflows: ${{ steps.f.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        id: f
+        with:
+          filters: |
+            js:
+              - 'apps/**'
+              - 'packages/**'
+              # Shared contracts (the view proxy and its test vectors) are tested by the packages that use them.
+              - 'contracts/**'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+              - 'pnpm-workspace.yaml'
+              - 'tsconfig.base.json'
+              - 'biome.json'
+              - 'tests/smoke/**'
+            rust:
+              - 'apps/desktop/src-tauri/**'
+              # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
+              - 'contracts/**'
+            # The shared Rust crates (their own Cargo workspace, not linked by the host).
+            crates:
+              - 'crates/**'
+              # Builds the device broker sidecar the macOS and Linux apps ship.
+              - '.github/scripts/build-device-broker.sh'
+            # What the desktop escape test exercises: the app, the view proxy contract and
+            # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
+            # (it pins the Tauri packages), and the tests and their workflows.
+            escape:
+              - 'apps/desktop/**'
+              - 'contracts/app-view/**'
+              - 'packages/core/src/app-view*'
+              - 'packages/app-core/src/features/apps/panel/app-frame.tsx'
+              - 'packages/app-core/src/features/apps/panel/bridge.ts'
+              # Applies the view origin and mounts the frame (check 42), and the bundled
+              # demo view it renders.
+              - 'packages/app-core/src/features/apps/panel/panel-body.tsx'
+              - 'packages/app-core/src/features/apps/panel/demo-view*.ts'
+              # Report unsent work, which the end-session test checks on the same build: the
+              # guard, where it mounts, the counts it reports, their words and the runtime field.
+              - 'packages/app-core/src/features/conversation/window-close-guard.tsx'
+              - 'packages/app-core/src/features/conversation/unsent.ts'
+              - 'packages/app-core/src/features/conversation/messages.ts'
+              - 'packages/app-core/src/features/conversation/drafts.ts'
+              - 'packages/app-core/src/features/conversation/unsettled.ts'
+              - 'packages/app-core/src/runtime.tsx'
+              - 'packages/app-core/src/app.tsx'
+              - 'pnpm-lock.yaml'
+              - 'tests/e2e/desktop-escape/**'
+              - 'tests/e2e/desktop-end-session/**'
+              # Density: the tokens, the Settings control and the start-up script the density
+              # test checks on the same build.
+              - 'packages/ui/src/tokens.css'
+              - 'packages/ui/src/segmented.tsx'
+              - 'packages/app-core/src/screens/settings/appearance-section.tsx'
+              - 'packages/app-core/src/screens/settings/messages.ts'
+              - 'packages/app-core/src/screens/settings/settings-nav.tsx'
+              - 'packages/app-core/src/screens/settings/index.tsx'
+              - 'packages/core/src/early-preferences*.ts'
+              - 'packages/core/src/preferences.ts'
+              - 'tests/e2e/desktop-density/**'
+              # File drops: the window's guard, where it is installed, and the drop zone.
+              - 'packages/app-core/src/shell/file-drop-guard.ts'
+              - 'packages/app-core/src/features/conversation/composer.tsx'
+              - 'tests/e2e/desktop-file-drop/**'
+              - '.github/workflows/desktop-escape.yml'
+              - '.github/workflows/ci.yml'
+            workflows:
+              - '.github/workflows/**'
+              - '.github/scripts/apt-install.sh'
+
+  js:
+    needs: changes
+    if: needs.changes.outputs.js == 'true' || needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Lint changed files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            pnpm exec biome ci --changed --since="$BASE" --no-errors-on-unmatched
+          else
+            pnpm exec biome ci
+          fi
+      - name: Staging smoke syntax and fail-closed check
+        # Nothing is sent here. With no environment the launcher exits 2. The child, run with dummy
+        # credentials against unresolvable .invalid origins, must fail (non-zero), never pass.
+        run: |
+          node --check tests/smoke/staging-smoke.mjs
+          set +e
+          env -u STAGING_WEB_ORIGIN -u STAGING_IDP_ORIGIN -u SMOKE_EMAIL_REF -u SMOKE_PASSWORD_REF -u SMOKE_EMAIL -u SMOKE_PASSWORD node tests/smoke/staging-smoke.mjs
+          test $? -eq 2
+          SMOKE_EMAIL=dummy SMOKE_PASSWORD=dummy node tests/smoke/staging-smoke.mjs --ak-launch \
+            --web-origin https://web.invalid --idp-origin https://idp.invalid \
+            --allowed-origins https://web.invalid,https://idp.invalid \
+            --workspace dummy --idp-password-path /dummy --out "$RUNNER_TEMP/smoke-invalid"
+          test $? -eq 1
+      - name: Typecheck and test affected packages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Shared config, contract or workflow changes affect every package: run them all.
+          SHARED='^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|tsconfig\.base\.json|biome\.json|\.github/|contracts/)'
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null && ! git diff --name-only "$BASE" HEAD | grep -qE "$SHARED"; then
+            SELECT=(--filter "...[$BASE]")
+          else
+            SELECT=(--filter "./apps/**" --filter "./packages/**")
+          fi
+          echo "Affected selection: ${SELECT[*]}"
+          # The root package only re-runs these scripts recursively, so it is never selected.
+          pnpm "${SELECT[@]}" --filter '!dewee-client' -r --if-present typecheck
+          pnpm "${SELECT[@]}" --filter '!dewee-client' -r --if-present test
+      - name: Build web
+        run: pnpm --filter @dewee/web build
+      - name: Check the built service worker
+        run: pnpm --filter @dewee/web check:sw
+
+  # The host is compiled on every desktop release OS, so code behind
+  # cfg(target_os = "macos") or cfg(windows) is checked before it is merged.
+  # Workflow edits also run it, so a change to this job is validated by its own PR.
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same runner images as the release build, so the gate links against
+        # the same system libraries (WebKitGTK, libsoup, GTK) the release uses.
+        os: [ubuntu-22.04, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # Cold Tauri builds are slower on the macOS and Windows runners.
+    timeout-minutes: ${{ startsWith(matrix.os, 'ubuntu') && 30 || 45 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Linux WebView dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: $GITHUB_WORKSPACE/.github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          # The macOS release is universal; the Intel runner tests x86_64 natively
+          # and lints the arm64 half as a cross target.
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: ${{ matrix.os }}
+      - name: Frontend placeholder for tauri::generate_context
+        run: mkdir -p ../dist && echo '<!doctype html>' > ../dist/index.html
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: cargo clippy (aarch64-apple-darwin)
+        if: runner.os == 'macOS'
+        run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
+      - run: cargo test
+      # Certificate pinning is off in release builds until its security review passes;
+      # build, lint and test it on every system so the switch never rots.
+      - name: cargo clippy and test (tls-pinning)
+        run: |
+          cargo clippy --all-targets --features tls-pinning -- -D warnings
+          cargo test --features tls-pinning
+      # The managed server policy (auth/managed.rs), written on the runner where a person
+      # can, then where only an administrator can (with two pins, as in a rotation), then
+      # with a misspelt setting, and read by the real reader. The logs' "VM evidence" lines
+      # are runner results, not a managed device.
+      - name: Managed policy (Windows registry)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Runs one ignored test by its exact name and fails unless exactly that one ran.
+          function Test-Policy($name) {
+            $out = cargo test --lib "auth::managed::tests::$name" -- --ignored --exact --nocapture 2>&1 | Out-String
+            Write-Output $out
+            if ($LASTEXITCODE -ne 0 -or $out -notmatch 'test result: ok\. 1 passed') { throw "$name did not pass alone" }
+          }
+          New-Item -Force 'HKCU:\SOFTWARE\Policies\Dewee\Desktop' | Out-Null
+          Set-ItemProperty 'HKCU:\SOFTWARE\Policies\Dewee\Desktop' ServerOrigin 'https://user.example.com'
+          Test-Policy this_machine_has_no_policy
+          $key = 'HKLM:\SOFTWARE\Policies\Dewee\Desktop'
+          New-Item -Force $key | Out-Null
+          New-ItemProperty -Force $key ServerOrigin -Value 'https://ci-preset.example.com' -PropertyType String | Out-Null
+          New-ItemProperty -Force $key ServerCertificatePin -Value 'sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=' -PropertyType String | Out-Null
+          New-ItemProperty -Force $key AllowUserCertificateTrust -Value 0 -PropertyType DWord | Out-Null
+          New-ItemProperty -Force $key LockServer -Value 1 -PropertyType DWord | Out-Null
+          Test-Policy this_machine_has_the_ci_policy
+          New-ItemProperty -Force $key LockSever -Value 1 -PropertyType DWord | Out-Null
+          Test-Policy this_machine_reports_an_unknown_setting
+      - name: Managed policy (macOS managed preferences)
+        if: runner.os == 'macOS'
+        run: |
+          # Runs one ignored test by its exact name and fails unless exactly that one ran.
+          policy() {
+            out=$(cargo test --lib "auth::managed::tests::$1" -- --ignored --exact --nocapture 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            grep -q 'test result: ok. 1 passed' <<<"$out" || { echo "$1 did not run alone"; exit 1; }
+          }
+          defaults write sh.dewee.desktop ServerOrigin -string https://user.example.com
+          defaults write sh.dewee.desktop LockSever -bool true
+          policy this_machine_has_no_policy
+          # cfprefsd does not write managed preferences, so the file is written as an
+          # administrator's configuration profile would leave it.
+          plist="/Library/Managed Preferences/sh.dewee.desktop.plist"
+          sudo mkdir -p "/Library/Managed Preferences"
+          sudo tee "$plist" > /dev/null <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>ServerOrigin</key><string>https://ci-preset.example.com</string>
+            <key>ServerCertificatePin</key><string>sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=</string>
+            <key>AllowUserCertificateTrust</key><false/>
+            <key>LockServer</key><true/>
+          </dict></plist>
+          XML
+          sudo plutil -lint "$plist"
+          sudo chown root:wheel "$plist"
+          sudo chmod 644 "$plist"
+          # cfprefsd caches preferences; restart it so the new managed values are read.
+          sudo killall cfprefsd || true
+          killall cfprefsd || true
+          policy this_machine_has_the_ci_policy
+          sudo plutil -insert LockSever -bool YES "$plist"
+          sudo killall cfprefsd || true
+          killall cfprefsd || true
+          policy this_machine_reports_an_unknown_setting
+      - name: Managed policy (Linux root-owned file)
+        if: runner.os == 'Linux'
+        run: |
+          # Runs one ignored test by its exact name and fails unless exactly that one ran.
+          policy() {
+            out=$(cargo test --lib "auth::managed::tests::$1" -- --ignored --exact --nocapture 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            grep -q 'test result: ok. 1 passed' <<<"$out" || { echo "$1 did not run alone"; exit 1; }
+          }
+          sudo mkdir -p /etc/dewee
+          printf '%s' '{"ServerOrigin": "https://ci-preset.example.com", "ServerCertificatePin": "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=", "AllowUserCertificateTrust": false, "LockServer": true}'             | sudo tee /etc/dewee/desktop-policy.json > /dev/null
+          sudo chown root:root /etc/dewee /etc/dewee/desktop-policy.json
+          sudo chmod 666 /etc/dewee/desktop-policy.json
+          policy this_machine_refuses_its_policy
+          sudo chmod 644 /etc/dewee/desktop-policy.json
+          sudo chmod 755 /etc/dewee
+          policy this_machine_has_the_ci_policy
+          sudo sed -i 's/}$/, "LockSever": true}/' /etc/dewee/desktop-policy.json
+          policy this_machine_reports_an_unknown_setting
+
+  # The shared crates under crates/ are a separate Cargo workspace. They are
+  # checked on every desktop OS with stable Rust, and built and tested with the
+  # workspace's declared minimum (rust-version) so that claim stays true.
+  crates:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-24.04, pinned, is the runner the release builds the Linux broker on.
+        os: [ubuntu-latest, ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: crates-${{ matrix.os }}
+      # The Linux provider's Wayland capture builds against libpipewire (bindgen needs
+      # clang); its self-tests need an X server, window and compositing managers, a private
+      # session bus, and a PipeWire daemon with a GStreamer test source.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: >-
+          .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config xvfb openbox
+          picom dbus pipewire pipewire-bin wireplumber gstreamer1.0-pipewire
+          gstreamer1.0-tools gstreamer1.0-plugins-base jq
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
+      # With and without the optional features, such as the broker's file journal.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      # The Linux provider without its default Wayland capture.
+      - if: runner.os == 'Linux'
+        run: cargo clippy --locked -p dewee-provider-linux --all-targets --no-default-features -- -D warnings
+      - run: cargo test --locked --all-features
+      # The broker without the beta-build feature, which answers capability_off.
+      - run: cargo test --locked -p dewee-device-host
+      # The Intel half of the universal macOS app, from the arm64 runner: lints and links.
+      - if: runner.os == 'macOS'
+        run: |
+          cargo clippy --locked --all-targets --all-features --target x86_64-apple-darwin -- -D warnings
+          cargo build --locked --all-targets --all-features --target x86_64-apple-darwin
+      # The Wayland backend's portal signals on a private session bus, the test playing the
+      # portal: the stop hotkey's trigger followed, nothing left running once dropped, and
+      # a paste of the clipboard served. Bounded: a missed signal would wait forever.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: dbus-run-session -- cargo test --locked -p dewee-provider-linux --lib wayland::dbus -- --ignored
+      # The Wayland capture reader on a real PipeWire stream: a private daemon, with a
+      # GStreamer test source as the shared screen.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: dbus-run-session -- .github/scripts/pipewire-capture-test.sh
+      # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
+      # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
+      - if: runner.os == 'Linux'
+        env:
+          DEWEE_SELFTEST: "1"
+        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo run --locked -p dewee-provider-linux --features selftest --example selftest-linux
+      # Again under a window manager (openbox) and a compositing manager (picom), which
+      # reparent windows, activate them through _NET_ACTIVE_WINDOW and draw through the
+      # compositor overlay. The run fails if either is missing.
+      - if: runner.os == 'Linux'
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_DESKTOP: wm+compositor
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c
+          'openbox & picom --backend xrender & sleep 3;
+          cargo run --locked -p dewee-provider-linux --features selftest --example selftest-linux'
+
+  # On every desktop OS: a dependency built only for one target (such as windows-sys on
+  # Windows) must not need a newer Rust than the declared minimum either.
+  crates-msrv:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Read the declared minimum Rust version
+        id: msrv
+        # Fails here, before any toolchain is installed, if the version is missing.
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test -n "$version" || { echo "crates/Cargo.toml declares no rust-version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+      - name: Build and test with the minimum version
+        run: |
+          rustc --version
+          cargo test --locked --all-features
+
+  # The device broker sidecar, built and placed by the same script as the release workflow
+  # (which publishes; never dispatch it to test this), on the release's Linux broker runner and
+  # for both halves of the universal macOS app.
+  device-broker-sidecar:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The release builds the Linux broker on stock Ubuntu 24.04.
+          - os: ubuntu-24.04
+            triples: ""
+          - os: macos-latest
+            triples: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: device-broker-${{ matrix.os }}
+      # The release's broker job packages: libpipewire and libdbus from the distribution,
+      # and clang for bindgen.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+      # Both channels' sidecars: beta compiles with staging-build, stable compiles without it.
+      - run: .github/scripts/build-device-broker.sh beta ${{ matrix.triples }}
+      - run: .github/scripts/build-device-broker.sh stable ${{ matrix.triples }}
+      - name: Verify channel gating on built sidecars
+        run: |
+          set -euo pipefail
+          HOST=$(rustc -vV | sed -n 's/^host: //p')
+          PLATFORM=linux
+          [ "${RUNNER_OS}" = macOS ] && PLATFORM=macos
+          DIR=$(mktemp -d)
+          trap 'rm -rf "$DIR"' EXIT
+          HELLO="{\"type\":\"hello\",\"build\":\"ci-check\",\"platform\":\"$PLATFORM\",\"data_dir\":\"$DIR\",\"server_switch_on\":true,\"device_opt_in\":true}"
+          # Stable must always refuse with capability_off even when both switches are on.
+          set +e
+          STABLE_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-$HOST")
+          STABLE_RC=$?
+          set -e
+          echo "stable ($STABLE_RC): $STABLE_OUT"
+          [ "$STABLE_RC" -eq 1 ]
+          echo "$STABLE_OUT" | jq -e '.type == "error" and .code == "capability_off"' >/dev/null
+          # Beta must pass the staging-build gate (ready on macOS; ready or provider_unavailable
+          # on headless Linux without a display session, never capability_off).
+          set +e
+          BETA_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-beta-$HOST")
+          BETA_RC=$?
+          set -e
+          echo "beta ($BETA_RC): $BETA_OUT"
+          FIRST_LINE=$(printf '%s\n' "$BETA_OUT" | head -n 1)
+          if [ "$PLATFORM" = macos ]; then
+            [ "$BETA_RC" -eq 0 ]
+            echo "$FIRST_LINE" | jq -e '.type == "ready"' >/dev/null
+          else
+            echo "$FIRST_LINE" | jq -e '.type == "ready" or (.type == "error" and .code == "provider_unavailable")' >/dev/null
+          fi
+
+  # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
+  # exercises changes. A known gap, open or closed, is a warning here, not a failure.
+  escape:
+    needs: changes
+    if: needs.changes.outputs.escape == 'true'
+    uses: ./.github/workflows/desktop-escape.yml
+
+  ci-ok:
+    if: ${{ !cancelled() }}
+    needs: [changes, js, rust, crates, crates-msrv, device-broker-sidecar, escape]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: All required jobs passed or were skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")'

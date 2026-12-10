@@ -1,0 +1,36 @@
+{
+  "name": "@dewee/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check:sw": "node dev/check-service-worker.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc -p . && tsc -p tsconfig.node.json && tsc -p tsconfig.sw.json",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@dewee/app-core": "workspace:*",
+    "@dewee/core": "workspace:*",
+    "@dewee/ui": "workspace:*",
+    "@dewee/web-worker": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "workbox-window": "7.4.1"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "jsdom": "^31.0.1",
+    "vite": "^8.4.0",
+    "vite-plugin-pwa": "^2.0.0",
+    "workbox-precaching": "7.4.1",
+    "workbox-routing": "7.4.1",
+    "workbox-strategies": "7.4.1"
+  }
+}

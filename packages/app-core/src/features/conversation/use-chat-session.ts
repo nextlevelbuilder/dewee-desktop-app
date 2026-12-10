@@ -1,0 +1,802 @@
+import { classifyError, type MediaRef, type RequestOptions, RpcError, relayCodeOf, routeMissing, type Transport } from "@dewee/core";
+import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useAvailability, useConnectionState, useRuntime } from "../../runtime";
+import { readRequest, useReadRetry } from "../../shared/read-retry";
+import { useRetryInPlace } from "../../shared/retry-action";
+import { clampRetryAfter } from "../../shell/app-status";
+import { useSession } from "../../shell/session";
+import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, type RunState, visibleMessages } from "./chat-reducer";
+import { sendFailure } from "./errors";
+import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
+import { scopeOf, useConversationScope } from "./scope";
+import type { ChatMessage } from "./types";
+import {
+  checksInFlight,
+  forgetUnkept,
+  isUnsettled,
+  keptUnsettled,
+  onSendSettled,
+  recordUnsettled,
+  sendsInFlight,
+  settleSend,
+} from "./unsettled";
+import { typeRefusal } from "./use-attachments";
+import { signOutsSettled, useVerifiedKey } from "./verified-key";
+
+/** How long after a turn the conversation list is read again for the name the Gateway gives it. */
+const TITLE_SETTLE_MS = 8_000;
+
+type HistoryTarget = {
+  scope: string;
+  agentId?: string;
+  sessionKey?: string;
+  meId?: string;
+  ownSession: boolean;
+  /** Earlier pages are shown: the newest read keeps starting here (`OlderPages.floor`). */
+  since?: string;
+};
+
+/** One read of a conversation's newest history, cancelled only through `options.signal`. */
+async function readHistory(transport: Transport, c: HistoryTarget, options?: RequestOptions): Promise<HistoryPage> {
+  const target = { agentId: c.agentId, sessionKey: c.sessionKey };
+  const raw = await transport.request("chat.history", c.since === undefined ? target : { ...target, since: c.since }, options);
+  return parseHistoryPage(raw, { meId: c.meId, ownSession: c.ownSession });
+}
+
+/**
+ * One conversation's history query for the screen. Its read hands over the query's signal
+ * (`readRequest`), so leaving the conversation cancels it. A "Check and retry" never goes
+ * through it: TanStack Query would join a screen fetch already in flight, and cancel it
+ * with the screen.
+ */
+function historyQuery(transport: Transport, c: HistoryTarget) {
+  return {
+    queryKey: ["conversation", c.scope, "chat.history", c.agentId, c.sessionKey],
+    queryFn: async (ctx: QueryFunctionContext) => readHistory(transport, c, readRequest(ctx)),
+  };
+}
+
+export interface ChatTarget {
+  agentId: string;
+  sessionKey: string;
+  /** Display name for replies from `agentId`. */
+  agentName: string;
+  /** Names for other agents that may reply in the same conversation (rooms). */
+  agentNames?: Record<string, string>;
+  /**
+   * The caller's own agent session (from their `sessions.list`): user-role messages in its
+   * history are theirs even without an author. Shared rooms leave this off.
+   */
+  ownSession?: boolean;
+  /**
+   * The conversation may address another agent in the same session (demo rooms only).
+   * Without it every message goes to `agentId`; the client never invents routing.
+   */
+  routing?: boolean;
+}
+
+const NO_MESSAGES: ChatMessage[] = [];
+
+/** True when a message read before comes back under the same id with other words. */
+function rewritten(before: ChatMessage[], after: ChatMessage[]): boolean {
+  const text = new Map(before.map((m) => [m.id, m.text]));
+  return after.some((m) => text.has(m.id) && text.get(m.id) !== m.text);
+}
+
+function newClientId(): string {
+  return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+}
+
+/**
+ * Reads `chat.session.status` defensively. A run is in flight for `{status:"running"}`, or for
+ * `running` or `isRunning` set to `true`; it is idle for another explicit status, or for either
+ * flag set to `false`. Only a boolean flag counts, and anything else is unknown (null), which
+ * never clears a run. The run id is `runId` or the relay's `run_id`.
+ */
+export function parseRunStatus(v: unknown): { running: true; runId?: string } | { running: false } | null {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  const r = v as Record<string, unknown>;
+  const flag = typeof r.running === "boolean" ? r.running : typeof r.isRunning === "boolean" ? r.isRunning : undefined;
+  if (r.status === "running" || flag === true) {
+    const runId = typeof r.runId === "string" ? r.runId : typeof r.run_id === "string" ? r.run_id : undefined;
+    return runId ? { running: true, runId } : { running: true };
+  }
+  if (typeof r.status === "string" || flag === false) return { running: false };
+  return null;
+}
+
+/** The first re-check of a run this page did not start; each later one waits twice as long, up to the cap. */
+export const RUN_RECHECK_FIRST_MS = 5_000;
+export const RUN_RECHECK_MAX_MS = 30_000;
+/**
+ * How long messages waiting for a connection are held for the run-status read that a reconnect
+ * or an opening asks. Past it they go out as before, and the server's refusal of a turn beside a
+ * run in flight stays the backstop.
+ */
+export const OUTBOX_STATUS_WAIT_MS = 5_000;
+/**
+ * How long messages waiting for a connection wait for a run in flight whose status reads all
+ * fail. A run whose status cannot be read is never taken for ended, so without this bound they
+ * would wait as long as the reads keep failing; past it they go out, as with no read at all.
+ */
+export const OUTBOX_RUN_UNKNOWN_MS = 30_000;
+
+/**
+ * Answers that say this member cannot have the conversation's run status: the server keeps none
+ * for it, the flag is off, or this member's role, membership or sign-in does not allow it. Off
+ * for the conversation, failing closed; asking again would only be refused again.
+ */
+const STATUS_OFF_CODES: ReadonlySet<string> = new Set([
+  "unsupported",
+  "not_found",
+  "client_unavailable",
+  "forbidden",
+  "membership_suspended",
+  "scope_required",
+]);
+/** A host or web build without the status method, or a denial without a relay code. */
+const STATUS_ABSENT_CODES: ReadonlySet<string> = new Set(["METHOD_NOT_FOUND", "NOT_IMPLEMENTED", "PERMISSION_DENIED"]);
+
+function statusOff(error: unknown): boolean {
+  const code = relayCodeOf(error);
+  if (code && STATUS_OFF_CODES.has(code)) return true;
+  return routeMissing(error) || (error instanceof RpcError && STATUS_ABSENT_CODES.has(error.code));
+}
+
+/**
+ * What one status read decided: the run is in flight or ended; the server refused the read for
+ * this conversation; the answer could not be had or read (ask again later); the answer is about
+ * a run or conversation no longer on screen; or ask again after a rate limit's wait.
+ */
+type RunCheck = "running" | "ended" | "refused" | "unknown" | "stale" | { waitMs: number };
+
+/** The run a status answer is about: the active run's id and whether this page started it, or null for none. */
+function activeRunKey(run: RunState | null): string | null {
+  return run && isRunActive(run) ? JSON.stringify([run.runId ?? null, !!run.resumed]) : null;
+}
+
+/**
+ * One agent conversation over Gateway RPC v3: history through TanStack Query, streaming
+ * through the `agent` event channel, plus an on-device outbox. Messages typed while
+ * offline are queued and sent once connected; a send whose outcome is unknown is
+ * reconciled against history before it is ever sent again, and never resent when that
+ * check itself cannot complete.
+ */
+export function useChatSession(target: ChatTarget | null) {
+  const { transport } = useRuntime();
+  const me = useSession((s) => s.user);
+  const scope = useConversationScope();
+  const connection = useConnectionState();
+  const runStatus = useAvailability("run-status");
+  /** The server reports the run status read for this workspace; without it nothing asks. */
+  const statusOn = runStatus === "live" || runStatus === "demo";
+  const statusOnRef = useRef(statusOn);
+  statusOnRef.current = statusOn;
+  const [state, dispatch] = useReducer(chatReducer, initialChatState);
+  const [stopError, setStopError] = useState(false);
+  const stateRef = useRef<ChatState>(state);
+  stateRef.current = state;
+  /** What the user last asked and of whom, so "Ask again" reaches the same agent. */
+  const lastAsk = useRef<{ text: string; to: string } | null>(null);
+  const agentId = target?.agentId;
+  const sessionKey = target?.sessionKey;
+  const ownSession = !!target?.ownSession;
+  const routing = !!target?.routing;
+  const conversation = agentId && sessionKey ? JSON.stringify([agentId, sessionKey]) : null;
+  // Unsettled messages are kept across switches only under a verified identity key.
+  const keepKey = useVerifiedKey(conversation);
+  const owner = keepKey ?? (conversation ? JSON.stringify(["unverified", scope, conversation]) : undefined);
+  /** The owner on screen now, read after an await to tell whether the user switched away meanwhile. */
+  const ownerNow = useRef(owner);
+  ownerNow.current = owner;
+  const queryClient = useQueryClient();
+  // The Gateway names a conversation from its first exchange, after the turn ends and off the
+  // turn's path. The list is read again once the turn is sent and once more a little later, so
+  // a new name reaches the sidebar, header and composer without a reload. Both reads are
+  // ordinary list reads under this account and workspace; a switch meanwhile reads the new one.
+  const titleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(titleTimer.current), []);
+  const refreshTitles = useCallback(() => {
+    const key = ["conversation", scope, "sessions.list"];
+    void queryClient.invalidateQueries({ queryKey: key });
+    clearTimeout(titleTimer.current);
+    titleTimer.current = setTimeout(() => void queryClient.invalidateQueries({ queryKey: key }), TITLE_SETTLE_MS);
+  }, [queryClient, scope]);
+  /** The conversation under the shell's account and workspace; the owner may change within it as verification does. */
+  const base = conversation ? JSON.stringify([scope, conversation]) : undefined;
+  const lastBase = useRef<string | undefined>(undefined);
+  /** Earlier owners of the conversation on screen, so a send outcome under one still reaches it. */
+  const aliases = useRef(new Set<string>());
+  /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
+  const current = state.owner === owner;
+
+  // While earlier pages are shown, the newest read keeps starting where they end.
+  const since = current ? state.older?.floor : undefined;
+  const historyOptions = historyQuery(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession, since });
+  const history = useQuery({
+    ...historyOptions,
+    enabled: !!agentId && !!sessionKey,
+    ...useReadRetry(historyOptions.queryKey),
+    // The transport, not the browser's online flag, knows whether the Gateway is reachable.
+    networkMode: "always",
+  });
+  const headRef = useRef(history.data);
+  headRef.current = history.data;
+  const refetchedFor = useRef<HistoryPage | undefined>(undefined);
+
+  const historyShown = useRetryInPlace({ ...history, queryKey: historyOptions.queryKey });
+
+  /** The read of an earlier page in flight, stopped when the conversation, account or workspace changes. */
+  const olderRead = useRef<AbortController | null>(null);
+  const [olderFailure, setOlderFailure] = useState<{ error: unknown } | null>(null);
+  const [olderBusy, setOlderBusy] = useState(false);
+  /** Conversations (under their account and workspace) whose status read said "not here", while open. */
+  const statusRefused = useRef(new Set<string>());
+  /** Cancels this conversation's status reads that no effect owns (on reconnect, after a stop). */
+  const statusReads = useRef<AbortController | null>(null);
+  useEffect(() => {
+    // `base` is the dependency: each conversation (under its account and workspace) reads its own pages.
+    const open = base;
+    const reads = new AbortController();
+    statusReads.current = reads;
+    return () => {
+      olderRead.current?.abort();
+      olderRead.current = null;
+      setOlderBusy(false);
+      setOlderFailure(null);
+      reads.abort();
+      // Reopening the conversation asks again: a refusal holds only while it stays open.
+      if (open) statusRefused.current.delete(open);
+    };
+  }, [base]);
+
+  // A new conversation or identity starts clean, apart from its own kept unsettled messages.
+  // When only verification changed (the sign-in adapter finished loading, say), the same
+  // conversation under the same account keeps what it shows and moves to the new owner.
+  // Without a conversation (its entry is gone from the list, say) the state is held, not
+  // shown, so nothing unverified is dropped without the leave prompt.
+  useEffect(() => {
+    if (!owner) return;
+    const keep = !!keepKey && keepKey === owner;
+    const local = keep ? keptUnsettled(owner) : [];
+    const prev = stateRef.current;
+    if (prev.owner && prev.owner !== owner) {
+      // Without a verified key nothing is kept: leaving the conversation ends its messages
+      // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
+      if (!prev.keep) forgetUnkept(prev.owner);
+      else if (base === lastBase.current) recordUnsettled(prev.owner, [], true);
+    }
+    if (base === lastBase.current) {
+      if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
+      dispatch({ type: "retag", owner, keep, local });
+    } else {
+      aliases.current.clear();
+      dispatch({ type: "reset", owner, keep, local });
+      setStopError(false);
+      lastAsk.current = null;
+    }
+    lastBase.current = base;
+  }, [owner, keepKey, base]);
+
+  // Closing the screen ends a conversation without a verified key; a kept one stays.
+  useEffect(
+    () => () => {
+      const s = stateRef.current;
+      if (s.owner && !s.keep) forgetUnkept(s.owner);
+    },
+    [],
+  );
+
+  // Keep the store in step with this conversation, under the owner the state belongs to.
+  useEffect(() => {
+    if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
+  }, [state.owner, state.keep, state.local]);
+
+  // A send or check outcome reaches the conversation it belongs to, even after a switch and back.
+  useEffect(
+    () =>
+      onSendSettled((from, id, outcome) => {
+        if (from !== stateRef.current.owner && !aliases.current.has(from)) return;
+        dispatch("retired" in outcome ? { type: "remove", id } : { type: "delivery", id, ...outcome });
+      }),
+    [],
+  );
+
+  // Re-applied after every reset too: the query key may not change when the owner does.
+  useEffect(() => {
+    const data = history.data;
+    if (!data || !state.owner) return;
+    // A log is only ever added to, so a message at the same position with other words means it
+    // was cut and grew back (a server may keep only its last turns): earlier pages no longer fit.
+    const prev = stateRef.current;
+    if (prev.older && rewritten(prev.history, data.messages)) dispatch({ type: "dropOlder" });
+    dispatch({ type: "history", messages: data.messages });
+  }, [history.data, state.owner]);
+
+  // A read that says the log started over drops earlier pages, once: pages read after it fit.
+  useEffect(() => {
+    if (history.data?.reset) dispatch({ type: "dropOlder" });
+  }, [history.data]);
+
+  // A newest read that does not start where earlier pages end (it began before they were
+  // asked for) is read again from there, once per answer, so no message falls between them.
+  const floor = current ? state.older?.floor : undefined;
+  useEffect(() => {
+    const data = history.data;
+    if (!floor || !data || data.reset || data.before === floor || history.isFetching || refetchedFor.current === data) return;
+    refetchedFor.current = data;
+    void history.refetch();
+  }, [floor, history.data, history.isFetching, history.refetch]);
+
+  /**
+   * Once the status read is refused or no longer reported, a run this page did not start can
+   * never be seen to end, so its placeholder goes and history shows what the run wrote. A run
+   * this page started keeps its own stream; nothing is sent again either way.
+   */
+  const dropResumed = useCallback(() => {
+    const run = stateRef.current.run;
+    if (!run?.resumed || !isRunActive(run)) return;
+    dispatch({ type: "serverIdle" });
+    void history.refetch();
+  }, [history.refetch]);
+
+  useEffect(() => {
+    if (!statusOn) dropResumed();
+  }, [statusOn, dropResumed]);
+
+  /**
+   * Asks the server whether a run is in flight: resume it, or clear one that lost its end event
+   * and read history for its answer. Nothing is ever sent again. An answer counts only for the
+   * conversation and the run it was asked about; one that arrives after either changed, or that
+   * cannot be read, changes nothing.
+   */
+  // Messages waiting for a connection are held while a status read asked on opening or on
+  // reconnecting is unanswered, at most `OUTBOX_STATUS_WAIT_MS`, so they are not sent beside a
+  // run the server still has. A ref, so the effect that sends them, declared below, sees a hold
+  // taken in the same commit; the tick re-runs that effect once a hold ends.
+  const outboxHolds = useRef(0);
+  const [outboxTick, outboxReleased] = useReducer((n: number) => n + 1, 0);
+  // Since when every status read of the run in flight has failed (null once one answered), so the
+  // outbox stops waiting for such a run after `OUTBOX_RUN_UNKNOWN_MS`.
+  const readsFailingSince = useRef<number | null>(null);
+  const readsFailingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const readAnswered = useCallback((failed: boolean) => {
+    if (!failed) {
+      readsFailingSince.current = null;
+      clearTimeout(readsFailingTimer.current);
+      return;
+    }
+    if (readsFailingSince.current !== null) return;
+    readsFailingSince.current = Date.now();
+    readsFailingTimer.current = setTimeout(outboxReleased, OUTBOX_RUN_UNKNOWN_MS);
+  }, []);
+  useEffect(() => () => clearTimeout(readsFailingTimer.current), []);
+
+  const checkRun = useCallback(
+    async (signal?: AbortSignal): Promise<RunCheck> => {
+      if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
+      const from = ownerNow.current;
+      const asked = activeRunKey(stateRef.current.run);
+      const cancel = signal ?? statusReads.current?.signal;
+      let raw: unknown;
+      try {
+        // A background read: the backoff here is the only wait, and no app-wide banner follows it.
+        raw = await transport.request("chat.session.status", { agentId, sessionKey }, { signal: cancel, background: true });
+      } catch (error) {
+        if (cancel?.aborted) return "stale";
+        if (statusOff(error)) {
+          statusRefused.current.add(base);
+          if (ownerNow.current === from) dropResumed();
+          return "refused";
+        }
+        if (classifyError(error).kind === "rate-limited")
+          return { waitMs: clampRetryAfter(error instanceof RpcError ? error.retryAfterMs : undefined) };
+        // A failed read never ends a run on screen; a followed run is asked about again later.
+        readAnswered(true);
+        return "unknown";
+      }
+      const run = stateRef.current.run;
+      if (ownerNow.current !== from || activeRunKey(run) !== asked) return "stale";
+      const status = parseRunStatus(raw);
+      // Unknown is never idle.
+      if (!status) {
+        readAnswered(true);
+        return "unknown";
+      }
+      readAnswered(false);
+      if (status.running) {
+        if (!run || !isRunActive(run)) dispatch({ type: "resume", runId: status.runId });
+        else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
+          // The run followed here ended and another began: the first one's answer is in history.
+          dispatch({ type: "serverIdle" });
+          dispatch({ type: "resume", runId: status.runId });
+          void history.refetch();
+        }
+        return "running";
+      }
+      if (run && isRunActive(run)) {
+        dispatch({ type: "serverIdle" });
+        void history.refetch();
+      }
+      return "ended";
+    },
+    [transport, agentId, sessionKey, base, history.refetch, dropResumed, readAnswered],
+  );
+
+  // Once per opening of a conversation, and again once the server reports the status read. A
+  // read that could not be had, or whose answer came after a run began here, is asked again
+  // under the follow backoff (5 s, doubling to 30 s) while no run is on screen, and a rate
+  // limit's wait is honoured. Leaving the conversation cancels the read in flight; going offline
+  // before an answer pauses it, and it asks again once back online.
+  const openedFor = useRef<string | null>(null);
+  /** The opening read is still to be answered: coming back online leaves the asking to it. */
+  const openPending = useRef(false);
+  const online = connection === "connected";
+
+  const holdOutbox = useCallback((answered: Promise<unknown>) => {
+    outboxHolds.current += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      clearTimeout(timer);
+      outboxHolds.current -= 1;
+      outboxReleased();
+    };
+    const timer = setTimeout(release, OUTBOX_STATUS_WAIT_MS);
+    void answered.finally(release);
+  }, []);
+
+  useEffect(() => {
+    if (!statusOn) openedFor.current = null;
+    if (!current || !statusOn || !online || !base || openedFor.current === base) return;
+    openedFor.current = base;
+    openPending.current = true;
+    const reads = new AbortController();
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let first = true;
+    const ask = async (delay: number) => {
+      const answer = checkRun(reads.signal);
+      // Only the first answer holds the outbox: a read asked again later is the backoff's business.
+      if (first) holdOutbox(answer);
+      first = false;
+      const result = await answer;
+      if (reads.signal.aborted) return;
+      const again = result === "unknown" || result === "stale" || typeof result === "object";
+      if (!again || isRunActive(stateRef.current.run)) {
+        settled = true;
+        return;
+      }
+      const wait = typeof result === "object" ? Math.max(delay, result.waitMs) : delay;
+      timer = setTimeout(() => void ask(Math.min(wait * 2, RUN_RECHECK_MAX_MS)), wait);
+    };
+    void ask(RUN_RECHECK_FIRST_MS);
+    return () => {
+      reads.abort();
+      clearTimeout(timer);
+      openPending.current = false;
+      // Cut short (the owner was retagged, the connection dropped): this conversation asks again.
+      if (!settled) openedFor.current = null;
+    };
+  }, [current, statusOn, online, base, checkRun, holdOutbox]);
+
+  // A run this page did not start sends it no events, so the status read is asked again until
+  // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
+  // could not be had or read. One timer, stopped when the conversation, account or workspace
+  // changes, the connection drops, the status read is refused or no longer reported, or the page
+  // closes.
+  const followed =
+    current && statusOn && connection === "connected" && state.run?.resumed && isRunActive(state.run) ? (state.run.runId ?? "") : null;
+  useEffect(() => {
+    if (followed === null) return;
+    // The conversation is part of what is followed, not only the run's id.
+    void owner;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reads = new AbortController();
+    const after = (delay: number) => {
+      timer = setTimeout(async () => {
+        const result = await checkRun(reads.signal);
+        if (stopped) return;
+        if (result === "running" || result === "unknown") after(Math.min(delay * 2, RUN_RECHECK_MAX_MS));
+        else if (typeof result === "object") after(Math.max(delay, result.waitMs));
+      }, delay);
+    };
+    after(RUN_RECHECK_FIRST_MS);
+    return () => {
+      stopped = true;
+      reads.abort();
+      clearTimeout(timer);
+    };
+  }, [followed, owner, checkRun]);
+
+  const nameFor = useRef<(id?: string) => string>(() => "");
+  nameFor.current = (id?: string) => {
+    if (!id || id === target?.agentId) return target?.agentName ?? "";
+    // Another agent's events never borrow this conversation's agent name.
+    return target?.agentNames?.[id] ?? "";
+  };
+
+  useEffect(() => {
+    if (!sessionKey) return;
+    return transport.subscribe("agent", (raw) => {
+      const event = parseAgentEvent(raw);
+      if (event) dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
+    });
+  }, [transport, sessionKey]);
+
+  /**
+   * Sends one message of the conversation this callback was made for. `from` is the owner
+   * the message belongs to, captured by the caller before any await; every outcome is
+   * applied under it, never under whatever is open by then. `afterUnknown`: a resend after
+   * an attempt whose outcome was unknown, which may have used the message's files.
+   */
+  const dispatchSend = useCallback(
+    async (from: string | undefined, id: string, text: string, toAgentId?: string, media?: MediaRef[], afterUnknown = false) => {
+      const to = (routing && toAgentId) || agentId;
+      if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
+      sendsInFlight.add(id);
+      lastAsk.current = { text, to };
+      settleSend(from, id, { delivery: "sending" });
+      try {
+        // A plain turn never names `media`: a server without attachments refuses the key.
+        const files = media?.length ? { media } : {};
+        await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true, ...files });
+        settleSend(from, id, { delivery: "sent" });
+        refreshTitles();
+      } catch (err) {
+        const f = sendFailure(err, transport.state());
+        // A rate limit's wait, bounded as for every other request (`clampRetryAfter`). It holds
+        // whether the message was refused or its outcome is unknown: neither Retry nor
+        // "Check and retry" sends it again before then.
+        const wait = f.retryAfterMs === undefined ? {} : { retryAt: Date.now() + clampRetryAfter(f.retryAfterMs) };
+        // The server refused the type of a file the turn names: explained by its reason code,
+        // never in the server's words, and sending again cannot help. It is only final on a live
+        // connection, like any refusal (`sendFailure`). It is said first, before the files-used
+        // reading below, which also matches an invalid request.
+        const fileRefusal = f.delivery === "failed" ? typeRefusal(err) : undefined;
+        // A file reference is good for one turn: the server removes the file once a turn used
+        // it. Only a resend after an unknown outcome can name files a turn already took, and the
+        // server then refuses the turn as an invalid request (it has no code of its own for it):
+        // sending again cannot work, so the person is told to attach the files again. Any other
+        // refusal keeps its usual explanation.
+        const filesUsed =
+          afterUnknown && f.delivery === "failed" && !!media?.length && err instanceof RpcError && err.code === "INVALID_REQUEST";
+        const failure: ChatMessage["failure"] = fileRefusal
+          ? { retryable: false, fileRefusal }
+          : filesUsed
+            ? { retryable: false, clientReason: "files-used" }
+            : f.delivery === "failed"
+              ? { retryable: f.retryable, refused: f.refused, clientReason: f.clientReason, ...wait }
+              : "retryAt" in wait
+                ? { retryable: true, ...wait }
+                : undefined;
+        settleSend(from, id, { delivery: f.delivery, failure });
+      } finally {
+        sendsInFlight.delete(id);
+      }
+    },
+    [transport, agentId, sessionKey, routing, refreshTitles],
+  );
+
+  /**
+   * Sends a message, with the files already uploaded for it (`media`). A message with files
+   * waiting for a connection keeps them in memory and names them when it goes out.
+   */
+  const send = useCallback(
+    (raw: string, toAgentId?: string, media?: MediaRef[]) => {
+      const text = raw.trim();
+      if (!text || !agentId) return;
+      const id = newClientId();
+      const to = routing ? toAgentId : undefined;
+      const queued = transport.state() !== "connected";
+      const files = media?.length ? media : undefined;
+      dispatch({
+        type: "send",
+        id,
+        text,
+        at: Date.now(),
+        author: { kind: "me", name: me?.name ?? "" },
+        queued,
+        toAgentId: to,
+        media: files,
+      });
+      if (!queued) void dispatchSend(stateRef.current.owner, id, text, to, files);
+    },
+    [transport, agentId, me?.name, dispatchSend, routing],
+  );
+
+  // Back online: re-check the run, refresh history, then send what never left this device.
+  const wasConnected = useRef(connection === "connected");
+  useEffect(() => {
+    const now = connection === "connected";
+    if (now && !wasConnected.current) {
+      // Unless the opening read, paused while offline, is asking again now. Messages waiting for
+      // the connection wait for this answer too (see the effect below), when there is one to ask.
+      if (!openPending.current) {
+        const read = base && statusOnRef.current && !statusRefused.current.has(base);
+        const answer = checkRun();
+        if (read) holdOutbox(answer);
+      }
+      void history.refetch();
+    }
+    wasConnected.current = now;
+  }, [connection, history.refetch, checkRun, base, holdOutbox]);
+
+  // What never left this device goes out once its conversation is open on a live connection, no
+  // status read asked on opening or reconnecting is still unanswered (bounded, see `holdOutbox`)
+  // and no run is in flight: a run the server reports is followed to its end first, unless every
+  // read of it has failed for `OUTBOX_RUN_UNKNOWN_MS`. Only the current identity's messages ever
+  // reach this transport; a message already being sent is never sent twice (`dispatchSend`).
+  const runInFlight = isRunActive(state.run);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends
+  useEffect(() => {
+    if (!runInFlight) readAnswered(false);
+    const failingSince = readsFailingSince.current;
+    const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
+    if (!state.owner || connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
+    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
+  }, [state.owner, connection, runInFlight, outboxTick, dispatchSend]);
+
+  /**
+   * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.
+   * The check captures the message's owner and conversation first, reads that
+   * conversation's history (never whatever is open once it returns), applies every outcome
+   * under that owner, and never resends once the user has switched away meanwhile.
+   */
+  const retry = useCallback(
+    async (id: string) => {
+      const from = stateRef.current.owner;
+      const kept = !!stateRef.current.keep;
+      const m = stateRef.current.local.find((x) => x.id === id);
+      if (!m || !from || !agentId || !sessionKey) return;
+      // Not before the wait a rate limit asked for, whether the message was refused or its
+      // outcome is unknown. Checked before anything settles, which would clear the wait.
+      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
+      if (m.delivery === "failed") {
+        if (m.failure?.retryable === false) return;
+        return dispatchSend(from, id, m.text, m.toAgentId, m.media);
+      }
+      if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
+      // Never replay an uncertain side effect: only a successful history check may lead to a resend.
+      if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      // Read the same window the screen shows, so the answer can stand in for its newest read.
+      const conversation: HistoryTarget = { scope, agentId, sessionKey, meId: me?.id, ownSession, since: stateRef.current.older?.floor };
+      checksInFlight.add(id);
+      settleSend(from, id, { delivery: "sending" });
+      let fresh: HistoryPage | null = null;
+      try {
+        // The check's own read, with no signal: bound to this outcome, not to the screen, so
+        // it finishes even after the person switches away (and never joins a screen fetch
+        // that leaving would cancel). A person pressed it, so it asks for a fresh answer.
+        fresh = await readHistory(transport, conversation, { fresh: true });
+        // Its answer also refreshes the screen's history, but only under the account and
+        // workspace it was read for: a sign-out meanwhile cleared that cache for good.
+        if (scopeOf(useSession.getState()) === conversation.scope) {
+          queryClient.setQueryData(historyQuery(transport, conversation).queryKey, fresh);
+        }
+      } catch {
+        fresh = null;
+      } finally {
+        checksInFlight.delete(id);
+      }
+      if (!fresh) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      if (hasLanded(fresh.messages, m)) return settleSend(from, id, { retired: true });
+      // A sign-out being confirmed now (here or heard from another window) may discard it:
+      // let that finish, then check again right before sending.
+      await signOutsSettled();
+      // Switched away while checking: the result stays with its own conversation, unsent.
+      if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
+      if (kept && !keptUnsettled(from).some((x) => x.id === id)) return;
+      await dispatchSend(from, id, m.text, m.toAgentId, m.media, true);
+    },
+    [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
+  );
+
+  const stop = useCallback(async () => {
+    if (!agentId || !sessionKey || !isRunActive(stateRef.current.run)) return;
+    setStopError(false);
+    dispatch({ type: "stopRequested" });
+    try {
+      await transport.request("chat.abort", { agentId, sessionKey });
+    } catch {
+      dispatch({ type: "stopFailed" });
+      setStopError(true);
+      return;
+    }
+    // A run this page did not start reports no end event: ask at once rather than at the next re-check.
+    if (stateRef.current.run?.resumed) void checkRun();
+  }, [transport, agentId, sessionKey, checkRun]);
+
+  /**
+   * After a failed run: ask the agent that failed again, with what the user last asked. The
+   * words only: files sent with it were used by the run that failed, so they are not attached
+   * again (a file reference is good for one turn).
+   */
+  const retryRun = useCallback(() => {
+    const failed = stateRef.current.run;
+    const lastMine = [...visibleMessages(stateRef.current)].reverse().find((m) => m.author.kind === "me");
+    const text = lastAsk.current?.text ?? lastMine?.text;
+    const to = failed?.agentId ?? lastAsk.current?.to;
+    dispatch({ type: "dismissRun" });
+    if (text) send(text, to && to !== agentId ? to : undefined);
+  }, [send, agentId]);
+
+  /**
+   * Reads the page before the earliest message shown. The first read pins where the newest
+   * read starts. Its answer applies only to the conversation it was read for, and only where
+   * the next page still starts; a switch meanwhile stops it.
+   */
+  const loadOlder = useCallback(async () => {
+    const s = stateRef.current;
+    const from = s.older ? s.older.before : headRef.current?.before;
+    if (!from || !agentId || !sessionKey || !s.owner || olderRead.current) return;
+    if (!s.older) dispatch({ type: "pin", floor: from });
+    const controller = new AbortController();
+    olderRead.current = controller;
+    setOlderBusy(true);
+    setOlderFailure(null);
+    try {
+      const raw = await transport.request("chat.history", { agentId, sessionKey, before: from }, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      const page = parseHistoryPage(raw, { meId: me?.id, ownSession });
+      if (page.reset) {
+        // The log started over: what is shown no longer fits; read the newest page again.
+        dispatch({ type: "dropOlder" });
+        void history.refetch();
+      } else dispatch({ type: "older", from, messages: page.messages, before: page.before });
+    } catch (error) {
+      if (!controller.signal.aborted) setOlderFailure({ error });
+    } finally {
+      if (olderRead.current === controller) {
+        olderRead.current = null;
+        setOlderBusy(false);
+      }
+    }
+  }, [transport, agentId, sessionKey, me?.id, ownSession, history.refetch]);
+
+  const hasOlder = current && (state.older ? state.older.before !== undefined : !!history.data?.before);
+
+  const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
+  /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */
+  const unkept = useMemo(() => (state.keep ? 0 : state.local.filter(isUnsettled).length), [state.keep, state.local]);
+  /** The user chose to leave without them ("Discard and leave"): the only path that drops them. */
+  const discardUnkept = useCallback(() => {
+    const s = stateRef.current;
+    if (s.keep) return;
+    for (const m of s.local) if (isUnsettled(m)) dispatch({ type: "remove", id: m.id });
+  }, []);
+  const discard = useCallback((id: string) => dispatch({ type: "remove", id }), []);
+  const dismissRun = useCallback(() => dispatch({ type: "dismissRun" }), []);
+
+  return {
+    messages,
+    run: current ? state.run : null,
+    connection,
+    // A failed read stays explained, with its Try again in place, while that retry runs.
+    historyStatus: historyShown.failed ? "error" : history.status,
+    historyError: historyShown.error,
+    historyBusy: historyShown.busy,
+    // After a failure, Try again keeps the notice in place; with history on screen it is a plain reload.
+    reloadHistory: async () => {
+      if (historyShown.failed) historyShown.retry();
+      else await history.refetch();
+    },
+    // Earlier messages: offered only while the transport says there are some.
+    older: hasOlder ? { loading: olderBusy, error: olderFailure?.error, failed: !!olderFailure, load: loadOlder } : undefined,
+    stopError,
+    unkept,
+    discardUnkept,
+    send,
+    retry,
+    discard,
+    stop,
+    retryRun,
+    dismissRun,
+  };
+}
+
+export type ChatSession = ReturnType<typeof useChatSession>;

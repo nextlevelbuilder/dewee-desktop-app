@@ -1,0 +1,17 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "agent_id": "0193a5b0-7000-4000-8000-0000000000b1",
+  "session_id": "agent:example-agent:app:direct:usr_0123456789abcdef0123456789abcdef-1a2b3c4d",
+  "mode": {
+    "access": "control",
+    "presence": "foreground"
+  },
+  "resource": "folder:fld-7c4qamxr5h3kd6vbnw2pzt4ye7",
+  "actions": [
+    "files.list",
+    "files.read",
+    "screen.capture"
+  ],
+  "ttl_seconds": 3600,
+  "consent_id": "cns-0193a5b0-7000-4000-8000-0000000000f3"
+}

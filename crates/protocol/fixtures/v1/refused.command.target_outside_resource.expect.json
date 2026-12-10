@@ -1,0 +1,5 @@
+{
+  "fixture": "refused.command.target_outside_resource.json",
+  "code": "wrong_resource",
+  "refused_at": "execute"
+}

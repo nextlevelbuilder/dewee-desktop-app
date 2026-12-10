@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.display_target_without_display_id.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

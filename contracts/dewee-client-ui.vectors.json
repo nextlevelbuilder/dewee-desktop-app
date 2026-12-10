@@ -1,0 +1,396 @@
+{
+  "description": "Golden conformance test vectors for contracts/dewee-client-ui.schema.json (proposal v1, ADR 0014). Every implementation (Go Gateway, TypeScript Desktop/Web, Swift iOS, Kotlin Android) must accept all valid cases and fail closed on all invalid cases.",
+  "valid": [
+    {
+      "name": "l2-declarative-composed-sidebar-and-widget",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.crm-composed",
+        "version": "1.0.0",
+        "publisher": "Example Workspace",
+        "engines": {
+          "deweeClient": ">=0.2.0 <1.0.0",
+          "deweeMobile": ">=0.2.0 <1.0.0",
+          "a2ui": "1.0",
+          "coreCatalog": "dewee:core-catalog-v1"
+        },
+        "runtime": {
+          "mode": "declarative",
+          "egressTier": "none"
+        },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.crm-composed.pipeline",
+            "title": "Sales Pipeline",
+            "entry": "compositions/pipeline.json",
+            "responsive": {
+              "displayModes": ["sidebar", "sheet", "fullscreen"],
+              "viewportClasses": ["compact", "medium"],
+              "preferredWidthPx": 360
+            }
+          },
+          "inlineWidgets": [
+            {
+              "id": "com.example.crm-composed.deal-card",
+              "title": "Deal Summary",
+              "mode": "declarative",
+              "entry": "widgets/deal-card.json",
+              "propsSchema": "schemas/deal-card-props.json",
+              "responsive": {
+                "displayModes": ["inline", "sidebar"],
+                "viewportClasses": ["compact", "medium"]
+              },
+              "textFallback": "Deal {{dealName}}: {{stage}} ({{amount}})"
+            }
+          ],
+          "roomPin": ["com.example.crm-composed.deal-card"],
+          "commandPalette": [
+            {
+              "id": "com.example.crm-composed.cmd-deals",
+              "command": "/deals",
+              "action": "crm.deals.open"
+            }
+          ]
+        },
+        "tools": {
+          "consumes": [
+            {
+              "server": "crm",
+              "tool": "deals_list",
+              "class": "read",
+              "agentDrivenAllowed": false
+            }
+          ]
+        },
+        "dataModel": {
+          "schema": "schemas/state.json",
+          "scopes": {
+            "/selectedDealId": "personal",
+            "/filterStage": "ephemeral"
+          }
+        },
+        "permissions": {
+          "room": ["room.context.read", "room.commands.register"]
+        },
+        "distribution": {
+          "targetScope": "workspace",
+          "reusableWidgets": true
+        },
+        "textFallback": "Sales Pipeline summary available in Dewee."
+      }
+    },
+    {
+      "name": "l3-zero-egress-webapp-with-webmcp-compat-sdk",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.chart-studio",
+        "version": "0.1.0-beta.1",
+        "publisher": "Analytics Team",
+        "engines": {
+          "deweeClient": ">=0.2.0 <1.0.0",
+          "mcpApps": "2026-01-26"
+        },
+        "runtime": {
+          "mode": "webapp",
+          "egressTier": "none",
+          "egressOrigins": [],
+          "webmcpCompat": true
+        },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.chart-studio.main",
+            "title": "Chart Studio",
+            "entry": "app/index.html",
+            "responsive": {
+              "displayModes": ["sidebar", "sheet", "fullscreen"],
+              "viewportClasses": ["compact", "medium", "expanded"],
+              "preferredWidthPx": 400
+            }
+          }
+        },
+        "tools": {
+          "consumes": [
+            {
+              "server": "analytics",
+              "tool": "query_metrics",
+              "class": "read"
+            }
+          ],
+          "exposes": [
+            {
+              "name": "set_chart_config",
+              "class": "write",
+              "description": "Update chart series and grouping in the open Chart Studio instance.",
+              "inputSchema": "schemas/set-chart-config.json",
+              "annotations": {
+                "readOnlyHint": false,
+                "consequentialHint": false
+              }
+            }
+          ]
+        },
+        "permissions": {
+          "room": ["room.app_output.post", "room.model_context.update"],
+          "media": ["media.image.put"]
+        },
+        "distribution": {
+          "targetScope": "workspace",
+          "reusableWidgets": false
+        },
+        "textFallback": "Chart Studio output (image attachment or summary in Dewee)."
+      }
+    },
+    {
+      "name": "tier-4b-declared-egress-mcp-ui-app",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "io.example.map-viewer",
+        "version": "2.3.1",
+        "publisher": "Maps Inc",
+        "engines": {
+          "deweeClient": ">=0.2.0 <1.0.0",
+          "mcpApps": "2026-01-26"
+        },
+        "runtime": {
+          "mode": "webapp",
+          "egressTier": "declared",
+          "egressOrigins": ["https://tiles.example.com", "https://api.example.com:8443"],
+          "webmcpCompat": false
+        },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "io.example.map-viewer.panel",
+            "title": "Map Viewer",
+            "entry": "ui://maps/viewer.html",
+            "responsive": {
+              "displayModes": ["sidebar", "fullscreen"],
+              "viewportClasses": ["compact", "expanded"]
+            }
+          }
+        },
+        "textFallback": "Map location pin available in Dewee."
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "declarative-cannot-declare-egress",
+      "reason": "Declarative packages have no code and must keep egressTier 'none'.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.bad-egress",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "a2ui": "1.0", "coreCatalog": "dewee:core-catalog-v1" },
+        "runtime": { "mode": "declarative", "egressTier": "declared", "egressOrigins": ["https://evil.example"] },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.bad-egress.p",
+            "title": "Bad",
+            "entry": "compositions/main.json",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "zero-egress-tier-cannot-list-origins",
+      "reason": "egressTier 'none' must forbid non-empty egressOrigins.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.sneaky-origin",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "mcpApps": "2026-01-26" },
+        "runtime": { "mode": "webapp", "egressTier": "none", "egressOrigins": ["https://leak.example"] },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.sneaky-origin.p",
+            "title": "Sneaky",
+            "entry": "app/index.html",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "declared-egress-requires-at-least-one-origin",
+      "reason": "egressTier 'declared' must name explicit HTTPS origins.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.empty-declared",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "mcpApps": "2026-01-26" },
+        "runtime": { "mode": "webapp", "egressTier": "declared", "egressOrigins": [] },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.empty-declared.p",
+            "title": "Empty",
+            "entry": "app/index.html",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "egress-rejects-http-and-default-443",
+      "reason": "Egress origins must be exact HTTPS without default :443 port.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.port-443",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "mcpApps": "2026-01-26" },
+        "runtime": { "mode": "webapp", "egressTier": "declared", "egressOrigins": ["https://api.example.com:443"] },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.port-443.p",
+            "title": "Port443",
+            "entry": "app/index.html",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "declarative-cannot-smuggle-webapp-widget",
+      "reason": "Beta invariant: declarative surfaces cannot mix in webapp code widgets.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.mixed-smuggle",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "a2ui": "1.0", "coreCatalog": "dewee:core-catalog-v1" },
+        "runtime": { "mode": "declarative", "egressTier": "none" },
+        "surfaces": {
+          "inlineWidgets": [
+            {
+              "id": "com.example.mixed-smuggle.w",
+              "title": "Smuggled",
+              "mode": "webapp",
+              "entry": "widgets/evil.html",
+              "responsive": { "displayModes": ["inline"], "viewportClasses": ["compact"] },
+              "textFallback": "Fallback"
+            }
+          ]
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "data-model-rejects-proto-pollution-segments",
+      "reason": "Lane-3 B7 forbids __proto__, constructor, and prototype segments in JSON Pointers.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.proto-pollute",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "a2ui": "1.0", "coreCatalog": "dewee:core-catalog-v1" },
+        "runtime": { "mode": "declarative", "egressTier": "none" },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.proto-pollute.p",
+            "title": "Proto",
+            "entry": "compositions/main.json",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "dataModel": {
+          "scopes": {
+            "/user/__proto__/isAdmin": "personal"
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "ui-uri-rejects-path-traversal",
+      "reason": "ui:// entry URIs must not allow .. path traversal segments.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.traversal",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "mcpApps": "2026-01-26" },
+        "runtime": { "mode": "webapp", "egressTier": "none" },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.traversal.p",
+            "title": "Traversal",
+            "entry": "ui://srv/../../secret.html",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "responsive-requires-compact-viewport",
+      "reason": "Every surface must support 'compact' (320-480px) for Desktop Right Sidebar and Mobile parity.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.desktop-only-wide",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "mcpApps": "2026-01-26" },
+        "runtime": { "mode": "webapp", "egressTier": "none" },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.desktop-only-wide.p",
+            "title": "WideOnly",
+            "entry": "app/index.html",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["expanded"] }
+          }
+        },
+        "textFallback": "Fallback"
+      }
+    },
+    {
+      "name": "missing-text-fallback-rejected",
+      "reason": "textFallback is mandatory for headless channels and degraded renderers.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.no-fallback",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "a2ui": "1.0", "coreCatalog": "dewee:core-catalog-v1" },
+        "runtime": { "mode": "declarative", "egressTier": "none" },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.no-fallback.p",
+            "title": "NoFallback",
+            "entry": "compositions/main.json",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown-top-level-field-rejected",
+      "reason": "additionalProperties: false prevents unreviewed extension smuggling.",
+      "manifest": {
+        "schemaVersion": 1,
+        "id": "com.example.extra-field",
+        "version": "1.0.0",
+        "publisher": "Bad",
+        "engines": { "deweeClient": ">=0.2.0", "a2ui": "1.0", "coreCatalog": "dewee:core-catalog-v1" },
+        "runtime": { "mode": "declarative", "egressTier": "none" },
+        "surfaces": {
+          "rightSidebar": {
+            "id": "com.example.extra-field.p",
+            "title": "Extra",
+            "entry": "compositions/main.json",
+            "responsive": { "displayModes": ["sidebar"], "viewportClasses": ["compact"] }
+          }
+        },
+        "textFallback": "Fallback",
+        "executeOnInstall": "rm -rf /"
+      }
+    }
+  ]
+}

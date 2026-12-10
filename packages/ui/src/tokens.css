@@ -1,0 +1,1456 @@
+/* Dewee design system tokens and primitives.
+   Ported from the owner-approved Dewee UI design canvas. Light is the default;
+   [data-theme="dark"] on <html> switches tokens. Fonts are self-hosted (fonts/fonts.css). */
+:root {
+  --paper: oklch(0.986 0.005 290);
+  --paper-2: oklch(0.967 0.01 288);
+  --paper-3: oklch(0.938 0.016 286);
+  --surface: oklch(0.997 0.002 290);
+  --ink: oklch(0.235 0.065 272);
+  --ink-2: oklch(0.395 0.045 275);
+  --ink-3: oklch(0.525 0.03 278);
+  --rule: oklch(0.885 0.018 282);
+  --rule-strong: oklch(0.8 0.03 280);
+  --bronze: oklch(0.6 0.085 70);
+  --bronze-ink: oklch(0.45 0.08 70);
+  --accent: oklch(0.52 0.22 277);
+  --accent-ink: oklch(0.46 0.22 277);
+  --accent-soft: oklch(0.935 0.035 282);
+  --accent-contrast: oklch(0.99 0.005 290);
+  --seal: oklch(0.53 0.19 28);
+  --success: oklch(0.55 0.13 155);
+  --success-ink: oklch(0.38 0.09 155);
+  --success-soft: oklch(0.95 0.04 155);
+  /* Fill behind white text (confirm buttons): at least 4.5:1, close to --success. */
+  --success-fill: oklch(0.53 0.13 155);
+  --warning: oklch(0.62 0.14 70);
+  --warning-ink: oklch(0.42 0.1 70);
+  --warning-soft: oklch(0.96 0.05 85);
+  --danger: oklch(0.55 0.2 25);
+  /* Danger text on --danger-soft (error banners); darker than --danger for margin above AA. */
+  --danger-ink: oklch(0.5 0.19 25);
+  --danger-soft: oklch(0.95 0.03 25);
+  --overlay: oklch(0.2 0.05 275 / 0.42);
+  --term: oklch(0.15 0.022 278);
+  --shadow-2: 0 1px 2px oklch(0.3 0.06 275 / 0.05), 0 6px 18px -6px oklch(0.3 0.08 275 / 0.14);
+  --shadow-3: 0 2px 4px oklch(0.3 0.06 275 / 0.05), 0 18px 48px -16px oklch(0.3 0.1 275 / 0.24);
+  --statusbar: oklch(0.235 0.065 272);
+  --statusbar-ink: oklch(0.985 0.005 290);
+  --stop: oklch(0.7 0.16 30);
+  --stop-ink: oklch(0.16 0.03 278);
+  /* Density (Settings, Appearance): spacing and row-height tokens. These are the
+     Comfortable values; Compact overrides only these tokens, below. */
+  --space-card-y: 14px;
+  --space-card-x: 16px;
+  --space-row-y: 8px;
+  --space-row-x: 10px;
+  --space-cell-y: 10px;
+  --space-cell-x: 14px;
+  --space-message: 16px;
+  --space-message-tight: 12px;
+  --row-min-height: auto;
+  min-height: 100vh;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Be Vietnam Pro", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+[data-theme="dark"] {
+  --paper: oklch(0.195 0.028 278);
+  --paper-2: oklch(0.225 0.032 278);
+  --paper-3: oklch(0.26 0.036 278);
+  --surface: oklch(0.235 0.034 278);
+  --ink: oklch(0.955 0.012 285);
+  --ink-2: oklch(0.84 0.022 283);
+  --ink-3: oklch(0.72 0.028 282);
+  --rule: oklch(0.34 0.035 280);
+  --rule-strong: oklch(0.44 0.04 280);
+  --bronze: oklch(0.76 0.08 78);
+  --bronze-ink: oklch(0.76 0.08 78);
+  --accent: oklch(0.68 0.18 282);
+  --accent-ink: oklch(0.8 0.12 285);
+  --accent-soft: oklch(0.3 0.07 282);
+  --accent-contrast: oklch(0.16 0.03 278);
+  --seal: oklch(0.7 0.16 30);
+  --success: oklch(0.74 0.13 155);
+  --success-ink: oklch(0.8 0.12 155);
+  --success-soft: oklch(0.3 0.05 155);
+  --success-fill: oklch(0.52 0.13 155);
+  --warning: oklch(0.8 0.13 80);
+  --warning-ink: oklch(0.85 0.11 80);
+  --warning-soft: oklch(0.32 0.05 80);
+  --danger: oklch(0.72 0.16 25);
+  --danger-ink: oklch(0.76 0.13 25);
+  --danger-soft: oklch(0.32 0.06 25);
+  --statusbar: oklch(0.3 0.07 282);
+}
+/* Compact density, mirrored on <html> by the runtime. Tokens only: no per-screen rules. */
+:root[data-density="compact"] {
+  --space-card-y: 10px;
+  --space-card-x: 12px;
+  --space-row-y: 5px;
+  --space-row-x: 10px;
+  --space-cell-y: 6px;
+  --space-cell-x: 10px;
+  --space-message: 10px;
+  --space-message-tight: 8px;
+}
+/* On touch screens rows keep a 44px target in both densities, so Compact is never taller. */
+@media (pointer: coarse) {
+  :root {
+    --row-min-height: 44px;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  cursor: pointer;
+}
+a {
+  color: var(--accent-ink);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wrap {
+  flex-wrap: wrap;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.card {
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.pad {
+  padding: var(--space-card-y) var(--space-card-x);
+}
+.lift {
+  box-shadow: var(--shadow-2);
+}
+.float {
+  box-shadow: var(--shadow-3);
+  border-radius: 22px;
+}
+.btn {
+  border: 1px solid var(--rule-strong);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 9px 14px;
+  color: var(--ink);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-p {
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  border-radius: 10px;
+  padding: 9px 16px;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-ok {
+  border: 0;
+  background: var(--success-fill);
+  color: #fff;
+  border-radius: 10px;
+  padding: 9px 16px;
+  font-weight: 600;
+}
+.btn-g {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 9px 10px;
+}
+.btn-d {
+  border: 0;
+  background: transparent;
+  color: var(--danger);
+  padding: 9px 10px;
+}
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+/* Segmented control track (`Segmented`): one style for its radio, tab and toggle forms. */
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 4px;
+  margin: 0;
+  min-width: 0;
+}
+.seg > label {
+  cursor: pointer;
+  position: relative;
+}
+/* The radio form's input is visually hidden, so its focus ring is drawn on the segment. */
+.seg > label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Selected option of a segmented control. Its fill sits close to the track, so the state is
+   carried by weight and a ring that keeps 3:1 against both fill and track in either theme. */
+.seg-on {
+  border: 0;
+  box-shadow:
+    var(--shadow-2),
+    inset 0 0 0 1px var(--ink-3);
+  font-weight: 600;
+}
+.eyebrow {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.h1 {
+  margin: 0;
+  font-family: "Newsreader", Georgia, serif;
+  font-weight: 400;
+  font-size: 38px;
+  line-height: 1.08;
+  letter-spacing: -0.022em;
+}
+.h2 {
+  margin: 0;
+  font-family: "Newsreader", Georgia, serif;
+  font-weight: 500;
+  font-size: 24px;
+  line-height: 1.2;
+}
+.h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.em {
+  color: var(--accent-ink);
+  font-style: italic;
+}
+.mono {
+  font-family: "JetBrains Mono", monospace;
+}
+.sign {
+  font-family: "Ms Madi", cursive;
+  font-size: 28px;
+  color: var(--accent-ink);
+  line-height: 1;
+}
+.muted {
+  color: var(--ink-3);
+}
+.sub {
+  color: var(--ink-2);
+}
+.small {
+  font-size: 12px;
+}
+.s13 {
+  font-size: 13px;
+}
+.tag {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 5px;
+  padding: 0 5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.tag-b {
+  border-color: var(--bronze);
+  color: var(--bronze-ink);
+}
+.chip {
+  font-size: 12px;
+  border-radius: 999px;
+  padding: 3px 10px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  white-space: nowrap;
+}
+.chip-ok {
+  background: var(--success-soft);
+  color: var(--success-ink);
+}
+.chip-warn {
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+.chip-bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.chip-n {
+  background: var(--paper-3);
+  color: var(--ink-2);
+}
+.av {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+  flex: none;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.av-sm {
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
+}
+.av-a {
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.av-g {
+  background: oklch(0.93 0.05 155);
+  color: oklch(0.35 0.09 155);
+}
+.av-o {
+  background: oklch(0.94 0.04 70);
+  color: oklch(0.4 0.08 70);
+}
+.input {
+  border: 1px solid var(--rule-strong);
+  border-radius: 10px;
+  padding: 9px 12px;
+  background: var(--surface);
+  color: var(--ink);
+  width: 100%;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--bronze);
+  opacity: 0.45;
+}
+.rail {
+  width: 64px;
+  flex: none;
+  border-right: 1px solid var(--rule);
+  background: var(--paper-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 0;
+}
+.ri {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+  text-decoration: none;
+  position: relative;
+}
+.ri.on {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.side {
+  border-right: 1px solid var(--rule);
+  background: var(--paper-2);
+}
+.panel {
+  border-left: 1px solid var(--rule);
+  background: var(--paper-2);
+}
+.list-i {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--row-min-height);
+  padding: var(--space-row-y) var(--space-row-x);
+  border-radius: 10px;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.list-i.on {
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 500;
+}
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.tbl th {
+  text-align: left;
+  font-weight: 600;
+  padding: var(--space-cell-y) var(--space-cell-x);
+  background: var(--paper-3);
+}
+.tbl td {
+  padding: var(--space-cell-y) var(--space-cell-x);
+  border-top: 1px solid var(--rule);
+}
+.seal {
+  width: 42px;
+  height: 42px;
+  border: 2px solid var(--seal);
+  color: var(--seal);
+  border-radius: 4px;
+  transform: rotate(-8deg);
+  display: grid;
+  place-items: center;
+  font-family: "Newsreader", serif;
+  font-style: italic;
+  font-size: 20px;
+  flex: none;
+}
+.drum {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  background: repeating-radial-gradient(
+    circle,
+    transparent 0 34px,
+    oklch(0.6 0.085 70 / 0.5) 34px 35px,
+    transparent 35px 52px,
+    oklch(0.6 0.085 70 / 0.25) 52px 54px
+  );
+}
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.kbd {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  border: 1px solid var(--rule-strong);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  padding: 0 5px;
+  color: var(--ink-2);
+}
+:root {
+  --drum: url(./assets/drum.svg);
+  --drum-strong: url(./assets/drum-strong.svg);
+  --tile: url(./assets/tile.svg);
+}
+[data-theme="dark"] {
+  --drum: url(./assets/drum-dark.svg);
+  --drum-strong: url(./assets/drum-strong-dark.svg);
+  --tile: url(./assets/tile-dark.svg);
+}
+.drum-face {
+  position: absolute;
+  pointer-events: none;
+  background: var(--drum) center / contain no-repeat;
+  aspect-ratio: 1;
+}
+.drum-face.strong {
+  background-image: var(--drum-strong);
+}
+.drum-corner {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+.drum-corner::after {
+  content: "";
+  position: absolute;
+  width: 260px;
+  height: 260px;
+  right: -120px;
+  bottom: -130px;
+  background: var(--drum) center / contain no-repeat;
+  z-index: -1;
+  opacity: 0.9;
+}
+.tile-band {
+  height: 16px;
+  background: var(--tile) left center / 48px 24px repeat-x;
+  opacity: 0.9;
+}
+.tile-band.thin {
+  height: 10px;
+  background-size: 32px 16px;
+}
+.shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+.topbar {
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+  position: relative;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  color: var(--ink);
+}
+.brand img {
+  width: 30px;
+  height: 25px;
+  display: block;
+}
+.brand b {
+  font-family: "Newsreader", Georgia, serif;
+  font-size: 21px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.brand i {
+  font-family: "JetBrains Mono", monospace;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--ink-3);
+  letter-spacing: 0.08em;
+}
+.ws {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--rule);
+  background: var(--paper-2);
+  border-radius: 10px;
+  padding: 5px 10px;
+  color: var(--ink-2);
+}
+.searchbox {
+  flex: 1;
+  max-width: 520px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 7px 12px;
+  color: var(--ink-3);
+  background: var(--paper);
+  text-decoration: none;
+}
+.body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.rail .foot {
+  width: 40px;
+  height: 40px;
+  margin-top: 6px;
+  background: var(--drum) center / 180% no-repeat;
+  opacity: 0.9;
+  border-radius: 50%;
+}
+.dock {
+  width: 56px;
+  flex: none;
+  border-left: 1px solid var(--rule);
+  background: var(--paper-2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+}
+.app-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1.5px solid currentColor;
+  text-decoration: none;
+  position: relative;
+  background: var(--surface);
+}
+.app-ic.on {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.app-ic .badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  display: grid;
+  place-items: center;
+  font-size: 8px;
+}
+.dock-sep {
+  width: 24px;
+  height: 1px;
+  background: var(--bronze);
+  opacity: 0.5;
+}
+.apppanel {
+  width: 340px;
+  flex: none;
+  border-left: 1px solid var(--rule);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+}
+.apphead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.trust {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  border-radius: 5px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.trust.off {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.trust.com {
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+.trust.mcp {
+  border: 1px solid var(--bronze);
+  color: var(--bronze-ink);
+}
+.widget {
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+  max-width: 600px;
+}
+.whead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.whead b {
+  color: var(--ink);
+  font-size: 13px;
+}
+.wfoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--rule);
+  font-size: 12px;
+  color: var(--ink-3);
+  flex-wrap: wrap;
+}
+.pins {
+  display: flex;
+  gap: 8px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-2);
+  overflow-x: auto;
+}
+.pin {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: 5px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.live {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  flex: none;
+}
+.mascot {
+  display: block;
+  height: auto;
+}
+.msg {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.msg p {
+  margin: 2px 0 0;
+  max-width: 64ch;
+}
+.who {
+  font-size: 13px;
+}
+.bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--paper-3);
+  overflow: hidden;
+}
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+.hl {
+  background: oklch(0.93 0.09 95 / 0.75);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+[data-theme="dark"] .hl {
+  background: oklch(0.78 0.12 95 / 0.28);
+}
+textarea {
+  resize: none;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.drum-face.night {
+  background-image: url(./assets/drum-dark.svg);
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+[data-theme="dark"] .app-ic:not(.img) {
+  filter: brightness(1.75) saturate(0.85);
+}
+[data-theme="dark"] .av-g {
+  background: oklch(0.32 0.06 155);
+  color: oklch(0.86 0.09 155);
+}
+[data-theme="dark"] .av-o {
+  background: oklch(0.34 0.05 70);
+  color: oklch(0.88 0.07 78);
+}
+.app-ic.img {
+  background: #fff;
+  border: 1px solid var(--rule);
+  overflow: hidden;
+}
+.app-ic.img img {
+  width: 66%;
+  height: 66%;
+  object-fit: contain;
+  display: block;
+}
+.demo {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  border: 1px dashed var(--bronze);
+  color: var(--bronze-ink);
+  border-radius: 5px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+[data-theme="dark"] .topbar,
+[data-theme="dark"] .card,
+[data-theme="dark"] .widget,
+[data-theme="dark"] .apppanel {
+  border-color: var(--rule);
+}
+.btn {
+  color: var(--ink);
+}
+.btn-p,
+a.btn-p,
+.btn-p:hover {
+  color: #fff;
+}
+.btn-ok {
+  color: #fff;
+}
+.btn-g {
+  color: var(--ink-2);
+}
+.btn-d {
+  color: var(--danger);
+}
+[data-theme="dark"] .btn-p {
+  background: oklch(0.54 0.21 280);
+}
+/* App-level additions (not in the design sheet). */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Be Vietnam Pro", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.shell {
+  height: 100vh;
+  min-height: 0;
+  /* Paint from the shell's own tokens so a route-scoped theme covers the whole window. */
+  background: var(--paper);
+  color: var(--ink);
+}
+.body {
+  overflow: hidden;
+}
+.main {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.list-i:hover,
+.ri:hover {
+  background: var(--paper-3);
+}
+.ri.on:hover,
+.list-i.on:hover {
+  background: var(--accent-soft);
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--overlay);
+  display: grid;
+  place-items: start center;
+  /* Dialogs open below the device stop bar when one is shown (its bottom edge is published
+     by the stop lane), so the bar never covers a dialog's controls. */
+  padding-top: max(12vh, calc(var(--stop-bar-bottom, 0px) + 12px));
+  z-index: 50;
+}
+.dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: 70vh;
+  overflow: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+/* User preferences mirrored on <html> by the runtime: data-motion and data-ornaments.
+   data-density switches the density tokens at the top of this file. */
+[data-motion="reduce"] * {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+[data-ornaments="off"] .drum,
+[data-ornaments="off"] .drum-face {
+  display: none;
+}
+[data-ornaments="off"] .drum-corner::after,
+[data-ornaments="off"] .rail .foot {
+  background: none;
+}
+@media (max-width: 767px) {
+  .rail {
+    display: none;
+  }
+  .dock {
+    display: none;
+  }
+  .apppanel {
+    display: none;
+  }
+  .searchbox .kbd {
+    display: none;
+  }
+  .topbar .ws .mono {
+    display: none;
+  }
+}
+.bottomnav {
+  display: none;
+}
+@media (max-width: 767px) {
+  .bottomnav {
+    display: flex;
+    justify-content: space-around;
+    border-top: 1px solid var(--rule);
+    background: var(--paper-2);
+    padding: 6px 0 calc(6px + env(safe-area-inset-bottom));
+  }
+}
+/* Menus (workspace switcher, account menu). */
+.menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 60;
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 14px;
+  outline: none;
+}
+.menu.end {
+  left: auto;
+  right: 0;
+}
+.menu-item,
+.menu-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  color: var(--ink);
+  cursor: pointer;
+  outline: none;
+}
+.menu-note {
+  color: var(--ink-3);
+  font-size: 12px;
+  cursor: default;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.menu-note b {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+}
+.menu-item:hover,
+.menu-item:focus,
+.menu-note:focus {
+  background: var(--paper-3);
+}
+.menu-item:focus-visible,
+.menu-note:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.menu-item[aria-disabled="true"] {
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+.menu-check {
+  width: 14px;
+  flex: none;
+  color: var(--accent-ink);
+}
+.menu-hint {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.menu-label {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  padding: 8px 10px 4px;
+}
+.menu-sep {
+  border: 0;
+  height: 1px;
+  background: var(--rule);
+  margin: 6px 4px;
+}
+/* OverflowText: one line with an ellipsis; the full text appears below it on hover, focus or tap. */
+.ovt {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+}
+.ovt-text {
+  display: block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: default;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ovt-pop {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 60;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 24px));
+  padding: 8px 12px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.av-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+/* Rail state markers: unread count and features switched off in this build. */
+.ri .count {
+  position: absolute;
+  top: 6px;
+  right: 5px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--seal);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+  padding: 0 4px;
+}
+.ri.off {
+  color: var(--ink-3);
+}
+.ri .off-mark {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--warning);
+  background: var(--paper-2);
+}
+/* Shell content column: system banners above the routed screen. */
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.shell-main > * {
+  min-height: 0;
+}
+/* Routed screen frame: a screen's side column and its main sit in one row. */
+.shell-route {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.shell-route > :only-child {
+  flex: 1;
+  min-width: 0;
+}
+.sysbanner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.sysbanner.warn {
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+}
+.sysbanner.bad {
+  background: var(--danger-soft);
+  color: var(--danger-ink);
+}
+.tech {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.tech pre {
+  font-family: "JetBrains Mono", monospace;
+  white-space: pre-wrap;
+  margin: 6px 0 0;
+}
+/* Shell skeleton for bootstrap and workspace switches. */
+.skel-ri {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--paper-3);
+}
+/* Non-blocking prompts (install, update). They never steal focus. */
+.toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, calc(100vw - 32px));
+}
+.toast-stack .card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.shortcut-groups {
+  padding-bottom: 8px;
+}
+.shortcut-group {
+  margin: 10px 16px 0;
+  font-weight: 400;
+}
+.shortcut-list {
+  margin: 0;
+  padding: 8px 16px;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px 16px;
+  align-items: center;
+}
+.shortcut-list dd {
+  margin: 0;
+}
+@media (max-width: 767px) {
+  .toast-stack {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+}
+/* Top bar at narrow widths: logo, workspace, demo marker, search icon, status dot, account. */
+.ws-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/*
+ * The bar never grows past the viewport: every item keeps its size except the workspace
+ * switcher, whose name truncates. Above 767px search only takes the space left over, so
+ * the switcher is capped to leave search room.
+ */
+.topbar > * {
+  flex-shrink: 0;
+}
+.topbar > .topbar-ws {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(320px, 40%);
+}
+.topbar-ws .menu-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+.topbar .ws {
+  min-width: 0;
+  max-width: 100%;
+}
+.topbar .ws .mono,
+.searchbox .grow {
+  white-space: nowrap;
+}
+.searchbox {
+  min-width: 0;
+}
+.searchbox .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Tablet widths: the brand word and the connection text give way to search. */
+@media (max-width: 1023px) {
+  .topbar .brand b {
+    display: none;
+  }
+  .topbar .conn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+@media (max-width: 767px) {
+  .topbar {
+    gap: 8px;
+    padding: 0 10px;
+  }
+  .brand b {
+    display: none;
+  }
+  .searchbox {
+    flex: none;
+    margin: 0 0 0 auto;
+    padding: 8px;
+  }
+  .searchbox .grow {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .topbar .conn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .topbar .bell {
+    display: none;
+  }
+}
+/* Computer Use status bar (device control). Colours come from tokens; no theme override. */
+.statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 20px;
+  background: var(--statusbar);
+  color: var(--statusbar-ink);
+}
+.statusbar .stop-dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--stop);
+  box-shadow: 0 0 0 4px oklch(0.7 0.16 30 / 0.3);
+}
+.statusbar .btn-stop {
+  border: 0;
+  border-radius: 10px;
+  padding: 6px 14px;
+  background: var(--stop);
+  color: var(--stop-ink);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* A stop already sent: the button keeps its colours and focus, and only says it is busy. */
+.statusbar .btn-stop[aria-disabled="true"] {
+  cursor: progress;
+}
+/* The device stop lane stays above dialog backdrops (z-index 50) so Stop is always visible
+   and clickable. Inside the shell it sits under the top bar; elsewhere (sign-in, start-up,
+   a workspace switch) it comes first on the page, pushing content down rather than
+   covering it, and stays at the top while the page scrolls. */
+.stop-slot {
+  position: relative;
+  z-index: 51;
+}
+.stop-lane-top {
+  position: sticky;
+  top: 0;
+  z-index: 51;
+}
+/* Short visible confirmation of a stop (also the announcement); empty when idle. */
+.stop-note {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 56;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+.stop-note > span {
+  display: block;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--statusbar);
+  color: var(--statusbar-ink);
+  font-size: 13px;
+  box-shadow: var(--shadow-3);
+}
+.statusbar .btn {
+  background: transparent;
+  color: inherit;
+  border-color: oklch(1 0 0 / 0.35);
+}
+/* Switched-off controls. `aria-disabled` keeps them focusable (the reason is announced);
+   `:disabled` gets the same look. Dimmed with muted tokens rather than opacity, so the
+   label stays readable (ink-3 is at least 4.5:1 on paper-2 in both themes) and the
+   focus ring keeps full strength. Hover and press do not change anything. */
+:is(.btn, .btn-p, .btn-ok, .chip, .tab, .input):is([aria-disabled="true"], :disabled),
+:is(.btn, .btn-p, .btn-ok, .chip, .tab, .input):is([aria-disabled="true"], :disabled):is(:hover, :active) {
+  background: var(--paper-2);
+  border-color: var(--rule);
+  /* An inset line instead of a border, so borderless variants keep their size. */
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+:is(.btn-g, .btn-d, .list-i, .ri, .app-ic):is([aria-disabled="true"], :disabled),
+:is(.btn-g, .btn-d, .list-i, .ri, .app-ic):is([aria-disabled="true"], :disabled):is(:hover, :active) {
+  background: transparent;
+  color: var(--ink-3);
+  cursor: not-allowed;
+}
+/* Check boxes and radios carry no text, so a plain dim is enough for them. */
+input:is([type="checkbox"], [type="radio"]):is([aria-disabled="true"], :disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+[aria-disabled="true"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.reason-btn {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+/* Tabs with roving focus. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--rule);
+  overflow-x: auto;
+}
+.tab {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab.on {
+  color: var(--ink);
+  border-bottom-color: var(--accent);
+  font-weight: 500;
+}
+.tab-badge {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+/* Workspace settings side navigation shared by the settings pages. */
+.settings-layout {
+  display: flex;
+  min-height: 100%;
+}
+.settings-layout > .settings-body {
+  flex: 1;
+  min-width: 0;
+}
+.settings-nav {
+  width: 230px;
+  flex: none;
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+@media (max-width: 767px) {
+  .settings-layout {
+    flex-direction: column;
+  }
+  .settings-nav {
+    width: auto;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 4px;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .settings-nav .eyebrow {
+    display: none;
+  }
+  .settings-nav .list-i {
+    white-space: nowrap;
+  }
+}

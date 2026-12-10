@@ -1,0 +1,162 @@
+import {
+  type Availability,
+  applyDocumentPreferences,
+  type Capabilities,
+  type Catalog,
+  documentPreferences,
+  type FeatureId,
+  type GateReason,
+  type Locale,
+  type PreferencesState,
+  type Transport,
+  translate,
+  type Vars,
+} from "@dewee/core";
+import { UiLocaleContext } from "@dewee/ui";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
+import type { StoreApi, UseBoundStore } from "zustand";
+import type { ComputerUseHost } from "./features/computer-use/host";
+import type { ManagedServer } from "./features/start/managed-server";
+import type { PwaHost } from "./shell/pwa";
+
+export type Platform = "web" | "desktop";
+
+export interface Runtime {
+  platform: Platform;
+  /** Demo builds render labelled fixtures; production builds never set this. */
+  demo: boolean;
+  transport: Transport;
+  capabilities: Capabilities;
+  preferences: UseBoundStore<StoreApi<PreferencesState>>;
+  /** Opens a URL in the system browser (desktop) or a new tab (web). */
+  openExternal(url: string): void;
+  /**
+   * Desktop only: the host calls `confirm` when the user asks to close the window, and
+   * closes it only if that resolves true, so the app can warn before in-memory work is
+   * lost. Returns an unsubscribe function. Web leaves it unset; `beforeunload` covers it.
+   */
+  onCloseRequested?(confirm: () => Promise<boolean>): () => void;
+  /**
+   * Desktop only: told whenever unsent work appears, changes or is gone, so the host can
+   * ask before the OS ends the app (logging out, shutting down, the macOS Dock's Quit),
+   * where it must answer at once and cannot wait for `onCloseRequested`. `reason` is a
+   * short sentence in the app's language the OS may show; null means nothing unsent.
+   */
+  reportUnsent?(reason: string | null): void;
+  /** Install and update adapter; the web/PWA host provides one, desktop has none. */
+  pwa?: PwaHost;
+  /**
+   * The separate origin that serves the mini-app view proxy (`contracts/app-view/`), as an
+   * exact origin string. Unset keeps mini-app views off: the host sets it only where the
+   * proxy is served and its isolation has passed review for that platform.
+   */
+  appViewOrigin?: string;
+  /**
+   * Desktop only: the server policy the organization set for this device, as the native
+   * host read it at start. The host enforces it; screens only show it. Unset: no policy.
+   */
+  managedServer?: ManagedServer;
+  /**
+   * Desktop only: Computer Use as the native host runs it (the device opt-in, its state, stop
+   * and resume). The host keeps the consent prompt itself. Unset: no Computer Use.
+   */
+  computerUse?: ComputerUseHost;
+}
+
+const RuntimeContext = createContext<Runtime | null>(null);
+
+export function useRuntime(): Runtime {
+  const r = useContext(RuntimeContext);
+  if (!r) throw new Error("RuntimeProvider missing");
+  return r;
+}
+
+export function useLocale(): Locale {
+  return useRuntime().preferences((s) => s.locale);
+}
+
+/** Bind a colocated message catalog to the current locale. */
+export function useT<K extends string>(catalog: Catalog<K>) {
+  const locale = useLocale();
+  return useMemo(() => (key: K, vars?: Vars) => translate(catalog, locale, key, vars), [catalog, locale]);
+}
+
+const noSubscription = () => () => {};
+
+/** Follows the capability map, so a screen renders again when the server's read changes it. */
+function useCapabilitySubscription(capabilities: Capabilities): (listener: () => void) => () => void {
+  return useCallback((listener: () => void) => capabilities.subscribe?.(listener) ?? noSubscription(), [capabilities]);
+}
+
+export function useAvailability(feature: FeatureId): Availability {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.get(feature));
+}
+
+/** Why `feature` is not live, when the map says (server-read maps do; fixed maps do not). */
+export function useGateReason(feature: FeatureId): GateReason | undefined {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.reason?.(feature));
+}
+
+/** A number that changes whenever the capability map may have; for readers of several ids at once. */
+export function useCapabilityRevision(): number {
+  const { capabilities } = useRuntime();
+  return useSyncExternalStore(useCapabilitySubscription(capabilities), () => capabilities.revision?.() ?? 0);
+}
+
+export function useConnectionState() {
+  const { transport } = useRuntime();
+  return useSyncExternalStore(
+    (cb) => transport.onState(cb),
+    () => transport.state(),
+  );
+}
+
+function usePrefersDark(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+      mq?.addEventListener("change", cb);
+      return () => mq?.removeEventListener("change", cb);
+    },
+    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
+  );
+}
+
+function DocumentSync({ runtime }: { runtime: Runtime }) {
+  const theme = runtime.preferences((s) => s.theme);
+  const locale = runtime.preferences((s) => s.locale);
+  const density = runtime.preferences((s) => s.density);
+  const ornaments = runtime.preferences((s) => s.ornaments);
+  const reduceMotion = runtime.preferences((s) => s.reduceMotion);
+  const prefersDark = usePrefersDark();
+  // The start-up script (`earlyPreferencesScript`) already put the stored values there before
+  // the first paint; this keeps the root current as they change.
+  useEffect(() => {
+    applyDocumentPreferences(
+      document.documentElement,
+      documentPreferences({ theme, locale, density, ornaments, reduceMotion }, prefersDark),
+    );
+  }, [theme, locale, prefersDark, density, ornaments, reduceMotion]);
+  return null;
+}
+
+/** Shares the current language with @dewee/ui primitives that carry default labels. */
+function UiLocaleSync({ runtime, children }: { runtime: Runtime; children: ReactNode }) {
+  const locale = runtime.preferences((s) => s.locale);
+  return <UiLocaleContext.Provider value={locale}>{children}</UiLocaleContext.Provider>;
+}
+
+export function RuntimeProvider({ runtime, children }: { runtime: Runtime; children: ReactNode }) {
+  const queryClient = useMemo(() => new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } }), []);
+  return (
+    <RuntimeContext.Provider value={runtime}>
+      <QueryClientProvider client={queryClient}>
+        <DocumentSync runtime={runtime} />
+        <UiLocaleSync runtime={runtime}>{children}</UiLocaleSync>
+      </QueryClientProvider>
+    </RuntimeContext.Provider>
+  );
+}

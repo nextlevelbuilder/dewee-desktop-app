@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.path_line_separator.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

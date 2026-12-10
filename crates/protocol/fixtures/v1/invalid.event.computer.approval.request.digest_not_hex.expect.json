@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.event.computer.approval.request.digest_not_hex.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

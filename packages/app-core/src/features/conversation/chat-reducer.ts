@@ -1,0 +1,376 @@
+import type { AgentEvent, MediaRef } from "@dewee/core";
+import { contentText, parseWidget } from "./parse";
+import type { Author, ChatMessage, DeliveryState } from "./types";
+
+export type RunStatus = "running" | "stopping" | "retrying" | "failed" | "cancelled";
+
+/** A tool the agent used; its identifier is internal and never shown. */
+export interface ToolStep {
+  id: string;
+  done: boolean;
+}
+
+/** The agent run currently streaming into this conversation (at most one per session). */
+export interface RunState {
+  runId?: string;
+  /** Agent answering in this run (rooms may route to several agents). */
+  agentName?: string;
+  agentId?: string;
+  status: RunStatus;
+  /** Streamed text not yet committed as a message. */
+  text: string;
+  /** The agent is reasoning; its private reasoning is never stored or shown. */
+  thinking: boolean;
+  tools: ToolStep[];
+  attempt?: number;
+  error?: string;
+  /**
+   * The server reported this run in flight, and this page did not start it: no events of it
+   * reach this page, so its end is learnt from the status read and its answer from history.
+   */
+  resumed?: boolean;
+}
+
+/**
+ * Earlier pages of the conversation, read when the person asks for them. They are shown
+ * only, never used to tell whether a message of this device landed: that is decided on
+ * `history` alone, as before any page was read.
+ */
+export interface OlderPages {
+  /** Oldest first. */
+  messages: ChatMessage[];
+  /** Reads the page before `messages`; absent once the conversation's first message is shown. */
+  before?: string;
+  /** Where the newest read starts while earlier pages are shown, so the two never drift apart. */
+  floor: string;
+}
+
+export interface ChatState {
+  /** Server-confirmed history: the newest read. */
+  history: ChatMessage[];
+  older?: OlderPages;
+  /** Messages typed or streamed on this device since the last history load. */
+  local: ChatMessage[];
+  run: RunState | null;
+  /** Conversation and identity this state belongs to (set on reset). */
+  owner?: string;
+  /** True when `owner` is a verified key, so unsettled messages are kept for the app session. */
+  keep?: boolean;
+  /**
+   * The file names of own messages with files that history took over, newest last, so the
+   * history copy still lists them (`visibleMessages`). Memory only; a reset forgets them.
+   */
+  sentFiles?: SentFiles[];
+}
+
+/** The files of one own message that history now holds, matched to it by its words. */
+export interface SentFiles {
+  words: string;
+  names: string[];
+}
+
+export type ChatAction =
+  /** A new conversation or identity: start clean, with any unsettled messages kept for it. */
+  | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[] }
+  /**
+   * Same conversation and account, but whether it has a verified key changed (the sign-in
+   * adapter finished loading, say): keep everything and adopt any kept messages for the key.
+   */
+  | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[] }
+  | { type: "history"; messages: ChatMessage[] }
+  /** An earlier page is being read from `floor`: the newest read keeps starting there from now on. */
+  | { type: "pin"; floor: string }
+  /** An earlier page, read from `from`; ignored unless `from` is still where the next page starts. */
+  | { type: "older"; from: string; messages: ChatMessage[]; before?: string }
+  /** Earlier pages no longer fit the conversation (its log was reset). */
+  | { type: "dropOlder" }
+  /** The server reports a run already in flight when the conversation opens (reload, second device). */
+  | { type: "resume"; runId?: string }
+  | { type: "send"; id: string; text: string; at: number; author: Author; queued: boolean; toAgentId?: string; media?: MediaRef[] }
+  | {
+      type: "delivery";
+      id: string;
+      delivery: DeliveryState;
+      failure?: ChatMessage["failure"];
+      checkFailed?: boolean;
+    }
+  | { type: "remove"; id: string }
+  | { type: "event"; event: AgentEvent; sessionKey: string; agentName: string; at: number }
+  | { type: "stopRequested" }
+  | { type: "stopFailed" }
+  | { type: "dismissRun" }
+  /** The server reports no run in flight (after reconnect): an active run lost its end event. */
+  | { type: "serverIdle" };
+
+export const initialChatState: ChatState = { history: [], local: [], run: null };
+
+const emptyRun = (runId?: string): RunState => ({ runId, status: "running", text: "", thinking: false, tools: [] });
+
+function commit(state: ChatState, text: string, agentName: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage[] {
+  if (!text.trim() && !extra.widget) return state.local;
+  const id = `${state.run?.runId ?? "run"}-${state.local.length}-${at}`;
+  return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...extra }];
+}
+
+function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): ChatState {
+  const { event, agentName, at } = a;
+  // Events for other conversations, or without a session, never bleed into this one.
+  if (event.sessionKey !== a.sessionKey) return state;
+  const run = state.run;
+  const ended = !!run && (run.status === "failed" || run.status === "cancelled");
+  // A run that already ended never restarts from its own late events.
+  if (ended && event.type !== "run.started" && event.runId && event.runId === run?.runId) return state;
+  const active = ended ? null : run;
+  // Late events from an older run are ignored once a newer run is known.
+  if (event.type !== "run.started" && active?.runId && event.runId && event.runId !== active.runId) return state;
+  const agentId = event.agentId ?? active?.agentId;
+  const cur = { ...(active ?? emptyRun(event.runId)), agentName, agentId };
+  const content = contentText(event.payload?.content);
+
+  switch (event.type) {
+    case "run.started":
+      return { ...state, run: { ...emptyRun(event.runId), agentName, agentId } };
+    case "chunk":
+      return { ...state, run: { ...cur, text: cur.text + content, thinking: false, runId: cur.runId ?? event.runId } };
+    case "thinking":
+      return { ...state, run: { ...cur, thinking: true } };
+    case "activity":
+      return { ...state, run: cur };
+    case "tool.call": {
+      const id = String(event.payload?.id ?? `t${cur.tools.length}`);
+      return { ...state, run: { ...cur, thinking: false, tools: [...cur.tools, { id, done: false }] } };
+    }
+    case "tool.result": {
+      const id = event.payload?.id === undefined ? undefined : String(event.payload.id);
+      const idx = id ? cur.tools.findIndex((t) => t.id === id) : cur.tools.findIndex((t) => !t.done);
+      const tools = cur.tools.map((t, i) => (i === idx ? { ...t, done: true } : t));
+      return { ...state, run: { ...cur, tools } };
+    }
+    case "block.reply":
+    case "message": {
+      const widget = parseWidget(event.payload?.widget) ?? undefined;
+      const text = content || cur.text;
+      return { ...state, local: commit({ ...state, run: cur }, text, agentName, at, { widget }), run: { ...cur, text: "" } };
+    }
+    case "run.retrying": {
+      const attempt = typeof event.payload?.attempt === "number" ? event.payload.attempt : (cur.attempt ?? 1) + 1;
+      return { ...state, run: { ...cur, status: "retrying", attempt, text: "", thinking: false } };
+    }
+    case "run.completed": {
+      const text = cur.text || content;
+      return { ...state, local: commit({ ...state, run: cur }, text, agentName, at), run: null };
+    }
+    case "run.failed": {
+      const err = event.payload?.error;
+      const error = typeof err === "string" ? err : typeof event.payload?.message === "string" ? event.payload.message : undefined;
+      return {
+        ...state,
+        local: commit({ ...state, run: cur }, cur.text, agentName, at, { interrupted: "failed" }),
+        run: { ...emptyRun(cur.runId), agentName, agentId, status: "failed", error },
+      };
+    }
+    case "run.cancelled":
+      return {
+        ...state,
+        local: commit({ ...state, run: cur }, cur.text, agentName, at, { interrupted: "stopped" }),
+        run: { ...emptyRun(cur.runId), agentName, agentId, status: "cancelled" },
+      };
+    default:
+      return state;
+  }
+}
+
+export function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case "reset":
+      return { ...initialChatState, owner: action.owner, keep: action.keep, local: action.local ?? [] };
+    case "retag": {
+      const extra = (action.local ?? []).filter((k) => !state.local.some((m) => m.id === k.id));
+      return { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
+    }
+    case "resume":
+      // A finished run on screen (failed, interrupted, stopped) gives way to the one the server reports.
+      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), resumed: true } };
+    case "history": {
+      // Agent replies streamed on this device are in history now; own messages follow the rule.
+      const retired: ChatMessage[] = [];
+      const local = state.local.flatMap((m) => {
+        const kept = m.delivery ? reconcileLocal(m, action.messages) : null;
+        if (!kept) retired.push(m);
+        return kept ? [kept] : [];
+      });
+      return withSentFiles({ ...state, history: action.messages, local }, retired);
+    }
+    case "pin":
+      return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
+    case "older": {
+      const older = state.older;
+      if (!older || older.before === undefined || older.before !== action.from) return state;
+      const seen = new Set(older.messages.map((m) => m.id));
+      const added = action.messages.filter((m) => !seen.has(m.id));
+      return { ...state, older: { ...older, messages: [...added, ...older.messages], before: action.before } };
+    }
+    case "dropOlder":
+      return state.older ? { ...state, older: undefined } : state;
+    case "send":
+      return {
+        ...state,
+        local: [
+          ...state.local,
+          {
+            id: action.id,
+            author: action.author,
+            text: action.text,
+            at: action.at,
+            delivery: action.queued ? "queued" : "sending",
+            toAgentId: action.toAgentId,
+            ...(action.media?.length ? { media: action.media } : {}),
+            // Earlier identical messages still on their way (queued included) will land first;
+            // one already counted in history is not counted twice.
+            ownBefore:
+              ownCount(state.history, action.text) +
+              state.local.filter(
+                (m) =>
+                  sameWords(m.text) === sameWords(action.text) &&
+                  !m.landed &&
+                  !m.unconfirmed &&
+                  (m.delivery === "queued" || m.delivery === "sending" || m.delivery === "unknown" || m.delivery === "sent"),
+              ).length,
+          },
+        ],
+      };
+    case "delivery": {
+      // The same rule as a history load, against the history this state already holds.
+      const retired: ChatMessage[] = [];
+      const local = state.local.flatMap((m) => {
+        if (m.id !== action.id) return [m];
+        const kept = reconcileLocal(
+          { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed },
+          state.history,
+        );
+        if (!kept) retired.push(m);
+        return kept ? [kept] : [];
+      });
+      return withSentFiles({ ...state, local }, retired);
+    }
+    case "serverIdle":
+      return isRunActive(state.run) ? { ...state, run: null } : state;
+    case "remove":
+      // A check found the message in history: its files are listed there from now on.
+      return withSentFiles(
+        { ...state, local: state.local.filter((m) => m.id !== action.id) },
+        state.local.filter((m) => m.id === action.id),
+      );
+    case "event":
+      return onEvent(state, action);
+    case "stopRequested":
+      return state.run && (state.run.status === "running" || state.run.status === "retrying")
+        ? { ...state, run: { ...state.run, status: "stopping" } }
+        : state;
+    case "stopFailed":
+      return state.run?.status === "stopping" ? { ...state, run: { ...state.run, status: "running" } } : state;
+    case "dismissRun":
+      return state.run && (state.run.status === "failed" || state.run.status === "cancelled") ? { ...state, run: null } : state;
+  }
+}
+
+/**
+ * The one reconciliation rule for a message typed on this device, given its own delivery
+ * state and the history currently known. It depends only on those two, never on which of
+ * them arrived first, so a history load and a send reply give the same result in either order.
+ *
+ * A history match is evidence, not proof: it is counted (see `hasLanded`), and a message
+ * from someone else with the same words can look the same.
+ * - `sent`: the server acknowledged it. Retired once history holds it (compared with
+ *   `sameWords`), shown until then.
+ * - `sending`: hidden while history appears to hold it (no duplicate on screen); its own
+ *   reply still decides, so it can reappear.
+ * - `unknown`: always shown and never resent on its own. Marked "Couldn't confirm" while
+ *   history appears to hold it. Only the user's check retires it (`hasLanded` in `retry`).
+ * - `queued`, `failed`: always shown. A queued message has not left this device; a refusal
+ *   outranks any match.
+ * Returns null when the message is retired.
+ */
+export function reconcileLocal(m: ChatMessage, history: ChatMessage[]): ChatMessage | null {
+  const clean = { ...m, landed: undefined, unconfirmed: undefined };
+  switch (m.delivery) {
+    case "sent":
+      return hasLanded(history, m) ? null : clean;
+    case "sending":
+      return { ...clean, landed: hasLanded(history, m) || undefined };
+    case "unknown":
+      return { ...clean, unconfirmed: hasLanded(history, m) || undefined };
+    default:
+      return clean;
+  }
+}
+
+/** `state` remembering the file names of `retired` own messages that history took over. */
+function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
+  const added = retired.flatMap((m) => (m.media?.length ? [{ words: sameWords(m.text), names: m.media.map((f) => f.filename) }] : []));
+  return added.length ? { ...state, sentFiles: [...(state.sentFiles ?? []), ...added] } : state;
+}
+
+/**
+ * History with the file names of own messages sent from this device: each remembered list
+ * goes to the newest own copy of its words that has none yet, newest list first, so two
+ * messages with the same words keep their own files.
+ */
+function withFileNames(history: ChatMessage[], sent: SentFiles[] | undefined): ChatMessage[] {
+  if (!sent?.length) return history;
+  const out = [...history];
+  for (const files of [...sent].reverse()) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      const h = out[i];
+      if (h && !h.fileNames && h.author.kind !== "agent" && sameWords(h.text) === files.words) {
+        out[i] = { ...h, fileNames: files.names };
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/** Messages in display order: earlier pages read on request, confirmed history, then this device's local tail. */
+export function visibleMessages(state: ChatState): ChatMessage[] {
+  const shown = state.local.filter((m) => !m.landed);
+  const history = withFileNames(state.history, state.sentFiles);
+  const recent = shown.length ? [...history, ...shown] : history;
+  if (!state.older?.messages.length) return recent;
+  // A message the newest read also returned is shown once, where that read puts it.
+  const ids = new Set(history.map((m) => m.id));
+  const earlier = state.older.messages.filter((m) => !ids.has(m.id));
+  return earlier.length ? [...earlier, ...recent] : recent;
+}
+
+/**
+ * The form two copies of the same message are compared in. `chat.send` carries no client
+ * message id the server echoes back, so a copy is recognised by its words. The server may
+ * store them slightly differently: Unicode composition (Vietnamese text typed as
+ * decomposed characters), line endings, and spacing are therefore ignored. Anything else
+ * (another word, different case) is a different message.
+ */
+export function sameWords(text: string): string {
+  return text.normalize("NFC").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Messages in history that could be this user's copy of `text`. Clocks are never compared
+ * (client and server times differ). An unattributed message counts, because when in doubt
+ * a message must be treated as landed rather than sent twice; a named other person never does.
+ */
+export function ownCount(history: ChatMessage[], text: string): number {
+  const words = sameWords(text);
+  return history.filter((h) => sameWords(h.text) === words && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name)))
+    .length;
+}
+
+/** True when history holds more copies of the message than it did when it was sent. */
+export function hasLanded(history: ChatMessage[], m: ChatMessage): boolean {
+  return ownCount(history, m.text) > (m.ownBefore ?? 0);
+}
+
+/** True while an agent run is in flight (Stop is available). */
+export function isRunActive(run: RunState | null): boolean {
+  return !!run && (run.status === "running" || run.status === "retrying" || run.status === "stopping");
+}
