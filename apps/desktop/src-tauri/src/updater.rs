@@ -100,13 +100,20 @@ impl Updates {
 }
 
 /// Whether this install updates itself. On Linux only the AppImage does, and the AppImage
-/// runtime sets `APPIMAGE` to its path.
+/// runtime sets `APPIMAGE` to its path, which Tauri reads at start (`AppHandle::env`).
 fn self_updating(os: &str, appimage: Option<std::ffi::OsString>) -> bool {
     os != "linux" || appimage.is_some_and(|path| !path.is_empty())
 }
 
-fn initial_phase() -> Phase {
-    if self_updating(std::env::consts::OS, std::env::var_os("APPIMAGE")) {
+fn initial_phase<R: Runtime>(app: &AppHandle<R>) -> Phase {
+    #[cfg(target_os = "linux")]
+    let appimage = app.env().appimage;
+    #[cfg(not(target_os = "linux"))]
+    let appimage = {
+        let _ = app;
+        None
+    };
+    if self_updating(std::env::consts::OS, appimage) {
         Phase::Idle
     } else {
         Phase::Unavailable {
@@ -117,7 +124,11 @@ fn initial_phase() -> Phase {
 
 fn view<R: Runtime>(app: &AppHandle<R>) -> View {
     let state = app.state::<Updates>();
-    let phase = state.lock().phase.clone().unwrap_or_else(initial_phase);
+    let phase = state
+        .lock()
+        .phase
+        .clone()
+        .unwrap_or_else(|| initial_phase(app));
     View {
         current_version: app.package_info().version.to_string(),
         phase,
@@ -135,7 +146,7 @@ async fn check_and_download<R: Runtime>(app: AppHandle<R>) {
     {
         let state = app.state::<Updates>();
         let mut inner = state.lock();
-        let current = inner.phase.clone().unwrap_or_else(initial_phase);
+        let current = inner.phase.clone().unwrap_or_else(|| initial_phase(&app));
         let settled = matches!(
             current,
             Phase::Ready { .. }
