@@ -1,7 +1,8 @@
 import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
-import { useRuntime, useT } from "../../runtime";
+import { useLocale, useRuntime, useT } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
+import { conversationTitle, type TitleCopy } from "./conversation-title";
 import { convMessages } from "./messages";
 import { parseAgents, parseSessionsPage, type SessionsPage, type WireAgent, type WireSession } from "./parse";
 import { useConversationScope } from "./scope";
@@ -44,19 +45,29 @@ export function useSessions(enabled = true) {
   const { transport } = useRuntime();
   const scope = useConversationScope();
   const t = useT(convMessages);
-  const fallback = t("untitled");
+  const locale = useLocale();
+  // Agent names come from the same cached `agents.list` the sidebar reads; until it answers,
+  // rows are named without the agent and fill in when it does.
+  const agents = useAgents().data;
   const select = useCallback(
     (data: InfiniteData<SessionsPage>): SessionSummary[] => {
+      const nameOf = new Map((agents ?? []).map((a) => [a.id, a.name]));
+      const copy: TitleCopy = {
+        withAgent: (agent, when) => t("titleWithAgent", { agent, when }),
+        agentOnly: (agent) => t("titleAgentOnly", { agent }),
+        fresh: t("titleNew"),
+      };
       const seen = new Set<string>();
       const out: SessionSummary[] = [];
       for (const s of data.pages.flatMap((p): WireSession[] => p.sessions)) {
         if (seen.has(s.key)) continue;
         seen.add(s.key);
-        out.push({ ...s, title: s.title ?? fallback });
+        const agentName = s.agentId ? nameOf.get(s.agentId) : undefined;
+        out.push({ ...s, title: conversationTitle({ title: s.title, agentName, updatedAt: s.updatedAt }, copy, locale) });
       }
       return out;
     },
-    [fallback],
+    [agents, t, locale],
   );
   const queryKey = ["conversation", scope, "sessions.list"];
   const query = useInfiniteQuery({
