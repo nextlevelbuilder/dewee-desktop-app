@@ -24,6 +24,9 @@ import {
 import { typeRefusal } from "./use-attachments";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
+/** How long after a turn the conversation list is read again for the name the Gateway gives it. */
+const TITLE_SETTLE_MS = 8_000;
+
 type HistoryTarget = {
   scope: string;
   agentId?: string;
@@ -188,6 +191,18 @@ export function useChatSession(target: ChatTarget | null) {
   const ownerNow = useRef(owner);
   ownerNow.current = owner;
   const queryClient = useQueryClient();
+  // The Gateway names a conversation from its first exchange, after the turn ends and off the
+  // turn's path. The list is read again once the turn is sent and once more a little later, so
+  // a new name reaches the sidebar, header and composer without a reload. Both reads are
+  // ordinary list reads under this account and workspace; a switch meanwhile reads the new one.
+  const titleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(titleTimer.current), []);
+  const refreshTitles = useCallback(() => {
+    const key = ["conversation", scope, "sessions.list"];
+    void queryClient.invalidateQueries({ queryKey: key });
+    clearTimeout(titleTimer.current);
+    titleTimer.current = setTimeout(() => void queryClient.invalidateQueries({ queryKey: key }), TITLE_SETTLE_MS);
+  }, [queryClient, scope]);
   /** The conversation under the shell's account and workspace; the owner may change within it as verification does. */
   const base = conversation ? JSON.stringify([scope, conversation]) : undefined;
   const lastBase = useRef<string | undefined>(undefined);
@@ -530,6 +545,7 @@ export function useChatSession(target: ChatTarget | null) {
         const files = media?.length ? { media } : {};
         await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true, ...files });
         settleSend(from, id, { delivery: "sent" });
+        refreshTitles();
       } catch (err) {
         const f = sendFailure(err, transport.state());
         // A rate limit's wait, bounded as for every other request (`clampRetryAfter`). It holds
@@ -562,7 +578,7 @@ export function useChatSession(target: ChatTarget | null) {
         sendsInFlight.delete(id);
       }
     },
-    [transport, agentId, sessionKey, routing],
+    [transport, agentId, sessionKey, routing, refreshTitles],
   );
 
   /**
