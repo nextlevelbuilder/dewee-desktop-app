@@ -253,6 +253,31 @@ describe("history paging", () => {
     ]);
     expect(mapHistory(raw).messages[0]?.id).toBeUndefined();
   });
+
+  it("keeps the files a turn holds by kind and name, never their signed path", () => {
+    const shot = { id: "u1", kind: "image", mime_type: "image/png", path: "/v1/files/ws/shot.png?ft=secret" };
+    const raw = {
+      messages: [
+        { role: "assistant", content: "Screenshot's in", media_refs: [shot] },
+        { role: "tool", content: "raw tool output", media_refs: [shot, { kind: "binary", path: "/x" }] },
+        { role: "assistant", content: "", media_refs: [{ mime_type: "application/pdf", path: "/a/report.pdf" }] },
+      ],
+    };
+    const out = mapHistory(raw, 0).messages;
+    const image = { kind: "image", name: "shot.png", mimeType: "image/png" };
+    expect(out).toEqual([
+      { id: "p0", role: "assistant", content: "Screenshot's in", createdAt: undefined, attachments: [image] },
+      { id: "p1", role: "assistant", content: "", createdAt: undefined, attachments: [image] },
+      {
+        id: "p2",
+        role: "assistant",
+        content: "",
+        createdAt: undefined,
+        attachments: [{ kind: "document", name: "report.pdf", mimeType: "application/pdf" }],
+      },
+    ]);
+    expect(JSON.stringify(out)).not.toContain("ft=");
+  });
 });
 
 describe("conversation list paging", () => {

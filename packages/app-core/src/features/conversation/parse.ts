@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentEventType } from "@dewee/core";
+import { type AgentEvent, type AgentEventType, historyAttachments } from "@dewee/core";
 import { WireShapeError } from "./errors";
 import type { Author, ChatMessage, SessionSummary, StepStatus, WidgetData } from "./types";
 
@@ -181,7 +181,10 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
     if (role !== "user" && role !== "assistant") return; // system/tool frames are not conversation
     const widget = parseWidget(raw.widget) ?? undefined;
     const text = contentText(raw.content);
-    if (!text && !widget) return;
+    const attachments = Array.isArray(raw.attachments)
+      ? historyAttachments(raw.attachments.map((a) => (isRec(a) ? { kind: a.kind, mime_type: a.mimeType, path: a.name } : a)))
+      : [];
+    if (!text && !widget && !attachments.length) return;
     const t = isRec(raw.thread) ? raw.thread : undefined;
     out.push({
       id: str(raw.id) ?? `h-${i}`,
@@ -189,6 +192,7 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
       text,
       at: parseTime(raw.timestamp ?? raw.createdAt),
       widget,
+      ...(attachments.length ? { attachments } : {}),
       forName: str(raw.forName),
       seenBy: str(raw.seenBy),
       edited: raw.edited === true || undefined,
