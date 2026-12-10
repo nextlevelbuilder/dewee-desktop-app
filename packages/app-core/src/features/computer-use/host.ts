@@ -66,6 +66,31 @@ export interface ComputerUseView {
   grantFailed?: ComputerUseGrantFailed;
 }
 
+/** A macOS permission Computer Use needs. */
+export type ComputerUsePermission = "accessibility" | "screen-recording";
+
+/**
+ * Where a permission stands: `needed` (not asked yet: the button shows macOS's prompt),
+ * `asked` (still off: the button opens its System Settings pane) or `granted`.
+ */
+export type ComputerUsePermissionStep = "granted" | "needed" | "asked";
+
+export interface ComputerUsePermissions {
+  accessibility: ComputerUsePermissionStep;
+  screenRecording: ComputerUsePermissionStep;
+}
+
+const STEPS: ReadonlySet<string> = new Set<ComputerUsePermissionStep>(["granted", "needed", "asked"]);
+
+/** The host's permission steps, checked: anything it does not know reads as none. */
+export function parseComputerUsePermissions(raw: unknown): ComputerUsePermissions | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { accessibility, screenRecording } = raw as Record<string, unknown>;
+  if (typeof accessibility !== "string" || !STEPS.has(accessibility)) return null;
+  if (typeof screenRecording !== "string" || !STEPS.has(screenRecording)) return null;
+  return { accessibility, screenRecording } as ComputerUsePermissions;
+}
+
 /** The desktop host's Computer Use, as the app uses it. */
 export interface ComputerUseHost {
   view(): ComputerUseView;
@@ -79,6 +104,15 @@ export interface ComputerUseHost {
   retry(): void;
   /** The person has read that an approval did not take effect. */
   dismissGrantFailed(): void;
+  /**
+   * Where the macOS permissions stand; null where there is nothing to show (not macOS, or no
+   * broker in this build). Never prompts. Absent in hosts without the steps.
+   */
+  permissions?(): Promise<ComputerUsePermissions | null>;
+  /** macOS's own prompt the first time, then the permission's System Settings pane. */
+  requestPermission?(permission: ComputerUsePermission): Promise<void>;
+  /** Quits and reopens Dewee, which macOS needs before a new Screen Recording grant applies. */
+  restartApp?(): void;
 }
 
 export const COMPUTER_USE_OFF: ComputerUseView = {

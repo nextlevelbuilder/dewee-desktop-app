@@ -13,6 +13,7 @@ mod consent;
 pub(crate) mod gateway;
 mod native_prompt;
 mod opt_in;
+mod permissions;
 mod process;
 mod relay_url;
 mod supervisor;
@@ -31,8 +32,10 @@ use consent::Locale;
 use gateway::{Gateway, SessionGateway};
 use native_prompt::{NativeFolderPicker, NativePrompter};
 use opt_in::OptInStore;
+use permissions::{MacPermissions, Permission, PermissionsView};
 use process::{sidecar_path, Os, SidecarLauncher};
 use supervisor::{Command, Config, Deps, Handle, APPROVAL_TIMEOUT, CONSENT_TIMEOUT};
+use tauri_plugin_opener::OpenerExt;
 pub use view::ComputerUseView;
 
 /// The event the WebView follows for Computer Use changes.
@@ -40,8 +43,8 @@ pub const EVENT: &str = "dewee://computer-use";
 /// The broker's folder in the app data folder.
 const DATA_DIR: &str = "computer-use";
 
-/// The supervisor the commands talk to.
-pub struct ComputerUse(Handle);
+/// The supervisor the commands talk to, and the macOS permission steps.
+pub struct ComputerUse(Handle, MacPermissions);
 
 /// Starts the supervisor for this app. `session` is none in a build without sign-in, where
 /// Computer Use shows as not in this build.
@@ -52,6 +55,7 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
         .ok()
         .and_then(|exe| sidecar_path(&exe, &identifier))
         .unwrap_or_default();
+    let permissions = MacPermissions::new(Some(program.clone()));
     let cfg = Config::new(
         identifier,
         app_data.as_ref().map(|dir| dir.join(DATA_DIR)),
@@ -78,7 +82,7 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
     };
     // The supervisor's tasks run on the app's async runtime.
     let handle = tauri::async_runtime::block_on(async move { supervisor::start(cfg, deps) });
-    ComputerUse(handle)
+    ComputerUse(handle, permissions)
 }
 
 /// A workspace id as the client API takes it in a path.
@@ -152,6 +156,37 @@ pub fn computer_use_retry(state: State<'_, ComputerUse>) {
 #[tauri::command]
 pub fn computer_use_dismiss_grant_failed(state: State<'_, ComputerUse>) {
     state.0.send(Command::DismissGrantFailed);
+}
+
+/// Where each macOS permission Computer Use needs stands; none where there is nothing to
+/// show (not macOS, or no broker in this build). Never prompts.
+#[tauri::command]
+pub async fn computer_use_permissions(
+    state: State<'_, ComputerUse>,
+) -> Result<Option<PermissionsView>, ()> {
+    Ok(state.1.view().await)
+}
+
+/// The person pressed a permission step's button: macOS's own prompt the first time, then
+/// that permission's System Settings pane.
+#[tauri::command]
+pub async fn computer_use_request_permission(
+    app: AppHandle,
+    state: State<'_, ComputerUse>,
+    permission: Permission,
+) -> Result<(), String> {
+    if let Some(url) = state.1.press(permission).await {
+        app.opener()
+            .open_url(url, None::<&str>)
+            .map_err(|_| "System Settings could not be opened.".to_string())?;
+    }
+    Ok(())
+}
+
+/// Quits and reopens Dewee, which macOS needs before a new Screen Recording grant applies.
+#[tauri::command]
+pub fn computer_use_restart_app(app: AppHandle) {
+    app.restart();
 }
 
 #[cfg(test)]

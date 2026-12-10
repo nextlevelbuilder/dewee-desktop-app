@@ -3,6 +3,7 @@ export {
   COMPUTER_USE_OFF,
   type ComputerUseHost,
   type ComputerUseView,
+  parseComputerUsePermissions,
   parseComputerUseView,
 } from "./features/computer-use/host";
 export { ComputerUseBar } from "./features/computer-use/host-controls";
