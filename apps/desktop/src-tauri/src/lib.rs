@@ -217,10 +217,10 @@ pub fn run() {
             // Computer Use runs only under the signed-in session; a build that cannot sign
             // in shows it as unavailable.
             app.manage(computer_use::init(app.handle(), session.manager()));
-            app.manage(Started(refused.is_none()));
             // In-app updates: a background check shortly after launch (src/updater.rs).
             app.manage(updater::Updates::default());
             updater::check_after_launch(app.handle());
+            app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
