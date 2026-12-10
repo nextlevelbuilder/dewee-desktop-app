@@ -57,16 +57,16 @@ describe("desktop release workflow", () => {
     expect(build).toContain(`VITE_DEWEE_CLOUD_ISSUER: \${{ ${BETA} && vars.DEWEE_STAGING_ISSUER || '' }}`);
     // The beta identity only for the beta identity (dev betas), and nowhere else.
     expect(build).toContain(
-      "${{ needs.version.outputs.identity == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}",
+      `\${{ needs.version.outputs.identity == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}`,
     );
-    expect(workflow).toContain("[ \"$CHANNEL\" = beta ] && IDENTITY=beta");
+    expect(workflow).toContain('[ "$CHANNEL" = beta ] && IDENTITY=beta');
     expect(workflow.match(/--config [^ ]*tauri\.beta\.conf\.json/g)).toHaveLength(1);
   });
 
   it("signs Windows with SSL.com only on public-beta and stable", () => {
     const build = desktop().find((s) => s.includes("tauri-apps/tauri-action")) ?? "";
     expect(build).toContain(
-      "${{ runner.os == 'Windows' && needs.version.outputs.channel != 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.windows-signing.conf.json', github.workspace) || '' }}",
+      `\${{ runner.os == 'Windows' && needs.version.outputs.channel != 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.windows-signing.conf.json', github.workspace) || '' }}`,
     );
     expect(workflow.match(/tauri\.windows-signing\.conf\.json/g)).toHaveLength(1);
     const vars = desktop().find((s) => s.includes("name: Signing variables (Windows")) ?? "";
@@ -76,7 +76,7 @@ describe("desktop release workflow", () => {
   it("releases beta on push to dev and signed channels only by dispatch from main", () => {
     expect(workflow).toMatch(/push:\n {4}branches: \[dev\]\n/);
     expect(workflow).toContain("main:public-beta) CHANNEL=public-beta; SUFFIX=rc ;;");
-    expect(workflow).toContain("main:stable) CHANNEL=stable; SUFFIX=\"\" ;;");
+    expect(workflow).toContain('main:stable) CHANNEL=stable; SUFFIX="" ;;');
     expect(job("full-suite")).toContain("needs.version.outputs.channel != 'beta'");
   });
 
