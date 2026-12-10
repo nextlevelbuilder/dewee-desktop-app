@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Authenticode-sign one Windows file with SSL.com eSigner (CodeSignTool), then verify it.
 #
-# Called by Tauri's bundle.windows.signCommand (tauri.windows-signing.conf.json) for the
+# Called by Tauri's bundle.windows.signCommand (tauri.windows-signing.conf.json), through Git
+# Bash by full path because a bare `bash` resolves to the WSL launcher on the runner, for the
 # app executable, the sidecars and the NSIS installer. Runs in Git Bash on the Windows
 # runner. Used only for the public-beta and stable channels: eSigner signatures are a
 # yearly quota shared with other products, so dev betas stay unsigned.
