@@ -1116,6 +1116,17 @@ body {
 .shell-main > * {
   min-height: 0;
 }
+/* Routed screen frame: a screen's side column and its main sit in one row. */
+.shell-route {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.shell-route > :only-child {
+  flex: 1;
+  min-width: 0;
+}
 .sysbanner {
   display: flex;
   align-items: center;
