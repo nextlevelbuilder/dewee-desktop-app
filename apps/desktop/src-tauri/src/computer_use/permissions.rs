@@ -27,8 +27,6 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Permission; 2] = [Permission::Accessibility, Permission::ScreenRecording];
-
     /// The exact System Settings pane. Fixed here: the WebView never names a URL.
     pub fn settings_url(self) -> &'static str {
         match self {
