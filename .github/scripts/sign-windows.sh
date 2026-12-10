@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Authenticode-sign one Windows file with SSL.com eSigner (CodeSignTool), then verify it.
 #
-# Called by Tauri's bundle.windows.signCommand (tauri.windows-signing.conf.json) for the
+# Called by Tauri's bundle.windows.signCommand (tauri.windows-signing.conf.json), through Git
+# Bash by full path because a bare `bash` resolves to the WSL launcher on the runner, for the
 # app executable, the sidecars and the NSIS installer. Runs in Git Bash on the Windows
 # runner. Used only for the public-beta and stable channels: eSigner signatures are a
 # yearly quota shared with other products, so dev betas stay unsigned.
@@ -12,6 +13,12 @@ set -euo pipefail
 
 fail() { echo "::error::sign-windows: $*" >&2; exit 1; }
 info() { echo "sign-windows: $*"; }
+
+# Git Bash paths: RUNNER_TEMP arrives as D:\a\_temp, and a backslash path makes
+# sha256sum escape its output. Windows programs (Java, PowerShell) get cygpath -w paths.
+tmp_root="${RUNNER_TEMP:-/tmp}"
+command -v cygpath >/dev/null 2>&1 && tmp_root="$(cygpath -u "$tmp_root")"
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else echo "$1"; fi; }
 
 target="${1:-}"
 [[ -n "$target" && -f "$target" ]] || fail "no file to sign: '${target}'"
@@ -28,12 +35,12 @@ readonly CODESIGNTOOL_VERSION="v1.3.3"
 readonly CODESIGNTOOL_URL="https://www.ssl.com/download/codesigntool-for-linux-and-macos/"
 readonly CODESIGNTOOL_SHA256="ecdb16fb60c9be1145f450924b8b1e615bee08ac45180d5f66b47712a223a6ec"
 
-cache="${RUNNER_TEMP:-/tmp}/codesigntool-${CODESIGNTOOL_VERSION}"
+cache="$tmp_root/codesigntool-${CODESIGNTOOL_VERSION}"
 if [[ ! -f "$cache/CodeSignTool.sh" ]]; then
   rm -rf "$cache" && mkdir -p "$cache"
   info "downloading CodeSignTool ${CODESIGNTOOL_VERSION}"
   curl -fsSL --retry 3 -o "$cache.zip" "$CODESIGNTOOL_URL"
-  observed="$(sha256sum "$cache.zip" | awk '{print $1}')"
+  observed="$(sha256sum < "$cache.zip" | awk '{print $1}')"
   [[ "$observed" == "$CODESIGNTOOL_SHA256" ]] \
     || fail "CodeSignTool SHA256 mismatch: expected $CODESIGNTOOL_SHA256, observed $observed"
   unzip -q "$cache.zip" -d "$cache"
@@ -44,7 +51,7 @@ if [[ ! -f "$cache/CodeSignTool.sh" ]]; then
   chmod +x "$cache/CodeSignTool.sh"
 fi
 
-work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/dewee-sign.XXXXXX")"
+work="$(mktemp -d "$tmp_root/dewee-sign.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 name="$(basename "$target")"
 abs_target="$(cd "$(dirname "$target")" && pwd)/$name"
@@ -59,8 +66,8 @@ for attempt in 1 2 3; do
         -password="$SSL_ESIGNER_PASSWORD" \
         -totp_secret="$SSL_ESIGNER_TOTP_SECRET" \
         -credential_id="$SSL_ESIGNER_CREDENTIAL_ID" \
-        -input_file_path="$abs_target" \
-        -output_dir_path="$work" ) && [[ -f "$work/$name" ]]; then
+        -input_file_path="$(winpath "$abs_target")" \
+        -output_dir_path="$(winpath "$work")" ) && [[ -f "$work/$name" ]]; then
     ok=true; break
   fi
   [[ "$attempt" -lt 3 ]] && sleep $((attempt * 5))
@@ -69,7 +76,7 @@ done
 
 # The signature and its timestamp must verify on Windows itself before the file is used.
 status="$(powershell.exe -NoProfile -Command \
-  "\$s = Get-AuthenticodeSignature -LiteralPath '$(cygpath -w "$work/$name")'; \"\$(\$s.Status) \$([bool]\$s.TimeStamperCertificate)\"" | tr -d '\r')"
+  "\$s = Get-AuthenticodeSignature -LiteralPath '$(winpath "$work/$name")'; \"\$(\$s.Status) \$([bool]\$s.TimeStamperCertificate)\"" | tr -d '\r')"
 [[ "$status" == "Valid True" ]] || fail "$name did not verify after signing (status: $status)"
 
 mv -f "$work/$name" "$abs_target"
