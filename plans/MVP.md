@@ -77,3 +77,6 @@ Keep R01–R49 and prior detailed packages. First MVP is a useful release, not a
 ## Independent interaction/live capability program
 
 [Desktop/Web #212](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/212) and [design](../docs/MULTIMODAL-LIVE-WORKSPACE.md) coordinate I0/I1/L0–L6 and E3 review with upstream #3463. Reuse #122/#121 and existing app lane issues, #213 media and #214 live. Core G7 not blocked by optional live capabilities; no removal of D23 design features.
+## Independent post-MVP Adaptive Intelligence lane
+
+[Epic #342](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/342) / [design](../docs/ADAPTIVE-INTELLIGENCE.md): V0 baseline; V1 suggestions #343 and existing editor/timeline owners; V2 Gateway loop; V3/V5 #344 and existing device/DevBox; V4 approved catalog/renderer; V6 Gateway cache experiment; V7 outcomes/learning. G7 unaffected. Gate each measured outcome independently.

@@ -152,3 +152,6 @@ Source review: Dewee client main 18788a9, public product/protocol/research docum
 ## Interaction, media and voice UX / AX / DX / CX
 
 [Live Workspace standards](MULTIMODAL-LIVE-WORKSPACE.md) require scoped @ / # $ discovery, IME-safe native/keyboard/touch, media preview and recovery, voice/click/text action parity, per-track consent, agent roster/roles, translated track labels, provenance review and cross-device task continuity. Reuse typed SDK/catalog/manifest and generated contracts; no new package standard. Real-device and provider evidence, explicit unsupported capability.
+## Cognitive continuity and optional intelligence
+
+[Adaptive UX/AX/DX/CX standards](ADAPTIVE-INTELLIGENCE.md): stable semantic anchors, complete protected draft envelope, atomic outbox, IME/selection and accessibility, no late overwrite or focus/layout jump. Local/empty fallback, no optional inference critical path or default cloud draft egress. Shared typed actions and receipts; measure actual accepted outcomes, latency/cost and recovery on supported hosts.

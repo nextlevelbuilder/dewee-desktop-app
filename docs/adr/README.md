@@ -18,6 +18,7 @@
 | [0012](0012-portable-plugins.md) | Portable Agent Plugins and vendor compatibility |
 | [0013](0013-multimodal-live-workspace.md) | Multimodal live workspace: typed @ / # / $ interaction, live media and adaptive agent participation (planning) |
 | [0014](0014-mini-app-dual-runtime-and-unified-manifest.md) | Unified dual-runtime mini-app architecture, WebMCP-compatible SDK, and canonical UI manifest overlay |
+| [0015](0015-adaptive-intelligence.md) | Adaptive intelligence: outcome-driven post-MVP slices with per-consumer opt-in |
 
 D21 records MVP-first execution sequencing in [decision brief](../../DECISIONS.md) and [MVP roadmap](../../plans/MVP.md); no existing architecture ADR is superseded.
 

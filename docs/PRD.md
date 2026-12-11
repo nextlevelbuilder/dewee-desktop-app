@@ -212,3 +212,6 @@ p95 durable message ACK <=300 ms and room delivery <=500 ms in the same test reg
 ## Owner-approved interaction and Live Workspace expansion
 
 [D25–D27 / C-D3-E3 design](MULTIMODAL-LIVE-WORKSPACE.md) adds typed @ / # $, multimodal assets, spoken interaction, camera/screen, group live sessions, interpretation, adaptive agent roles and E3 review/knowledge lifecycle. #122/#121/#213/#214 own client delta under #212. This extends target scope without changing D23 mini-app lane gates, G7 or production readiness. Native mobile separately implements shared schemas.
+## Post-MVP adaptive intelligence outcomes
+
+[Design](ADAPTIVE-INTELLIGENCE.md) and #342: protected composer and semantic reading continuity, optional 0–3 contextual suggestions, intelligent approved widget selection, eligible execution profiles, safe remote and local-node execution, verified results and privacy-aware learning. Existing MVP scope and ownership unchanged; no claims of implementation.

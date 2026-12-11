@@ -73,3 +73,6 @@ Proposed dewee-client-ext CLI: init, dev (fixture-only), validate, test, pack, i
 ## Cross-modal contribution semantics
 
 See [interaction design](MULTIMODAL-LIVE-WORKSPACE.md): $ selects installed/bound mini-app, / discovers declared commands, typed action proposals shared by click/text/voice/agent. No new manifest format; current #151/#175–#177 host/lane and shared-room gates unchanged. Native mobile consumes approved catalog/schema only after conformance.
+## Adaptive presentation selection
+
+[Adaptive design](ADAPTIVE-INTELLIGENCE.md) chooses only existing approved catalog IDs and typed actions. ADR 0014, personal-DM and host isolation gates remain unchanged; no additional manifest or renderer.

@@ -140,3 +140,6 @@ The decision IDs in [DECISIONS.md](../DECISIONS.md) are the initial ADR register
 ## Independent multimodal live plane
 
 See [Multimodal Live Workspace](MULTIMODAL-LIVE-WORKSPACE.md). Client uses scoped media transport/session, typed discovery/actions and existing Gateway authority. WebRTC/SFU, LiveKit/Gemini candidates require L0; media frames never durable chat. Server task/room/approval/knowledge remain canonical; adaptive/consent and retention enforced server-side. No new backend or mobile React UI.
+## Adaptive Intelligence (independent post-MVP lane)
+
+[ADR 0015](adr/0015-adaptive-intelligence.md) and [design](ADAPTIVE-INTELLIGENCE.md): Gateway owns decision contracts, routing, policy, task and outcome. Client preserves native/host boundaries, scoped revision-safe interaction and typed capabilities. Optional supervised desktop execution node with one proven adapter, not a new server. No competing decision engine.

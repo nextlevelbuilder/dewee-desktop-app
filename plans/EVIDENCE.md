@@ -33,3 +33,13 @@ For each gate: exact scenario/user/role/scope (synthetic IDs only), pinned Dewee
 | L0–L6 / D3 / E3 | #214 | NOT TESTED |
 
 See [multimodal design](../docs/MULTIMODAL-LIVE-WORKSPACE.md). No change to previously recorded gate evidence.
+
+## Independent Adaptive Intelligence evidence (post-MVP)
+
+| Slice | Owner | Status |
+|---|---|---|
+| V1 protected interaction / suggestions | #343 + existing composer/timeline owners | NOT TESTED |
+| V3/V5 execution target journey | #344 | NOT TESTED |
+| V0/V2/V4/V6/V7 contracts/outcomes | #342 + owning Gateway issues | NOT TESTED |
+
+[Design and gates](../docs/ADAPTIVE-INTELLIGENCE.md). No existing acceptance status changed.
