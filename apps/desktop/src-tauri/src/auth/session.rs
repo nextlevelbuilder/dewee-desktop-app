@@ -15,6 +15,7 @@
 //! - Secure-store calls run on blocking threads; listing reads a cached copy.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1008,7 +1009,9 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            .append_pair("scope", "workspaces chat");
+            // `computer` is granted only while the workspace has Computer Use on; otherwise
+            // the server drops it and every other feature works as before.
+            .append_pair("scope", "workspaces chat computer");
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -1881,7 +1884,12 @@ fn expiry(expires_in: u64) -> Instant {
 fn new_sign_in_id() -> Option<String> {
     let mut bytes = [0u8; 12];
     getrandom::fill(&mut bytes).ok()?;
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    let mut id = String::with_capacity(24);
+    for b in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    Some(id)
 }
 
 fn now_ms() -> u64 {
@@ -1893,4 +1901,206 @@ fn now_ms() -> u64 {
 
 fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// What enrolling this installation for Computer Use sends: the install key's public half
+/// (`ed25519:` and standard base64) and what the installation is.
+pub struct ComputerEnrollment<'a> {
+    pub public_key: &'a str,
+    pub platform: &'a str,
+    pub broker_version: &'a str,
+}
+
+/// A relay key for one enrolled installation. The key is a credential: it has no `Display`
+/// or `Serialize`, its `Debug` shows nothing of it, and it goes only to the broker.
+pub struct ComputerTicket {
+    pub device_id: String,
+    pub relay_key: Secret,
+    /// The Gateway's socket, when the server names one.
+    pub ws_url: Option<String>,
+}
+
+impl std::fmt::Debug for ComputerTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComputerTicket")
+            .field("device_id", &self.device_id)
+            .field("relay_key", &"..")
+            .field("ws_url", &self.ws_url)
+            .finish()
+    }
+}
+
+/// The longest relay key taken, as the broker bounds it.
+const MAX_RELAY_KEY_BYTES: usize = 4096;
+/// The longest socket URL taken, as the broker bounds it.
+const MAX_WS_URL_BYTES: usize = 2048;
+
+impl SessionManager {
+    /// Enrol this installation's install key in a workspace for the signed-in person and
+    /// answer its device id. Enrolling the same key again answers the same device.
+    pub async fn computer_enroll(
+        &self,
+        workspace_id: &str,
+        enrollment: &ComputerEnrollment<'_>,
+    ) -> Result<String, ClientError> {
+        let path = workspace_path(workspace_id, "computer/enroll")?;
+        let body = json!({
+            "public_key": enrollment.public_key,
+            "platform": enrollment.platform,
+            "broker_version": enrollment.broker_version,
+        });
+        let answer = self
+            .post(path, body, Call::SideEffect)
+            .await
+            .map_err(computer_error)?;
+        enrolled_device(&answer).ok_or_else(computer_unreadable)
+    }
+
+    /// A short-lived relay key for an enrolled installation. The key it replaces is revoked
+    /// by the server.
+    pub async fn computer_ticket(
+        &self,
+        workspace_id: &str,
+        device_id: &str,
+    ) -> Result<ComputerTicket, ClientError> {
+        let path = workspace_path(workspace_id, "computer/ticket")?;
+        if !valid_device_id(device_id) {
+            return Err(ClientError::invalid("invalid device id"));
+        }
+        let body = json!({ "device_id": device_id });
+        let answer = self
+            .post(path, body, Call::SideEffect)
+            .await
+            .map_err(computer_error)?;
+        computer_ticket_from(&answer, device_id).ok_or_else(computer_unreadable)
+    }
+}
+
+/// A Computer Use refusal in fixed words: the code and the relay code stay, so the host can
+/// tell an off switch from a failure, and nothing of the server's text is kept.
+fn computer_error(error: ClientError) -> ClientError {
+    let relay = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("relay_code"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let status = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("status"))
+        .cloned();
+    let mut out = ClientError::new(error.code, "The server refused the Computer Use request.");
+    out.retryable = error.retryable;
+    out.retry_after_ms = error.retry_after_ms;
+    out.details = Some(match status {
+        Some(status) => json!({ "relay_code": relay, "status": status }),
+        None => json!({ "relay_code": relay }),
+    });
+    out
+}
+
+fn computer_unreadable() -> ClientError {
+    ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+        .with_relay_code(UNEXPECTED_ANSWER)
+}
+
+/// An id the broker takes as a device id: ASCII letters, digits and `.` `_` `:` `-`, at
+/// most 128 bytes.
+fn valid_device_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `{device: {id, ...}, created}`: the enrolled device id.
+fn enrolled_device(answer: &Value) -> Option<String> {
+    let id = answer.get("device")?.get("id")?.as_str()?;
+    valid_device_id(id).then(|| id.to_string())
+}
+
+/// `{device_id, api_key: {id, key, expires_at}, ws_url?}`, for the device asked about. The
+/// key must be printable ASCII within the broker's bound; `ws_url` is kept as given, within
+/// its bound, for the host to check.
+fn computer_ticket_from(answer: &Value, device_id: &str) -> Option<ComputerTicket> {
+    if answer.get("device_id")?.as_str()? != device_id {
+        return None;
+    }
+    let key = answer.get("api_key")?.get("key")?.as_str()?;
+    if !(1..=MAX_RELAY_KEY_BYTES).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    let ws_url = match answer.get("ws_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(url)) if url.len() <= MAX_WS_URL_BYTES => Some(url.clone()),
+        Some(_) => return None,
+    };
+    Some(ComputerTicket {
+        device_id: device_id.to_string(),
+        relay_key: Secret::new(key.to_string()),
+        ws_url,
+    })
+}
+
+#[cfg(test)]
+mod computer_tests {
+    use super::*;
+
+    const DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+
+    #[test]
+    fn reads_the_enrolled_device_id() {
+        let answer = json!({ "device": { "id": DEVICE, "name": "Mac", "platform": "macos" }, "created": true });
+        assert_eq!(enrolled_device(&answer).as_deref(), Some(DEVICE));
+        assert_eq!(enrolled_device(&json!({ "device": { "id": "a b" } })), None);
+        assert_eq!(enrolled_device(&json!({ "id": DEVICE })), None);
+    }
+
+    #[test]
+    fn reads_a_ticket_and_never_shows_its_key() {
+        let answer = json!({ "device_id": DEVICE, "api_key": { "id": "k1", "key": "rk_secret_value", "expires_at": "x" }, "ws_url": "wss://gw.example/ws" });
+        let ticket = computer_ticket_from(&answer, DEVICE).unwrap();
+        assert_eq!(ticket.relay_key.expose(), "rk_secret_value");
+        assert_eq!(ticket.ws_url.as_deref(), Some("wss://gw.example/ws"));
+        let shown = format!("{ticket:?}");
+        assert!(!shown.contains("rk_secret_value"), "{shown}");
+
+        let no_url = json!({ "device_id": DEVICE, "api_key": { "key": "rk" } });
+        assert_eq!(computer_ticket_from(&no_url, DEVICE).unwrap().ws_url, None);
+        // Another device, a key with a space or none, or a ws_url that is not text: refused.
+        assert!(computer_ticket_from(&answer, "other").is_none());
+        for bad in [
+            json!({ "device_id": DEVICE, "api_key": { "key": "has space" } }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "" } }),
+            json!({ "device_id": DEVICE, "api_key": {} }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "rk" }, "ws_url": 7 }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "k".repeat(MAX_RELAY_KEY_BYTES + 1) } }),
+        ] {
+            assert!(computer_ticket_from(&bad, DEVICE).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_codes_and_none_of_the_server_text() {
+        let server = ApiError::Status {
+            status: 404,
+            code: "client_unavailable".into(),
+            message: "server text rk_secret_value".into(),
+            retry_after_seconds: None,
+            reason: Some("computer_use_disabled".into()),
+        };
+        let refused = computer_error(map_api_error(&server, true));
+        assert_eq!(refused.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            refused.message,
+            "The server refused the Computer Use request."
+        );
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
 }

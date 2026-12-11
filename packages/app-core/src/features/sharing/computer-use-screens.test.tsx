@@ -37,7 +37,7 @@ describe("Consent copy", () => {
 
 describe("Devices", () => {
   it("lists demo devices read-only and shows the consent prompt only as a marked specimen", async () => {
-    setup(Devices);
+    setup(Devices, { capabilities: { "device-grants": "demo" } });
     expect(await screen.findByText("1 active grant")).toBeTruthy();
     expect(screen.getByText("offline")).toBeTruthy();
     expect(screen.getByText("limited")).toBeTruthy();

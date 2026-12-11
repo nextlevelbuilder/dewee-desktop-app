@@ -17,12 +17,6 @@ import type { FeatureId, GateReason } from "./capabilities";
 import type { ClientMethod } from "./protocol";
 import { type RequestOptions, RpcError, type Transport } from "./transport";
 
-/**
- * The entry name of the capability read's top-level Computer Use switch
- * (`computer_use: {state, reason?}`), which sits beside `features`, not inside it.
- */
-export const COMPUTER_USE = "computer_use";
-
 /** One route group's state as the server reports it. */
 export type ServerCapabilityState = "on" | "off" | "scope_required" | "forbidden" | "unsupported";
 
@@ -70,9 +64,14 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "spend-caps": ["usage.caps", "usage.caps_write"],
   // The status read of a conversation's run in flight, which a reopened conversation re-attaches to.
   "run-status": ["chat.run_status"],
-  // Desktop (Computer Use) grants on the Devices screen, behind the read's top-level
-  // `computer_use` switch. `computer-use` itself (control) has no entry and stays dark.
-  "desktop-grants": [COMPUTER_USE],
+  // The workspace's Computer Use switch. The server reports it at the top level of the read,
+  // beside `features`, as `computer_use: {state}`; `parseCapabilityRead` files it under this name.
+  "computer-use": ["computer_use"],
+  // Desktop (Computer Use) grants on the Devices screen, behind the same top-level switch.
+  "desktop-grants": ["computer_use"],
+  // PROPOSAL: the device grants read and revoke (`devices.grants.list/revoke`). No Gateway
+  // route or capability entry exists yet, so this stays unreported and the grants stay dark.
+  "device-grants": ["devices.grants"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -105,10 +104,10 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
     out[name] = stateOf(entry);
     for (const [child, state] of childEntries(name, entry)) out[child] = state;
   }
-  // The Computer Use switch counts only from its own top-level field: a `features` group of
-  // the same name is not it. Missing or not an object leaves it unreported, so it reads off.
-  delete out[COMPUTER_USE];
-  if (isRec(raw[COMPUTER_USE])) out[COMPUTER_USE] = stateOf(raw[COMPUTER_USE]);
+  // The server reports Computer Use beside `features`, not inside it. It wins over any
+  // `features.computer_use`, which the server does not send. Missing stays unreported (gated).
+  if (isRec(raw.computer_use)) out.computer_use = stateOf(raw.computer_use);
+  else delete out.computer_use;
   return out;
 }
 

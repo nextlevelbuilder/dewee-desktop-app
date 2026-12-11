@@ -233,13 +233,18 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("desktop-grants", LEGACY_FEATURES).availability).toBe("gated");
   });
 
-  it("keeps Computer Use control without a server entry, so the switch alone never turns it on", () => {
-    expect(SERVER_ENTRIES["computer-use"]).toBeUndefined();
-    const on = parseCapabilityRead({ ...answer({ chat: "on" }), computer_use: { state: "on" } }) ?? {};
-    expect(resolveFeature("computer-use", on)).toEqual({ availability: "gated", reason: "unsupported" });
-    expect(resolveFeature("devices", on)).toEqual({ availability: "gated", reason: "unsupported" });
-    expect(DEMO_CAPABILITIES["computer-use"]).toBe("dark");
+  it("keeps desktop grants on the Computer Use switch and device grants dark until the server reports them", () => {
+    expect(SERVER_ENTRIES["desktop-grants"]).toEqual(SERVER_ENTRIES["computer-use"]);
     expect(DEMO_CAPABILITIES["desktop-grants"]).toBe("dark");
+    expect(DEMO_CAPABILITIES["device-grants"]).toBe("dark");
+    const on = parseCapabilityRead({ ...answer({ chat: "on" }), computer_use: { state: "on" } }) ?? {};
+    expect(resolveFeature("device-grants", on).availability).toBe("gated");
+    expect(resolveFeature("device-grants", LEGACY_FEATURES).availability).toBe("gated");
+    const routes = parseCapabilityRead({
+      contract_version: "2026-12-02",
+      features: { devices: { state: "on", children: { grants: { state: "on" } } } },
+    });
+    expect(resolveFeature("device-grants", routes ?? {})).toEqual({ availability: "live" });
   });
 
   it("explains what the person cannot change before what they can", () => {
@@ -253,6 +258,31 @@ describe("resolving an id from a read", () => {
     const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
     const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
     for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("the Computer Use switch", () => {
+  const read = (extra: Record<string, unknown>) => ({ contract_version: "2026-12-02", features: { chat: { state: "on" } }, ...extra });
+
+  it("is read beside the features, as the server reports it", () => {
+    const on = parseCapabilityRead(read({ computer_use: { state: "on" } }));
+    expect(on).toEqual({ chat: "on", computer_use: "on" });
+    expect(resolveFeature("computer-use", on ?? {})).toEqual({ availability: "live" });
+    const off = parseCapabilityRead(read({ computer_use: { state: "off", reason: "client_unavailable" } }));
+    expect(resolveFeature("computer-use", off ?? {})).toEqual({ availability: "gated", reason: "off" });
+  });
+
+  it("stays gated when the server does not report it, or reports it in another shape", () => {
+    for (const extra of [{}, { computer_use: "on" }, { computer: { state: "on" } }, { computer_use: { state: "ON" } }]) {
+      const parsed = parseCapabilityRead(read(extra)) ?? {};
+      expect(resolveFeature("computer-use", parsed).availability, JSON.stringify(extra)).toBe("gated");
+    }
+    // Only the top-level entry counts: one inside `features` is not the server's switch.
+    const inside = parseCapabilityRead({ features: { chat: { state: "on" }, computer_use: { state: "on" } } }) ?? {};
+    expect(inside.computer_use).toBeUndefined();
+    expect(resolveFeature("computer-use", inside).availability).toBe("gated");
+    // An older server without the capability read gets the legacy chat map, which never includes it.
+    expect(resolveFeature("computer-use", LEGACY_FEATURES).availability).toBe("gated");
   });
 });
 
@@ -388,7 +418,7 @@ describe("the server capability map", () => {
     s.reads[0]?.resolve({ ...answer({ chat: "on" }), computer_use: { state: "on" } });
     await settle();
     expect(caps.get("desktop-grants")).toBe("live");
-    expect(caps.get("computer-use")).toBe("gated");
+    expect(caps.get("device-grants")).toBe("gated");
     caps.refresh();
     s.reads[1]?.resolve({ ...answer({ chat: "on" }), computer_use: { state: "off", reason: "client_unavailable" } });
     await settle();

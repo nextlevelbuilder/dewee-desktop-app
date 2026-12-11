@@ -1,0 +1,750 @@
+//! The Gateway's socket frames and the bodies of the relay's requests, responses and
+//! events besides the command envelope, the device messages and the grant request and
+//! creation, which the protocol and action-table crates own.
+//!
+//! Frames are the Gateway's WebSocket RPC frames: `{type: "req", id, method, params}`,
+//! `{type: "res", id, ok, payload?, error?}` and `{type: "event", event, payload?}`. The
+//! first request is `connect` with the relay key as `params.token`.
+//!
+//! The bodies follow the upstream Gateway's Computer Use protocol messages and its decision
+//! record (ADR-039, section 3). The fixtures pinned in `protocol/fixtures/v1` cover the
+//! requests, the responses and the events the relay reads, and `protocol/fixtures/local`
+//! the answer to `connect`; the tests decode every one of them. Every body is read through
+//! the protocol's strict reader and refuses unknown members, as the Gateway does on its
+//! side.
+
+use dewee_desktop_control::DisplayInfo;
+use dewee_device_protocol::{
+    strict, ActionName, AgentId, CommandId, DeviceId, GrantId, Mode, ResourceRef, SessionId,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+/// The Gateway's method and event names.
+pub mod names {
+    /// The first request on a socket.
+    pub const CONNECT: &str = "connect";
+    /// A single-use attach nonce.
+    pub const CHALLENGE: &str = "computer.device.challenge";
+    /// The attach with the install key's proof.
+    pub const ATTACH: &str = "computer.device.attach";
+    /// Presence, every 20 s.
+    pub const HEARTBEAT: &str = "computer.device.heartbeat";
+    /// The displays after a change, from an attached socket.
+    pub const DISPLAYS: &str = "computer.device.displays";
+    /// The local stop lane's state.
+    pub const CONTROL_STATE: &str = "computer.control.state";
+    /// A grant after native consent.
+    pub const GRANT_CREATE: &str = "computer.grant.create";
+    /// The person's answer to an approval request, from the native approval prompt.
+    pub const APPROVAL_RESOLVE: &str = "computer.approval.resolve";
+    /// The Gateway asks the person to approve one command before it is sent.
+    pub const APPROVAL_REQUEST: &str = "computer.approval.request";
+    /// The Gateway withdrew an approval request the person has not answered.
+    pub const APPROVAL_CANCELLED: &str = "computer.approval.cancelled";
+    /// A command's ACK.
+    pub const ACK: &str = "computer.command.ack";
+    /// A command's result.
+    pub const RESULT: &str = "computer.command.result";
+    /// A command whose outcome is unknown.
+    pub const OUTCOME_UNKNOWN: &str = "computer.command.outcome_unknown";
+    /// A command envelope.
+    pub const COMMAND: &str = "computer.command";
+    /// A command the Gateway stopped waiting for.
+    pub const CANCEL: &str = "computer.command.cancel";
+    /// An agent asked for a grant.
+    pub const GRANT_REQUEST: &str = "computer.grant.request";
+    /// A grant ended.
+    pub const GRANT_REVOKED: &str = "computer.grant.revoked";
+    /// A new policy epoch.
+    pub const POLICY_EPOCH: &str = "computer.policy.epoch";
+    /// A new lease generation.
+    pub const LEASE_FENCED: &str = "computer.lease.fenced";
+}
+
+/// The Gateway's error codes the relay acts on.
+pub mod codes {
+    /// The credential is refused: the relay key expired, was revoked or was replaced, or
+    /// the attach proof failed.
+    pub const UNAUTHORIZED: &str = "UNAUTHORIZED";
+    /// The relay key's tenant access ended.
+    pub const TENANT_ACCESS_REVOKED: &str = "TENANT_ACCESS_REVOKED";
+    /// Over a rate or count limit (`limit_reached`), or busy: try again later.
+    pub const RESOURCE_EXHAUSTED: &str = "RESOURCE_EXHAUSTED";
+}
+
+/// A frame from the Gateway. Members the relay does not read (`seq`, `stateVersion`) are
+/// ignored; a repeated member is refused.
+#[derive(Debug, Deserialize)]
+pub struct InFrame {
+    /// `req`, `res` or `event`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The request a response answers.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Whether the request succeeded.
+    #[serde(default)]
+    pub ok: Option<bool>,
+    /// The event's name.
+    #[serde(default)]
+    pub event: Option<String>,
+    /// The body, kept as sent.
+    #[serde(default)]
+    pub payload: Option<Box<RawValue>>,
+    /// Why a request failed.
+    #[serde(default)]
+    pub error: Option<ErrorShape>,
+}
+
+impl InFrame {
+    /// Reads one frame.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok()
+    }
+
+    /// The payload's bytes, `null` when there is none.
+    pub fn payload_bytes(&self) -> &[u8] {
+        self.payload
+            .as_deref()
+            .map_or(b"null", |p| p.get().as_bytes())
+    }
+}
+
+/// A failed request's error. Its message is never logged or shown: only the code is read.
+#[derive(Debug, Deserialize)]
+pub struct ErrorShape {
+    /// The Gateway's error code.
+    pub code: String,
+}
+
+/// Encodes a request frame with `params` as raw JSON.
+pub fn request(id: u64, method: &str, params: &RawValue) -> String {
+    #[derive(Serialize)]
+    struct Req<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        id: String,
+        method: &'a str,
+        params: &'a RawValue,
+    }
+    serde_json::to_string(&Req {
+        kind: "req",
+        id: id.to_string(),
+        method,
+        params,
+    })
+    .unwrap_or_default()
+}
+
+/// Encodes `body` as raw JSON for [`request`].
+pub fn raw<T: Serialize>(body: &T) -> Option<Box<RawValue>> {
+    serde_json::to_string(body)
+        .ok()
+        .and_then(|s| RawValue::from_string(s).ok())
+}
+
+/// Reads a body strictly.
+pub fn body<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    strict::from_slice(bytes).ok()
+}
+
+/// What `connect` answers that the relay reads: the verified tenant and member the relay
+/// key belongs to (`protocol/fixtures/local/response.connect.json`). The rest of the
+/// answer is not the relay's, so other members are ignored.
+#[derive(Debug, Deserialize)]
+pub struct ConnectOk {
+    /// The Gateway tenant.
+    pub tenant_id: String,
+    /// The member, `usr_` and 32 hex digits.
+    pub user_id: String,
+}
+
+/// The body of `computer.device.challenge` and `computer.device.heartbeat`
+/// (`DeviceRequest`).
+#[derive(Debug, Serialize)]
+pub struct DeviceRequest<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+}
+
+/// The body of `computer.device.displays` (`DisplaysUpdate`): the attached installation's
+/// displays after a change. The list is always present, `[]` when there are none.
+#[derive(Debug, Serialize)]
+pub struct DisplaysRequest<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+    /// The displays, filtered as [`displays`] does.
+    pub displays: &'a [Display],
+}
+
+/// The answer to `computer.device.challenge` (`ChallengeResponse`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeResponse {
+    /// The single-use nonce.
+    pub nonce: String,
+    /// When it expires, Gateway clock.
+    pub expires_at_ms: u64,
+}
+
+/// The most displays an attach reports, as the Gateway bounds the list.
+pub const MAX_DISPLAYS: usize = 16;
+
+/// The largest scale factor the Gateway accepts for a display.
+pub const MAX_SCALE_FACTOR: f64 = 16.0;
+
+/// A rectangle in global OS coordinates (`Rect`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Rect {
+    /// Left edge.
+    pub x: i64,
+    /// Top edge.
+    pub y: i64,
+    /// Width, above zero.
+    pub width: u32,
+    /// Height, above zero.
+    pub height: u32,
+}
+
+/// A display reported at attach (`Display`), as `displays.list` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Display {
+    /// The provider's id.
+    pub id: String,
+    /// Where it is.
+    pub bounds: Rect,
+    /// Physical pixels per OS point, above zero.
+    pub scale_factor: f64,
+    /// True for the main display.
+    pub primary: bool,
+}
+
+/// The displays an attach reports, from the provider's list: the first
+/// [`MAX_DISPLAYS`] with a distinct id, a size, and a scale above zero and at most
+/// [`MAX_SCALE_FACTOR`], in the provider's order. The Gateway refuses an attach whose list breaks one of these, so a
+/// display that would is left out rather than failing every attach.
+pub fn displays(list: &[DisplayInfo]) -> Vec<Display> {
+    let mut out: Vec<Display> = Vec::new();
+    for d in list {
+        if out.len() == MAX_DISPLAYS {
+            break;
+        }
+        let usable = d.bounds.width > 0
+            && d.bounds.height > 0
+            && d.scale_factor.is_finite()
+            && d.scale_factor > 0.0
+            && d.scale_factor <= MAX_SCALE_FACTOR
+            && !out.iter().any(|o| o.id == d.id.as_str());
+        if usable {
+            out.push(Display {
+                id: d.id.as_str().to_owned(),
+                bounds: Rect {
+                    x: d.bounds.x,
+                    y: d.bounds.y,
+                    width: d.bounds.width,
+                    height: d.bounds.height,
+                },
+                scale_factor: d.scale_factor,
+                primary: d.primary,
+            });
+        }
+    }
+    out
+}
+
+/// The body of `computer.device.attach` (`AttachRequest`).
+#[derive(Debug, Serialize)]
+pub struct AttachRequest<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+    /// The nonce from the challenge.
+    pub nonce: &'a str,
+    /// The install key's signature over the attach message.
+    pub signature: &'a str,
+    /// `macos` or `linux`.
+    pub platform: &'a str,
+    /// This broker's version.
+    pub broker_version: &'a str,
+    /// What this provider supports.
+    pub actions: &'a [String],
+    /// The displays, as the provider listed them when the relay last refreshed them.
+    pub displays: &'a [Display],
+}
+
+/// The installation's lease as the Gateway holds it (`Lease`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lease {
+    /// The fencing generation.
+    pub generation: u64,
+    /// The local stop lane's state the Gateway last recorded.
+    pub state: LaneReport,
+}
+
+/// A grant as the Gateway sends it (`Grant`). It carries no tenant or member: they are
+/// the connection's.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGrant {
+    /// Grant id.
+    pub grant_id: GrantId,
+    /// The installation.
+    pub device_id: DeviceId,
+    /// The agent.
+    pub agent_id: AgentId,
+    /// The agent session.
+    pub session_id: SessionId,
+    /// The mode.
+    pub mode: Mode,
+    /// The resource.
+    pub resource: ResourceRef,
+    /// The actions.
+    pub actions: Vec<ActionName>,
+    /// The consent it was created under, as this device minted it.
+    pub consent_id: String,
+    /// The policy epoch.
+    pub policy_epoch: u64,
+    /// The lease generation.
+    pub lease_generation: u64,
+    /// Issued, Gateway clock.
+    pub issued_at_ms: u64,
+    /// Expires, Gateway clock.
+    pub expires_at_ms: u64,
+}
+
+/// The answer to `computer.device.attach` (`AttachResponse`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttachResponse {
+    /// This installation.
+    pub device_id: DeviceId,
+    /// The policy epoch commands are issued under.
+    pub policy_epoch: u64,
+    /// The lease commands are issued under.
+    pub lease: Lease,
+    /// The grants that still authorize under them.
+    pub grants: Vec<WireGrant>,
+    /// The Gateway's clock when it answered.
+    pub server_time_ms: u64,
+}
+
+/// The local stop lane's state, as `computer.control.state` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneReport {
+    /// Commands may run.
+    Running,
+    /// The person took over; resume continues.
+    Paused,
+    /// The person stopped the device.
+    Stopped,
+}
+
+/// Why the lane is paused: the person took over the mouse or keyboard, which fences the
+/// lease (`ControlReasonTakenOver`).
+pub const REASON_TAKEN_OVER: &str = "taken_over";
+
+/// The body of `computer.control.state` (`ControlState`), as
+/// `request.computer.control.state.json` pins it.
+#[derive(Debug, Serialize)]
+pub struct ControlState<'a> {
+    /// This installation.
+    pub device_id: &'a DeviceId,
+    /// The lane's state.
+    pub state: LaneReport,
+    /// Why, when there is a reason the Gateway acts on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+/// The body of `computer.approval.resolve`: the person's decision on one approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApprovalResolve {
+    /// This installation.
+    pub device_id: DeviceId,
+    /// The approval answered.
+    pub approval_id: dewee_device_protocol::ApprovalId,
+    /// What the person decided.
+    pub decision: Decision,
+}
+
+/// An approval decision. Closing the prompt and a stop are a denial; a prompt whose time
+/// runs out sends none, so its request expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// The person approved the command.
+    Approved,
+    /// The person did not.
+    Denied,
+}
+
+/// The answer to `computer.control.state`: the lease after it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlStateResponse {
+    /// The lease.
+    pub lease: Lease,
+}
+
+/// The answer to `computer.grant.create` (`GrantCreateResponse`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantCreateResponse {
+    /// The grant the Gateway stored.
+    pub grant: WireGrant,
+}
+
+/// `computer.command.cancel` (`CommandCancelEvent`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelEvent {
+    /// The command not to start.
+    pub command_id: CommandId,
+    /// Why.
+    pub code: String,
+}
+
+/// `computer.grant.revoked` (`GrantRevokedEvent`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantRevokedEvent {
+    /// The grant.
+    pub grant_id: GrantId,
+    /// The installation.
+    pub device_id: DeviceId,
+    /// Why.
+    pub reason: String,
+}
+
+/// `computer.policy.epoch` (`PolicyEpochEvent`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyEpochEvent {
+    /// The installation.
+    pub device_id: DeviceId,
+    /// The new epoch.
+    pub policy_epoch: u64,
+}
+
+/// `computer.lease.fenced` (`LeaseFencedEvent`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaseFencedEvent {
+    /// The installation.
+    pub device_id: DeviceId,
+    /// The new generation.
+    pub lease_generation: u64,
+    /// Why.
+    pub reason: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = format!(
+            "{}/../protocol/fixtures/v1/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn requests_match_the_pinned_fixtures() {
+        let device = DeviceId::new("0193a5b0-7000-4000-8000-0000000000d1").unwrap();
+        let challenge: Value =
+            serde_json::from_slice(&fixture("request.computer.device.challenge.json")).unwrap();
+        assert_eq!(
+            serde_json::to_value(DeviceRequest { device_id: &device }).unwrap(),
+            challenge
+        );
+        let state: Value =
+            serde_json::from_slice(&fixture("request.computer.control.state.json")).unwrap();
+        let ours = ControlState {
+            device_id: &device,
+            state: LaneReport::Stopped,
+            reason: None,
+        };
+        assert_eq!(serde_json::to_value(ours).unwrap(), state);
+        let attach: Value =
+            serde_json::from_slice(&fixture("request.computer.device.attach.json")).unwrap();
+        let actions: Vec<String> = serde_json::from_value(attach["actions"].clone()).unwrap();
+        let ours = AttachRequest {
+            device_id: &device,
+            nonce: attach["nonce"].as_str().unwrap(),
+            signature: attach["signature"].as_str().unwrap(),
+            platform: "macos",
+            broker_version: "0.1.0",
+            actions: &actions,
+            displays: &[Display {
+                id: "1".into(),
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1512,
+                    height: 982,
+                },
+                scale_factor: 2.0,
+                primary: true,
+            }],
+        };
+        assert_eq!(serde_json::to_value(ours).unwrap(), attach);
+    }
+
+    #[test]
+    fn the_cancel_and_fence_events_read_the_pinned_fixtures() {
+        let cancel: CancelEvent = body(&fixture("event.computer.command.cancel.json")).unwrap();
+        assert_eq!(
+            cancel.command_id.as_str(),
+            "0193a5b0-7000-4000-8000-000000000c07"
+        );
+        let fenced: LeaseFencedEvent = body(&fixture("event.computer.lease.fenced.json")).unwrap();
+        assert_eq!(fenced.lease_generation, 4);
+    }
+
+    /// The displays of a request body, as a provider would list them; `None` for a
+    /// member a provider cannot report (a missing list, an id it would not name).
+    fn listed(body: &Value) -> Option<Vec<DisplayInfo>> {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        body["displays"]
+            .as_array()?
+            .iter()
+            .map(|d| {
+                let b = &d["bounds"];
+                Some(DisplayInfo {
+                    id: DisplayId::new(d["id"].as_str()?).ok()?,
+                    bounds: Bounds {
+                        x: b["x"].as_i64()?,
+                        y: b["y"].as_i64()?,
+                        width: u32::try_from(b["width"].as_u64()?).ok()?,
+                        height: u32::try_from(b["height"].as_u64()?).ok()?,
+                    },
+                    scale_factor: d["scale_factor"].as_f64()?,
+                    primary: d["primary"].as_bool()?,
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_display_update_matches_the_pinned_fixture() {
+        let want: Value =
+            serde_json::from_slice(&fixture("request.computer.device.displays.json")).unwrap();
+        let device = DeviceId::new(want["device_id"].as_str().unwrap()).unwrap();
+        let list = displays(&listed(&want).unwrap());
+        let ours = DisplaysRequest {
+            device_id: &device,
+            displays: &list,
+        };
+        assert_eq!(serde_json::to_value(ours).unwrap(), want);
+        let none = DisplaysRequest {
+            device_id: &device,
+            displays: &[],
+        };
+        assert_eq!(
+            serde_json::to_value(none).unwrap(),
+            json!({"device_id": want["device_id"], "displays": []})
+        );
+    }
+
+    #[test]
+    fn no_refused_display_update_can_be_sent() {
+        let dir = format!("{}/../protocol/fixtures/v1", env!("CARGO_MANIFEST_DIR"));
+        let mut checked = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if !name.starts_with("invalid.request.computer.device.displays.")
+                || name.ends_with(".expect.json")
+            {
+                continue;
+            }
+            let refused: Value = serde_json::from_slice(&fixture(&name)).unwrap();
+            let device = refused["device_id"]
+                .as_str()
+                .and_then(|d| DeviceId::new(d).ok())
+                .unwrap();
+            // Whatever the provider lists, what the relay sends is filtered first.
+            let list = displays(&listed(&refused).unwrap_or_default());
+            let ours = serde_json::to_value(DisplaysRequest {
+                device_id: &device,
+                displays: &list,
+            })
+            .unwrap();
+            assert_ne!(ours, refused, "{name}");
+            assert_eq!(ours.as_object().unwrap().len(), 2, "{name}");
+            let sent = ours["displays"].as_array().unwrap();
+            assert!(sent.len() <= MAX_DISPLAYS, "{name}");
+            for (i, d) in sent.iter().enumerate() {
+                assert!(sent[..i].iter().all(|o| o["id"] != d["id"]), "{name}");
+                assert!(d["bounds"]["width"].as_u64().unwrap() > 0, "{name}");
+                assert!(d["bounds"]["height"].as_u64().unwrap() > 0, "{name}");
+                let scale = d["scale_factor"].as_f64().unwrap();
+                assert!(scale > 0.0 && scale <= MAX_SCALE_FACTOR, "{name}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 7);
+    }
+
+    #[test]
+    fn attach_reports_the_displays_the_gateway_accepts() {
+        use dewee_desktop_control::{Bounds, DisplayId};
+        let info = |id: &str, width: u32, scale_factor: f64| DisplayInfo {
+            id: DisplayId::new(id).unwrap(),
+            bounds: Bounds {
+                x: -10,
+                y: 20,
+                width,
+                height: 900,
+            },
+            scale_factor,
+            primary: id == "1",
+        };
+        let list = [
+            info("1", 1440, 2.0),
+            info("1", 800, 1.0),
+            info("2", 0, 1.0),
+            info("3", 800, 0.0),
+            info("4", 800, f64::NAN),
+            info("5", 800, f64::INFINITY),
+            info("7", 800, 16.5),
+            info("8", 800, MAX_SCALE_FACTOR),
+            info("6", 1920, 1.25),
+        ];
+        let out = displays(&list);
+        let ids: Vec<&str> = out.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["1", "8", "6"]);
+        assert_eq!(
+            serde_json::to_value(&out[0]).unwrap(),
+            json!({
+                "id": "1",
+                "bounds": {"x": -10, "y": 20, "width": 1440, "height": 900},
+                "scale_factor": 2.0,
+                "primary": true,
+            })
+        );
+        let many: Vec<DisplayInfo> = (0..MAX_DISPLAYS + 4)
+            .map(|i| info(&format!("d{i}"), 800, 1.0))
+            .collect();
+        let out = displays(&many);
+        assert_eq!(out.len(), MAX_DISPLAYS);
+        assert_eq!(out[MAX_DISPLAYS - 1].id, format!("d{}", MAX_DISPLAYS - 1));
+        assert!(displays(&[]).is_empty());
+    }
+
+    /// The same body with one member the contract does not define.
+    fn with_extra_member(bytes: &[u8]) -> Vec<u8> {
+        let mut v: Value = serde_json::from_slice(bytes).unwrap();
+        v["extra"] = json!(1);
+        v.to_string().into_bytes()
+    }
+
+    #[test]
+    fn responses_and_events_read_the_pinned_fixtures() {
+        let challenge = fixture("response.computer.device.challenge.json");
+        let c: ChallengeResponse = body(&challenge).unwrap();
+        assert!(dewee_device_protocol::is_valid_nonce(&c.nonce));
+        assert!(body::<ChallengeResponse>(&with_extra_member(&challenge)).is_none());
+
+        let attach = fixture("response.computer.device.attach.json");
+        let a: AttachResponse = body(&attach).unwrap();
+        assert_eq!((a.policy_epoch, a.lease.generation), (7, 3));
+        assert_eq!(a.lease.state, LaneReport::Running);
+        assert_eq!(a.grants.len(), 1);
+        assert_eq!(a.grants[0].lease_generation, 3);
+        assert!(body::<AttachResponse>(&with_extra_member(&attach)).is_none());
+
+        let created = fixture("response.computer.grant.create.json");
+        let g: GrantCreateResponse = body(&created).unwrap();
+        assert_eq!(
+            g.grant.consent_id,
+            "cns-0193a5b0-7000-4000-8000-0000000000f1"
+        );
+        assert!(body::<GrantCreateResponse>(&with_extra_member(&created)).is_none());
+
+        let revoked = fixture("event.computer.grant.revoked.json");
+        let r: GrantRevokedEvent = body(&revoked).unwrap();
+        assert_eq!(r.grant_id.as_str(), "0193a5b0-7000-4000-8000-0000000000a1");
+        assert!(body::<GrantRevokedEvent>(&with_extra_member(&revoked)).is_none());
+
+        let epoch = fixture("event.computer.policy.epoch.json");
+        let e: PolicyEpochEvent = body(&epoch).unwrap();
+        assert_eq!(e.policy_epoch, 8);
+        assert!(body::<PolicyEpochEvent>(&with_extra_member(&epoch)).is_none());
+
+        // Not pinned as a fixture upstream; the shape the Gateway's handler answers.
+        let state: ControlStateResponse =
+            body(br#"{"lease":{"generation":4,"state":"stopped"}}"#).unwrap();
+        assert_eq!(state.lease.state, LaneReport::Stopped);
+    }
+
+    /// `connect` is the Gateway's general first request; its answer carries members for
+    /// other clients that come and go, so the relay reads only the two it needs.
+    #[test]
+    fn the_connect_answer_reads_the_local_fixture() {
+        let path = format!(
+            "{}/../protocol/fixtures/local/response.connect.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let ok: ConnectOk = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(ok.tenant_id, "0193a5b0-7000-7000-8000-000000000223");
+        assert_eq!(ok.user_id, "usr_0123456789abcdef0123456789abcdef");
+    }
+
+    #[test]
+    fn unknown_or_repeated_members_are_refused() {
+        assert!(
+            body::<PolicyEpochEvent>(br#"{"device_id":"dev-1","policy_epoch":8,"extra":1}"#)
+                .is_none()
+        );
+        assert!(body::<PolicyEpochEvent>(
+            br#"{"device_id":"dev-1","policy_epoch":8,"policy_epoch":9}"#
+        )
+        .is_none());
+        assert!(InFrame::parse(br#"{"type":"event","event":"a","event":"b"}"#).is_none());
+    }
+
+    #[test]
+    fn a_frame_keeps_its_payload_bytes() {
+        let f = InFrame::parse(
+            br#"{"type":"event","event":"computer.command","payload":{"a":1,"a":2},"seq":4}"#,
+        )
+        .unwrap();
+        assert_eq!(f.payload_bytes(), br#"{"a":1,"a":2}"#);
+        let id = 7;
+        let params = raw(&json!({"device_id": "dev-1"})).unwrap();
+        let text = request(id, names::HEARTBEAT, &params);
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v,
+            json!({"type": "req", "id": "7", "method": "computer.device.heartbeat",
+                   "params": {"device_id": "dev-1"}})
+        );
+    }
+
+    #[test]
+    fn approval_answers_match_the_pinned_fixtures() {
+        for (name, decision) in [
+            ("request.computer.approval.resolve.json", Decision::Approved),
+            (
+                "request.computer.approval.resolve.denied.json",
+                Decision::Denied,
+            ),
+        ] {
+            let want: Value = serde_json::from_slice(&fixture(name)).unwrap();
+            let ours = ApprovalResolve {
+                device_id: DeviceId::new(want["device_id"].as_str().unwrap()).unwrap(),
+                approval_id: dewee_device_protocol::ApprovalId::new(
+                    want["approval_id"].as_str().unwrap(),
+                )
+                .unwrap(),
+                decision,
+            };
+            assert_eq!(serde_json::to_value(&ours).unwrap(), want, "{name}");
+        }
+    }
+}

@@ -34,7 +34,12 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 futures-util = { version = "0.3", default-features = false }
 bytes = "1"
 mime_guess = { version = "2", default-features = false }
-tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt"] }
+# `process` runs the Computer Use broker as a child with private pipes.
+tokio = { version = "1", features = ["net", "time", "sync", "io-util", "macros", "rt", "process"] }
+# The broker's Gateway address rule, so the host refuses exactly the addresses the broker
+# would. Pure and I/O-free (only `http` 1.x, already in the tree); the one crate from
+# `crates/` the host links.
+dewee-relay-url = { path = "../../../crates/relay-url" }
 # Refresh tokens live only in the OS secure store: macOS Keychain, Windows Credential
 # Manager, Linux Secret Service. No plaintext or mock fallback is enabled.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -45,6 +50,8 @@ base64 = "0.23"
 # Used from Rust only, to say why a build cannot start; the WebView gets no dialog
 # permission.
 tauri-plugin-dialog = "2"
+# In-app updates, signed with the updater key; driven from Rust only (src/updater.rs).
+tauri-plugin-updater = "2"
 # Pinning a server to a CA (auth/pinning.rs). The same rustls and features reqwest already
 # uses, so `tls_backend_preconfigured` recognises the config and no second crypto provider
 # is built; the platform verifier stays the base check; webpki builds the path through the
@@ -61,6 +68,9 @@ libc = "0.2"
 # Linux: holds a logout back while work is unsent, over D-Bus (src/end_session.rs). The
 # version the single-instance plugin already uses.
 zbus = "5"
+# Linux: the Computer Use consent prompt is a GTK dialog the host can close
+# (src/computer_use/native_prompt.rs). The version the runtime already uses.
+gtk = "0.19"
 
 # macOS: the sign-in address goes to the system's URL handler (NSWorkspace) directly,
 # not through a helper process's arguments. Same versions and features the opener
@@ -71,6 +81,9 @@ zbus = "5"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSApplication", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSString"] }
+# The Computer Use consent prompt is a system alert (CFUserNotification) the host can close
+# (src/computer_use/native_prompt.rs). The version the objc2 crates above already use.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFUserNotification", "CFDate", "CFDictionary", "CFString"] }
 
 # Windows: answers `WM_QUERYENDSESSION` before logging off or shutting down
 # (src/end_session.rs). Same version the runtime already uses.

@@ -1,0 +1,19 @@
+{
+  "fixture": "refused.command.capture_outside_resource.json",
+  "code": "wrong_resource",
+  "refused_at": "execute",
+  "given": {
+    "captures": [
+      {
+        "capture_id": "cap-0193a5b0-0002",
+        "app_id": "com.apple.Notes"
+      }
+    ],
+    "windows": [
+      {
+        "window_id": "w-9001",
+        "app_id": "com.apple.Safari"
+      }
+    ]
+  }
+}

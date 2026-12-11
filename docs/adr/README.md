@@ -16,6 +16,7 @@
 | [0010](0010-cross-workspace.md) | Shared contexts across workspace boundaries |
 | [0011](0011-native-mcp.md) | Native MCP host and modern protocol |
 | [0012](0012-portable-plugins.md) | Portable Agent Plugins and vendor compatibility |
+| [0014](0014-mini-app-dual-runtime-and-unified-manifest.md) | Unified dual-runtime mini-app architecture, WebMCP-compatible SDK, and canonical UI manifest overlay *(0013 reserved by draft PR #219)* |
 
 D21 records MVP-first execution sequencing in [decision brief](../../DECISIONS.md) and [MVP roadmap](../../plans/MVP.md); no existing architecture ADR is superseded.
 

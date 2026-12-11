@@ -1,0 +1,6 @@
+{
+  "v": 1,
+  "fixture": "command.pointer.drag.json",
+  "canonical": "{\"button\":\"left\",\"capture_id\":\"cap-0193a5b0-0001\",\"from\":{\"x\":100,\"y\":100},\"to\":{\"x\":400,\"y\":300}}",
+  "params_digest": "56105efdb5b4b82d6411f6b1fb36b63e54dc83b06e69c2d81f6becc871183c45"
+}

@@ -146,10 +146,15 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
           {t(data.skipped === 1 ? "skippedOne" : "skippedMany", { count: data.skipped })}
         </div>
       )}
-      <h2 className="divider eyebrow" style={{ margin: 0 }}>
-        {t("grants")}
-      </h2>
-      <GrantList devices={data.devices} />
+      {/* No grants section at all while the grants routes are not reported. */}
+      {grants.enabled && (
+        <>
+          <h2 className="divider eyebrow" style={{ margin: 0 }}>
+            {t("grants")}
+          </h2>
+          <GrantList devices={data.devices} />
+        </>
+      )}
     </>
   );
 }

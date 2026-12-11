@@ -285,9 +285,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="shell-main">
           <StopBarSlot />
           <SystemBanners />
-          <Suspense key={workspaceId ?? "none"} fallback={<PageFallback />}>
-            {children}
-          </Suspense>
+          {/* Row frame: screens that render a side column next to their <main> sit side by side. */}
+          <div className="shell-route">
+            <Suspense key={workspaceId ?? "none"} fallback={<PageFallback />}>
+              {children}
+            </Suspense>
+          </div>
         </div>
         {dock && <MiniAppDock />}
       </div>

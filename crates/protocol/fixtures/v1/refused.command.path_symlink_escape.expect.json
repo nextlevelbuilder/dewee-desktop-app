@@ -1,0 +1,14 @@
+{
+  "fixture": "refused.command.path_symlink_escape.json",
+  "code": "wrong_resource",
+  "refused_at": "execute",
+  "given": {
+    "entries": [
+      {
+        "path": "notes/link",
+        "kind": "symlink",
+        "points_to": "outside the folder"
+      }
+    ]
+  }
+}

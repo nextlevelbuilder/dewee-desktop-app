@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.message_too_large.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

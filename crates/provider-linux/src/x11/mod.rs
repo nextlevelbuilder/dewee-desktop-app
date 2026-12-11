@@ -1,0 +1,416 @@
+//! The X11 backend: XTest input, the window tree read through the core protocol, RandR
+//! displays, `GetImage` captures, the stop hotkey through `XGrabKey` and takeover through
+//! XInput2 raw events. It uses x11rb's pure-Rust connection, so it has no `unsafe` code.
+//!
+//! Every read is made again before each event and nothing is cached across actions, so a
+//! window that moved, closed or changed owner is seen as it is now.
+
+mod apps;
+mod capture;
+mod clipboard;
+mod hotkey;
+mod input;
+mod takeover;
+mod tree;
+
+pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
+pub use tree::Owner;
+
+use crate::backend::{
+    Backend, CaptureRequest, GrabOwner, Hit, InputEvent, KeyboardFocus, Keysym, MouseButton,
+    SessionKind,
+};
+use dewee_desktop_control::{
+    AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::xproto::{ConnectionExt as _, Window};
+use x11rb::protocol::{res, screensaver, shape, xtest};
+use x11rb::rust_connection::RustConnection;
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        WM_STATE,
+        _NET_WM_PID,
+        _NET_CLIENT_LIST_STACKING,
+        _NET_ACTIVE_WINDOW,
+        _NET_SUPPORTED,
+        _NET_WM_NAME,
+        _NET_WM_STATE,
+        _NET_WM_STATE_HIDDEN,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+        _NET_WM_WINDOW_TYPE_POPUP_MENU,
+        _NET_WM_WINDOW_TYPE_MENU,
+        _NET_WM_WINDOW_TYPE_COMBO,
+        UTF8_STRING,
+        CLIPBOARD,
+        TARGETS,
+        TEXT,
+        INCR,
+        TEXT_PLAIN: b"text/plain;charset=utf-8",
+        DEWEE_CLIPBOARD,
+    }
+}
+
+/// Why the X11 backend could not start.
+#[derive(Debug)]
+pub enum X11Error {
+    /// No X display could be reached.
+    Connect(String),
+    /// The server lacks the XTEST extension, so no input can be sent.
+    NoXTest,
+    /// The connection failed while starting.
+    Connection(String),
+    /// The PipeWire library is older than the provider runs with.
+    PipeWireTooOld(String),
+}
+
+impl fmt::Display for X11Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect(e) => write!(f, "cannot connect to the X display: {e}"),
+            Self::NoXTest => f.write_str("the X server has no XTEST extension"),
+            Self::Connection(e) => write!(f, "the X connection failed: {e}"),
+            Self::PipeWireTooOld(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for X11Error {}
+
+/// One connection to the X server, with what the backend learned about it.
+pub(crate) struct Conn {
+    conn: RustConnection,
+    screen: usize,
+    root: Window,
+    atoms: Atoms,
+    /// This machine's name, to tell local windows from remote ones.
+    hostname: String,
+    /// This boot's tag ([`crate::ids::boot_tag`]); without it no owner is identified.
+    boot: Option<String>,
+    has_shape: bool,
+    has_res: bool,
+    has_screensaver: bool,
+}
+
+impl fmt::Debug for Conn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Conn")
+            .field("root", &self.root)
+            .field("has_shape", &self.has_shape)
+            .field("has_res", &self.has_res)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Conn {
+    /// Connects to the display named by `DISPLAY`.
+    pub(crate) fn open() -> Result<Self, X11Error> {
+        let (conn, screen) = x11rb::connect(None).map_err(|e| X11Error::Connect(e.to_string()))?;
+        let failed = |e: &dyn fmt::Display| X11Error::Connection(e.to_string());
+        let atoms = Atoms::new(&conn)
+            .map_err(|e| failed(&e))?
+            .reply()
+            .map_err(|e| failed(&e))?;
+        let root = conn.setup().roots[screen].root;
+        let has = |name: &'static str| {
+            conn.extension_information(name)
+                .map(|i| i.is_some())
+                .map_err(|e| failed(&e))
+        };
+        let has_shape = has(shape::X11_EXTENSION_NAME)?;
+        let has_res = has(res::X11_EXTENSION_NAME)?;
+        let has_screensaver = has(screensaver::X11_EXTENSION_NAME)?;
+        if !has(xtest::X11_EXTENSION_NAME)? {
+            return Err(X11Error::NoXTest);
+        }
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_owned())
+            .unwrap_or_default();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .and_then(|b| crate::ids::boot_tag(&b));
+        Ok(Self {
+            conn,
+            screen,
+            root,
+            atoms,
+            hostname,
+            boot,
+            has_shape,
+            has_res,
+            has_screensaver,
+        })
+    }
+
+    /// Waits until the server has handled every request sent so far.
+    fn sync(&self) -> bool {
+        self.conn
+            .get_input_focus()
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some()
+    }
+}
+
+/// Lock screens and authentication or passphrase prompts, by window class or instance or
+/// by app id (an entry ending in `*` is a prefix). Input never goes to their windows, nor
+/// to a popup of theirs holding a grab, and input is refused while one of their managed
+/// windows is on screen. The list cannot name every locker or agent: add one with
+/// [`X11System::with_secure_owner`].
+pub const SECURE_OWNERS: &[&str] = &[
+    // Authentication agents and keyring prompts.
+    "polkit-gnome-authentication-agent-1",
+    "polkit-kde-authentication-agent-1",
+    "polkit-mate-authentication-agent-1",
+    "lxpolkit",
+    "lxqt-policykit-agent",
+    "xfce-polkit",
+    "gcr-prompter",
+    "pinentry*",
+    "ssh-askpass*",
+    "x11-ssh-askpass",
+    "ksshaskpass",
+    // Lock screens.
+    "i3lock*",
+    "slock",
+    "xsecurelock",
+    "xscreensaver*",
+    "light-locker",
+    "xlock*",
+    "physlock",
+    "gnome-screensaver*",
+    "cinnamon-screensaver*",
+    "mate-screensaver*",
+    "xfce4-screensaver*",
+    "kscreenlocker_greet",
+];
+
+/// The X11 backend. Build it with [`X11System::connect`], which also registers the stop
+/// hotkey and starts takeover detection.
+#[derive(Debug)]
+pub struct X11System {
+    conn: Conn,
+    hotkey: Option<StopHotkey>,
+    takeover: Option<takeover::Watch>,
+    /// Keys this backend pressed, with their key code and whether a spare key code was
+    /// mapped for them.
+    keys_down: BTreeMap<Keysym, (u8, bool)>,
+    /// Buttons this backend pressed.
+    buttons_down: BTreeSet<MouseButton>,
+    /// [`SECURE_OWNERS`] and those added.
+    secure_owners: Vec<String>,
+}
+
+impl X11System {
+    /// Connects to the X display and registers the stop hotkey ([`STOP_HOTKEY`]), which
+    /// calls `on_stop`. When the hotkey cannot be registered (another client has it), the
+    /// backend still observes and captures, but every input is refused.
+    pub fn connect(on_stop: impl Fn() + Send + 'static) -> Result<Self, X11Error> {
+        // The broker links one PipeWire for both sessions, and supports one minimum.
+        #[cfg(feature = "wayland-capture")]
+        crate::pipewire_version::require_loaded_library().map_err(X11Error::PipeWireTooOld)?;
+        let conn = Conn::open()?;
+        let hotkey = StopHotkey::register(on_stop).ok();
+        let takeover = takeover::Watch::start();
+        Ok(Self {
+            conn,
+            hotkey,
+            takeover,
+            keys_down: BTreeMap::new(),
+            buttons_down: BTreeSet::new(),
+            secure_owners: SECURE_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
+        })
+    }
+
+    /// Also treats windows of class, instance or app `name` (a prefix when it ends in `*`)
+    /// as a lock screen or an authentication prompt.
+    pub fn with_secure_owner(mut self, name: impl Into<String>) -> Self {
+        self.secure_owners.push(name.into());
+        self
+    }
+
+    /// Why the stop hotkey is not active, or `None` when it is.
+    pub fn hotkey_problem(&self) -> Option<String> {
+        match &self.hotkey {
+            None => Some("the stop hotkey could not be registered".into()),
+            Some(h) if !h.is_active() => Some("the stop hotkey was lost".into()),
+            Some(_) => None,
+        }
+    }
+
+    /// The process owning an X window, when it can be identified.
+    pub fn owner_of(&self, window: u32) -> Option<Owner> {
+        self.conn.owner(window)
+    }
+}
+
+impl Backend for X11System {
+    fn session(&self) -> SessionKind {
+        SessionKind::X11
+    }
+
+    fn stop_hotkey_active(&self) -> bool {
+        self.hotkey.as_ref().is_some_and(StopHotkey::is_active)
+    }
+
+    fn takeover_support(&self) -> TakeoverSupport {
+        if self.takeover.as_ref().is_some_and(takeover::Watch::running) {
+            TakeoverSupport::Reliable
+        } else {
+            TakeoverSupport::None
+        }
+    }
+
+    fn capture_granted(&self) -> bool {
+        true
+    }
+
+    fn input_granted(&self) -> bool {
+        true
+    }
+
+    fn screen_locked(&self) -> bool {
+        if !self.conn.has_screensaver {
+            return false;
+        }
+        use x11rb::protocol::screensaver::ConnectionExt as _;
+        match self
+            .conn
+            .conn
+            .screensaver_query_info(self.conn.root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            // ScreenSaverOn; a disabled saver or one off is not a lock.
+            Some(info) => info.state == 1,
+            None => true,
+        }
+    }
+
+    fn keyboard_grabbed(&self) -> bool {
+        !self.conn.keyboard_free()
+    }
+
+    fn pointer_grabbed(&self) -> bool {
+        // A button this backend holds makes an implicit grab of its own, not another
+        // client's.
+        self.buttons_down.is_empty() && !self.conn.pointer_free()
+    }
+
+    fn grab_owner(&self) -> Option<GrabOwner> {
+        self.conn.grab_owner(&self.secure_owners)
+    }
+
+    fn permission_prompt_on_screen(&self) -> bool {
+        self.conn.prompt_on_screen(&self.secure_owners)
+    }
+
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.conn.displays()
+    }
+
+    fn windows(&self) -> Vec<WindowInfo> {
+        self.conn.windows()
+    }
+
+    fn window_at(&self, at: OsPoint) -> Hit {
+        self.conn.window_at(at)
+    }
+
+    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        self.conn.keyboard_focus()
+    }
+
+    fn apps(&self) -> Vec<AppInfo> {
+        let mut apps: Vec<AppInfo> = Vec::new();
+        for w in self.conn.windows() {
+            match apps.iter_mut().find(|a| a.id == w.app) {
+                Some(a) => a.focused |= w.focused,
+                None => apps.push(AppInfo {
+                    name: w.app.as_str().to_owned(),
+                    id: w.app,
+                    running: true,
+                    focused: w.focused,
+                }),
+            }
+        }
+        apps
+    }
+
+    fn cursor(&self) -> Option<OsPoint> {
+        let p = self
+            .conn
+            .conn
+            .query_pointer(self.conn.root)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(OsPoint {
+            x: f64::from(p.root_x),
+            y: f64::from(p.root_y),
+        })
+    }
+
+    fn seconds_since_human_input(&self) -> Option<f64> {
+        self.takeover.as_ref()?.seconds_since_human_input()
+    }
+
+    fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        self.conn.capture(request)
+    }
+
+    fn key_grabbed_elsewhere(&self, key: Keysym, held: &[Keysym]) -> bool {
+        self.conn.key_grabbed_elsewhere(key, held)
+    }
+
+    fn post(&mut self, event: &InputEvent) -> Result<(), ProviderError> {
+        input::post(
+            &self.conn,
+            &mut self.keys_down,
+            &mut self.buttons_down,
+            event,
+        )
+    }
+
+    fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
+        clipboard::read()
+    }
+
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError> {
+        clipboard::write(text)
+    }
+
+    fn open_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        apps::open(app)
+    }
+
+    fn activate_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        let front = self
+            .conn
+            .windows()
+            .into_iter()
+            .find(|w| w.app == *app)
+            .ok_or(ProviderError::TargetGone)?;
+        self.raise_window(&front)
+    }
+
+    fn raise_window(&mut self, window: &WindowInfo) -> Result<(), ProviderError> {
+        self.conn.raise(window)
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
+
+impl Drop for X11System {
+    fn drop(&mut self) {
+        // Whatever the provider did not release is released here, and spare key codes are
+        // unmapped.
+        input::release_everything(&self.conn, &mut self.keys_down, &mut self.buttons_down);
+    }
+}

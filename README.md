@@ -40,6 +40,7 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 | [API and data contracts](docs/CONTRACTS.md) | Proposed HTTP, events, schemas, auth and error handling |
 | [Realtime and storage](docs/REALTIME.md) | Delivery, offline sync, queues, cache and media |
 | [Infrastructure](docs/INFRASTRUCTURE.md) | Deployment profiles, sizing, SLOs, operations |
+| [macOS signing](docs/MACOS-SIGNING.md) | Developer ID signing, notarization secrets, owner checklist |
 | [Extension platform](docs/EXTENSIONS.md) | SDK, lifecycle, permissions, distribution and profiles |
 | [DevBox Workbench](docs/DEVBOX.md) | Remote TUI, structured agent chat, sessions and compute isolation |
 | [Computer Use](docs/COMPUTER-USE.md) | Device broker, grants, platform providers |

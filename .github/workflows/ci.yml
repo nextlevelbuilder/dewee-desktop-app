@@ -26,6 +26,7 @@ jobs:
     outputs:
       js: ${{ steps.f.outputs.js }}
       rust: ${{ steps.f.outputs.rust }}
+      crates: ${{ steps.f.outputs.crates }}
       escape: ${{ steps.f.outputs.escape }}
       workflows: ${{ steps.f.outputs.workflows }}
     steps:
@@ -49,6 +50,11 @@ jobs:
               - 'apps/desktop/src-tauri/**'
               # The desktop host embeds the view proxy and checks its origin rules against the shared vectors.
               - 'contracts/**'
+            # The shared Rust crates (their own Cargo workspace, not linked by the host).
+            crates:
+              - 'crates/**'
+              # Builds the device broker sidecar the macOS and Linux apps ship.
+              - '.github/scripts/build-device-broker.sh'
             # What the desktop escape test exercises: the app, the view proxy contract and
             # its TypeScript rules, the panel frame and bridge that mount it, the lockfile
             # (it pins the Tauri packages), and the tests and their workflows.
@@ -286,6 +292,193 @@ jobs:
           sudo sed -i 's/}$/, "LockSever": true}/' /etc/dewee/desktop-policy.json
           policy this_machine_reports_an_unknown_setting
 
+  # The shared crates under crates/ are a separate Cargo workspace. They are
+  # checked on every desktop OS with stable Rust, and built and tested with the
+  # workspace's declared minimum (rust-version) so that claim stays true.
+  crates:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-24.04, pinned, is the runner the release builds the Linux broker on.
+        os: [ubuntu-latest, ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: crates-${{ matrix.os }}
+      # The Linux provider's Wayland capture builds against libpipewire (bindgen needs
+      # clang); its self-tests need an X server, window and compositing managers, a private
+      # session bus, and a PipeWire daemon with a GStreamer test source.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: >-
+          .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config xvfb openbox
+          picom dbus pipewire pipewire-bin wireplumber gstreamer1.0-pipewire
+          gstreamer1.0-tools gstreamer1.0-plugins-base jq
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
+      # With and without the optional features, such as the broker's file journal.
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      # The Linux provider without its default Wayland capture.
+      - if: runner.os == 'Linux'
+        run: cargo clippy --locked -p dewee-provider-linux --all-targets --no-default-features -- -D warnings
+      - run: cargo test --locked --all-features
+      # The broker without the beta-build feature, which answers capability_off.
+      - run: cargo test --locked -p dewee-device-host
+      # The Intel half of the universal macOS app, from the arm64 runner: lints and links.
+      - if: runner.os == 'macOS'
+        run: |
+          cargo clippy --locked --all-targets --all-features --target x86_64-apple-darwin -- -D warnings
+          cargo build --locked --all-targets --all-features --target x86_64-apple-darwin
+      # The Wayland backend's portal signals on a private session bus, the test playing the
+      # portal: the stop hotkey's trigger followed, nothing left running once dropped, and
+      # a paste of the clipboard served. Bounded: a missed signal would wait forever.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: dbus-run-session -- cargo test --locked -p dewee-provider-linux --lib wayland::dbus -- --ignored
+      # The Wayland capture reader on a real PipeWire stream: a private daemon, with a
+      # GStreamer test source as the shared screen.
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: dbus-run-session -- .github/scripts/pipewire-capture-test.sh
+      # The Linux provider on a real X server (Xvfb, no window manager): XTest input into its
+      # own window, refusals, the clipboard, and the stop hotkey pressed through XTest.
+      - if: runner.os == 'Linux'
+        env:
+          DEWEE_SELFTEST: "1"
+        run: xvfb-run -a -s "-screen 0 1280x800x24" cargo run --locked -p dewee-provider-linux --features selftest --example selftest-linux
+      # Again under a window manager (openbox) and a compositing manager (picom), which
+      # reparent windows, activate them through _NET_ACTIVE_WINDOW and draw through the
+      # compositor overlay. The run fails if either is missing.
+      - if: runner.os == 'Linux'
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_DESKTOP: wm+compositor
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c
+          'openbox & picom --backend xrender & sleep 3;
+          cargo run --locked -p dewee-provider-linux --features selftest --example selftest-linux'
+
+  # On every desktop OS: a dependency built only for one target (such as windows-sys on
+  # Windows) must not need a newer Rust than the declared minimum either.
+  crates-msrv:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: Read the declared minimum Rust version
+        id: msrv
+        # Fails here, before any toolchain is installed, if the version is missing.
+        run: |
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test -n "$version" || { echo "crates/Cargo.toml declares no rust-version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - if: runner.os == 'Linux'
+        working-directory: .
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+      - name: Build and test with the minimum version
+        run: |
+          rustc --version
+          cargo test --locked --all-features
+
+  # The device broker sidecar, built and placed by the same script as the release workflow
+  # (which publishes; never dispatch it to test this), on the release's Linux broker runner and
+  # for both halves of the universal macOS app.
+  device-broker-sidecar:
+    needs: changes
+    if: needs.changes.outputs.crates == 'true' || needs.changes.outputs.workflows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The release builds the Linux broker on stock Ubuntu 24.04.
+          - os: ubuntu-24.04
+            triples: ""
+          - os: macos-latest
+            triples: aarch64-apple-darwin x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: device-broker-${{ matrix.os }}
+      # The release's broker job packages: libpipewire and libdbus from the distribution,
+      # and clang for bindgen.
+      - if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config
+      # Both channels' sidecars: beta compiles with staging-build, stable compiles without it.
+      - run: .github/scripts/build-device-broker.sh beta ${{ matrix.triples }}
+      - run: .github/scripts/build-device-broker.sh stable ${{ matrix.triples }}
+      - name: Verify channel gating on built sidecars
+        run: |
+          set -euo pipefail
+          HOST=$(rustc -vV | sed -n 's/^host: //p')
+          PLATFORM=linux
+          [ "${RUNNER_OS}" = macOS ] && PLATFORM=macos
+          DIR=$(mktemp -d)
+          trap 'rm -rf "$DIR"' EXIT
+          HELLO="{\"type\":\"hello\",\"build\":\"ci-check\",\"platform\":\"$PLATFORM\",\"data_dir\":\"$DIR\",\"server_switch_on\":true,\"device_opt_in\":true}"
+          # Stable must always refuse with capability_off even when both switches are on.
+          set +e
+          STABLE_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-$HOST")
+          STABLE_RC=$?
+          set -e
+          echo "stable ($STABLE_RC): $STABLE_OUT"
+          [ "$STABLE_RC" -eq 1 ]
+          echo "$STABLE_OUT" | jq -e '.type == "error" and .code == "capability_off"' >/dev/null
+          # Beta must pass the staging-build gate (ready on macOS; ready or provider_unavailable
+          # on headless Linux without a display session, never capability_off).
+          set +e
+          BETA_OUT=$(printf '%s\n{"type":"shutdown"}\n' "$HELLO" | "apps/desktop/src-tauri/binaries/dewee-device-broker-beta-$HOST")
+          BETA_RC=$?
+          set -e
+          echo "beta ($BETA_RC): $BETA_OUT"
+          FIRST_LINE=$(printf '%s\n' "$BETA_OUT" | head -n 1)
+          if [ "$PLATFORM" = macos ]; then
+            [ "$BETA_RC" -eq 0 ]
+            echo "$FIRST_LINE" | jq -e '.type == "ready"' >/dev/null
+          else
+            echo "$FIRST_LINE" | jq -e '.type == "ready" or (.type == "error" and .code == "provider_unavailable")' >/dev/null
+          fi
+
   # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
   # exercises changes. A known gap, open or closed, is a warning here, not a failure.
   escape:
@@ -295,7 +488,7 @@ jobs:
 
   ci-ok:
     if: ${{ !cancelled() }}
-    needs: [changes, js, rust, escape]
+    needs: [changes, js, rust, crates, crates-msrv, device-broker-sidecar, escape]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -10,6 +10,8 @@ import { isOff, registerScreenTestEnv, setup } from "./screen-test-utils";
 registerScreenTestEnv();
 
 const LIVE_SWITCH: CapabilityMap = { "desktop-grants": "live" };
+/** The proposed grants routes, as a server that reports them would. */
+const GRANT_ROUTES: CapabilityMap = { "device-grants": "live" };
 // TanStack Query's first automatic retry waits about a second.
 const AFTER_RETRY = { timeout: 4000 };
 
@@ -19,7 +21,7 @@ function open(opts: { grants?: Partial<Record<ClientMethod, FixtureHandler>>; ca
     demo: false,
     devices: "live",
     locale: opts.locale,
-    capabilities: opts.capabilities,
+    capabilities: { ...GRANT_ROUTES, ...opts.capabilities },
     handlers: { "browser.device.list": demoHandlers["browser.device.list"], ...(opts.grants ?? createGrantHandlers()) },
   });
 }
@@ -243,6 +245,7 @@ describe("Device grants", () => {
     const { request } = setup(Devices, {
       demo: false,
       devices: "live",
+      capabilities: GRANT_ROUTES,
       handlers: {
         "browser.device.list": () => {
           throw new RpcError({ code: "PERMISSION_DENIED", message: "no" });
@@ -252,5 +255,24 @@ describe("Device grants", () => {
     });
     expect(await screen.findByText("You don’t have access to devices here")).toBeTruthy();
     expect(request.mock.calls.filter(([m]) => m === "devices.grants.list")).toHaveLength(0);
+  });
+
+  it.each<[string, CapabilityMap]>([
+    ["missing (dark)", {}],
+    ["off", { "device-grants": "gated" }],
+  ])("asks for no grants and shows none while the grants routes are %s", async (_case, capabilities) => {
+    const { request } = setup(Devices, {
+      demo: false,
+      devices: "live",
+      capabilities: { ...LIVE_SWITCH, ...capabilities },
+      handlers: { "browser.device.list": demoHandlers["browser.device.list"], ...createGrantHandlers() },
+    });
+    // The device list still shows; no grants section, revoke control or error appears.
+    expect(await screen.findByText("1 active grant")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Grants" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Duy’s MacBook" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Revoke/ })).toBeNull();
+    expect(screen.queryByText("Couldn’t load the access granted on your devices")).toBeNull();
+    expect(request.mock.calls.filter(([m]) => m === "devices.grants.list" || m === "devices.grants.revoke")).toHaveLength(0);
   });
 });

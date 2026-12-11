@@ -1,4 +1,12 @@
 export { App, createRouter } from "./app";
+export {
+  COMPUTER_USE_OFF,
+  type ComputerUseHost,
+  type ComputerUseView,
+  parseComputerUsePermissions,
+  parseComputerUseView,
+} from "./features/computer-use/host";
+export { ComputerUseBar } from "./features/computer-use/host-controls";
 export { SIGN_OUT_CHANNEL } from "./features/conversation/verified-key";
 export { endAccountOnDevice } from "./features/start/end-account-on-device";
 export {
@@ -14,6 +22,7 @@ export {
   type SignInSession,
 } from "./features/start/sign-in-adapter";
 export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure, type SignInHint } from "./features/start/sign-in-flow";
+export { parseUpdateView, type UpdaterHost, type UpdateView } from "./features/updates/host";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export {
   type Platform,

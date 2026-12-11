@@ -1,3 +1,4 @@
+import { ComputerUseSection } from "../../features/computer-use/host-controls";
 import { BUILD_VERSION } from "../../features/start/build-info";
 import { PageHeader } from "../../features/start/page-header";
 import { useT } from "../../runtime";
@@ -20,6 +21,7 @@ export default function SettingsScreen({ version = BUILD_VERSION }: { version?: 
           <PageHeader eyebrow={t("eyebrow")} title={t("title")} emphasis={t("titleEm")} />
           <AppearanceSection />
           <DeviceSection />
+          <ComputerUseSection />
           <SessionsSection version={shownVersion} />
           <UpdateSection version={shownVersion} />
           <SignOutSection />

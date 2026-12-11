@@ -13,17 +13,22 @@ function grantsKey(kind: string, workspaceId: string | null, principalId: string
 /**
  * Device grants for the current principal and workspace. Read under the same gate as the
  * device list (live, or labelled fixtures in a demo runtime), and only once the device
- * list itself was read, so a screen that cannot list devices asks for no grants. Retries
+ * list itself was read, so a screen that cannot list devices asks for no grants. Nothing is
+ * read unless the server reports the `device-grants` route group live: the routes are a
+ * proposal, so a server without them is never called. Retries
  * follow the shared read rule. `desktop` says whether desktop (Computer Use) grants may be
  * shown: only when the server's capability read reports `computer_use` on.
  */
 export function useDeviceGrants(devicesLoaded: boolean) {
   const { transport, demo } = useRuntime();
   const availability = useAvailability("devices");
+  // Live from the server, or labelled fixtures in a demo runtime (never the network).
+  const grantsAvailability = useAvailability("device-grants");
+  const routes = grantsAvailability === "live" || (demo && grantsAvailability === "demo");
   const desktop = useAvailability("desktop-grants") === "live";
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const principalId = useSession((s) => s.user?.id ?? null);
-  const enabled = devicesLoaded && shouldLoadDevices(availability, demo) && workspaceId !== null && principalId !== null;
+  const enabled = routes && devicesLoaded && shouldLoadDevices(availability, demo) && workspaceId !== null && principalId !== null;
   const queryKey = grantsKey(transport.kind, workspaceId, principalId);
   const query = useQuery({
     queryKey,

@@ -1,0 +1,24 @@
+# Shared Computer Use core crates for #16 (ADR 0007). The desktop host links no capture,
+# input or broker code from here: it may link only the pure, I/O-free crates named in this
+# comment, which for now is relay-url alone. Only provider-macos and provider-linux observe
+# or control a desktop, and only through the control session. device-host links them into the broker binary, together
+# with provider-files, the scoped folder provider, which it attaches only in staging builds; the
+# other crates depend on no provider. The wire types follow the upstream Computer Use device
+# contract, version 1.
+[workspace]
+resolver = "2"
+members = ["protocol", "device-broker", "desktop-control", "provider-shared", "provider-macos", "provider-linux", "provider-files", "device-host", "relay-url"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.80"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

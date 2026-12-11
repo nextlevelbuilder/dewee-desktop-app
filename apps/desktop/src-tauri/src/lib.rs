@@ -13,7 +13,9 @@ mod app_view_scheme;
 mod auth;
 mod auth_commands;
 mod browser;
+mod computer_use;
 mod end_session;
+mod updater;
 
 use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
 
@@ -201,6 +203,8 @@ pub fn run() {
         // capabilities do not grant, so they fail: the WebView must use its own dialogs.
         .plugin(tauri_plugin_dialog::init())
         .plugin(app_view_scheme::guard())
+        // Used from Rust only (src/updater.rs); the WebView is granted none of its commands.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             // The title is the product name, so beta's window reads "Dewee Beta" (a config
             // overlay cannot change one window's title without restating the whole list).
@@ -210,6 +214,12 @@ pub fn run() {
             // Before any page can report unsent work.
             app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
+            // Computer Use runs only under the signed-in session; a build that cannot sign
+            // in shows it as unavailable.
+            app.manage(computer_use::init(app.handle(), session.manager()));
+            // In-app updates: a background check shortly after launch (src/updater.rs).
+            app.manage(updater::Updates::default());
+            updater::check_after_launch(app.handle());
             app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
@@ -251,6 +261,19 @@ pub fn run() {
             auth_commands::client_upload,
             end_session::open_page,
             end_session::report_unsent,
+            computer_use::computer_use_view,
+            computer_use::computer_use_sync,
+            computer_use::computer_use_set_opt_in,
+            computer_use::computer_use_stop,
+            computer_use::computer_use_resume,
+            computer_use::computer_use_retry,
+            computer_use::computer_use_dismiss_grant_failed,
+            computer_use::computer_use_permissions,
+            computer_use::computer_use_request_permission,
+            computer_use::computer_use_restart_app,
+            updater::update_view,
+            updater::update_check,
+            updater::update_install,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]
