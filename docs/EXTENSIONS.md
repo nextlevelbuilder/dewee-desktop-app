@@ -69,3 +69,7 @@ Use the Dewee plugin marketplace/registry as shared catalog when its contract is
 ## Developer and agent experience
 
 Proposed dewee-client-ext CLI: init, dev (fixture-only), validate, test, pack, inspect, publish (authorized registry). Template/SDK docs, typed mocks, compatibility fixtures, examples, diagnostic codes, accessibility and geometry tests. Package validation and dry-run permissions available without install. Review contributions for third-party rights, SBOM, provenance and security. First alpha proof: built-in inbox/room panel plus external declarative CRM example can install, use scoped read capability, refuse unauthorized action and cleanly unload. No arbitrary third-party code necessary.
+
+## Adaptive presentation selection
+
+[Adaptive design](ADAPTIVE-INTELLIGENCE.md) chooses only existing approved catalog IDs and typed actions. ADR 0014, personal-DM and host isolation gates remain unchanged; no additional manifest or renderer.

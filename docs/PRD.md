@@ -208,3 +208,7 @@ Third-party `ui://` apps, including official MCP App samples, wait only on the g
 ## Proposed acceptance targets
 
 p95 durable message ACK <=300 ms and room delivery <=500 ms in the same test region; 1,000 concurrent clients/cell alpha, 10,000 beta subject to benchmark; no loss of acknowledged messages in defined recovery tests; zero unauthorized delivery/side effect in negative suites; local emergency stop p95 <=250 ms for prevention of further input (cannot undo committed actions). Startup p95 <=4 s and total idle memory p95 <=350 MB measured on reference machines. GA availability target 99.9%, define service boundary and RPO/RTO in infrastructure spec. No target is measured yet.
+
+## Post-MVP adaptive intelligence outcomes
+
+[Design](ADAPTIVE-INTELLIGENCE.md) and #342: protected composer and semantic reading continuity, optional 0–3 contextual suggestions, intelligent approved widget selection, eligible execution profiles, safe remote and local-node execution, verified results and privacy-aware learning. Existing MVP scope and ownership unchanged; no claims of implementation.

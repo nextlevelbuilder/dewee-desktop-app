@@ -147,3 +147,7 @@ Validate with 3–5 design-partner teams, including a user new to Dewee and a cr
 - Confirm data placement, retention, tenant isolation, recovery and budget limits. Stop release on any cross-tenant leak, host escape, unbounded privilege, unverified updater, or accepted-message loss within specified fault model.
 
 Revisit decisions via an ADR/PR with alternatives, evidence and migration cost. Never treat this brief as a production security assessment.
+
+## Adaptive Intelligence (owner decision, 2026-12-08)
+
+[ADR 0015](docs/adr/0015-adaptive-intelligence.md) and [design](docs/ADAPTIVE-INTELLIGENCE.md): cross-cutting post-MVP, outcome-driven slices. Existing core decisions and trust lanes remain in force; per-consumer opt-in and qualified activation, no new dependency or release approval.

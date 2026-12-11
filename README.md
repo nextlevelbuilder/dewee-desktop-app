@@ -57,3 +57,5 @@ Apache-2.0. See [LICENSE](LICENSE). This applies to original Dewee client materi
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
+
+Post-MVP direction: [Adaptive Intelligence & Effortless UX](docs/ADAPTIVE-INTELLIGENCE.md). Planning, independent capability gates.

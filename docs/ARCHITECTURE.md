@@ -136,3 +136,7 @@ AI provider outage does not block human messages. Realtime outage does not undo 
 ## Decision records
 
 The decision IDs in [DECISIONS.md](../DECISIONS.md) are the initial ADR register. Each new irreversible change should have its own ADR under [adr/](adr/README.md) and evidence in the implementation plan. Do not claim implementation from this design.
+
+## Adaptive Intelligence (independent post-MVP lane)
+
+[ADR 0015](adr/0015-adaptive-intelligence.md) and [design](ADAPTIVE-INTELLIGENCE.md): Gateway owns decision contracts, routing, policy, task and outcome. Client preserves native/host boundaries, scoped revision-safe interaction and typed capabilities. Optional supervised desktop execution node with one proven adapter, not a new server. No competing decision engine.
