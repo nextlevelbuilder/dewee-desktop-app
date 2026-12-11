@@ -4,6 +4,7 @@ import { ClientError, NoAnswerError, RpcError, type Transport } from "./index";
 import {
   type CapabilitySource,
   createServerCapabilities,
+  LEGACY_FEATURES,
   parseCapabilityRead,
   RECHECK_GAP_MS,
   recheckOnRefusal,
@@ -15,7 +16,6 @@ import {
 const ALL_IDS = Object.keys(DEMO_CAPABILITIES) as FeatureId[];
 const CHAT = ["chat", "agents", "sessions"] as const;
 
-/** A read answer with these group states. */
 /** A read answer with these entry states; `group.child` is reported under the group's `children`. */
 const answer = (states: Record<string, string>) => {
   const features: Record<string, { state?: string; children?: Record<string, { state: string }> }> = {};
@@ -92,6 +92,70 @@ describe("capability read parsing", () => {
   });
 });
 
+/**
+ * The server entries of every kept design feature, as the keep-all plan's capability table
+ * names them (`plans/261202-0806-keep-all-design-features/plan.md`). The child names are
+ * proposals the server does not report yet.
+ */
+const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
+  "tls-server-trust": ["tls_server_trust"],
+  "apps-isolated": ["packages.entry"],
+  "apps-community": ["packages.catalog"],
+  "apps-business": ["connectors.google", "packages.install"],
+  "widget-refund": ["work.approvals", "work.refund_adapter"],
+  "room-pins": ["chat.pins"],
+  "room-widgets": ["chat.widgets"],
+  "apps-host": ["packages.install"],
+  "agent-commands": ["agents.commands"],
+  "extension-commands": ["packages.commands"],
+  "channel-bridge": ["chat.room_links"],
+  "undo-send": ["chat.retract"],
+  "undo-accept": ["work.accept_revert"],
+  "approval-amend": ["work.approval_amend"],
+  "task-pause": ["work.task_pause"],
+  "task-templates": ["work.task_templates"],
+  "work-metrics": ["usage.work_metrics"],
+  "knowledge-write": ["knowledge.write"],
+  "knowledge-drive": ["connectors.google_drive"],
+  "agent-admin": ["agents.write"],
+  "audit-export": ["activity.export"],
+  "approval-policy": ["policy.agent_approvals"],
+  search: ["search"],
+  "crash-reports": ["diagnostics.crash_reports"],
+  "member-roles": ["members.roles"],
+  "spend-caps": ["usage.caps", "usage.caps_write"],
+};
+
+/** Every entry `entries` needs on: each entry and the group of each child entry. */
+const withGroups = (entries: readonly string[]) => [
+  ...new Set(entries.flatMap((e) => (e.includes(".") ? [e.split(".")[0] ?? e, e] : [e]))),
+];
+
+describe("the kept design features", () => {
+  it("each have an id, and each id maps to the server entries the plan names", () => {
+    expect([...KEPT_FEATURE_IDS].sort()).toEqual(Object.keys(KEPT_ENTRIES).sort());
+    for (const id of KEPT_FEATURE_IDS) expect(SERVER_ENTRIES[id], id).toEqual(KEPT_ENTRIES[id]);
+  });
+
+  it("stay gated until the server reports every entry they need, then go live", () => {
+    for (const id of KEPT_FEATURE_IDS) {
+      const needs = withGroups(KEPT_ENTRIES[id] ?? []);
+      const all = Object.fromEntries(needs.map((name) => [name, "on"]));
+      expect(resolveFeature(id, features(all)), id).toEqual({ availability: "live" });
+      expect(resolveFeature(id, features({})), id).toEqual({ availability: "gated", reason: "unsupported" });
+      for (const name of needs) {
+        // Not reported, or reported anything but on: gated either way.
+        const { [name]: _missing, ...rest } = all;
+        expect(resolveFeature(id, features(rest)), `${id} without ${name}`).toEqual({ availability: "gated", reason: "unsupported" });
+        expect(resolveFeature(id, features({ ...all, [name]: "off" })), `${id} with ${name} off`).toEqual({
+          availability: "gated",
+          reason: "off",
+        });
+      }
+    }
+  });
+});
+
 describe("resolving an id from a read", () => {
   it("turns chat, agents and conversations on only when the chat group is on", () => {
     for (const id of CHAT) expect(resolveFeature(id, features({ chat: "on" }))).toEqual({ availability: "live" });
@@ -132,6 +196,23 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("member-roles", features({ members: "on" })).availability).toBe("gated");
   });
 
+  it("turns the run status read on only when the server reports its own entry", () => {
+    expect(resolveFeature("run-status", features({ chat: "on", "chat.run_status": "on" }))).toEqual({ availability: "live" });
+    // The chat group alone, as every server reports today, leaves it off.
+    expect(resolveFeature("run-status", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    expect(resolveFeature("run-status", features({ chat: "on", "chat.run_status": "off" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("run-status", features({ chat: "off", "chat.run_status": "on" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    // An older server without the capability read gets the legacy chat map, which never includes it.
+    expect(resolveFeature("run-status", LEGACY_FEATURES).availability).toBe("gated");
+    expect(KEPT_FEATURE_IDS).not.toContain("run-status");
+  });
+
   it("explains what the person cannot change before what they can", () => {
     const pins = (group: string, child: string) => resolveFeature("room-pins", features({ chat: group, "chat.pins": child })).reason;
     expect(pins("scope_required", "off")).toBe("off");
@@ -143,6 +224,31 @@ describe("resolving an id from a read", () => {
     const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
     const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
     for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("the Computer Use switch", () => {
+  const read = (extra: Record<string, unknown>) => ({ contract_version: "2026-12-02", features: { chat: { state: "on" } }, ...extra });
+
+  it("is read beside the features, as the server reports it", () => {
+    const on = parseCapabilityRead(read({ computer_use: { state: "on" } }));
+    expect(on).toEqual({ chat: "on", computer_use: "on" });
+    expect(resolveFeature("computer-use", on ?? {})).toEqual({ availability: "live" });
+    const off = parseCapabilityRead(read({ computer_use: { state: "off", reason: "client_unavailable" } }));
+    expect(resolveFeature("computer-use", off ?? {})).toEqual({ availability: "gated", reason: "off" });
+  });
+
+  it("stays gated when the server does not report it, or reports it in another shape", () => {
+    for (const extra of [{}, { computer_use: "on" }, { computer: { state: "on" } }, { computer_use: { state: "ON" } }]) {
+      const parsed = parseCapabilityRead(read(extra)) ?? {};
+      expect(resolveFeature("computer-use", parsed).availability, JSON.stringify(extra)).toBe("gated");
+    }
+    // Only the top-level entry counts: one inside `features` is not the server's switch.
+    const inside = parseCapabilityRead({ features: { chat: { state: "on" }, computer_use: { state: "on" } } }) ?? {};
+    expect(inside.computer_use).toBeUndefined();
+    expect(resolveFeature("computer-use", inside).availability).toBe("gated");
+    // An older server without the capability read gets the legacy chat map, which never includes it.
+    expect(resolveFeature("computer-use", LEGACY_FEATURES).availability).toBe("gated");
   });
 });
 

@@ -25,7 +25,7 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 
 **Experience criteria (proposed for review):** [UX/AX standards](docs/UX-AX-STANDARDS.md) captures Telegram-inspired responsiveness, smart defaults, intuitive permissions, agent-native actions and measurable milestone acceptance.
 
-**Execution priority:** [MVP roadmap](plans/MVP.md), [gap audit](docs/MVP-GAP-AUDIT.md) and [milestone evidence](plans/EVIDENCE.md). Track implementation in [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and [Dewee #3227](https://github.com/nextlevelbuilder/dewee/issues/3227).
+**Execution priority:** [MVP roadmap](plans/MVP.md), [gap audit](docs/MVP-GAP-AUDIT.md) and [milestone evidence](plans/EVIDENCE.md). Track implementation in [Dewee client #1](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/1) and the upstream coordination epic.
 
 | Document | Purpose |
 | --- | --- |
@@ -40,6 +40,7 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 | [API and data contracts](docs/CONTRACTS.md) | Proposed HTTP, events, schemas, auth and error handling |
 | [Realtime and storage](docs/REALTIME.md) | Delivery, offline sync, queues, cache and media |
 | [Infrastructure](docs/INFRASTRUCTURE.md) | Deployment profiles, sizing, SLOs, operations |
+| [macOS signing](docs/MACOS-SIGNING.md) | Developer ID signing, notarization secrets, owner checklist |
 | [Extension platform](docs/EXTENSIONS.md) | SDK, lifecycle, permissions, distribution and profiles |
 | [DevBox Workbench](docs/DEVBOX.md) | Remote TUI, structured agent chat, sessions and compute isolation |
 | [Computer Use](docs/COMPUTER-USE.md) | Device broker, grants, platform providers |

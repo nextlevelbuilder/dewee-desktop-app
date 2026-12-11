@@ -2,23 +2,35 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { ConfirmDialog } from "../start/confirm-dialog";
 import { convMessages } from "./messages";
-import { type UnsentCounts, unsentCounts, unsentTotal, useDescribeUnsent } from "./unsent";
+import { type UnsentCounts, unsentCounts, unsentTotal, useDescribeUnsent, useUnsentCounts } from "./unsent";
 
 /**
- * Asks before the desktop window closes while unsent messages or drafts would be lost
+ * Asks before the desktop window closes while unsent messages, drafts or attached files would be lost
  * (they live in memory only). A WebView does not reliably show a `beforeunload` prompt
  * when its window closes, so the host asks the app through `Runtime.onCloseRequested` and
  * closes the window only when this resolves true. Hosts without it (web) rely on the
  * `beforeunload` guard in `unsent.ts`, which uses the same count.
+ *
+ * The same count is reported to the host as it changes (`Runtime.reportUnsent`): when the
+ * OS ends the app (logging out, shutting down, the macOS Dock's Quit), the host must answer
+ * at once, so it asks first only while this last report says something would be lost.
  */
 export function WindowCloseGuard() {
-  const { onCloseRequested } = useRuntime();
+  const { onCloseRequested, reportUnsent } = useRuntime();
   const t = useT(convMessages);
   const describe = useDescribeUnsent();
   const closeBody = (counts: UnsentCounts) => {
     const { what, one } = describe(counts);
     return t(one ? "closeBodyOne" : "closeBodyOther", { what });
   };
+  const unsent = useUnsentCounts();
+  const reason = unsentTotal(unsent) > 0 ? t("endSessionReason", { what: describe(unsent).what }) : null;
+  useEffect(() => {
+    reportUnsent?.(reason);
+  }, [reportUnsent, reason]);
+  // Once the guard is gone nothing here can ask, so the host must not wait for it.
+  useEffect(() => () => reportUnsent?.(null), [reportUnsent]);
+
   const [asking, setAsking] = useState<UnsentCounts | null>(null);
   const answer = useRef<((close: boolean) => void) | null>(null);
 

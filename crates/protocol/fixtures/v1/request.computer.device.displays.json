@@ -1,0 +1,27 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "displays": [
+    {
+      "id": "1",
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "width": 1512,
+        "height": 982
+      },
+      "scale_factor": 2.0,
+      "primary": true
+    },
+    {
+      "id": "2",
+      "bounds": {
+        "x": 1512,
+        "y": 0,
+        "width": 2560,
+        "height": 1440
+      },
+      "scale_factor": 1.0,
+      "primary": false
+    }
+  ]
+}

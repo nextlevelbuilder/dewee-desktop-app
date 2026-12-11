@@ -87,6 +87,8 @@ const CODE_MAP: Record<string, string> = {
   sign_in_unavailable: "UNAVAILABLE",
   invalid_request: "INVALID_REQUEST",
   unsupported_media_type: "INVALID_REQUEST",
+  // The server does not take this kind of file (`details.reason` says why, as a code).
+  media_type_refused: "INVALID_REQUEST",
   request_too_large: "REQUEST_TOO_LARGE",
   method_not_allowed: "METHOD_NOT_FOUND",
   rate_limited: "RATE_LIMITED",
@@ -97,11 +99,30 @@ const CODE_MAP: Record<string, string> = {
 };
 
 /** Retrying will not help: a feature switched off until an admin turns it on, or a page that must reload. */
-const PERMANENTLY_OFF = new Set(["client_unavailable", "client_api_unavailable", "sign_in_unavailable", CLIENT_OUTDATED_CODE]);
+const PERMANENTLY_OFF = new Set([
+  "client_unavailable",
+  "client_api_unavailable",
+  "sign_in_unavailable",
+  "media_type_refused",
+  CLIENT_OUTDATED_CODE,
+]);
 
 /** Bounds for a server-requested wait, so a bad value never leaves Retry idle for long. */
 export const MIN_RETRY_AFTER_MS = 1_000;
 export const MAX_RETRY_AFTER_MS = 300_000;
+
+/**
+ * The codes a refused file type gives as `details.reason`; anything else is not passed on.
+ * Keep in step with `MEDIA_REFUSAL_REASONS` in the desktop host (apps/desktop/src-tauri/src/auth/api.rs)
+ * and `TYPE_REFUSALS` in app-core (packages/app-core/src/features/conversation/use-attachments.ts).
+ */
+const MEDIA_REFUSAL_REASONS: ReadonlySet<string> = new Set([
+  "type_not_allowed",
+  "declared_type_mismatch",
+  "content_mismatch",
+  "macro_content",
+  "text_encoding_unsupported",
+]);
 
 const boundedWait = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
 
@@ -114,6 +135,9 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
+  // Only a known refusal code is passed on, never the server's text.
+  const given = isRec(e.details) ? str(e.details.reason) : undefined;
+  const reason = given !== undefined && MEDIA_REFUSAL_REASONS.has(given) ? given : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)
@@ -133,7 +157,7 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   return new RpcError({
     code,
     message,
-    details: relayCode ? { relayCode } : undefined,
+    details: relayCode ? { relayCode, ...(reason === undefined ? {} : { reason }) } : undefined,
     retryAfterMs: retryAfter,
     // The relay never sends a retryable flag; only a switched-off feature is known not to recover by retrying.
     ...(PERMANENTLY_OFF.has(relayCode) ? { retryable: false } : {}),
@@ -152,10 +176,34 @@ export interface BffClientOptions {
   onAccountChanged?: (to: BffUser | null) => void;
   /** Called when the BFF refused a request because this page is older than it (`client_outdated`). */
   onClientOutdated?: () => void;
+  /** Makes the request an upload is sent with (an `XMLHttpRequest`, which reports upload progress). */
+  xhr?: () => XMLHttpRequest;
+}
+
+/** How an upload reports and stops. */
+export interface UploadOptions {
+  signal?: AbortSignal;
+  onProgress?: (sent: number, total: number) => void;
+}
+
+/** Answer headers an upload reads; the others are never looked at. */
+const UPLOAD_HEADERS = ["content-type", "retry-after", ACCOUNT_HEADER] as const;
+
+const abortError = () => new DOMException("The upload was stopped.", "AbortError");
+
+/** The error code of an answer's envelope, read from a copy so the answer itself stays unread. */
+async function errorCode(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.clone().json()) as { error?: { code?: unknown } };
+    return typeof body.error?.code === "string" ? body.error.code : null;
+  } catch {
+    return null;
+  }
 }
 
 export class BffClient {
   private readonly fetchFn: typeof fetch;
+  private readonly xhrFn: () => XMLHttpRequest;
   private csrf: string | null = null;
   /** The account this page acts for: bound by the first session read that reports one, until `forget`. */
   private account: string | null = null;
@@ -167,6 +215,7 @@ export class BffClient {
 
   constructor(opts: BffClientOptions = {}) {
     this.fetchFn = opts.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.xhrFn = opts.xhr ?? (() => new XMLHttpRequest());
     this.onSessionEnded = opts.onSessionEnded ?? (() => {});
     this.onAccountChanged = opts.onAccountChanged ?? (() => {});
     this.onClientOutdated = opts.onClientOutdated ?? (() => {});
@@ -295,6 +344,14 @@ export class BffClient {
       if (isAbortError(error)) throw error;
       throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
+    return this.answer(res);
+  }
+
+  /**
+   * An answer to a call or an upload: returned when it is this page's and a success; otherwise
+   * the matching error, after noting what it says about the session.
+   */
+  private async answer(res: Response): Promise<Response> {
     // Learned meanwhile that the account changed: whatever came back is not this page's to use.
     if (this.changed) {
       void res.body?.cancel().catch(() => undefined);
@@ -323,6 +380,68 @@ export class BffClient {
       this.onSessionEnded();
     }
     throw err;
+  }
+
+  /**
+   * Uploads one file as a form with a single `file` part, reporting progress as its bytes
+   * leave the browser, and resolves with the answer's JSON. Goes with the same account and
+   * CSRF headers as `call`, and its answer is checked the same way. All bytes sent is not
+   * done: the BFF and the server still store the file before they answer.
+   */
+  async upload<T = unknown>(path: string, file: Blob, fileName: string, options: UploadOptions = {}): Promise<T> {
+    let res = await this.sendFile(path, file, fileName, options);
+    // The BFF refreshed a refused token, but the file went with the refused call: send it once more.
+    if (res.status === 409 && (await errorCode(res)) === "upload_retry") res = await this.sendFile(path, file, fileName, options);
+    res = await this.answer(res);
+    try {
+      return (await res.json()) as T;
+    } catch {
+      throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+    }
+  }
+
+  /** Sends `file` as a form with one `file` part over XHR, for its upload progress; resolves with the raw answer. */
+  private sendFile(path: string, file: Blob, fileName: string, { signal, onProgress }: UploadOptions): Promise<Response> {
+    if (this.changed) return Promise.reject(accountChangedError());
+    if (signal?.aborted) return Promise.reject(abortError());
+    const form = new FormData();
+    form.append("file", file, fileName);
+    const xhr = this.xhrFn();
+    return new Promise<Response>((resolve, reject) => {
+      const stop = () => xhr.abort();
+      const done = () => signal?.removeEventListener("abort", stop);
+      xhr.open("POST", path);
+      xhr.setRequestHeader("accept", "application/json");
+      if (this.account !== null) xhr.setRequestHeader(ACCOUNT_HEADER, accountHeaderValue(this.account));
+      if (this.csrf) xhr.setRequestHeader("x-dewee-csrf", this.csrf);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress?.(e.loaded, e.total);
+      };
+      xhr.onload = () => {
+        done();
+        const headers = new Headers();
+        for (const name of UPLOAD_HEADERS) {
+          const value = xhr.getResponseHeader(name);
+          if (value !== null) headers.set(name, value);
+        }
+        try {
+          resolve(new Response(xhr.responseText, { status: xhr.status, headers }));
+        } catch {
+          // A status a Response cannot carry: no answer this page can read.
+          reject(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." }));
+        }
+      };
+      xhr.onerror = xhr.ontimeout = () => {
+        done();
+        reject(new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." }));
+      };
+      xhr.onabort = () => {
+        done();
+        reject(abortError());
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      xhr.send(form);
+    });
   }
 
   async json<T = unknown>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

@@ -1,0 +1,38 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "nonce": "n-6f1c2a9e4b7d",
+  "signature": "ed25519:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+  "platform": "macos",
+  "broker_version": "0.1.0",
+  "actions": [
+    "displays.list",
+    "screen.capture",
+    "apps.list",
+    "windows.list",
+    "observe.wait",
+    "clipboard.read",
+    "pointer.move",
+    "pointer.click",
+    "pointer.drag",
+    "pointer.scroll",
+    "keyboard.type",
+    "keyboard.key",
+    "apps.open",
+    "apps.focus",
+    "windows.focus",
+    "clipboard.write"
+  ],
+  "displays": [
+    {
+      "id": "1",
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "width": 1512,
+        "height": 982
+      },
+      "scale_factor": 2.0,
+      "primary": true
+    }
+  ]
+}

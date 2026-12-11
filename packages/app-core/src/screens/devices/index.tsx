@@ -1,9 +1,10 @@
-import { Chip } from "@dewee/ui";
+import { Chip, formatShortcut } from "@dewee/ui";
 import { useId } from "react";
 import { Link } from "react-router";
-import { LocalDemoBadge, OFF_STYLE, OffNotice, ReasonButton, stopKeys, TrustedPreview } from "../../features/sharing/parts";
+import { LocalDemoBadge, OFF_STYLE, OffNotice, ReasonButton, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useRuntime, useT } from "../../runtime";
+import { STOP_SHORTCUT } from "../../shell/device-control";
 import { DeviceList } from "./device-list";
 import { devicesMessages } from "./messages";
 
@@ -71,7 +72,7 @@ function ConsentPreview() {
           {t("allow")}
         </ReasonButton>
       </div>
-      <div className="small muted">{t("consentFoot", { keys: stopKeys() })}</div>
+      <div className="small muted">{t("consentFoot", { keys: formatShortcut(STOP_SHORTCUT) })}</div>
     </TrustedPreview>
   );
 }

@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.window_id_without_window_target.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

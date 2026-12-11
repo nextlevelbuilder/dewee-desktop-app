@@ -1,0 +1,37 @@
+{
+  "kind": "result",
+  "v": 1,
+  "command_id": "0193a5b0-7000-4000-8000-000000000c50",
+  "outcome": {
+    "status": "succeeded",
+    "output": {
+      "entries": [
+        {
+          "name": "notes",
+          "kind": "dir"
+        },
+        {
+          "name": "CON",
+          "kind": "file",
+          "size_bytes": 0
+        },
+        {
+          "name": "report.pdf:Zone.Identifier",
+          "kind": "file",
+          "size_bytes": 26
+        },
+        {
+          "name": "draft.",
+          "kind": "file",
+          "size_bytes": 3
+        },
+        {
+          "name": "budget.xlsx",
+          "kind": "file",
+          "size_bytes": 18432
+        }
+      ],
+      "truncated": false
+    }
+  }
+}

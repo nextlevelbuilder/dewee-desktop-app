@@ -5,6 +5,7 @@
  * the screens the same shapes.
  */
 
+import { sessionKeySegment } from "./session-key";
 import { ClientError } from "./transport";
 
 /** An agent key the client relay accepts. */
@@ -66,10 +67,15 @@ export function mapAgents(raw: unknown): { agents: Record<string, unknown>[] } {
   };
 }
 
+/**
+ * A conversation is listed only when its key passes the one session-key rule
+ * (`sessionKeySegment`): a key no host would send in a body or a path could never be read,
+ * sent to or stopped, so it is dropped rather than shown.
+ */
 export function mapSessions(raw: unknown): { sessions: Record<string, unknown>[] } {
   return {
     sessions: list(raw, "sessions").flatMap((s) =>
-      isRec(s) && str(s.key)
+      isRec(s) && sessionKeySegment(s.key) !== null
         ? [{ key: s.key, agentId: str(s.agent_key), title: str(s.title), updatedAt: str(s.updated_at), messageCount: s.message_count }]
         : [],
     ),
@@ -104,13 +110,44 @@ export function mapSessionsPage(
 export function mapHistory(raw: unknown, start?: number): { messages: Record<string, unknown>[] } {
   return {
     messages: list(raw, "messages").flatMap((m, i) => {
-      if (!isRec(m) || m.injected === true || (m.role !== "user" && m.role !== "assistant")) return [];
-      const content = str(m.content);
-      if (!content) return [];
+      if (!isRec(m) || m.injected === true) return [];
+      const attachments = historyAttachments(m.media_refs);
+      // A tool's result is shown only for the files it made (a screenshot, say), as the agent's.
+      const role = m.role === "tool" ? (attachments.length ? "assistant" : undefined) : m.role;
+      if (role !== "user" && role !== "assistant") return [];
+      const content = m.role === "tool" ? "" : (str(m.content) ?? "");
+      if (!content && !attachments.length) return [];
       const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
-      return [{ id, role: m.role, content, createdAt: str(m.created_at) }];
+      return [{ id, role, content, createdAt: str(m.created_at), ...(attachments.length ? { attachments } : {}) }];
     }),
   };
+}
+
+/** A file a history turn holds, as far as this app can show it: its kind and name. */
+export interface HistoryAttachment {
+  kind: "image" | "video" | "audio" | "document";
+  name: string;
+  mimeType?: string;
+}
+
+const ATTACHMENT_KINDS = new Set(["image", "video", "audio", "document"]);
+
+/**
+ * A history turn's `media_refs`, reduced to what can be shown. The signed file path is not
+ * kept: no client relay route serves it, and its token is not for this app to hold.
+ */
+export function historyAttachments(raw: unknown): HistoryAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 20).flatMap((r) => {
+    if (!isRec(r)) return [];
+    const mimeType = str(r.mime_type)?.slice(0, 127);
+    const major = mimeType?.split("/")[0] ?? "";
+    const kind = str(r.kind) ?? (ATTACHMENT_KINDS.has(major) ? major : mimeType ? "document" : undefined);
+    if (!kind || !ATTACHMENT_KINDS.has(kind)) return [];
+    const path = (str(r.path) ?? "").split("?")[0] ?? "";
+    const name = (path.split("/").pop() ?? "").slice(0, 255);
+    return [{ kind: kind as HistoryAttachment["kind"], name, ...(mimeType ? { mimeType } : {}) }];
+  });
 }
 
 /** A history answer: its messages, the position to read older ones from, and whether the log was reset. */

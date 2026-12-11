@@ -7,6 +7,7 @@
 //! each account's record and refresh token are separate entries.
 
 use std::fmt;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -264,7 +265,12 @@ impl Accounts {
 /// 24 hex characters of SHA-256 over the issuer and the user id.
 fn account_id(issuer: &str, user_id: &str) -> String {
     let digest = Sha256::digest(format!("{issuer}\n{user_id}").as_bytes());
-    digest[..12].iter().map(|b| format!("{b:02x}")).collect()
+    let mut id = String::with_capacity(24);
+    for b in &digest[..12] {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    id
 }
 
 fn clip(text: &str) -> String {
@@ -292,11 +298,13 @@ pub mod memory {
     /// Test store. `broken` makes every call fail; `delay_ms` makes every call block
     /// the calling thread first, as an OS prompt or a slow store would. `script` decides
     /// the next calls one by one (`false` fails that call) before `broken` applies, for
-    /// a store that fails only briefly.
+    /// a store that fails only briefly. `refuse_delete` fails only deletions, as a store
+    /// that reads but will not delete does.
     #[derive(Clone, Default)]
     pub struct MemoryStore {
         pub values: Arc<Mutex<HashMap<String, String>>>,
         pub broken: Arc<AtomicBool>,
+        pub refuse_delete: Arc<AtomicBool>,
         pub delay_ms: Arc<AtomicU64>,
         pub script: Arc<Mutex<VecDeque<bool>>>,
     }
@@ -338,6 +346,9 @@ pub mod memory {
         }
         fn delete(&self, key: &str) -> Result<(), StoreError> {
             self.check()?;
+            if self.refuse_delete.load(Ordering::SeqCst) {
+                return Err(StoreError::Unavailable);
+            }
             self.values.lock().unwrap().remove(key);
             Ok(())
         }

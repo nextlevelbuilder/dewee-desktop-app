@@ -16,6 +16,9 @@ import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
+import type { ComputerUseHost } from "./features/computer-use/host";
+import type { ManagedServer } from "./features/start/managed-server";
+import type { UpdaterHost } from "./features/updates/host";
 import type { PwaHost } from "./shell/pwa";
 
 export type Platform = "web" | "desktop";
@@ -35,6 +38,13 @@ export interface Runtime {
    * lost. Returns an unsubscribe function. Web leaves it unset; `beforeunload` covers it.
    */
   onCloseRequested?(confirm: () => Promise<boolean>): () => void;
+  /**
+   * Desktop only: told whenever unsent work appears, changes or is gone, so the host can
+   * ask before the OS ends the app (logging out, shutting down, the macOS Dock's Quit),
+   * where it must answer at once and cannot wait for `onCloseRequested`. `reason` is a
+   * short sentence in the app's language the OS may show; null means nothing unsent.
+   */
+  reportUnsent?(reason: string | null): void;
   /** Install and update adapter; the web/PWA host provides one, desktop has none. */
   pwa?: PwaHost;
   /**
@@ -43,6 +53,21 @@ export interface Runtime {
    * proxy is served and its isolation has passed review for that platform.
    */
   appViewOrigin?: string;
+  /**
+   * Desktop only: the server policy the organization set for this device, as the native
+   * host read it at start. The host enforces it; screens only show it. Unset: no policy.
+   */
+  managedServer?: ManagedServer;
+  /**
+   * Desktop only: Computer Use as the native host runs it (the device opt-in, its state, stop
+   * and resume). The host keeps the consent prompt itself. Unset: no Computer Use.
+   */
+  computerUse?: ComputerUseHost;
+  /**
+   * Desktop only: in-app updates as the native host runs them (check, background download,
+   * Restart to update). Unset: updates are not offered here (web/PWA, demo builds).
+   */
+  updater?: UpdaterHost;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

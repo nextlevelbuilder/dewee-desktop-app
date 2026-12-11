@@ -3,7 +3,8 @@ import { Avatar, Chip } from "@dewee/ui";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
-import { type MessageHandlers, MessageItem, MessageText } from "./message-item";
+import { MarkdownText } from "./markdown-text";
+import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
 import type { ChatMessage } from "./types";
 
@@ -36,9 +37,11 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         ? t("retrying", { n: run.attempt ?? 2 })
         : tool && !tool.done
           ? t("usingTool")
-          : run.thinking || !run.text
-            ? t("thinking", { agent: agentName })
-            : "";
+          : run.resumed && !run.text
+            ? t("stillRunning", { agent: agentName })
+            : run.thinking || !run.text
+              ? t("thinking", { agent: agentName })
+              : "";
   return (
     <li className="msg" aria-busy="true">
       <Avatar name={agentName} kind="agent" small={compact} />
@@ -46,7 +49,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         <div className="who">
           <b>{agentName}</b> <span className="tag">{t("agentTag")}</span>
         </div>
-        {run.text && <MessageText text={run.text} names={names} small={compact} />}
+        {run.text && <MarkdownText text={run.text} names={names} small={compact} />}
         {status && (
           <div className="row small muted" style={{ gap: 6 }}>
             <span className="cv-dots" aria-hidden="true">
@@ -170,6 +173,9 @@ export function MessageList({
   const first = messages[0];
   const last = messages.at(-1);
   const active = isRunActive(run);
+  // History rows may come without an author name: show the same person or agent the rest of
+  // the conversation names, so an avatar never falls back to "?".
+  const meName = messages.find((x) => x.author.kind === "me" && x.author.name)?.author.name;
   /** Where the log stood after the last render or scroll, to keep it in place when earlier messages arrive. */
   const anchor = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
   /** Focus is in the earlier-messages control, so it moves to the log when the control goes away. */
@@ -288,7 +294,14 @@ export function MessageList({
                     {dayLabel(m.at)}
                   </li>
                 )}
-                <MessageItem m={m} continued={continued} names={names} compact={compact} handlers={handlers} />
+                <MessageItem
+                  m={m}
+                  continued={continued}
+                  names={names}
+                  compact={compact}
+                  handlers={handlers}
+                  fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
+                />
               </Fragment>
             );
           })}

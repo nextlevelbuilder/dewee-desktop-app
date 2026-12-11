@@ -1,0 +1,15 @@
+[package]
+name = "dewee-relay-url"
+version = "0.0.0"
+description = "The Gateway socket address rule the Dewee Device Broker and the desktop host share"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# URI parsing only; the same 1.x the broker's WebSocket client and the desktop app use.
+http = "1"
+
+[lints]
+workspace = true

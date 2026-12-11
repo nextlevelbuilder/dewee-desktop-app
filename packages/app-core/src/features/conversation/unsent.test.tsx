@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { TEST_ACCOUNT } from "../start/test-runtime.test-utils";
+import { reportAttached } from "./attached-files";
 import { writeDraft } from "./drafts";
 import { unsentCounts, useDescribeUnsent, useUnsentCounts } from "./unsent";
 import { discardUnsettled, recordUnsettled } from "./unsettled";
@@ -56,9 +57,9 @@ describe("the shared unsent count", () => {
     draftFor(TEST_ACCOUNT, "dm:u-9");
     draftFor(OTHER_ACCOUNT, "room:s-1");
     // Drafts live in memory only, so every one of them is lost on reload and counts.
-    expect(unsentCounts()).toEqual({ messages: 2, drafts: 3 });
-    expect(unsentCounts(TEST_ACCOUNT)).toEqual({ messages: 1, drafts: 2 });
-    expect(unsentCounts(OTHER_ACCOUNT)).toEqual({ messages: 1, drafts: 1 });
+    expect(unsentCounts()).toEqual({ messages: 2, drafts: 3, files: 0 });
+    expect(unsentCounts(TEST_ACCOUNT)).toEqual({ messages: 1, drafts: 2, files: 0 });
+    expect(unsentCounts(OTHER_ACCOUNT)).toEqual({ messages: 1, drafts: 1, files: 0 });
   });
 
   it("never persists a draft, so no draft is left out as surviving a reload", () => {
@@ -72,10 +73,10 @@ describe("the shared unsent count", () => {
 
   it("is live for the warnings that show it", () => {
     const { result } = renderHook(() => useUnsentCounts(TEST_ACCOUNT), { wrapper: wrapper("en") });
-    expect(result.current).toEqual({ messages: 0, drafts: 0 });
+    expect(result.current).toEqual({ messages: 0, drafts: 0, files: 0 });
     act(() => draftFor(TEST_ACCOUNT, "room:s-1"));
     act(() => messageFor(TEST_ACCOUNT, "m1"));
-    expect(result.current).toEqual({ messages: 1, drafts: 1 });
+    expect(result.current).toEqual({ messages: 1, drafts: 1, files: 0 });
   });
 });
 
@@ -99,17 +100,28 @@ describe("the reload and page-close warning", () => {
 describe("the words every warning uses", () => {
   it("names unsent messages and drafts with their counts, in English", () => {
     const { result } = renderHook(() => useDescribeUnsent(), { wrapper: wrapper("en") });
-    expect(result.current({ messages: 1, drafts: 0 })).toEqual({ what: "1 unsent message", one: true });
-    expect(result.current({ messages: 0, drafts: 1 })).toEqual({ what: "1 draft", one: true });
-    expect(result.current({ messages: 0, drafts: 3 })).toEqual({ what: "3 drafts", one: false });
-    expect(result.current({ messages: 2, drafts: 1 })).toEqual({ what: "2 unsent messages and 1 draft", one: false });
-    expect(result.current({ messages: 1, drafts: 1 })).toEqual({ what: "1 unsent message and 1 draft", one: false });
+    expect(result.current({ messages: 1, drafts: 0, files: 0 })).toEqual({ what: "1 unsent message", one: true });
+    expect(result.current({ messages: 0, drafts: 1, files: 0 })).toEqual({ what: "1 draft", one: true });
+    expect(result.current({ messages: 0, drafts: 3, files: 0 })).toEqual({ what: "3 drafts", one: false });
+    expect(result.current({ messages: 2, drafts: 1, files: 0 })).toEqual({ what: "2 unsent messages and 1 draft", one: false });
+    expect(result.current({ messages: 1, drafts: 1, files: 0 })).toEqual({ what: "1 unsent message and 1 draft", one: false });
+    expect(result.current({ messages: 0, drafts: 0, files: 1 })).toEqual({ what: "1 attached file", one: true });
+    expect(result.current({ messages: 2, drafts: 1, files: 3 }).what).toBe("2 unsent messages, 1 draft, and 3 attached files");
+  });
+
+  it("counts files attached in a composer, by account", () => {
+    reportAttached("slot-a", null, 2);
+    expect(unsentCounts().files).toBe(2);
+    expect(unsentCounts(TEST_ACCOUNT).files).toBe(2);
+    reportAttached("slot-a", null, 0);
+    expect(unsentCounts().files).toBe(0);
   });
 
   it("and in Vietnamese", () => {
     const { result } = renderHook(() => useDescribeUnsent(), { wrapper: wrapper("vi") });
-    expect(result.current({ messages: 2, drafts: 1 }).what).toBe("2 tin nhắn chưa gửi xong và 1 bản nháp");
-    expect(result.current({ messages: 1, drafts: 0 }).what).toBe("1 tin nhắn chưa gửi xong");
-    expect(result.current({ messages: 0, drafts: 1 }).what).toBe("1 bản nháp");
+    expect(result.current({ messages: 2, drafts: 1, files: 0 }).what).toBe("2 tin nhắn chưa gửi xong và 1 bản nháp");
+    expect(result.current({ messages: 1, drafts: 0, files: 0 }).what).toBe("1 tin nhắn chưa gửi xong");
+    expect(result.current({ messages: 0, drafts: 1, files: 0 }).what).toBe("1 bản nháp");
+    expect(result.current({ messages: 1, drafts: 0, files: 2 }).what).toBe("1 tin nhắn chưa gửi xong và 2 tệp đính kèm");
   });
 });

@@ -10,7 +10,9 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "Dewee", "width": 1440, "height": 900, "minWidth": 390, "minHeight": 640 }],
+    "windows": [
+      { "label": "main", "title": "Dewee", "width": 1440, "height": 900, "minWidth": 390, "minHeight": 640, "dragDropEnabled": false }
+    ],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'self'"
     }
@@ -22,5 +24,12 @@
     "category": "Productivity",
     "shortDescription": "Your team and its agents, one room.",
     "license": "Apache-2.0"
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBRTQ1NTg3N0YwQ0MxREMKUldUY3dReC9oMVhrMmxhdWNzdVh5QWVlVEdqelNhU2hlUDdwRjVBWFVIWWNmQXU2MHdzNTFsejYK",
+      "endpoints": [],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

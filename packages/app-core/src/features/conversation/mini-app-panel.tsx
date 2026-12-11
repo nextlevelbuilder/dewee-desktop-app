@@ -1,5 +1,5 @@
 import { formatNumber } from "@dewee/core";
-import { Chip, Icon, StateNotice } from "@dewee/ui";
+import { ariaKeyShortcut, Chip, formatShortcut, Icon, StateNotice } from "@dewee/ui";
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
@@ -240,6 +240,7 @@ function focusAfterClose(opener: HTMLElement | null, panel: Element | null, appI
  */
 export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: string; onClose(): void; variant?: "panel" | "sheet" }) {
   const t = useT(panelMessages);
+  const closeLabel = t("close", { key: formatShortcut("Esc") });
   const { samples } = useConversationSamples();
   const app = useDock((s) => s.apps.find((a) => a.id === appId));
   const ref = useRef<HTMLElement>(null);
@@ -304,9 +305,9 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
       ref={closeRef}
       type="button"
       className="btn-g"
-      aria-label={t("close")}
-      aria-keyshortcuts="Escape"
-      title={t("close")}
+      aria-label={closeLabel}
+      aria-keyshortcuts={ariaKeyShortcut("Esc")}
+      title={closeLabel}
       onClick={onClose}
     >
       <Icon name="close" size={16} />
@@ -388,7 +389,7 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
   if (variant === "sheet") {
     return (
       <>
-        <button type="button" className="cv-sheet-scrim" aria-label={t("close")} tabIndex={-1} onClick={onClose} />
+        <button type="button" className="cv-sheet-scrim" aria-label={closeLabel} tabIndex={-1} onClick={onClose} />
         <section ref={ref} className="cv-sheet" role="dialog" aria-modal="true" aria-label={label} onKeyDown={onKeyDown}>
           {head}
           {body}

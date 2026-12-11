@@ -35,6 +35,7 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   chat: ["chat"],
   agents: ["chat"],
   sessions: ["chat"],
+  attachments: ["chat.attachments"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
@@ -61,6 +62,11 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "crash-reports": ["diagnostics.crash_reports"],
   "member-roles": ["members.roles"],
   "spend-caps": ["usage.caps", "usage.caps_write"],
+  // The status read of a conversation's run in flight, which a reopened conversation re-attaches to.
+  "run-status": ["chat.run_status"],
+  // The workspace's Computer Use switch. The server reports it at the top level of the read,
+  // beside `features`, as `computer_use: {state}`; `parseCapabilityRead` files it under this name.
+  "computer-use": ["computer_use"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -70,9 +76,9 @@ const stateOf = (entry: Record<string, unknown>): ServerCapabilityState =>
 
 /**
  * A group's child entries, named `group.child`. The server's contract (the capability section of
- * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) defines no child entries yet; this
- * reads the shape the client asked for there, `features.<group>.children.<child>: {state}`. Only
- * this helper knows the shape, so it alone follows the contract once the server defines it.
+ * `docs/dewee-client-oauth-and-bff.md` in the Dewee repository) reports them as
+ * `features.<group>.children.<child>: {state}`, today `chat.run_status` and `chat.attachments`.
+ * Only this helper knows the shape, so it alone changes if the contract does.
  */
 function childEntries(group: string, entry: Record<string, unknown>): [string, ServerCapabilityState][] {
   if (!isRec(entry.children)) return [];
@@ -93,6 +99,10 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
     out[name] = stateOf(entry);
     for (const [child, state] of childEntries(name, entry)) out[child] = state;
   }
+  // The server reports Computer Use beside `features`, not inside it. It wins over any
+  // `features.computer_use`, which the server does not send. Missing stays unreported (gated).
+  if (isRec(raw.computer_use)) out.computer_use = stateOf(raw.computer_use);
+  else delete out.computer_use;
   return out;
 }
 

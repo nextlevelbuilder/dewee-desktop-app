@@ -119,11 +119,6 @@ export function TrustedPreview({
   );
 }
 
-/** Platform-aware glyph for the stop shortcut (Cmd+Shift+. or Ctrl+Shift+.). */
-export function stopKeys(): string {
-  return typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac") ? "⌘⇧." : "Ctrl+Shift+.";
-}
-
 /** DEMO DATA marker in the current language. */
 export function LocalDemoBadge() {
   const t = useT(shellMessages);

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Drives the built Dewee.app on a real macOS desktop through System Events (accessibility)
-# and checks that Cmd+Q, Cmd+W and the window's close button ask before unsent work is lost.
+# and checks that Cmd+Q, Cmd+W, the window's close button and the Dock's Quit ask before
+# unsent work is lost.
 # Every checklist item prints one PASS or FAIL line; the script exits non-zero on any FAIL.
 #
 # Usage: macos-quit.sh <path to Dewee.app> <output dir>
@@ -30,10 +31,11 @@ if [ -z "$EXE_NAME" ] || [ ! -x "$EXE" ]; then
 fi
 
 # UI strings (packages/app-core/src/features/conversation/messages.ts, the shell's rail).
-TITLE="Close Dewee with unsent messages or drafts?"
+TITLE="Close Dewee with unsent messages, drafts or files?"
 STAY="=Stay"
 DISCARD="=Discard and close"
 CHAT_LINK="=Chat"
+SETTINGS_LINK="=Settings"
 TEXT="unsent draft from the macos runner"
 # With nothing unsent, Cmd+Q must end the process within this many seconds.
 QUIT_LIMIT=1.5
@@ -186,10 +188,21 @@ open_chat() { # text to leave unsent in the composer, or '' to leave it empty
   composer_has "$1"
 }
 
+# The Dock's Quit, the way the Dock sends it: a quit Apple event to the process, which
+# AppKit turns into `terminate:` (not the app menu's Quit item). Logging out, restarting and
+# shutting down end apps the same way. Prints whether the event was sent.
+quit_event() {
+  osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($PID).terminate" 2>&1
+}
+
 # A close trigger with unsent work shows the prompt, and the app stays (item 1 shape).
-prompt_shows() { # cmd-q, cmd-w or close-button
+prompt_shows() { # cmd-q, cmd-w, close-button or quit-event
   local r n title
-  if [ "$1" = close-button ]; then r=$(ax close-button "$PID"); else r=$(ax keys "$PID" "$1"); fi
+  case $1 in
+    close-button) r=$(ax close-button "$PID") ;;
+    quit-event) r=$(quit_event) ;;
+    *) r=$(ax keys "$PID" "$1") ;;
+  esac
   sleep 2
   n=$(prompts)
   title=$(ax count "$PID" '*' "$TITLE")
@@ -395,6 +408,55 @@ if [ $ITEM_OK = yes ]; then
   stop_app
 fi
 end_item 7
+
+# ------------------------------------------- item 8: the Dock's Quit with unsent work
+if launch quit-event && open_chat "$TEXT"; then
+  begin_item
+  step prompt_shows quit-event
+  shot quit-event-prompt
+  step stay_keeps
+  step prompt_shows quit-event
+  step discard_quits
+  end_item 8
+else
+  record 8 FAIL "harness: could not open the chat with unsent text"
+fi
+stop_app
+
+# ------------------------------------------- item 9: the Dock's Quit with nothing unsent
+# Nothing would be lost, so the app must end without asking: a logout or shutdown must not
+# be held back by an app with nothing to save.
+if launch quit-event-clean && open_chat "" && composer_empty; then
+  t0=$(now)
+  r=$(quit_event)
+  if wait_gone 5 "$t0"; then
+    left=$(leftovers)
+    d="quit event ($r): the process ended at ${GONE_AFTER}s with status $EXIT_STATUS, no input given, leftover processes: ${left:-none}"
+    if num_is "$EXIT_STATUS" 0 && [ -z "$left" ]; then record 9 PASS "$d"; else record 9 FAIL "$d"; fi
+  else
+    shot quit-event-clean-still-running
+    record 9 FAIL "quit event ($r): still running 5s later; prompts=$(prompts)"
+  fi
+else
+  record 9 FAIL "harness: could not open the chat with an empty composer"
+fi
+stop_app
+
+# ------------------------------------------- item 10: the Dock's Quit after moving to Settings
+# Moving between screens stays in the same page, so the unsent work is still reported.
+if launch quit-event-route && open_chat "$TEXT"; then
+  begin_item
+  r=$(ax press "$PID" AXLink "$SETTINGS_LINK")
+  sleep 1.5
+  DETAIL="Settings link ($r)"
+  if [ "$r" = pressed ]; then step true; else step false; fi
+  step prompt_shows quit-event
+  shot quit-event-route-prompt
+  end_item 10
+else
+  record 10 FAIL "harness: could not open the chat with unsent text"
+fi
+stop_app
 
 # ---------------------------------------------------------------- summary
 log "leftover app processes at the end: $(leftovers)"

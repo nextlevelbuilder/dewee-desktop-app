@@ -1,0 +1,49 @@
+{
+  "v": 1,
+  "from_dewee_desktop_218": [
+    "unsupported_version",
+    "invalid_command",
+    "reconcile_first",
+    "capability_off",
+    "stopped",
+    "paused",
+    "grant_unknown",
+    "grant_revoked",
+    "grant_expired",
+    "wrong_tenant",
+    "wrong_principal",
+    "wrong_device",
+    "wrong_agent",
+    "wrong_session",
+    "wrong_mode",
+    "wrong_resource",
+    "action_not_granted",
+    "stale_policy_epoch",
+    "stale_generation",
+    "policy_denied",
+    "approval_required",
+    "deadline_exceeded",
+    "target_unavailable",
+    "provider_failed"
+  ],
+  "added_by_adr_039": [
+    "os_permission_missing",
+    "screen_locked",
+    "secure_input",
+    "unsupported_environment",
+    "capture_stale",
+    "taken_over",
+    "device_offline",
+    "approval_mismatch",
+    "busy",
+    "cancelled",
+    "broker_state_unavailable",
+    "path_not_found",
+    "path_exists",
+    "file_too_large",
+    "not_a_file"
+  ],
+  "retryable": [
+    "busy"
+  ]
+}

@@ -50,7 +50,7 @@ export type Frame = RequestFrame | ResponseFrame | EventFrame;
  * the UI.
  *
  * PROPOSAL: this list is the client's request, not a verified contract. It becomes
- * authoritative only once the upstream first-party client contract (Dewee #3228)
+ * authoritative only once the upstream first-party client contract (an upstream request)
  * lands, and the relays do not exist yet; until then the Gateway's own scope and
  * ACL checks are the only enforcement.
  */
@@ -61,6 +61,7 @@ export const CLIENT_METHODS = [
   "sessions.preview",
   "sessions.patch",
   "chat.send",
+  "chat.media.upload",
   "chat.history",
   "chat.abort",
   "chat.session.status",

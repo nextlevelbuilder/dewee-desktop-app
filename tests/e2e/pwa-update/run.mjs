@@ -14,8 +14,13 @@
 //   4. A never shows the "updated in another tab" notice, which belongs to tabs that did not
 //      take the update themselves. It is watched in every document A loads, from first paint.
 //   5. A is asked to update and presses Reload now, then runs v3, controlled by a service
-//      worker that is still registered after the activation fallback window (pwa.ts).
+//      worker that is still registered after the activation fallback window (pwa.ts). As A
+//      presses it, B reads its session from the BFF eight times, 10 ms apart: ordinary
+//      traffic that, if it reached the outgoing worker just after SKIP_WAITING, would hold
+//      the activation in Chromium for 5 minutes (sw.ts, `staticRoutes`).
 //   6. B is told the app was updated in another tab, keeps its text and is never reloaded.
+//      Offline, a new tab still opens v3 from the precache; in Chromium, its build files
+//      come straight from Cache Storage by the worker's static routes.
 //   7. Deploy v4; A is asked to update again.
 //
 //   It also checks that A's precached index.html (the offline shell) ends up v3's, and that
@@ -30,6 +35,9 @@
 // Usage:  node run.mjs [--browsers chromium,webkit] [--path /] [--port 5173] [--headed] [--out <dir>]
 //         From Git Bash on Windows, set MSYS_NO_PATHCONV=1, or `--path /inbox` is rewritten
 //         into a Windows path and the page load fails with "invalid URL".
+//         Folders (--out, --builds) are resolved by the script, as Git Bash maps them: a
+//         one-letter top folder is a drive (/d/Temp/x is D:\Temp\x). Any other absolute path
+//         without a drive, and an empty value, are refused.
 // CI:     .github/workflows/pwa-update-e2e.yml runs it on Linux with both browsers.
 // Everything runs on this machine: a local Worker on localhost serves the builds in turn;
 // nothing is deployed anywhere. WebKit gets the Worker over local https (see SCHEME).
@@ -44,7 +52,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, webkit } from "playwright-core";
-import { activationTimeoutMs, entryOf, here, VERSIONS } from "./shared.mjs";
+import { activationTimeoutMs, entryOf, here, localPath, VERSIONS } from "./shared.mjs";
 
 const { values: options } = parseArgs({
   options: {
@@ -68,6 +76,16 @@ const { values: options } = parseArgs({
  */
 const SCHEME = { chromium: "http", webkit: "https" };
 let ORIGIN = `http://localhost:${options.port}`;
+// Folders are resolved here, not by the shell, so a Git Bash path cannot land elsewhere.
+let BUILDS;
+let OUT;
+try {
+  BUILDS = localPath(options.builds);
+  OUT = localPath(options.out);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(2);
+}
 const WORKER = resolve(here, "../../../apps/web-worker");
 // Run with this Node rather than through the shell shim, so stopping it stops its whole tree.
 const WRANGLER = join(WORKER, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -103,7 +121,7 @@ for (const name of chosen) {
 }
 const entries = {};
 for (const version of VERSIONS) {
-  const dir = join(options.builds, version);
+  const dir = join(BUILDS, version);
   if (!existsSync(join(dir, "index.html"))) {
     console.error(`Missing build ${dir}. Run \`node build.mjs\` first.`);
     process.exit(2);
@@ -269,7 +287,7 @@ async function serveBuild(version) {
       WRANGLER,
       "dev",
       "--assets",
-      join(options.builds, version),
+      join(BUILDS, version),
       "--port",
       options.port,
       "--local-protocol",
@@ -309,6 +327,26 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "PASS" : "FAIL"} [${current}] ${name}${detail ? ` (${detail})` : ""}`);
 }
 
+/**
+ * Eight BFF session reads from `page`, 10 ms apart, as an open tab's own traffic. Each must get
+ * an answer (any HTTP status): a burst that did not run would turn the update check into one
+ * without traffic.
+ */
+async function bffBurst(page) {
+  const statuses = await page.evaluate(async () => {
+    const reads = [];
+    for (let i = 0; i < 8; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      reads.push(fetch(`/bff/session?burst=${i}`).then((r) => r.status));
+    }
+    return Promise.all(reads);
+  });
+  check(
+    "B's BFF reads during Reload now all got an answer",
+    statuses.length === 8 && statuses.every((s) => s > 0),
+    JSON.stringify(statuses),
+  );
+}
 /** The build a page runs, as its entry script marked it. */
 const versionOf = (page) => page.evaluate(() => globalThis.__deweeTestBuild ?? null);
 const markPage = (page) =>
@@ -520,6 +558,7 @@ async function runIn(name) {
         nextPageLoad(a),
         a.waitForEvent("load", { timeout: STEP_TIMEOUT }),
         a.getByRole("button", { name: TEXT.reloadNow }).click(),
+        bffBurst(b),
       ]);
       log("pressed Reload now");
       await checkPolicy("Reload now's page load", load);
@@ -572,6 +611,43 @@ async function runIn(name) {
     check("B keeps its unsent text", (await box.inputValue()) === DRAFT);
     check("B still runs v1 until its person reloads", (await versionOf(b)) === "v1");
 
+    // 6 (offline). With the network gone, a new tab still opens v3 from v3's worker: the shell
+    // from the worker, its build files from the precache (in Chromium, straight from Cache
+    // Storage by the worker's static routes; sw.ts `staticRoutes`).
+    const offlineTab = await context.newPage();
+    try {
+      await context.setOffline(true);
+      await offlineTab.goto(`${ORIGIN}${options.path}`, { timeout: STEP_TIMEOUT });
+      await offlineTab.waitForFunction(() => globalThis.__deweeTestBuild !== undefined, null, { timeout: STEP_TIMEOUT });
+      check("offline, a new tab opens v3 from the precache", (await versionOf(offlineTab)) === "v3", `runs ${await versionOf(offlineTab)}`);
+      if (current === "chromium") {
+        // Chromium reports the route each request took: every build file must have come from
+        // Cache Storage by the `/assets/*` rule, not from the worker's fetch listener.
+        const builds = await offlineTab.evaluate(() =>
+          performance
+            .getEntriesByType("resource")
+            .filter((entry) => new URL(entry.name).pathname.startsWith("/assets/"))
+            .map((entry) => ({
+              path: new URL(entry.name).pathname,
+              route: entry.workerFinalRouterSource ?? null,
+              delivery: "deliveryType" in entry ? entry.deliveryType : null,
+            })),
+        );
+        log(`offline build files: ${JSON.stringify(builds)}`);
+        const strays = builds.filter(({ route, delivery }) => route !== "cache" || (delivery !== null && delivery !== "cache-storage"));
+        check(
+          "offline, the new tab's build files came straight from Cache Storage",
+          builds.length > 0 && strays.length === 0,
+          `${builds.length} build files; not from the cache route: ${JSON.stringify(strays)}`,
+        );
+      }
+    } catch (error) {
+      check("offline, a new tab opens v3 from the precache", false, String(error).split("\n")[0]);
+    } finally {
+      await context.setOffline(false);
+      await offlineTab.close();
+    }
+
     // 7. The next deploy: A, whose page may have kept a stale worker state, is still asked.
     await serveBuild("v4");
     await checkForUpdate(a);
@@ -582,9 +658,9 @@ async function runIn(name) {
       .catch(() => false);
     check("A is asked to update again when v4 is deployed", askedAgain && (await sameDocument(a)));
 
-    mkdirSync(options.out, { recursive: true });
-    await a.screenshot({ path: join(options.out, `${name}-tab-a.png`) });
-    await b.screenshot({ path: join(options.out, `${name}-tab-b.png`) });
+    mkdirSync(OUT, { recursive: true });
+    await a.screenshot({ path: join(OUT, `${name}-tab-a.png`) });
+    await b.screenshot({ path: join(OUT, `${name}-tab-b.png`) });
   } catch (error) {
     check("the run completes", false, error instanceof Error ? error.message : String(error));
   } finally {
@@ -610,8 +686,8 @@ try {
   // The results come first: a cleanup problem is logged, never in their place.
   const failed = results.filter((r) => !r.ok);
   try {
-    mkdirSync(options.out, { recursive: true });
-    writeFileSync(join(options.out, "results.json"), `${JSON.stringify({ entries, observations, results }, null, 2)}\n`);
+    mkdirSync(OUT, { recursive: true });
+    writeFileSync(join(OUT, "results.json"), `${JSON.stringify({ entries, observations, results }, null, 2)}\n`);
   } catch (error) {
     console.error(`could not write results.json: ${error instanceof Error ? error.message : error}`);
   }
