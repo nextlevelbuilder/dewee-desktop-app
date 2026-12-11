@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "chart-studio",
+  "version": "0.1.0-beta.1",
+  "description": "Example L3 zero-egress sandboxed webapp mini-app using @dewee/app-sdk WebMCP-compatible tool registration over MCP Apps JSON-RPC.",
+  "extensions": {
+    "sh.dewee.client": {
+      "$ref": "./dewee-client-ui.json"
+    }
+  }
+}

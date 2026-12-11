@@ -87,7 +87,7 @@ const RETRYABLE_BY_KIND: Readonly<Record<ErrorKind, boolean>> = {
  *
  * PROPOSAL: rows marked "catalog only" are in the Gateway's shared error catalog but
  * were not seen on the RPC layer; their kind follows the catalog's meaning until a
- * published client error catalog confirms it (nextlevelbuilder/dewee#3361).
+ * published client error catalog confirms it (an upstream request).
  */
 const KIND_BY_CODE = new Map<string, ErrorKind>([
   // Raised by this client's signed-out transport before any request leaves the app.
@@ -104,7 +104,7 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   // On a request frame the Gateway sends UNAUTHORIZED for a role or resource denial.
   // The same code also answers a refused connect and any request on a connection whose
   // credential was dropped, so it is session-ambiguous: see `SESSION_AMBIGUOUS`.
-  // PROPOSAL: a distinct code for an absent or expired session (nextlevelbuilder/dewee#3361).
+  // PROPOSAL: a distinct code for an absent or expired session (an upstream request).
   ["UNAUTHORIZED", "denied"],
   ["PERMISSION_DENIED", "denied"],
   // Outside what the agent's policy accepts; retrying unchanged will not help.
@@ -117,7 +117,7 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   // Sent when membership of the workspace is removed, and also when the connection's
   // own credential is no longer valid. Session-ambiguous: see `SESSION_AMBIGUOUS`.
   // PROPOSAL: separate codes for a revoked membership and an expired session
-  // (nextlevelbuilder/dewee#3361).
+  // (an upstream request).
   ["TENANT_ACCESS_REVOKED", "not-member"],
 
   ["NOT_FOUND", "not-found"],
@@ -134,7 +134,7 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   ["CLIENT_OUTDATED", "unsupported"],
   // PROPOSAL: the Gateway answers an unknown method with INVALID_REQUEST today, the same
   // code as a malformed request. A distinct "method not supported" code is requested in
-  // nextlevelbuilder/dewee#3361; METHOD_NOT_FOUND is this client's placeholder name.
+  // an upstream request; METHOD_NOT_FOUND is this client's placeholder name.
   ["METHOD_NOT_FOUND", "unsupported"],
 
   // Malformed or unacceptable request, including an unknown method (see above).
@@ -154,7 +154,7 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
 
   // Transient causes usually carry retryable: true. PROPOSAL: UNAVAILABLE is also sent,
   // without a flag, for features this server has not configured; until each code states
-  // whether retrying helps (nextlevelbuilder/dewee#3361) an unflagged UNAVAILABLE is
+  // whether retrying helps (an upstream request) an unflagged UNAVAILABLE is
   // treated as transient.
   // The evidence leans further than that: today an unflagged UNAVAILABLE answers both
   // transient store failures and permanent refusals, such as a feature switched off on
@@ -174,15 +174,18 @@ const KIND_BY_CODE = new Map<string, ErrorKind>([
   // may be asked again, see `TRANSIENT_ON_READ`), the conflict codes ALREADY_EXISTS,
   // VERSION_CONFLICT, SESSION_CONFLICT, FAILED_PRECONDITION and NOT_LINKED (catalog only;
   // the target's state blocks the call), IDEMPOTENCY_IN_PROGRESS (the first attempt has not
-  // settled) and CHALLENGE_REQUIRED (an admission challenge this client cannot solve).
+  // settled), CHALLENGE_REQUIRED (an admission challenge this client cannot solve) and
+  // CANCELLED (the desktop host's answer to a read this client cancelled; never retried).
 ]);
 
 /**
  * Codes whose retryable flag asks for something other than resending the same request.
  * CHALLENGE_REQUIRED arrives flagged retryable, meaning "resend with the solved
  * challenge"; the client cannot solve it, so a plain retry would loop on the challenge.
+ * CANCELLED is the desktop host's answer to a read this client cancelled itself; the
+ * caller already moved on with an `AbortError`, so nothing should resend it.
  */
-const NEVER_RETRYABLE = new Set(["CHALLENGE_REQUIRED"]);
+const NEVER_RETRYABLE = new Set(["CHALLENGE_REQUIRED", "CANCELLED"]);
 
 /**
  * Codes that stay `unknown` but are treated as transient on a read when the server sent
@@ -199,7 +202,7 @@ const TRANSIENT_ON_READ = new Set(["INTERNAL"]);
  *
  * PROPOSAL: this relies on the credential-holding relay reporting `signed-out` once it
  * fails to reconnect. No relay does yet, so until then the first request that fails
- * after an expiry still classifies as denied or not-member (nextlevelbuilder/dewee#3361).
+ * after an expiry still classifies as denied or not-member (an upstream request).
  */
 const SESSION_AMBIGUOUS = new Set(["UNAUTHORIZED", "TENANT_ACCESS_REVOKED"]);
 

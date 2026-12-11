@@ -3,7 +3,8 @@ import { Avatar, Chip } from "@dewee/ui";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
-import { type MessageHandlers, MessageItem, MessageText } from "./message-item";
+import { MarkdownText } from "./markdown-text";
+import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
 import type { ChatMessage } from "./types";
 
@@ -36,9 +37,11 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         ? t("retrying", { n: run.attempt ?? 2 })
         : tool && !tool.done
           ? t("usingTool")
-          : run.thinking || !run.text
-            ? t("thinking", { agent: agentName })
-            : "";
+          : run.resumed && !run.text
+            ? t("stillRunning", { agent: agentName })
+            : run.thinking || !run.text
+              ? t("thinking", { agent: agentName })
+              : "";
   return (
     <li className="msg" aria-busy="true">
       <Avatar name={agentName} kind="agent" small={compact} />
@@ -46,7 +49,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         <div className="who">
           <b>{agentName}</b> <span className="tag">{t("agentTag")}</span>
         </div>
-        {run.text && <MessageText text={run.text} names={names} small={compact} />}
+        {run.text && <MarkdownText text={run.text} names={names} small={compact} />}
         {status && (
           <div className="row small muted" style={{ gap: 6 }}>
             <span className="cv-dots" aria-hidden="true">
@@ -93,6 +96,45 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
   );
 }
 
+/** Earlier messages of the conversation, read when the person asks. */
+export interface OlderMessages {
+  loading: boolean;
+  /** The last read failed; its Try again stays in place. */
+  failed: boolean;
+  error?: unknown;
+  load(): unknown;
+}
+
+/**
+ * The control above the earliest message shown, on one row so a failure does not move the
+ * log. While loading it stays focusable (`aria-disabled`, the press is ignored), so focus is
+ * never dropped mid-read.
+ */
+function OlderControl({ older, onFocusChange }: { older: OlderMessages; onFocusChange(focused: boolean): void }) {
+  const t = useT(convMessages);
+  return (
+    <div className="cv-older small">
+      {older.failed && <span role="alert">{t("olderError")}</span>}
+      <button
+        type="button"
+        className="btn btn-sm"
+        onFocus={() => onFocusChange(true)}
+        // Only a move to another element ends it: a control removed while focused moves focus nowhere.
+        onBlur={(e) => {
+          if (e.relatedTarget) onFocusChange(false);
+        }}
+        onClick={() => {
+          if (!older.loading) void older.load();
+        }}
+        aria-disabled={older.loading}
+        aria-busy={older.loading}
+      >
+        {older.loading ? t("loadingOlder") : older.failed ? t("tryAgain") : t("loadOlder")}
+      </button>
+    </div>
+  );
+}
+
 /**
  * Accessible conversation log. Streaming text updates are not announced word by word:
  * a separate polite live region announces when an answer starts and when it lands.
@@ -108,6 +150,7 @@ export function MessageList({
   onDismissRun,
   empty,
   label,
+  older,
 }: {
   messages: ChatMessage[];
   run: RunState | null;
@@ -119,6 +162,7 @@ export function MessageList({
   onDismissRun(): void;
   empty?: ReactNode;
   label: string;
+  older?: OlderMessages;
 }) {
   const t = useT(convMessages);
   const dayLabel = useDayLabel();
@@ -126,8 +170,50 @@ export function MessageList({
   const atBottom = useRef(true);
   const [unseen, setUnseen] = useState(false);
   const [announce, setAnnounce] = useState("");
+  const first = messages[0];
   const last = messages.at(-1);
   const active = isRunActive(run);
+  // History rows may come without an author name: show the same person or agent the rest of
+  // the conversation names, so an avatar never falls back to "?".
+  const meName = messages.find((x) => x.author.kind === "me" && x.author.name)?.author.name;
+  /** Where the log stood after the last render or scroll, to keep it in place when earlier messages arrive. */
+  const anchor = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
+  /** Focus is in the earlier-messages control, so it moves to the log when the control goes away. */
+  const olderFocused = useRef(false);
+  /** An earlier page was being read as of the last render. */
+  const olderLoading = useRef(false);
+  const olderSaid = useRef(0);
+  const hasOlder = !!older;
+
+  // Earlier messages added above keep the ones on screen where they were. Runs after every
+  // render, comparing with the one before.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const prev = anchor.current;
+    const kept = prev.first === undefined || first?.id === prev.first ? -1 : messages.findIndex((m) => m.id === prev.first);
+    if (kept > 0) {
+      el.scrollTop = prev.top + (el.scrollHeight - prev.height);
+      // The log stays where it was, so say what arrived above it, but only for a read the
+      // person asked for (history landing above a message sent early is not news).
+      if (olderLoading.current) {
+        const key = hasOlder ? (kept === 1 ? "olderLoadedOne" : "olderLoaded") : kept === 1 ? "olderStartOne" : "olderStart";
+        // Alternate a trailing no-break space so the same words are read again on a second load.
+        olderSaid.current += 1;
+        setAnnounce(`${t(key, { n: kept })}${olderSaid.current % 2 ? "" : "\u00a0"}`);
+      }
+    }
+    anchor.current = { first: first?.id, height: el.scrollHeight, top: el.scrollTop };
+    // Seen loading in this render or the one before: a page arriving with the end of its read counts.
+    olderLoading.current = !!older?.loading;
+  });
+
+  // The control went away (the first message is shown) while focused: focus the log, not the page.
+  useLayoutEffect(() => {
+    if (hasOlder || !olderFocused.current) return;
+    olderFocused.current = false;
+    scroller.current?.focus();
+  }, [hasOlder]);
 
   // Keep the newest message in view unless the reader scrolled up; then offer a jump.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
@@ -171,9 +257,18 @@ export function MessageList({
         onScroll={(e) => {
           const el = e.currentTarget;
           atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          anchor.current = { ...anchor.current, height: el.scrollHeight, top: el.scrollTop };
           if (atBottom.current) setUnseen(false);
         }}
       >
+        {older && (
+          <OlderControl
+            older={older}
+            onFocusChange={(focused) => {
+              olderFocused.current = focused;
+            }}
+          />
+        )}
         {messages.length === 0 && !run && empty}
         <ol
           className="col"
@@ -199,7 +294,14 @@ export function MessageList({
                     {dayLabel(m.at)}
                   </li>
                 )}
-                <MessageItem m={m} continued={continued} names={names} compact={compact} handlers={handlers} />
+                <MessageItem
+                  m={m}
+                  continued={continued}
+                  names={names}
+                  compact={compact}
+                  handlers={handlers}
+                  fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
+                />
               </Fragment>
             );
           })}

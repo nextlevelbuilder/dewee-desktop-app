@@ -10,7 +10,8 @@ calls the client API. The WebView sees display identity and server answers only.
 
 ## Sign-in
 
-1. The person picks Dewee Cloud (fixed issuer) or a self-hosted `https://` origin.
+1. The person picks Dewee Cloud (the issuer fixed when the app was built, see
+   [Stable and beta builds](#stable-and-beta-builds)) or a self-hosted `https://` origin.
 2. Discovery calls `GET <issuer>/api/client/v1/me` without a token: `401 unauthenticated` means
    the server offers this app's sign-in, `404` means it does not (`not-offered`), no answer means
    `unreachable`. The client API reports no server version, so none is shown.
@@ -173,7 +174,7 @@ calls the client API. The WebView sees display identity and server answers only.
      opens a real address on macOS;
    - a second standard Windows account.
 6. The code is exchanged at `/api/client/v1/auth/exchange`. The host then reads `/me` and
-   `/workspaces` (first `ready` workspace) for display identity, stores the refresh token in the
+   `/workspaces` (the first workspace open now, `active` or `ready`) for display identity, stores the refresh token in the
    secure store and makes the account active. A cancel that reaches the host before this point
    wins: the new sign-in is revoked and nothing is stored. A cancel that arrives after the host
    stored the sign-in does not undo it: the person approved in the browser, so the app shows them
@@ -187,11 +188,12 @@ WebView input becomes a path segment only after validation.
 ## Tokens
 
 - Access tokens live in process memory only. Refresh tokens live in the OS secure store (macOS
-  Keychain, Windows Credential Manager, Linux Secret Service) under the service
-  `sh.dewee.desktop`. Each value is its own small entry, because Windows caps an entry at
-  2,560 bytes: `accounts` lists short account ids (24 hex characters of SHA-256 over issuer and
-  user id) and the active one, `account:<id>` holds display identity (text clipped to 128
-  characters), `refresh:<id>` the refresh token. A device keeps at most 20 accounts.
+  Keychain, Windows Credential Manager, Linux Secret Service) under the service named by the
+  app identifier: `sh.dewee.desktop`, or `sh.dewee.desktop.beta` for beta. Each value is its own
+  small entry, because Windows caps an entry at 2,560 bytes: `accounts` lists short account ids
+  (24 hex characters of SHA-256 over issuer and user id) and the active one, `account:<id>`
+  holds display identity (text clipped to 128 characters), `refresh:<id>` the refresh token. A
+  device keeps at most 20 accounts.
 - Secure-store calls run on blocking threads, never on the async runtime or the main thread.
   Listing accounts reads a cached list, refreshed after every store write; the start reads only
   the list, the active account's entry and its token.
@@ -210,8 +212,7 @@ WebView input becomes a path segment only after validation.
   sign-in. The session then ends at once with the `ended-for-safety` notice, instead of at the
   next call. If the retry gets no answer either, the session is kept; when the next refresh is
   then refused as reuse, the session ends as an ordinary refusal, without the notice. The client cannot avoid this on its own; a refresh grace window or an
-  idempotent refresh on the server would (requested upstream in
-  [nextlevelbuilder/dewee#3377](https://github.com/nextlevelbuilder/dewee/issues/3377), shared
+  idempotent refresh on the server would (requested upstream, shared
   with the web client).
 - At start the host loads the stored session, then confirms it with one refresh in the
   background, so a sign-in that ended while the app was closed ends at the next start. That
@@ -228,14 +229,16 @@ WebView input becomes a path segment only after validation.
 ## Session changes
 
 The host numbers every session change and sends the event `dewee://session` with
-`{generation, session, secureStore}`; `auth_session` returns the same shape. `secureStore` is
-`keychain`, `credential-manager` or `secret-service`, so messages name the store the person
-knows. A signed-out session may carry a `notice`: `local-copy-pending`, `local-copy-kept`,
-`record-unreadable`, `record-unavailable` or `ended-for-safety`;
-the sign-in screen explains it. The WebView applies a snapshot only when its number is newer,
-sets the transport state first, then notifies the app's session observer. The observer is the
-one session-end path: it runs the shell's session-end routine (device control stops first when
-the account leaves), resets account state and opens the sign-in screen.
+`{generation, session, secureStore, secureStoreEntry}`; `auth_session` returns the same shape.
+`secureStore` is `keychain`, `credential-manager` or `secret-service`, so messages name the store
+the person knows. `secureStoreEntry` is the service the entries are kept under (the app
+identifier, see [Tokens](#tokens)), so the sign-out notice can name the entries to delete; it is
+left out when the app keeps none (a demo build). A signed-out session may carry a `notice`:
+`local-copy-pending`, `local-copy-kept`, `record-unreadable`, `record-unavailable` or
+`ended-for-safety`; the sign-in screen explains it. The WebView applies a snapshot only when its
+number is newer, sets the transport state first, then notifies the app's session observer. The
+observer is the one session-end path: it runs the shell's session-end routine (device control
+stops first when the account leaves), resets account state and opens the sign-in screen.
 
 Sign-out of the active account always ends the session, whatever the secure store does. The host
 clears the session and tells the WebView at once, without waiting for the store. It then deletes
@@ -289,26 +292,103 @@ refused, and revokes the sign-in on the server with the token it held in memory 
   store is unlocked, or delete the `sh.dewee.desktop` entries in the store.
 - When the server cannot be reached, the local deletion still happens; that sign-in then expires
   on the server without any holder.
-- Signing out a stored account that is not in use needs the store, to read its token.
+- Signing out a stored account that is not in use needs the store, to read its token; when the
+  store cannot be read, `auth_sign_out` fails with `secure-store` and nothing is signed out.
+  Otherwise the same deletion, tombstone and revoke apply, and `auth_sign_out` resolves with what
+  is left on the device: `local-copy-pending`, `local-copy-kept`, or nothing when the copy was
+  deleted. The active session is not touched, so it carries no notice; the WebView names the
+  account in the same words instead.
 
 Several accounts can be stored; one is active. Switching refreshes the chosen account first; a
 stored account whose sign-in ended is removed.
 
+## Managed server
+
+An organization can preset the server Dewee Desktop signs in to. Only the native host reads the preset, once at start (`auth/managed.rs`), and only from a place a person cannot write. It never comes from the WebView, a URL, a deep link or a file the person picks.
+
+| System | Where | Who can write it |
+| --- | --- | --- |
+| Windows | registry key `HKLM\SOFTWARE\Policies\Dewee\Desktop` (64-bit view) | Administrators (group policy). The per-user key under `HKCU` is never read. Value names ignore case, as in the registry. Only `REG_SZ` and `REG_DWORD` values are accepted; any other type (`REG_EXPAND_SZ`, `REG_MULTI_SZ`) makes the policy unusable |
+| macOS | managed preferences for the app's identifier (`sh.dewee.desktop`, beta `sh.dewee.desktop.beta`), from a configuration profile | MDM. Only values the system reports as forced are read; a value set with `defaults` is ignored. The managed preferences files are also listed, for the device (`/Library/Managed Preferences/<app>.plist`) and for this account (`/Library/Managed Preferences/<account>/<app>.plist`), so a misspelt key there is reported |
+| Linux | `/etc/dewee/desktop-policy.json`, a JSON object | Root. The file is refused if it is a symlink or larger than 64 KiB. It is also refused if it, `/etc/dewee` or `/etc` is not owned by root, or can be written by group or others |
+
+The same settings are used everywhere:
+
+| Setting | Type | Meaning |
+| --- | --- | --- |
+| `ServerOrigin` | text | The server's `https://` origin, with no path, user or spaces. It is read as accounts store it: the host in lower case (a Unicode name in its ASCII form), with `:443` dropped |
+| `ServerCertificatePin` | text | 1 to 3 pins separated by `;`. Any one of them matching is enough, so a CA key can be rotated. Each pin is `sha256/` (one slash) and the base64 of the SHA-256 of a CA certificate's whole DER `SubjectPublicKeyInfo`. Pin a CA certificate the server sends in its chain, usually the issuing intermediate: a root the server does not send cannot be matched, and every connection would be refused. Applied only by a build with certificate pinning (see [Certificate pins](#certificate-pins)) |
+| `AllowUserCertificateTrust` | true or false (1 or 0) | Whether a person may pin a server to its CA in the app. A pin only narrows what the system already trusts; nothing in the app adds trust. Default true. With false, pins the person set are not applied |
+| `LockServer` | true or false (1 or 0) | With `ServerOrigin`, the device uses only that server. Default false |
+
+**Making a pin** for a CA certificate in `ca.pem`:
+
+```sh
+printf 'sha256/%s\n' "$(openssl x509 -in ca.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64)"
+```
+
+This is not curl's `--pinnedpubkey` value. curl writes `sha256//` and pins the server's own key; a value starting `sha256//` is refused.
+
+- **Locked.** The lock covers every session.
+  - Discovery, sign-in and switching to an account fail with `managed-server` for any other server, before a browser opens.
+  - At start, an active account on another server is not restored or refreshed, and the person starts at sign-in.
+  - Accounts already on the device for other servers stay stored and listed. Each has **Sign out and remove** on the sign-in screen (after a confirmation): the host signs it out (`auth_sign_out`), revoking it on its server when that server answers and deleting the device's copy, or marking it for deletion when the secure store refuses. The app counts it removed, and discards what it kept for the account, only once the account is gone from the stored list; otherwise it says it is still on the device. When the store refused, it says so in the words of the sign-out notice, naming the account: with `local-copy-pending`, that the saved sign-in is deleted later and never signed back in; with `local-copy-kept`, that the account may be listed again after a restart, and to sign it out and remove it again once the store is unlocked. Focus stays on the button while the removal runs, then moves to the list heading; the outcome is announced. A removed account leaves the list at once, and the list reloads in place, so other rows, an open confirmation and focus on them stay; each account's removal keeps its state meanwhile. A list that fails to load closes an open confirmation, which never reopens by itself, and keeps any "Couldn't remove" line. When focus was in the list and what held it goes away (a row, a confirmation, or Try again once the list loads), it moves to the list heading.
+- **Not usable.** A policy is present but cannot be used if it has:
+  - an unknown setting;
+  - a value of the wrong type or form;
+  - `LockServer` or `ServerCertificatePin` without `ServerOrigin`;
+  - or it cannot be read.
+
+  Such a policy **fails closed**: the device is locked with no server it may use, so a typo never turns a lock off. The sign-in screen shows no server choice, only a message for the administrator: each problem, the source, and the path of the log file. Settings says the same. Stored accounts stay listed, their Switch is off, and each can be signed out and removed.
+- **Log.** At start the host writes one line naming the source and what it set, or why it cannot be used. That start-up line never includes a pin; the certificate pin lines below name pin hashes, which are public values, and no screen or command shows them. It goes to stderr and to `desktop.log` in the app's log folder, which a release build keeps. On macOS that folder is `~/Library/Logs/<app>`. On Windows it is `%LOCALAPPDATA%\<app>\logs`, and on Linux `~/.local/share/<app>/logs`. The file starts again after 64 KiB.
+- **On screen.** The WebView reads what the host read through `auth_managed_server`. It only shows the policy; the host enforces it, and if that answer cannot be read, the screens show no preset while the host still refuses.
+  - **Preset, not locked:** the sign-in screen selects the server (Dewee Cloud when the preset is this build's Dewee Cloud) and says "Set by your organization". The person can still choose another server.
+  - **Locked:** the server choice and address field are gone, and the screen says the organization set the server. A refused sign-in or switch says which server the organization allows, not the general error. Stored accounts on other servers are marked, their Switch is off, and each can be signed out and removed.
+  - **Restore skipped:** when the start did not restore an account because of the policy, the sign-in screen names that account's server and the allowed one, until a session exists in that run.
+  - **Settings** names the preset server, whether it is locked, or that the policy cannot be used. When the policy sets a certificate pin this build does not apply, Settings and the sign-in screen also say the pin is not enforced by this version (see Certificate pins).
+  - **Web and PWA** have no preset: the site's deployment sets the server, and the sign-in screen says so.
+- **Removed.** When the policy is removed, the next start shows the normal server choice.
+- **Verified so far.** In CI, each runner has the policy written in four ways, and the real reader reads each one:
+  1. where a person can write it, which is not read;
+  2. on Linux, also as a file anyone can write, which is refused;
+  3. where only an administrator can write it, with two pins;
+  4. with a misspelt setting, which is reported.
+
+  On macOS, the runner writes the device's managed preferences file directly, as an installed profile leaves it; no profile is installed. The per-account managed preferences file has no runner evidence. These are runner results, not a managed device. Each source still has to be checked on a real managed device: a Windows group policy, a macOS configuration profile and a Linux root-owned file.
+
+## Certificate pins
+
+A pin narrows trust for one server origin: its chain must pass the operating system's verifier **and** run through a pinned CA that the server sends. Nothing in the app adds trust. The design is in [the design note](../plans/reports/261203-1530-design-tls-server-pin.md).
+
+- **Built off for now.** The host applies pins only in a build with the Cargo feature `tls-pinning`, which stays off until its security review passes. A build without it applies no pin. If the organization's policy sets `ServerCertificatePin`, that build connects with the operating system's trust alone and says so: a line in the log, and a line under the organization's server on the sign-in screen and in Settings, "Your organization's certificate pin for this server is not enforced by this version of Dewee."
+- **Every connection the host makes to a pinned origin is pinned.** That covers discovery, the token exchange and refresh, revoke, every relay read and write, and the chat stream. Each pinned origin gets its own TLS configuration and connection pool, so a TLS session set up without the pin is never resumed under it. All HTTP clients are built in one factory in `auth/api.rs`; a test in `tests/capabilities.rs` fails if a client is built anywhere else. Other origins keep the default clients.
+- **Mismatch.** A pinned origin whose chain does not run through a pinned CA is refused before any request is sent. Sign-in and switching fail with `certificate-changed`, which the screens show as a general failure until the dedicated message lands, and a relay call fails with `UNAVAILABLE` and the `no_answer` relay code. The stored account is kept. If the pinned clients cannot be built, the origin is refused rather than left unpinned.
+- **The browser leg.** The system browser makes its own connection, which the host cannot pin. Before it opens the browser for a pinned origin, the host makes an unauthenticated request to the origin through its pins. A mismatch, or no answer, stops sign-in, and the browser does not open. This shows only that the host reached the pinned CA a moment earlier; it does not bind what the browser later receives.
+- **Precedence.**
+  - The organization's pins for its `ServerOrigin` win. The person's pins for that server are not applied, and nothing in the app removes the organization's pins.
+  - With `AllowUserCertificateTrust` false, or a policy that cannot be used, none of the person's pins are applied.
+  - When the server's capability read reports `tls_server_trust` as `off`, the person's pins for that server are removed, and its connections are then checked by the operating system alone. An organization's pins stay.
+- **The person's pins** live in `tls-pins.json` in the app data folder, and only the host writes it. The file holds at most 20 origins, each with 1 to 3 pins, a CA subject and the time it was pinned. A file that cannot be read or is not valid applies none of its pins, and the log says so. Editing the file can remove pins, or add a CA the operating system already trusts to an origin's set, which widens that set; it can never add trust beyond the operating system's. Anything that can edit the file can also delete it, so it is not kept in the secure store. This change has no screen that adds a pin yet.
+- **Log.** Each decision (applied, not applied and why, removed, sign-in stopped) is one line in `desktop.log`, naming the origin and the pin hashes (SHA-256 of a CA's public key, a public value). No line holds key material or a certificate, and pin hashes are never shown on screen or returned by a command.
+
 ## Native commands
 
-Each command is declared in `build.rs` and granted to the main window in
+Each command is declared in `build.rs` and granted to the main webview in
 `capabilities/default.json`. None returns a token, and there is no generic request command.
 
 | Command | Purpose |
 |---|---|
 | `auth_session` | Current session snapshot |
+| `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts`, the `log` path, and `pinNotEnforced` (true when the policy sets a certificate pin this build does not apply). Never a pin |
 | `auth_discover` | Check a server (`origin`, `kind`) |
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
-| `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts |
-| `client_workspaces`, `client_agents`, `client_sessions` | Client API reads |
-| `client_history`, `client_abort` | Chat history and stop |
-| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel |
+| `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts. `auth_sign_out` resolves with `local-copy-pending`, `local-copy-kept` or null (see [Session changes](#session-changes)) |
+| `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
+| `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
+| `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end`. Its `media` names files uploaded for it (at most 10) |
+| `client_upload` | Upload one chat file. The raw body is the file's bytes (1 byte to 10 MiB), never a path; the `x-dewee-upload` header carries `workspace`, `name`, `request` (its id for `client_cancel`) and `progress` (a channel that receives `{sent, total}`), and optionally `type`, the file's media type (when missing or malformed the host guesses one from the name, else `application/octet-stream`). An empty body with the header `probe` sends nothing and answers `{raw: true}`: the WebView asks it before its first upload, so a file is never serialized into JSON where raw bodies do not reach the host. A failed probe is asked again on the next upload; only a yes is kept |
+| `client_cancel` | Cancel the read (or upload) sent with `requestId`, or the next one under it |
 
 Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `denied`,
 `cancelled`, `secure-store`, `account-limit`, `local-check` or `failed`. Relay failures use the client error shape
@@ -325,20 +405,120 @@ Sign-in failures are `{reason}` with `unreachable`, `not-offered`, `expired`, `d
 | 409 `run_in_progress` | `SESSION_CONFLICT` |
 | 429 | `RATE_LIMITED`, retryable, `retryAfterMs` |
 | other 400 | `INVALID_REQUEST` |
-| 5xx or no answer | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
+| 5xx | `UNAVAILABLE` for reads, `INTERNAL` for a chat turn or stop |
+| No answer at all (no connection, TLS failure, a timeout before the status line, or a reset before it). A timeout while the body is arriving is an unexpected answer | As 5xx, with `details.relay_code` `no_answer`; the WebView turns it into a `NoAnswerError` |
+| A success status whose body could not be read (not JSON, too large, broken off, or a chat stream cut off or not valid) | As 5xx, with `details.relay_code` `unexpected_answer`; the WebView turns it into the `unexpected-answer` client error, as the web client does |
+| A read the WebView cancelled (see below) | `CANCELLED` (`details.relay_code` `cancelled`). The WebView has already rejected the read with an `AbortError`, so nothing shows it; `classifyError` reads it as `unknown` and never retryable |
 
-`details.relay_code` keeps the server's code.
+`details.relay_code` keeps the server's code. A string rejection from the IPC layer itself (a
+command the WebView may not call, arguments it does not accept, an unknown command) is not a
+missing answer: it reaches the app as a plain `RpcError` without a code, not retryable.
 
-## Demo and beta builds
+A read whose caller stops waiting (its `RequestOptions.signal` aborts: a time limit, the person
+left the screen, Try again) rejects at once with an `AbortError`, and the WebView sends
+`client_cancel` with the read's random `requestId`. The host drops the read's request to the
+client API, which ends it (over HTTP/1.1 its connection closes; over HTTP/2 its stream is
+reset), so repeated Try again on a server that never answers does not pile up open requests. A
+token refresh the read started is never dropped: losing a rotated refresh answer would end the
+sign-in. A cancel can reach the host before its read; the host keeps the last 64 such cancels,
+and the read under that id is then never sent, though it may first finish a token refresh it
+needs (up to the 30-second request limit). Side effects (a stop, a chat turn) never take a
+signal or an id, because one that was sent cannot be withdrawn.
 
-Development (`tauri dev`) and beta builds (`VITE_DEWEE_DEMO=1` in the build environment) show
-labelled sample data, and they share the app identifier and secure-store service with stable
-builds. Their host keeps no session: it never restores, refreshes or uses a stored sign-in.
-`auth_session` answers signed out, sign-in commands fail with `not-offered`, and relay commands
-fail with `NOT_IMPLEMENTED`.
+Besides `dewee://session`, the host sends the main window one other event, `dewee://menu`,
+for an app menu item the WebView carries out. Its payload is a fixed action name, never a
+path: today only `"settings"`, from Settings… (Cmd+,) in the macOS app menu. The WebView
+(`apps/desktop/src/app-menu.ts`) follows only the actions it knows and opens their screen
+through its router, so a conversation with unsent work asks first. A build that refused to
+start never sends it, and its menu never shows the hidden window again.
+
+## Demo builds
+
+Development (`tauri dev`) and any build with `VITE_DEWEE_DEMO=1` in the build environment (the
+CI end-to-end checks) show labelled sample data. Their host keeps no session: it never
+restores, refreshes or uses a stored sign-in. `auth_session` answers signed out, sign-in
+commands fail with `not-offered`, and relay commands fail with `NOT_IMPLEMENTED`. Release
+builds, stable and beta, are never demo builds.
+
+## Stable and beta builds
+
+Both are fixed when they are built; nothing at run time changes either.
+
+- **Dewee Cloud target.** `VITE_DEWEE_CLOUD_ISSUER` in the build environment names the issuer
+  Dewee Cloud signs in to. The host reads it at compile time (`auth/issuer.rs`, through
+  `option_env!`), and so does the WebView (`sign-in-flow.ts`, through Vite), for what it
+  shows. The host decides: it ignores the address the WebView sends for Dewee Cloud.
+  - Unset or empty means production, the stable build.
+  - The beta build takes the staging issuer from the repository variable
+    `DEWEE_STAGING_ISSUER` in `release.yml`. A beta release stops before building when that
+    variable is unset, is not in the form below, or names the production issuer.
+  - A value that is not a lowercase `https://` origin with no port, path or trailing slash
+    fails the compile (a constant assertion in `auth/issuer.rs`).
+- **Identity.** The beta build adds the config overlay `src-tauri/tauri.beta.conf.json`. It
+  changes only the identifier (`sh.dewee.desktop.beta`), the product name (`Dewee Beta`) and
+  the binary name. With them, beta has its own:
+  - secure-store entries, data folder, WebView profile and single-instance lock (identifier);
+  - install folder, uninstall entry and macOS app name (product name);
+  - binary on Linux (binary name).
+
+  So beta installs beside stable and never reads stable's sign-in. The window title is the
+  product name, so the two windows read "Dewee" and "Dewee Beta".
+- **Both halves or neither.** At start, the host refuses to run when the stable identity was
+  built for a staging target, or the beta identity for production. It starts with no session,
+  hides the window, says in a message box that this copy was built for a different Dewee Cloud,
+  and closes when the message is dismissed. Any other start failure (setting up the HTTP
+  client, say) ends the same way, with a message that the app could not start.
+- **No `alert` or `confirm` in the WebView.** The message box comes from
+  `tauri-plugin-dialog`, used from Rust only. The plugin also replaces the WebView's
+  `window.alert` and `window.confirm` with calls into its commands, which no capability grants,
+  so both fail (and that `confirm` returns a promise, which is always truthy). WebView code uses
+  the app's own dialogs.
+- **Existing beta installs.** Beta builds before this change were demo builds under the stable
+  identifier. They do not update in place: the app has no updater, and the new beta installs
+  as a separate app (on Windows, a separate install folder). People sign in to beta once. The
+  old demo install can be uninstalled; it holds no sign-in.
+- **macOS.** Beta is signed with the stable Developer ID once the six `APPLE_*` repository
+  secrets are set ([#297](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/297)).
+  Until then beta is not signed, so the Keychain may ask for access to the beta's entries after
+  each new build.
+
+## Chat in the app
+
+While someone is signed in, the desktop transport serves `agents.list`, `sessions.list`,
+`chat.history`, `chat.send` and `chat.abort` over these commands, and the `chat`, `agents` and
+`sessions` features are on. Signed out, they are gated and every request answers
+`UNAUTHENTICATED` without reaching the host. Answers are translated to the shapes the web
+transport returns (`@dewee/core` `client-relay`), so the shared screens read both alike.
+
+- Requests go to the account's workspace, the one the host picked at sign-in. When the account
+  has none, the first workspace the relay lists as open now (`active` or `ready`, as on the web)
+  is used for that session; one still being set up is not. With none open, a read fails as
+  `no-workspace` and can be retried. A send or stop whose session changed while that list was
+  read sends nothing and fails as `ACCOUNT_CHANGED`.
+- History pages as on the web: the newest 200 entries, then older pages by log position
+  (`before`) and everything since a kept position (`since`), through the same `client-relay`
+  code. The conversation list pages 50 at a time by offset, up to offset 100,000 (the most the
+  host passes on). A position the app never handed out is refused before anything reaches the
+  host.
+- A chat turn resolves once its first frame came (the run started) and delivers every frame on
+  the `agent` channel. A first frame `chat.error` refuses the message. No answer before any frame
+  leaves the outcome unknown (`INTERNAL`, `no_answer`), and the turn is never resent. A turn the
+  server ended before it started fails as `closed-early`; one cut off after it started reports
+  `run.failed` ("The answer was interrupted").
+- The host sends `dewee-host.stream-end` on the channel after a turn's last frame, and drops any
+  server frame of that name. Channel messages keep their order, but the command's answer may
+  reach the WebView first, so a turn settles only once the marker came (or 1 second after the
+  command settled, if it never does). Nothing that arrives after a turn settled is delivered.
+- A session change stops every running turn: nothing more of it is delivered. When the host ends
+  a turn with `ACCOUNT_CHANGED` or `UNAUTHENTICATED`, the app asks the host for the session: if it
+  changed, the turn says nothing more; if not (the host only published the same account again),
+  the turn reports `run.failed` ("The answer was interrupted"). A turn cut off before it started
+  fails with that code.
+- Stop (`chat.abort`) and send take no caller signal. Reads take it and cancel the host request.
 
 ## Not yet
 
-- Feature capabilities stay gated and Gateway RPC requests answer `NOT_IMPLEMENTED`: no screen
-  uses the relay yet, and the client API's shapes differ from Gateway RPC.
+- Every feature other than chat, agents and conversations stays gated, and their Gateway RPC
+  requests answer `NOT_IMPLEMENTED`.
+- Starting a new conversation: the client relay needs an existing one.
 - Linux needs a running Secret Service (GNOME Keyring, KWallet); without it sign-in is refused.

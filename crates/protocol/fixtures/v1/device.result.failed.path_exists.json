@@ -1,0 +1,9 @@
+{
+  "kind": "result",
+  "v": 1,
+  "command_id": "0193a5b0-7000-4000-8000-000000000c5c",
+  "outcome": {
+    "status": "failed",
+    "code": "path_exists"
+  }
+}

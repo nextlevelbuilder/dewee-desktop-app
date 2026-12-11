@@ -8,9 +8,9 @@ import { base64url } from "./http";
 export const CLIENT_ID = "dewee-chat-web";
 export const SCOPE = "workspaces chat";
 export const CALLBACK_PATH = "/bff/auth/callback";
-const CLIENT_API = "/api/client/v1";
+export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */
-const MAX_TOKEN_BODY = 16 * 1024;
+export const MAX_TOKEN_BODY = 16 * 1024;
 const UPSTREAM_TIMEOUT_MS = 15_000;
 
 export interface TokenSet {
@@ -31,7 +31,7 @@ export interface UserIdentity {
 
 /**
  * - rejected: the upstream refused the grant itself; the sign-in is over. Per the proposed
- *   contract (nextlevelbuilder/dewee#3360): a bad or expired code is `invalid_grant` (400); a
+ *   contract (tracked upstream): a bad or expired code is `invalid_grant` (400); a
  *   refresh token that is unknown is `unauthenticated` (401), expired `token_expired` (401),
  *   and revoked or replayed `token_revoked` (401).
  * - client_auth: the upstream refused this Worker as a client (`invalid_client`,
@@ -74,6 +74,7 @@ const KNOWN_CODES = new Set([
   "run_in_progress",
   // This Worker's own.
   "upstream_unreachable",
+  "upstream_timeout",
   "upstream_invalid",
   "not_configured",
   "account_changed",
@@ -133,20 +134,51 @@ export function authorizeUrl(issuer: string, redirectUri: string, state: string,
   return url.toString();
 }
 
-/** Reads a small JSON body, or null when it is missing, too large or not JSON. */
-async function readJson(res: Response): Promise<unknown> {
+/**
+ * Reads a small JSON body, or null when it is missing, too large, cut short or not JSON. The
+ * size limit holds while the body streams: reading stops at `MAX_TOKEN_BODY` bytes, so a body
+ * of undeclared length is never buffered whole.
+ */
+export async function readJson(res: Response): Promise<unknown> {
   const declared = Number(res.headers.get("content-length") ?? "0");
-  if (declared > MAX_TOKEN_BODY) return null;
-  const text = await res.text().catch(() => "");
-  if (!text || text.length > MAX_TOKEN_BODY) return null;
+  if (!res.body) return null;
+  if (declared > MAX_TOKEN_BODY) {
+    void res.body.cancel().catch(() => undefined);
+    return null;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
   try {
-    return JSON.parse(text) as unknown;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_TOKEN_BODY) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  if (size === 0) return null;
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch {
     return null;
   }
 }
 
-function errorCode(body: unknown): string {
+/** The error code of a contract error body (`{"error":"code"}` or `{"error":{"code"}}`), or "". */
+export function errorCode(body: unknown): string {
   if (typeof body !== "object" || body === null) return "";
   const raw = body as { error?: unknown };
   if (typeof raw.error === "string") return raw.error;

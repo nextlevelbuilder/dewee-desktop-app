@@ -1,3 +1,4 @@
+import type { MediaRef } from "@dewee/core";
 import { Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
@@ -9,9 +10,9 @@ import { laneMessages } from "../agents/messages";
 import { isRunActive, type RunState } from "./chat-reducer";
 import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
-import { useFailureReason } from "./errors";
+import { useReadReason } from "./errors";
 import type { MessageHandlers } from "./message-item";
-import { MessageList } from "./message-list";
+import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
 import { SignInLink } from "./sign-in-link";
 import type { ChatMessage } from "./types";
@@ -30,12 +31,15 @@ export interface ConversationModel {
   historyBusy?: boolean;
   reloadHistory(): unknown;
   stopError: boolean;
-  send(text: string): void;
+  /** `media`: files already uploaded for the message; only agent conversations take them. */
+  send(text: string, toAgentId?: string, media?: MediaRef[]): void;
   retry?(id: string): void;
   discard?(id: string): void;
   stop(): void;
   retryRun(): void;
   dismissRun(): void;
+  /** Earlier messages the person can ask for; absent when there are none or the transport cannot page. */
+  older?: OlderMessages;
   /** Messages are only kept on this device (demo person-to-person DMs). */
   localOnly?: boolean;
 }
@@ -75,7 +79,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
   const tr = useT(roomMessages);
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
-  const reasonOf = useFailureReason();
+  const reasonOf = useReadReason();
   switch (failure.kind) {
     case "signed-out":
       return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInLink />} />;
@@ -97,7 +101,7 @@ function HistoryFailure({ error, onRetry, busy }: { error: unknown; onRetry(): v
     case "unreadable":
       return <StateNotice tone="bad" title={t("unreadableTitle")} body={t("unreadableBody")} />;
   }
-  if (!failure.retryable) return <StateNotice tone="bad" title={t("refusedTitle")} body={reasonOf(error)} />;
+  if (!failure.retryable) return <StateNotice tone="bad" title={t("refusedTitle")} body={reasonOf(error, failure)} />;
   return (
     <StateNotice
       tone="bad"
@@ -212,6 +216,7 @@ export function ConversationView({
         handlers={handlers}
         onRetryRun={model.retryRun}
         onDismissRun={model.dismissRun}
+        older={model.older}
         empty={<StateNotice title={t("emptyRoom")} body={emptyBody} />}
       />
     );
@@ -242,7 +247,7 @@ export function ConversationView({
         <Composer
           draftKey={draftKey}
           placeholder={placeholder}
-          onSend={model.send}
+          onSend={(text, media) => model.send(text, undefined, media)}
           running={isRunActive(model.run)}
           onStop={model.stop}
           agents={agents}

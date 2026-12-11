@@ -1,0 +1,1185 @@
+//! The provider's logic over an in-memory backend: which events each action sends, where
+//! they may land, and what is released.
+
+use super::*;
+use crate::backend::{CaptureSource, KeyboardFocus, StackedWindow};
+use dewee_desktop_control::{DisplayId, DisplayInfo, KeyCombo, PixelPoint, WindowId, WindowInfo};
+use dewee_provider_shared::DRAG_STEPS;
+use std::cell::RefCell;
+
+const FIXTURE: &str = "dev.dewee.fixture";
+const OTHER: &str = "com.example.other";
+const FIXTURE_PID: i32 = 101;
+const OTHER_PID: i32 = 202;
+
+#[derive(Debug, Default)]
+struct TestBackend {
+    displays: Vec<DisplayInfo>,
+    windows: RefCell<Vec<WindowInfo>>,
+    posted: Vec<InputEvent>,
+    /// The process each posted event went to, in step with `posted`.
+    delivered: Vec<Option<i32>>,
+    /// Apps that are not running.
+    stopped_apps: Vec<AppId>,
+    /// Windows above every app window: menus, panels, system overlays.
+    overlays: Vec<StackedWindow>,
+    /// Optional explicit hit-test result for `window_at`, overriding `window_stack()`.
+    hit_override: Option<Option<StackedWindow>>,
+    /// The window stack cannot be read.
+    stack_unreadable: bool,
+    /// A panel of this app, which the window server does not list, has keyboard focus.
+    panel_focus: Option<AppId>,
+    /// Keyboard focus cannot be read.
+    focus_unreadable: bool,
+    /// Calls come from the main thread.
+    main_thread: bool,
+    /// After this many posted events, keyboard focus moves to this window, once.
+    focus_moves: Option<(usize, WindowId)>,
+    /// After this many posted events, this lane stops, once.
+    stop_after: Option<(usize, Arc<StopLane>)>,
+    /// Posts fail from this many posted events on.
+    fail_from: Option<usize>,
+    /// The post after this many posted events fails, once.
+    fail_once_at: Option<usize>,
+    screen_recording: bool,
+    accessibility: bool,
+    locked: bool,
+    secure: bool,
+    prompt: bool,
+    /// After this many posted events, a permission prompt comes up.
+    prompt_after: Option<usize>,
+    captures: Vec<CaptureRequest>,
+    cursor: Option<OsPoint>,
+    clipboard: Option<String>,
+    activated: Vec<AppId>,
+    opened: Vec<AppId>,
+    raised: Vec<WindowId>,
+    slept: u64,
+}
+
+fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
+    Bounds {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn window(id: &str, app: &str, b: Bounds, display: &str, focused: bool) -> WindowInfo {
+    WindowInfo {
+        id: WindowId::new(id).unwrap(),
+        app: AppId::new(app).unwrap(),
+        title: String::new(),
+        bounds: b,
+        display: DisplayId::new(display).unwrap(),
+        focused,
+        minimized: false,
+    }
+}
+
+impl TestBackend {
+    fn new() -> Self {
+        Self {
+            displays: vec![
+                DisplayInfo {
+                    id: DisplayId::new("1").unwrap(),
+                    bounds: bounds(0, 0, 1440, 900),
+                    scale_factor: 2.0,
+                    primary: true,
+                },
+                DisplayInfo {
+                    id: DisplayId::new("2").unwrap(),
+                    bounds: bounds(1440, 0, 1280, 800),
+                    scale_factor: 1.0,
+                    primary: false,
+                },
+            ],
+            windows: RefCell::new(vec![
+                window("10", FIXTURE, bounds(100, 100, 800, 600), "1", true),
+                window("20", OTHER, bounds(1600, 100, 400, 300), "2", false),
+            ]),
+            screen_recording: true,
+            accessibility: true,
+            ..Self::default()
+        }
+    }
+
+    fn focus(&self, id: &WindowId) {
+        for w in self.windows.borrow_mut().iter_mut() {
+            w.focused = w.id == *id;
+        }
+    }
+}
+
+impl Backend for TestBackend {
+    fn screen_recording_granted(&self) -> bool {
+        self.screen_recording
+    }
+    fn accessibility_granted(&self) -> bool {
+        self.accessibility
+    }
+    fn screen_locked(&self) -> bool {
+        self.locked
+    }
+    fn secure_input(&self) -> bool {
+        self.secure
+    }
+    fn permission_prompt_on_screen(&self) -> bool {
+        self.prompt
+    }
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.displays.clone()
+    }
+    fn windows(&self) -> Vec<WindowInfo> {
+        self.windows.borrow().clone()
+    }
+    fn window_stack(&self) -> Option<Vec<StackedWindow>> {
+        if self.stack_unreadable {
+            return None;
+        }
+        let windows = self.windows.borrow();
+        let apps = windows
+            .iter()
+            .filter(|w| !w.minimized)
+            .map(|w| StackedWindow {
+                id: w.id.clone(),
+                app: Some(w.app.clone()),
+                bounds: w.bounds,
+            });
+        let stack = self.overlays.iter().cloned().chain(apps).collect();
+        Some(stack)
+    }
+    fn window_at(&self, at: OsPoint) -> Option<StackedWindow> {
+        if let Some(overridden) = &self.hit_override {
+            return overridden.clone();
+        }
+        self.window_stack()
+            .and_then(|stack| dewee_provider_shared::topmost_at(&stack, at).cloned())
+    }
+    fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        if self.focus_unreadable {
+            return None;
+        }
+        if let Some(app) = &self.panel_focus {
+            return Some(KeyboardFocus {
+                app: app.clone(),
+                window: None,
+            });
+        }
+        let windows = self.windows.borrow();
+        let w = windows.iter().find(|w| w.focused)?;
+        Some(KeyboardFocus {
+            app: w.app.clone(),
+            window: Some(w.id.clone()),
+        })
+    }
+    fn on_main_thread(&self) -> bool {
+        self.main_thread
+    }
+    fn apps(&self) -> Vec<dewee_desktop_control::AppInfo> {
+        Vec::new()
+    }
+    fn cursor(&self) -> Option<OsPoint> {
+        self.cursor
+    }
+    fn seconds_since_human_input(&self) -> Option<f64> {
+        Some(1.5)
+    }
+    fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
+        self.captures.push(request.clone());
+        Ok(vec![1, 2, 3])
+    }
+    fn app_pid(&self, app: &AppId) -> Option<i32> {
+        if self.stopped_apps.contains(app) {
+            return None;
+        }
+        match app.as_str() {
+            FIXTURE => Some(FIXTURE_PID),
+            OTHER => Some(OTHER_PID),
+            _ => None,
+        }
+    }
+    fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
+        if self.fail_from.is_some_and(|n| self.posted.len() >= n) {
+            return Err(ProviderError::FailedAfterStart);
+        }
+        if self.fail_once_at == Some(self.posted.len()) {
+            self.fail_once_at = None;
+            return Err(ProviderError::FailedAfterStart);
+        }
+        self.posted.push(event.clone());
+        self.delivered.push(to);
+        let n = self.posted.len();
+        if let Some((after, to)) = self.focus_moves.clone() {
+            if n >= after {
+                self.focus_moves = None;
+                self.focus(&to);
+            }
+        }
+        if self.prompt_after.is_some_and(|after| n >= after) {
+            self.prompt = true;
+        }
+        if let Some((after, lane)) = self.stop_after.clone() {
+            if n >= after {
+                self.stop_after = None;
+                lane.stop();
+            }
+        }
+        Ok(())
+    }
+    fn clipboard_text(&self) -> Result<Option<String>, ProviderError> {
+        Ok(self.clipboard.clone())
+    }
+    fn set_clipboard_text(&mut self, text: &str) -> Result<(), ProviderError> {
+        self.clipboard = Some(text.to_owned());
+        Ok(())
+    }
+    fn open_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.opened.push(app.clone());
+        Ok(())
+    }
+    fn activate_app(&mut self, app: &AppId) -> Result<(), ProviderError> {
+        self.activated.push(app.clone());
+        Ok(())
+    }
+    fn raise_window(&mut self, window: &WindowInfo) -> Result<(), ProviderError> {
+        self.raised.push(window.id.clone());
+        Ok(())
+    }
+    fn sleep_ms(&mut self, ms: u64) {
+        self.slept += ms;
+    }
+}
+
+fn provider() -> MacProvider<TestBackend> {
+    MacProvider::new(TestBackend::new())
+}
+
+fn on_window(id: &str) -> FocusConstraint {
+    FocusConstraint::Window(WindowId::new(id).unwrap())
+}
+
+fn on_app(app: &str) -> FocusConstraint {
+    FocusConstraint::App(AppId::new(app).unwrap())
+}
+
+fn type_text(text: &str) -> DesktopAction {
+    DesktopAction::TypeText { text: text.into() }
+}
+
+fn key(names: &[&str]) -> DesktopAction {
+    let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+    DesktopAction::KeyPress {
+        combo: KeyCombo::parse(&names).unwrap(),
+    }
+}
+
+fn capture_id() -> dewee_desktop_control::CaptureId {
+    dewee_desktop_control::CaptureId::new("cap-1").unwrap()
+}
+
+fn click(button: Button, count: u8, modifiers: Vec<Modifier>) -> DesktopAction {
+    DesktopAction::PointerClick {
+        capture: capture_id(),
+        at: PixelPoint { x: 0, y: 0 },
+        button,
+        count,
+        modifiers,
+    }
+}
+
+const IN_FIXTURE: OsPoint = OsPoint { x: 200.0, y: 200.0 };
+const IN_OTHER: OsPoint = OsPoint {
+    x: 1700.0,
+    y: 200.0,
+};
+
+fn held_nothing(p: &MacProvider<TestBackend>) -> bool {
+    p.held_keys.is_empty() && p.held_buttons.is_empty()
+}
+
+#[test]
+fn text_is_typed_in_bounded_pieces_with_line_breaks_and_tabs_as_keys() {
+    let long = "a".repeat(45);
+    let pieces = typing_pieces(&long);
+    assert_eq!(
+        pieces,
+        [
+            Piece::Text("a".repeat(20)),
+            Piece::Text("a".repeat(20)),
+            Piece::Text("a".repeat(5)),
+        ]
+    );
+    // A character outside the BMP is two UTF-16 units and is never split.
+    let emoji = format!("{}\u{1F600}", "b".repeat(19));
+    assert_eq!(
+        typing_pieces(&emoji),
+        [Piece::Text("b".repeat(19)), Piece::Text("\u{1F600}".into())]
+    );
+    assert_eq!(
+        typing_pieces("hi\nthere\tx"),
+        [
+            Piece::Text("hi".into()),
+            Piece::Key(keys::RETURN),
+            Piece::Text("there".into()),
+            Piece::Key(keys::TAB),
+            Piece::Text("x".into()),
+        ]
+    );
+}
+
+#[test]
+fn typing_stops_when_focus_moves_to_another_app_and_the_outcome_is_unknown() {
+    let mut p = provider();
+    p.backend.focus_moves = Some((1, WindowId::new("20").unwrap()));
+    let r = p.perform(&type_text(&"a".repeat(45)), &[], &on_window("10"));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted.len(), 1, "{:?}", p.backend.posted);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn nothing_is_typed_when_another_app_has_focus_at_the_start() {
+    let mut p = provider();
+    p.backend.focus(&WindowId::new("20").unwrap());
+    for focus in [on_window("10"), on_app(FIXTURE)] {
+        assert_eq!(
+            p.perform(&type_text("hi"), &[], &focus),
+            Err(ProviderError::TargetGone)
+        );
+        assert_eq!(
+            p.perform(&key(&["cmd", "v"]), &[], &focus),
+            Err(ProviderError::TargetGone)
+        );
+    }
+    assert!(p.backend.posted.is_empty());
+    // The whole computer may type wherever focus is.
+    p.perform(&type_text("hi"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert_eq!(p.backend.posted.len(), 1);
+}
+
+#[test]
+fn a_modifier_held_when_focus_moves_is_released_and_the_key_is_not_sent() {
+    let mut p = provider();
+    p.backend.focus_moves = Some((1, WindowId::new("20").unwrap()));
+    let r = p.perform(&key(&["ctrl", "s"]), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let control = keys::modifier(Modifier::Ctrl).unwrap().0;
+    let s = keys::key(Key::Char('s')).unwrap();
+    assert!(matches!(
+        p.backend.posted.as_slice(),
+        [
+            InputEvent::KeyDown { code: down, .. },
+            InputEvent::KeyUp { code: up, .. },
+        ] if *down == control && *up == control
+    ));
+    assert!(!p
+        .backend
+        .posted
+        .iter()
+        .any(|e| matches!(e, InputEvent::KeyDown { code, .. } if *code == s)));
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_key_combination_presses_modifiers_then_the_key_and_releases_in_reverse() {
+    let mut p = provider();
+    p.perform(&key(&["cmd", "shift", "4"]), &[], &on_app(FIXTURE))
+        .unwrap();
+    let cmd = Flags::COMMAND;
+    let both = Flags::COMMAND | Flags::SHIFT;
+    assert_eq!(
+        p.backend.posted,
+        [
+            InputEvent::KeyDown {
+                code: 0x37,
+                flags: Flags(cmd)
+            },
+            InputEvent::KeyDown {
+                code: 0x38,
+                flags: Flags(both)
+            },
+            InputEvent::KeyDown {
+                code: 0x15,
+                flags: Flags(both)
+            },
+            InputEvent::KeyUp {
+                code: 0x15,
+                flags: Flags(both)
+            },
+            InputEvent::KeyUp {
+                code: 0x38,
+                flags: Flags(cmd)
+            },
+            InputEvent::KeyUp {
+                code: 0x37,
+                flags: Flags(0)
+            },
+        ]
+    );
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_click_on_another_app_s_window_is_refused_with_nothing_sent() {
+    let mut p = provider();
+    for focus in [on_window("10"), on_app(FIXTURE)] {
+        let r = p.perform(&click(Button::Left, 1, vec![]), &[IN_OTHER], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+    }
+    // Nor where no window is, under an app or window grant.
+    let empty = OsPoint { x: 50.0, y: 850.0 };
+    let r = p.perform(&click(Button::Left, 1, vec![]), &[empty], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert!(p.backend.posted.is_empty());
+    p.perform(
+        &click(Button::Left, 1, vec![]),
+        &[IN_OTHER],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    assert_eq!(p.backend.posted.len(), 3);
+}
+
+#[test]
+fn a_double_click_with_a_modifier_counts_its_clicks_and_releases_everything() {
+    let mut p = provider();
+    p.perform(
+        &click(Button::Right, 2, vec![Modifier::Shift]),
+        &[IN_FIXTURE],
+        &on_app(FIXTURE),
+    )
+    .unwrap();
+    let shift = Flags(Flags::SHIFT);
+    let b = MouseButton::Right;
+    let at = IN_FIXTURE;
+    assert_eq!(
+        p.backend.posted,
+        [
+            InputEvent::MouseMove { at },
+            InputEvent::KeyDown {
+                code: 0x38,
+                flags: shift
+            },
+            InputEvent::MouseDown {
+                button: b,
+                at,
+                clicks: 1,
+                flags: shift
+            },
+            InputEvent::MouseUp {
+                button: b,
+                at,
+                clicks: 1,
+                flags: shift
+            },
+            InputEvent::MouseDown {
+                button: b,
+                at,
+                clicks: 2,
+                flags: shift
+            },
+            InputEvent::MouseUp {
+                button: b,
+                at,
+                clicks: 2,
+                flags: shift
+            },
+            InputEvent::KeyUp {
+                code: 0x38,
+                flags: Flags(0)
+            },
+        ]
+    );
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_drag_onto_another_app_s_window_is_refused_before_it_starts() {
+    let mut p = provider();
+    let drag = DesktopAction::PointerDrag {
+        capture: capture_id(),
+        from: PixelPoint { x: 0, y: 0 },
+        to: PixelPoint { x: 1, y: 1 },
+    };
+    let r = p.perform(&drag, &[IN_FIXTURE, IN_OTHER], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert!(p.backend.posted.is_empty());
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    p.perform(&drag, &[IN_FIXTURE, to], &on_app(FIXTURE))
+        .unwrap();
+    let posted = &p.backend.posted;
+    assert_eq!(posted.len(), 2 + DRAG_STEPS as usize + 1);
+    assert!(matches!(
+        posted.last(),
+        Some(InputEvent::MouseUp { at, .. }) if *at == to
+    ));
+    assert!(held_nothing(&p));
+}
+
+fn drag_action() -> DesktopAction {
+    DesktopAction::PointerDrag {
+        capture: capture_id(),
+        from: PixelPoint { x: 0, y: 0 },
+        to: PixelPoint { x: 1, y: 1 },
+    }
+}
+
+#[test]
+fn a_drag_is_refused_before_anything_is_sent_unless_every_step_is_on_a_display() {
+    let mut p = provider();
+    let at = |x, y| OsPoint { x, y };
+    // From the first display to the second, which is shorter: the steps cross the gap
+    // below the second display's bottom edge.
+    for (from, to) in [
+        (at(1400.0, 890.0), at(1480.0, 790.0)),
+        // A drop point on no display.
+        (at(200.0, 200.0), at(5000.0, 200.0)),
+    ] {
+        let r = p.perform(&drag_action(), &[from, to], &FocusConstraint::Device);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        assert!(p.backend.posted.is_empty());
+    }
+}
+
+#[test]
+fn a_drag_step_that_fails_after_the_press_drops_back_where_it_started() {
+    let mut p = provider();
+    // The move, the press and two steps go out; the third step fails.
+    p.backend.fail_once_at = Some(4);
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert_eq!(posted.len(), 6);
+    assert!(matches!(
+        posted[4],
+        InputEvent::MouseDrag { at } if at == IN_FIXTURE
+    ));
+    assert!(matches!(
+        posted[5],
+        InputEvent::MouseUp {
+            button: MouseButton::Left,
+            at,
+            ..
+        } if at == IN_FIXTURE
+    ));
+    assert!(held_nothing(&p));
+}
+
+/// The last event posted, which must be the left button's release; where it was released.
+fn released_at(p: &MacProvider<TestBackend>) -> OsPoint {
+    match p.backend.posted.last() {
+        Some(InputEvent::MouseUp {
+            button: MouseButton::Left,
+            at,
+            ..
+        }) => *at,
+        other => panic!("not a release: {other:?}"),
+    }
+}
+
+#[test]
+fn a_stop_during_a_drag_releases_where_the_provider_last_put_the_pointer() {
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    // Posted to the fixture's process, the events moved no cursor: it is elsewhere.
+    p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+    // Stopped after the move, the press and two steps.
+    p.backend.stop_after = Some((4, Arc::clone(&lane)));
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let second_step = OsPoint {
+        x: IN_FIXTURE.x + (to.x - IN_FIXTURE.x) * 0.2,
+        y: IN_FIXTURE.y + (to.y - IN_FIXTURE.y) * 0.2,
+    };
+    // Released in place: no move back after a stop.
+    assert_eq!(p.backend.posted.len(), 5);
+    assert_eq!(released_at(&p), second_step);
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_prompt_during_a_drag_drops_back_where_it_started() {
+    let mut p = provider();
+    p.backend.cursor = Some(OsPoint { x: 5.0, y: 5.0 });
+    p.backend.prompt_after = Some(3);
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag_action(), &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    let posted = &p.backend.posted;
+    assert!(matches!(
+        posted[posted.len() - 2],
+        InputEvent::MouseDrag { at } if at == IN_FIXTURE
+    ));
+    assert_eq!(released_at(&p), IN_FIXTURE);
+}
+
+#[test]
+fn a_stop_ends_typing_between_two_pieces_and_releases_the_button_of_a_drag() {
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    p.backend.stop_after = Some((1, Arc::clone(&lane)));
+    let r = p.perform(&type_text(&"a".repeat(45)), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted.len(), 1);
+
+    let lane = Arc::new(StopLane::new());
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(Arc::clone(&lane));
+    // Stopped right after the button goes down.
+    p.backend.stop_after = Some((2, Arc::clone(&lane)));
+    let drag = DesktopAction::PointerDrag {
+        capture: capture_id(),
+        from: PixelPoint { x: 0, y: 0 },
+        to: PixelPoint { x: 1, y: 1 },
+    };
+    let to = OsPoint { x: 300.0, y: 300.0 };
+    let r = p.perform(&drag, &[IN_FIXTURE, to], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert!(matches!(
+        p.backend.posted.last(),
+        Some(InputEvent::MouseUp {
+            button: MouseButton::Left,
+            ..
+        })
+    ));
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_failed_post_after_a_press_releases_it_and_the_outcome_is_unknown() {
+    let mut p = provider();
+    // The button goes down, then every post fails.
+    p.backend.fail_from = Some(2);
+    let r = p.perform(
+        &click(Button::Left, 1, vec![]),
+        &[IN_FIXTURE],
+        &on_app(FIXTURE),
+    );
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert!(held_nothing(&p));
+    // A failure before anything was sent keeps the backend's own error.
+    let mut p = provider();
+    p.backend.fail_from = Some(0);
+    let r = p.perform(&type_text("x"), &[], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn release_all_lets_go_of_what_is_held_even_when_dropped() {
+    let mut p = provider();
+    p.held_buttons.insert(MouseButton::Left, Some(FIXTURE_PID));
+    p.held_keys.insert(0x37, None);
+    p.release_all();
+    assert!(held_nothing(&p));
+    assert_eq!(p.backend.posted.len(), 2);
+    // Each is released where it was pressed.
+    assert_eq!(p.backend.delivered, [Some(FIXTURE_PID), None]);
+    p.release_all();
+    assert_eq!(p.backend.posted.len(), 2);
+}
+
+#[test]
+fn preflight_refuses_with_the_contract_s_codes_and_never_needs_more_than_it_uses() {
+    let capture = DesktopAction::Capture {
+        target: CaptureTarget::Screen,
+        region: None,
+        max_width: None,
+        format: ImageFormat::Png,
+    };
+    let wait = DesktopAction::Wait { ms: 10 };
+    let pointer = click(Button::Left, 1, vec![]);
+    let mut p = provider();
+    p.backend.locked = true;
+    assert_eq!(p.preflight(&capture), Err(ProviderError::ScreenLocked));
+    assert_eq!(p.preflight(&wait), Ok(()));
+    let mut p = provider();
+    p.backend.screen_recording = false;
+    assert_eq!(
+        p.preflight(&capture),
+        Err(ProviderError::OsPermissionMissing(
+            Permission::ScreenRecording
+        ))
+    );
+    assert_eq!(p.preflight(&pointer), Ok(()));
+    assert_eq!(
+        p.preflight(&DesktopAction::ListWindows { app: None }),
+        Ok(())
+    );
+    let mut p = provider();
+    p.backend.accessibility = false;
+    assert_eq!(
+        p.preflight(&pointer),
+        Err(ProviderError::OsPermissionMissing(
+            Permission::Accessibility
+        ))
+    );
+    assert_eq!(p.preflight(&capture), Ok(()));
+    assert_eq!(p.preflight(&DesktopAction::ClipboardRead), Ok(()));
+    let mut p = provider();
+    p.backend.secure = true;
+    assert_eq!(
+        p.preflight(&type_text("x")),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(
+        p.preflight(&key(&["enter"])),
+        Err(ProviderError::SecureInput)
+    );
+    assert_eq!(p.preflight(&pointer), Ok(()));
+    let mut p = provider();
+    p.backend.prompt = true;
+    assert_eq!(p.preflight(&pointer), Err(ProviderError::PermissionPrompt));
+    assert_eq!(p.preflight(&capture), Ok(()));
+    let mut p = provider();
+    assert_eq!(
+        p.preflight(&key(&["super", "a"])),
+        Err(ProviderError::UnsupportedAction)
+    );
+    assert_eq!(
+        p.preflight(&key(&["f21"])),
+        Err(ProviderError::UnsupportedAction)
+    );
+    assert_eq!(
+        p.preflight(&click(Button::Left, 1, vec![Modifier::Super])),
+        Err(ProviderError::UnsupportedAction)
+    );
+}
+
+#[test]
+fn a_capture_maps_its_pixels_to_points_like_the_session_expects() {
+    let b = TestBackend::new();
+    let displays = b.displays();
+    let windows = b.windows();
+    let display = |id: &str| CaptureTarget::Display(DisplayId::new(id).unwrap());
+    // A Retina display, whole, at full resolution.
+    let plan = plan_capture(&displays, &windows, &display("1"), None, None).unwrap();
+    assert_eq!(plan.source, CaptureSource::Display(1));
+    assert_eq!((plan.transform.width, plan.transform.height), (2880, 1800));
+    assert_eq!(plan.transform.scale, 2.0);
+    assert_eq!(plan.rect.width, 1440.0);
+    // A region of it, in its pixels, then scaled down to 100 pixels wide.
+    let region = Region {
+        x: 200,
+        y: 100,
+        width: 400,
+        height: 300,
+    };
+    let plan = plan_capture(&displays, &windows, &display("1"), Some(region), Some(100)).unwrap();
+    assert_eq!((plan.rect.x, plan.rect.y), (100.0, 50.0));
+    assert_eq!((plan.rect.width, plan.rect.height), (200.0, 150.0));
+    assert_eq!(
+        (plan.transform.origin_x, plan.transform.origin_y),
+        (100.0, 50.0)
+    );
+    assert_eq!((plan.transform.width, plan.transform.height), (100, 75));
+    assert_eq!(plan.transform.scale, 0.5);
+    // A pixel maps back to the point it shows.
+    let p = plan.transform.to_os(PixelPoint { x: 50, y: 10 }).unwrap();
+    assert_eq!((p.x, p.y), (200.0, 70.0));
+    // A window on the second display, relative to the window.
+    let w = CaptureTarget::Window(WindowId::new("20").unwrap());
+    let plan = plan_capture(&displays, &windows, &w, None, None).unwrap();
+    assert_eq!(plan.source, CaptureSource::Window(20));
+    assert_eq!((plan.rect.x, plan.rect.y), (0.0, 0.0));
+    assert_eq!(
+        (plan.transform.origin_x, plan.transform.origin_y),
+        (1600.0, 100.0)
+    );
+    // The whole screen, every display at one pixel per point.
+    let plan = plan_capture(&displays, &windows, &CaptureTarget::Screen, None, None).unwrap();
+    assert_eq!((plan.transform.width, plan.transform.height), (2720, 900));
+    assert!(matches!(&plan.source, CaptureSource::Screen(parts) if parts.len() == 2));
+    // A region outside the target, a missing display or a non-numeric id is gone.
+    let outside = Region {
+        x: 2800,
+        y: 0,
+        width: 100,
+        height: 10,
+    };
+    for (target, region) in [
+        (display("1"), Some(outside)),
+        (display("9"), None),
+        (CaptureTarget::Window(WindowId::new("nope").unwrap()), None),
+    ] {
+        assert_eq!(
+            plan_capture(&displays, &windows, &target, region, None),
+            Err(ProviderError::TargetGone)
+        );
+    }
+}
+
+#[test]
+fn a_capture_reports_the_cursor_only_inside_the_image_and_asks_for_the_planned_pixels() {
+    let mut p = provider();
+    p.backend.cursor = Some(OsPoint { x: 10.0, y: 20.0 });
+    let action = DesktopAction::Capture {
+        target: CaptureTarget::Display(DisplayId::new("1").unwrap()),
+        region: None,
+        max_width: Some(1440),
+        format: ImageFormat::Jpeg,
+    };
+    let ActionOutput::Frame(frame) = p.perform(&action, &[], &FocusConstraint::Device).unwrap()
+    else {
+        panic!("a capture returns a frame");
+    };
+    assert_eq!(frame.cursor, Some(PixelPoint { x: 10, y: 20 }));
+    assert_eq!(frame.data, [1, 2, 3]);
+    let asked = &p.backend.captures[0];
+    assert_eq!((asked.width, asked.height), (1440, 900));
+    assert_eq!(asked.format, ImageFormat::Jpeg);
+    p.backend.cursor = Some(OsPoint { x: 2000.0, y: 20.0 });
+    let frame = p.recapture(&action, 720, 60).unwrap();
+    assert_eq!(frame.cursor, None);
+    assert_eq!(p.backend.captures[1].quality, 60);
+    assert_eq!(p.backend.captures[1].width, 720);
+}
+
+#[test]
+fn targets_resolve_to_what_is_on_the_desktop_and_display_changes_are_seen() {
+    let mut p = provider();
+    let state =
+        |p: &MacProvider<TestBackend>, id: &str| p.resolve(&TargetId::new(id).unwrap()).resolved;
+    assert_eq!(state(&p, "screen"), Resolved::Screen);
+    assert_eq!(state(&p, "display:2"), Resolved::Display);
+    assert_eq!(state(&p, "display:3"), Resolved::Missing);
+    assert_eq!(
+        state(&p, "window:20"),
+        Resolved::Window {
+            app_id: OTHER.into()
+        }
+    );
+    assert_eq!(state(&p, "window:21"), Resolved::Missing);
+    let before = p.display_generation();
+    assert_eq!(p.display_generation(), before);
+    p.backend.displays[1].scale_factor = 2.0;
+    assert_ne!(p.display_generation(), before);
+}
+
+#[test]
+fn app_and_window_focus_stay_inside_the_constraint() {
+    let mut p = provider();
+    let other = AppId::new(OTHER).unwrap();
+    let fixture = AppId::new(FIXTURE).unwrap();
+    let focus_other = DesktopAction::FocusApp { app: other.clone() };
+    assert_eq!(
+        p.perform(&focus_other, &[], &on_app(FIXTURE)),
+        Err(ProviderError::TargetGone)
+    );
+    assert_eq!(
+        p.perform(
+            &DesktopAction::OpenApp { app: other },
+            &[],
+            &on_window("10")
+        ),
+        Err(ProviderError::TargetGone)
+    );
+    p.perform(
+        &DesktopAction::OpenApp {
+            app: fixture.clone(),
+        },
+        &[],
+        &on_window("10"),
+    )
+    .unwrap();
+    let raise_other = DesktopAction::FocusWindow {
+        window: WindowId::new("20").unwrap(),
+    };
+    assert_eq!(
+        p.perform(&raise_other, &[], &on_app(FIXTURE)),
+        Err(ProviderError::TargetGone)
+    );
+    p.perform(&focus_other, &[], &FocusConstraint::Device)
+        .unwrap();
+    assert_eq!(p.backend.opened, [fixture]);
+    assert_eq!(p.backend.activated.len(), 1);
+    assert!(p.backend.raised.is_empty());
+}
+
+#[test]
+fn a_wait_sleeps_in_slices_and_ends_early_on_a_stop() {
+    let mut p = provider();
+    p.perform(
+        &DesktopAction::Wait { ms: 120 },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    assert_eq!(p.backend.slept, 120);
+    let lane = Arc::new(StopLane::new());
+    lane.stop();
+    let mut p = MacProvider::new(TestBackend::new()).interrupt_on(lane);
+    p.perform(
+        &DesktopAction::Wait { ms: 5_000 },
+        &[],
+        &FocusConstraint::Device,
+    )
+    .unwrap();
+    assert_eq!(p.backend.slept, 0);
+}
+
+#[test]
+fn input_under_an_app_or_window_constraint_goes_to_that_app_s_process_only() {
+    let mut p = provider();
+    p.perform(&key(&["cmd", "s"]), &[], &on_app(FIXTURE))
+        .unwrap();
+    p.perform(&type_text("hi"), &[], &on_window("10")).unwrap();
+    assert!(!p.backend.posted.is_empty());
+    assert!(p
+        .backend
+        .delivered
+        .iter()
+        .all(|to| *to == Some(FIXTURE_PID)));
+    // The whole computer posts to the session.
+    let before = p.backend.delivered.len();
+    p.perform(&type_text("hi"), &[], &FocusConstraint::Device)
+        .unwrap();
+    assert!(p.backend.delivered[before..].iter().all(Option::is_none));
+}
+
+#[test]
+fn input_for_an_app_that_is_not_running_is_refused_with_nothing_sent() {
+    let mut p = provider();
+    p.backend.stopped_apps.push(AppId::new(FIXTURE).unwrap());
+    for focus in [on_app(FIXTURE), on_window("10"), on_window("99")] {
+        let r = p.perform(&type_text("hi"), &[], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+        let r = p.perform(&click(Button::Left, 1, vec![]), &[IN_FIXTURE], &focus);
+        assert_eq!(r, Err(ProviderError::TargetGone));
+    }
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn a_click_with_a_modifier_needs_keyboard_focus_inside_the_constraint() {
+    let mut p = provider();
+    p.backend.focus(&WindowId::new("20").unwrap());
+    let shift_click = click(Button::Left, 1, vec![Modifier::Shift]);
+    let r = p.perform(&shift_click, &[IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::TargetGone));
+    assert!(p.backend.posted.is_empty());
+    // Focus moves away once the pointer moved: the modifier is not sent.
+    p.backend.focus(&WindowId::new("10").unwrap());
+    p.backend.focus_moves = Some((1, WindowId::new("20").unwrap()));
+    let r = p.perform(&shift_click, &[IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(p.backend.posted, [InputEvent::MouseMove { at: IN_FIXTURE }]);
+    assert!(held_nothing(&p));
+    // A plain click sends no key, so keyboard focus does not matter.
+    p.perform(
+        &click(Button::Left, 1, vec![]),
+        &[IN_FIXTURE],
+        &on_app(FIXTURE),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_click_under_an_overlay_is_refused_unless_the_overlay_is_the_app_s_own() {
+    let mut p = provider();
+    let overlay = |app: Option<&str>| StackedWindow {
+        id: WindowId::new("900").unwrap(),
+        app: app.map(|a| AppId::new(a).unwrap()),
+        bounds: bounds(0, 0, 1440, 900),
+    };
+    let plain = click(Button::Left, 1, vec![]);
+    // An overlay whose owner is unknown, or another app's, covers the fixture window.
+    for o in [overlay(None), overlay(Some(OTHER))] {
+        p.backend.overlays = vec![o];
+        for focus in [on_app(FIXTURE), on_window("10")] {
+            assert_eq!(
+                p.perform(&plain, &[IN_FIXTURE], &focus),
+                Err(ProviderError::TargetGone)
+            );
+        }
+    }
+    assert!(p.backend.posted.is_empty());
+    // The app's own panel is the app.
+    p.backend.overlays = vec![overlay(Some(FIXTURE))];
+    p.perform(&plain, &[IN_FIXTURE], &on_app(FIXTURE)).unwrap();
+    // The whole computer clicks whatever is there.
+    p.backend.overlays = vec![overlay(None)];
+    p.perform(&plain, &[IN_FIXTURE], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn a_window_stack_that_cannot_be_read_refuses_constrained_pointer_input() {
+    let mut p = provider();
+    p.backend.stack_unreadable = true;
+    let plain = click(Button::Left, 1, vec![]);
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_app(FIXTURE)),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.posted.is_empty());
+    p.perform(&plain, &[IN_FIXTURE], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn keys_follow_the_os_focused_window_and_fail_closed_when_it_cannot_be_read() {
+    let mut p = provider();
+    // A panel of the fixture app has focus: it is the app, but not the target window.
+    p.backend.panel_focus = Some(AppId::new(FIXTURE).unwrap());
+    assert_eq!(
+        p.perform(&type_text("hi"), &[], &on_window("10")),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.posted.is_empty());
+    p.perform(&type_text("hi"), &[], &on_app(FIXTURE)).unwrap();
+    // Focus that cannot be read refuses every constrained key, before anything is sent.
+    p.backend.panel_focus = None;
+    p.backend.focus_unreadable = true;
+    let sent = p.backend.posted.len();
+    for focus in [on_app(FIXTURE), on_window("10")] {
+        assert_eq!(
+            p.perform(&key(&["cmd", "s"]), &[], &focus),
+            Err(ProviderError::TargetGone)
+        );
+    }
+    assert_eq!(p.backend.posted.len(), sent);
+    p.perform(&type_text("hi"), &[], &FocusConstraint::Device)
+        .unwrap();
+}
+
+#[test]
+fn input_and_waits_are_refused_on_the_main_thread_where_a_stop_cannot_reach_them() {
+    let mut p = provider();
+    p.backend.main_thread = true;
+    for action in [
+        type_text("hi"),
+        click(Button::Left, 1, vec![]),
+        DesktopAction::Wait { ms: 10 },
+    ] {
+        assert_eq!(
+            p.preflight(&action),
+            Err(ProviderError::UnsupportedEnvironment)
+        );
+    }
+    // Observing has no effect to stop.
+    assert_eq!(p.preflight(&DesktopAction::ListDisplays), Ok(()));
+}
+
+#[test]
+fn a_window_to_raise_is_picked_by_frame_then_title_and_never_guessed() {
+    let b = bounds(10, 20, 300, 200);
+    let other = bounds(0, 0, 50, 50);
+    let c = |bounds: Bounds, title: &str| (Some(bounds), Some(title.to_owned()));
+    assert_eq!(pick_window(&[c(other, "a"), c(b, "b")], b, None), Ok(1));
+    let twins = [c(b, "Notes"), c(b, "Draft"), (None, None)];
+    assert_eq!(pick_window(&twins, b, Some("Draft")), Ok(1));
+    // Same frame and no title to tell them apart, or the same title too: refused, saying why.
+    assert_eq!(pick_window(&twins, b, None), Err(WindowMatch::Ambiguous(2)));
+    let same = [c(b, "Notes"), c(b, "Notes")];
+    let e = pick_window(&same, b, Some("Notes")).unwrap_err();
+    assert_eq!(e, WindowMatch::Ambiguous(2));
+    assert!(e.to_string().contains("2 Accessibility windows"));
+    assert_eq!(
+        pick_window(&[c(other, "a")], b, None),
+        Err(WindowMatch::NoMatch)
+    );
+}
+
+/// The other app stands for Dewee Desktop: its process is one of the own processes.
+fn beside_dewee() -> MacProvider<TestBackend> {
+    provider().own_processes(OwnProcesses::new(&[OTHER_PID]))
+}
+
+#[test]
+fn no_input_reaches_a_window_of_dewee_desktop_itself() {
+    // A click over its window, even on the whole computer, sends nothing.
+    let left = click(Button::Left, 1, vec![]);
+    let mut p = beside_dewee();
+    let r = p.perform(&left, &[IN_OTHER], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    // A drag that would drop on it does not start.
+    let r = p.perform(
+        &drag_action(),
+        &[IN_FIXTURE, IN_OTHER],
+        &FocusConstraint::Device,
+    );
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    // Elsewhere on screen it clicks as before.
+    p.perform(&left, &[IN_FIXTURE], &FocusConstraint::Device)
+        .unwrap();
+    // Keys while it has keyboard focus are refused, with nothing typed.
+    let mut p = beside_dewee();
+    let other = p
+        .backend
+        .windows
+        .borrow()
+        .iter()
+        .find(|w| w.app.as_str() == OTHER)
+        .map(|w| w.id.clone())
+        .unwrap();
+    p.backend.focus(&other);
+    let r = p.perform(&type_text("y"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+    assert!(held_nothing(&p));
+    // Nor can a grant name it as the app to send events to.
+    let mut p = beside_dewee();
+    let r = p.perform(&type_text("y"), &[], &on_app(OTHER));
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn no_input_reaches_a_system_alert_such_as_the_consent_prompt() {
+    // The alert's process is no own process, but its alerts are never an agent's to answer.
+    let mut p = provider();
+    let alert = AppId::new("com.apple.UserNotificationCenter").unwrap();
+    p.backend.panel_focus = Some(alert);
+    let r = p.perform(&type_text("y"), &[], &FocusConstraint::Device);
+    assert_eq!(r, Err(ProviderError::OwnWindow));
+    assert!(p.backend.posted.is_empty());
+}
+
+#[test]
+fn hit_test_override_allows_through_click_through_overlays_and_still_fails_closed() {
+    let mut p = provider();
+    // Simulate a full-screen click-through overlay (such as Dock or Magnet) sitting above
+    // every window in `window_stack()`.
+    p.backend.overlays.push(StackedWindow {
+        id: WindowId::new("28").unwrap(),
+        app: Some(AppId::new("com.apple.dock").unwrap()),
+        bounds: bounds(0, 0, 1440, 900),
+    });
+    let plain = click(Button::Left, 1, vec![]);
+    // Without hit-test override, the overlay blocks the click.
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_window("10")),
+        Err(ProviderError::TargetGone)
+    );
+    // When OS hit-testing resolves through the click-through overlay to the fixture window,
+    // the click is allowed.
+    p.backend.hit_override = Some(Some(StackedWindow {
+        id: WindowId::new("10").unwrap(),
+        app: Some(AppId::new(FIXTURE).unwrap()),
+        bounds: bounds(100, 100, 800, 600),
+    }));
+    p.perform(&plain, &[IN_FIXTURE], &on_window("10")).unwrap();
+    // When OS hit-testing returns None (failed or ambiguous), constrained clicks fail closed.
+    p.backend.hit_override = Some(None);
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_window("10")),
+        Err(ProviderError::TargetGone)
+    );
+    // When OS hit-testing hits another app's interactive window, clicks are refused.
+    p.backend.hit_override = Some(Some(StackedWindow {
+        id: WindowId::new("20").unwrap(),
+        app: Some(AppId::new(OTHER).unwrap()),
+        bounds: bounds(100, 100, 800, 600),
+    }));
+    assert_eq!(
+        p.perform(&plain, &[IN_FIXTURE], &on_app(FIXTURE)),
+        Err(ProviderError::TargetGone)
+    );
+}

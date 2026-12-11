@@ -1,0 +1,13 @@
+{
+  "fixture": "refused.command.path_exists.json",
+  "code": "path_exists",
+  "refused_at": "execute",
+  "given": {
+    "entries": [
+      {
+        "path": "notes/draft.md",
+        "kind": "file"
+      }
+    ]
+  }
+}

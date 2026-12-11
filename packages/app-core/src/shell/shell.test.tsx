@@ -1,17 +1,21 @@
 // @vitest-environment jsdom
+
 import {
   type CapabilityMap,
   createCapabilities,
   createFixtureTransport,
   createPreferences,
+  createServerCapabilities,
   createSignedOutTransport,
   memoryStorage,
+  RpcError,
   type Transport,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import tokensCss from "../../../ui/src/tokens.css?raw";
 import { App, buildRoutes, Gate } from "../app";
 import { Composer } from "../features/conversation/composer";
 import { peekDraft } from "../features/conversation/drafts";
@@ -111,10 +115,114 @@ describe("Gate", () => {
     expect(await screen.findByText("Sign-in isn't available yet")).toBeTruthy();
   });
 
+  it("asks a signed-out person to sign in where the build can", async () => {
+    const { adapter } = createFakeAdapter();
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/agents",
+          element: (
+            <Suspense fallback={null}>
+              <Gate route={route} />
+            </Suspense>
+          ),
+        },
+        { path: "/login", element: <p>login page</p> },
+      ],
+      { initialEntries: ["/agents?tab=all"] },
+    );
+    render(
+      <RuntimeProvider runtime={runtime({}, createSignedOutTransport("web"))}>
+        <SignInAdapterProvider adapter={adapter}>
+          <RouterProvider router={router} />
+        </SignInAdapterProvider>
+      </RuntimeProvider>,
+    );
+    expect(await screen.findByText("Sign in to see this")).toBeTruthy();
+    expect(screen.queryByText("Sign-in isn't available yet")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Sign in" }));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.state).toEqual({ from: "/agents?tab=all" });
+  });
+
   it("frames a dark feature with an off-in-this-build banner", async () => {
     gate(runtime({ workbench: "dark" }));
     expect(await screen.findByText("screen body")).toBeTruthy();
     expect(screen.getByRole("note").textContent).toContain("Turned off for this build");
+  });
+
+  /** A map read from a server whose answers the test gives, as both hosts build it. */
+  function serverMap() {
+    const answers: Array<{ resolve(v: unknown): void; reject(e: unknown): void }> = [];
+    const caps = createServerCapabilities({
+      scope: () => "u1|w1",
+      read: () => new Promise((resolve, reject) => answers.push({ resolve, reject })),
+    });
+    caps.sync();
+    const answer = (state: string) => act(async () => answers.at(-1)?.resolve({ features: { chat: { state } } }));
+    return { caps, answers, answer };
+  }
+  const chatRoute = { feature: "chat" as const, component: stub("chat body") };
+  const chatGate = (rt: Runtime) =>
+    renderAt(
+      rt,
+      <Suspense fallback={null}>
+        <Gate route={chatRoute} />
+      </Suspense>,
+    );
+
+  it("shows a skeleton while the server's read is out, then the screen once it says on", async () => {
+    const { caps, answer } = serverMap();
+    chatGate({ ...runtime({}), demo: false, capabilities: caps });
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    expect(screen.queryByText("chat body")).toBeNull();
+    await answer("on");
+    expect(await screen.findByText("chat body")).toBeTruthy();
+  });
+
+  it.each([
+    ["off", "Turned off on this server"],
+    ["forbidden", "Not included in your role"],
+    ["unsupported", "Not available on this server"],
+    // A state this client does not know is shown neutrally, never as switched off.
+    ["paused", "Not available on this server"],
+  ])("explains a feature the server reports %s", async (state, title) => {
+    const { caps, answer } = serverMap();
+    chatGate({ ...runtime({}), demo: false, capabilities: caps });
+    await answer(state);
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(screen.queryByText("chat body")).toBeNull();
+  });
+
+  it("offers to sign in again when the sign-in does not cover the feature", async () => {
+    const { caps, answer } = serverMap();
+    const router = chatGate({ ...runtime({}), demo: false, capabilities: caps });
+    await answer("scope_required");
+    expect(await screen.findByText("Your sign-in doesn't include this")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("link", { name: "Sign in again" }));
+    expect(router.state.location.pathname).toBe("/login");
+  });
+
+  it("says a member the server no longer finds has no access, never showing the screen", async () => {
+    const { caps, answers } = serverMap();
+    chatGate({ ...runtime({}), demo: false, capabilities: caps });
+    const lost = new RpcError({ code: "NOT_FOUND", message: "", details: { relayCode: "not_found" } });
+    await act(async () => answers[0]?.reject(lost));
+    expect(await screen.findByText("No access to this workspace")).toBeTruthy();
+    expect(screen.queryByText("chat body")).toBeNull();
+  });
+
+  it("keeps a failed read unavailable, never enabled, and reads again on Try again", async () => {
+    const { caps, answers, answer } = serverMap();
+    chatGate({ ...runtime({}), demo: false, capabilities: caps });
+    await act(async () => answers[0]?.reject(new TypeError("offline")));
+    expect(await screen.findByText("Couldn't check what this server offers")).toBeTruthy();
+    expect(screen.queryByText("chat body")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(answers).toHaveLength(2);
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    await answer("on");
+    expect(await screen.findByText("chat body")).toBeTruthy();
   });
 
   it("renders demo and live features without a frame", async () => {
@@ -145,6 +253,18 @@ describe("AppShell navigation", () => {
     const links = Array.from(rail.querySelectorAll("a")).map((a) => a.getAttribute("aria-label"));
     expect(links).toEqual(["Home", "Chat", "Inbox, 3 unread", "Workbench, off in this build", "Settings"]);
     expect(screen.getByRole("navigation", { name: "Quick navigation" })).toBeTruthy();
+  });
+
+  it("follows the server's capability read in the rail", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    shell({ ...runtime({}), capabilities: caps });
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const labels = () => Array.from(rail.querySelectorAll("a")).map((a) => a.getAttribute("aria-label"));
+    expect(labels()).not.toContain("Chat");
+    await act(async () => answer({ features: { chat: { state: "on" } } }));
+    expect(labels()).toContain("Chat");
   });
 
   it("shows the demo transport as not connected", () => {
@@ -270,6 +390,56 @@ function app(rt: Runtime, path = "/") {
   render(<App runtime={rt} router={router} />);
   return router;
 }
+
+describe("routed screen frame", () => {
+  it("puts a screen's side column and its main in one row frame", () => {
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            {
+              path: "/settings",
+              handle: { screen: "settings" },
+              element: (
+                <>
+                  <nav className="side" aria-label="Settings sections" />
+                  <main className="main">settings body</main>
+                </>
+              ),
+            },
+          ],
+        },
+      ],
+      { initialEntries: ["/settings"] },
+    );
+    render(<App runtime={runtime({})} router={router} />);
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    const main = screen.getByText("settings body");
+    expect(nav.parentElement?.className).toBe("shell-route");
+    expect(main.parentElement).toBe(nav.parentElement);
+  });
+
+  // jsdom draws nothing, so the layout contract is read from the shared stylesheet: the shell
+  // column stacks banners above the screen, and the screen frame lays its children out in a row.
+  it("lays the screen frame out as a row inside the shell column", () => {
+    const css = tokensCss;
+    const rule = (selector: string) => {
+      const at = css.indexOf(`\n${selector} {`);
+      expect(at, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(at, css.indexOf("}", at));
+    };
+    expect(rule(".shell-main")).toContain("flex-direction: column");
+    const frame = rule(".shell-route");
+    expect(frame).toContain("display: flex");
+    expect(frame).not.toContain("column");
+    expect(frame).toContain("min-height: 0");
+  });
+});
 
 const pressStop = () => fireEvent.keyDown(window, { key: ">", code: "Period", ctrlKey: true, shiftKey: true });
 const NOTHING = "Nothing is running, so there was nothing to stop.";

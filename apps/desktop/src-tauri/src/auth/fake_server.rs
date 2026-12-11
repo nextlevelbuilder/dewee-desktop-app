@@ -21,6 +21,7 @@ struct CodeGrant {
     challenge: String,
     redirect_uri: String,
     user: String,
+    computer: bool,
 }
 
 struct RefreshEntry {
@@ -28,9 +29,11 @@ struct RefreshEntry {
     used: bool,
 }
 
-/// A sign-in: its person.
+/// A sign-in: its person, and whether it was granted the `computer` scope. A refresh keeps
+/// the scope of the sign-in it continues.
 struct Family {
     user: String,
+    computer: bool,
 }
 
 /// Server state and the switches tests turn.
@@ -40,6 +43,16 @@ pub struct State {
     /// The server lets this client reach workspaces (its operator switch).
     pub gateway_on: bool,
     pub suspended: bool,
+    /// Answer the capability read with a page of this status, as a server without the
+    /// route does (its generic 404 page, or a success page).
+    pub capabilities_page: Option<u16>,
+    /// The state the capability read reports for `tls_server_trust`, when it reports one.
+    pub tls_server_trust: Option<&'static str>,
+    /// The socket a Computer Use ticket names; none as for a Gateway with no public URL.
+    pub ticket_ws_url: Option<&'static str>,
+    /// Computer Use is on where the person signs in, so the consent grants the `computer`
+    /// scope the client asks for; while it is off the scope is dropped without a word.
+    pub computer_use_on: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -59,6 +72,12 @@ pub struct State {
     /// notified (`arrived` is notified when it is held), then answer with this status:
     /// 401 refuses its token, anything else answers it normally.
     pub hold_once: Option<u16>,
+    /// The client closed the connection of a held request instead of waiting for it.
+    pub left_while_held: bool,
+    /// Hold the next refresh after it was read until `proceed` is notified (`arrived` is
+    /// notified when it is held), then rotate and answer it, whether or not the client
+    /// still waits, as a server that already took the request does.
+    pub hold_refresh: bool,
     /// Each workspace request that passed the sign-in check: its route and its person.
     pub calls: Vec<(String, String)>,
     /// Hold a chat stream after its first frame until released or the flag goes off.
@@ -66,6 +85,8 @@ pub struct State {
     pub refresh_calls: u32,
     pub revoked: Vec<String>,
     pub stream_bodies: Vec<Value>,
+    /// Each chat media upload: its content type and its body.
+    pub uploads: Vec<(String, String)>,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -92,9 +113,15 @@ impl State {
                 used: false,
             },
         );
+        let computer = self.families.get(family).is_some_and(|f| f.computer);
+        let scope = if computer {
+            "workspaces chat computer"
+        } else {
+            "workspaces chat"
+        };
         json!({
             "access_token": access, "token_type": "Bearer", "expires_in": 900,
-            "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": "workspaces chat",
+            "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": scope,
         })
     }
 
@@ -143,6 +170,10 @@ impl FakeServer {
                 enabled: true,
                 gateway_on: true,
                 suspended: false,
+                capabilities_page: None,
+                ticket_ws_url: Some("wss://gateway.example/ws"),
+                computer_use_on: true,
+                tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
                 run_in_progress: false,
@@ -151,11 +182,14 @@ impl FakeServer {
                 lose_refresh_answer: false,
                 drop_refresh: false,
                 hold_once: None,
+                left_while_held: false,
+                hold_refresh: false,
                 calls: Vec::new(),
                 hold_stream: false,
                 refresh_calls: 0,
                 revoked: Vec::new(),
                 stream_bodies: Vec::new(),
+                uploads: Vec::new(),
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -204,7 +238,7 @@ impl FakeServer {
         let valid = q.get("response_type").map(String::as_str) == Some("code")
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
-            && q.get("scope").map(String::as_str) == Some("workspaces chat");
+            && q.get("scope").map(String::as_str) == Some("workspaces chat computer");
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -220,6 +254,7 @@ impl FakeServer {
                     challenge: q["code_challenge"].clone(),
                     redirect_uri: redirect.clone(),
                     user: s.user.clone(),
+                    computer: s.computer_use_on,
                 },
             );
             code
@@ -250,7 +285,9 @@ impl FakeServer {
             }
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             (_, r) if r.starts_with("/api/client/v1/") => {
-                self.member(&mut stream, &method, r, bearer, &body).await
+                let content_type = headers.get("content-type").cloned().unwrap_or_default();
+                self.member(&mut stream, &method, r, bearer, &body, &content_type)
+                    .await
             }
             _ => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
         }
@@ -284,8 +321,13 @@ impl FakeServer {
                 return None;
             }
             let family = s.token("family_");
-            s.families
-                .insert(family.clone(), Family { user: grant.user });
+            s.families.insert(
+                family.clone(),
+                Family {
+                    user: grant.user,
+                    computer: grant.computer,
+                },
+            );
             Some(s.issue(&family))
         });
         match answer {
@@ -305,6 +347,10 @@ impl FakeServer {
         let Some(b) = exact(body, &["refresh_token", "client_id"]) else {
             return respond(stream, 400, &error("invalid_request", "Bad body.")).await;
         };
+        if self.with(|s| std::mem::take(&mut s.hold_refresh)) {
+            self.arrived.notify_one();
+            self.proceed.notified().await;
+        }
         let answer = self.with(|s| {
             s.refresh_calls += 1;
             if let Some(status) = s.refresh_status {
@@ -359,12 +405,13 @@ impl FakeServer {
         route: &str,
         bearer: Option<String>,
         body: &str,
+        content_type: &str,
     ) {
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
-            s.families.get(family).map(|f| f.user.clone())
+            s.families.get(family).map(|f| (f.user.clone(), f.computer))
         });
-        let Some(user) = user else {
+        let Some((user, computer)) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
         let hold = self.with(|s| {
@@ -373,7 +420,16 @@ impl FakeServer {
         });
         if let Some(status) = hold {
             self.arrived.notify_one();
-            self.proceed.notified().await;
+            // The request was read whole, so the client sends nothing more: a read that
+            // ends means it closed the connection.
+            let mut byte = [0u8; 1];
+            tokio::select! {
+                () = self.proceed.notified() => {}
+                Ok(0) | Err(_) = stream.read(&mut byte) => {
+                    self.with(|s| s.left_while_held = true);
+                    return;
+                }
+            }
             if status == 401 {
                 return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
             }
@@ -406,6 +462,14 @@ impl FakeServer {
             return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
         }
         let tail = route.strip_prefix("/api/client/v1/workspaces/ws_acme/");
+        if tail.is_some_and(|t| t.starts_with("computer/")) && !computer {
+            return respond(
+                stream,
+                403,
+                &error("scope_required", "This sign-in cannot use Computer Use."),
+            )
+            .await;
+        }
         match (method, tail) {
             ("GET", Some("agents")) => {
                 respond(
@@ -415,12 +479,66 @@ impl FakeServer {
                 )
                 .await
             }
+            ("GET", Some("capabilities")) if self.with(|s| s.capabilities_page.is_some()) => {
+                let status = self.with(|s| s.capabilities_page).unwrap_or(200);
+                let page = format!("HTTP/1.1 {status} Page\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>");
+                let _ = stream.write_all(page.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+            ("GET", Some("capabilities")) => {
+                let mut features = json!({ "chat": { "state": "on" } });
+                if let Some(state) = self.with(|s| s.tls_server_trust) {
+                    features["tls_server_trust"] = json!({ "state": state });
+                }
+                respond(stream, 200, &json!({ "features": features })).await
+            }
+            // Computer Use, shaped as the server answers: an enrolment names its device, and a
+            // ticket carries `ws_url` only when the Gateway has a public URL.
+            ("POST", Some("computer/enroll")) => {
+                let device = json!({ "id": FAKE_DEVICE, "name": "Dewee Desktop on macOS", "platform": "macos", "broker_version": "0.1.0", "created_at": "2026-12-06T00:00:00Z" });
+                respond(stream, 201, &json!({ "device": device, "created": true })).await
+            }
+            ("POST", Some("computer/ticket")) => {
+                let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                if asked["device_id"] != FAKE_DEVICE {
+                    return respond(stream, 404, &error("not_found", "Not found.")).await;
+                }
+                let mut ticket = json!({ "device_id": FAKE_DEVICE, "api_key": { "id": "key_1", "key": "dcr_relay_key_value", "expires_at": "2026-12-06T00:10:00Z" } });
+                if let Some(url) = self.with(|s| s.ticket_ws_url) {
+                    ticket["ws_url"] = json!(url);
+                }
+                respond(stream, 200, &ticket).await
+            }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
+            // The run status of one conversation, under its encoded key: `old` stands for a
+            // server whose Gateway cannot tell, and any other key for another member's session.
+            ("GET", Some(t)) if t.starts_with("sessions/") && t.ends_with("/status") => {
+                let key = &t["sessions/".len()..t.len() - "/status".len()];
+                match key {
+                    "agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1" => {
+                        let running = self.with(|s| s.run_in_progress);
+                        let run_id = running.then_some("run_1");
+                        respond(
+                            stream,
+                            200,
+                            &json!({ "running": running, "run_id": run_id }),
+                        )
+                        .await
+                    }
+                    "old" => respond(stream, 404, &error("unsupported", "Not supported.")).await,
+                    _ => respond(stream, 404, &error("not_found", "Not found.")).await,
+                }
+            }
             ("POST", Some("chat/history")) => {
                 respond(stream, 200, &json!({ "messages": [], "next_cursor": null })).await
             }
             ("POST", Some("chat/abort")) => respond(stream, 200, &json!({ "aborted": true })).await,
             ("POST", Some("chat/stream")) => self.stream(stream, body).await,
+            ("POST", Some("chat/media")) => {
+                self.with(|s| s.uploads.push((content_type.to_string(), body.to_string())));
+                let stored = json!({ "path": "/uploads/u1/notes.txt", "filename": "notes.txt", "mime_type": "text/plain" });
+                respond(stream, 201, &stored).await
+            }
             _ => respond(stream, 404, &error("not_found", "Not found.")).await,
         }
     }
@@ -473,6 +591,9 @@ impl FakeServer {
         let _ = stream.shutdown().await;
     }
 }
+
+/// The device id the fake server enrols every installation as.
+pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
 
 fn error(code: &str, message: &str) -> Value {
     json!({ "error": { "code": code, "message": message } })

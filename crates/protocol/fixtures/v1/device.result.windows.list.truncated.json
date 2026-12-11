@@ -1,0 +1,27 @@
+{
+  "kind": "result",
+  "v": 1,
+  "command_id": "0193a5b0-7000-4000-8000-000000000c04",
+  "outcome": {
+    "status": "succeeded",
+    "output": {
+      "windows": [
+        {
+          "id": "w-4711",
+          "app_id": "com.apple.Safari",
+          "title": "Dewee",
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 1280,
+            "height": 800
+          },
+          "display_id": "1",
+          "focused": true,
+          "minimized": false
+        }
+      ],
+      "truncated": true
+    }
+  }
+}

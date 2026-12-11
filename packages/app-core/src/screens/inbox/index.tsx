@@ -1,4 +1,4 @@
-import { Button, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { Button, Dialog, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
@@ -7,7 +7,7 @@ import { splitInboxTasks } from "../../features/work/board";
 import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
-import { LoadError, Segmented, WorkDemoBadge } from "../../features/work/parts";
+import { LoadError, WorkDemoBadge } from "../../features/work/parts";
 import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
@@ -25,6 +25,9 @@ type Tab = "needs-me" | "waiting" | "done";
 /** A review's notices: the one for a list read that ran out of time, and the list's own. */
 type RetriedOn = "wait" | "list";
 const parseTab = (v: string | null): Tab => (v === "waiting" || v === "done" ? v : "needs-me");
+/** Ids that tie each filter tab to the one panel it fills, which takes its name from the selected tab. */
+const INBOX_PANEL_ID = "inbox-panel";
+const inboxTabId = (tab: Tab) => `inbox-tab-${tab}`;
 const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1" ? import("./demo") : null);
 export type InboxSamples = typeof import("./demo");
 
@@ -269,9 +272,11 @@ export default function InboxScreen() {
             </h1>
           </div>
           <Segmented<Tab>
-            role="tablist"
+            kind="tabs"
             label={t("tabs")}
             value={tab}
+            tabId={inboxTabId}
+            controls={INBOX_PANEL_ID}
             onChange={(v) => setParam("tab", v === "needs-me" ? null : v)}
             options={(["needs-me", "waiting", "done"] as const).map((value) => ({ value, label: tabLabel[value] }))}
           />
@@ -298,7 +303,7 @@ export default function InboxScreen() {
             next={waitFailed ? <ChatLink /> : undefined}
           />
         )}
-        <div role="tabpanel" aria-label={tabLabel[tab]} className="col" style={{ gap: 12 }}>
+        <div role="tabpanel" id={INBOX_PANEL_ID} aria-labelledby={inboxTabId(tab)} className="col" style={{ gap: 12 }}>
           {tab === "needs-me" && (
             <>
               {!anyOn && (

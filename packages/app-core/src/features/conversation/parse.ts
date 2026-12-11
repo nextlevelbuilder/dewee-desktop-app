@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentEventType } from "@dewee/core";
+import { type AgentEvent, type AgentEventType, historyAttachments } from "@dewee/core";
 import { WireShapeError } from "./errors";
 import type { Author, ChatMessage, SessionSummary, StepStatus, WidgetData } from "./types";
 
@@ -181,7 +181,10 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
     if (role !== "user" && role !== "assistant") return; // system/tool frames are not conversation
     const widget = parseWidget(raw.widget) ?? undefined;
     const text = contentText(raw.content);
-    if (!text && !widget) return;
+    const attachments = Array.isArray(raw.attachments)
+      ? historyAttachments(raw.attachments.map((a) => (isRec(a) ? { kind: a.kind, mime_type: a.mimeType, path: a.name } : a)))
+      : [];
+    if (!text && !widget && !attachments.length) return;
     const t = isRec(raw.thread) ? raw.thread : undefined;
     out.push({
       id: str(raw.id) ?? `h-${i}`,
@@ -189,6 +192,7 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
       text,
       at: parseTime(raw.timestamp ?? raw.createdAt),
       widget,
+      ...(attachments.length ? { attachments } : {}),
       forName: str(raw.forName),
       seenBy: str(raw.seenBy),
       edited: raw.edited === true || undefined,
@@ -204,6 +208,33 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
     });
   });
   return out;
+}
+
+/**
+ * A paging position a transport handed out. It is opaque here: only handed back, never read
+ * or built. Anything that is not a short string means "no more".
+ */
+function pagePosition(v: unknown): string | undefined {
+  return typeof v === "string" && v.length <= 64 ? v : undefined;
+}
+
+/**
+ * One read of `chat.history`. `before` reads the page right before it (`chat.history`
+ * `{before}`) or keeps the same start on a later read (`{since}`); without it nothing older
+ * is offered. `reset` says the conversation's log started over, so older pages already
+ * shown no longer fit. Transports without paging answer neither.
+ */
+export interface HistoryPage {
+  messages: ChatMessage[];
+  before?: string;
+  reset?: boolean;
+}
+
+export function parseHistoryPage(v: unknown, ctx: HistoryContext = {}): HistoryPage {
+  const messages = parseHistory(v, ctx);
+  if (!isRec(v)) return { messages };
+  const before = pagePosition(v.before);
+  return { messages, ...(before ? { before } : {}), ...(v.reset === true ? { reset: true } : {}) };
 }
 
 /** An `agents.list` row; `name` stays undefined rather than falling back to the id. */
@@ -231,4 +262,16 @@ export function parseSessions(v: unknown): WireSession[] {
     const title = str(s.label) ?? str(s.title) ?? str(s.displayName);
     return [{ key, agentId: str(s.agentId), title, updatedAt: parseTime(s.updatedAt) }];
   });
+}
+
+/** One page of `sessions.list`; `nextCursor`, passed back as `{cursor}`, reads the next page. */
+export interface SessionsPage {
+  sessions: WireSession[];
+  nextCursor?: string;
+}
+
+export function parseSessionsPage(v: unknown): SessionsPage {
+  const sessions = parseSessions(v);
+  const nextCursor = isRec(v) ? pagePosition(v.nextCursor) : undefined;
+  return nextCursor ? { sessions, nextCursor } : { sessions };
 }

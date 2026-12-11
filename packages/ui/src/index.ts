@@ -19,5 +19,14 @@ export { Icon, type IconName } from "./icons";
 export { Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "./menu";
 export { OverflowText } from "./overflow-text";
 export * from "./primitives";
-export { detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut, type ShortcutPlatform } from "./shortcuts";
+export { Segmented, type SegmentedOption, type SegmentedProps } from "./segmented";
+export {
+  ariaKeyShortcut,
+  detectShortcutPlatform,
+  formatShortcut,
+  matchesShortcut,
+  parseShortcut,
+  type ShortcutPlatform,
+  spokenShortcut,
+} from "./shortcuts";
 export { panelId, type TabItem, Tabs, tabId, tabPanelProps } from "./tabs";

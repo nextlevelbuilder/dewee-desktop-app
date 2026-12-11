@@ -4,6 +4,9 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import type { TurnRefusal } from "./errors";
+import { turnRefusalCopy } from "./file-problem-copy";
+import { MarkdownText } from "./markdown-text";
 import { clientReasonMessages, convMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
@@ -22,10 +25,12 @@ function hue(name: string): "green" | "orange" {
   return Math.abs(h) % 2 === 0 ? "green" : "orange";
 }
 
-export function AuthorAvatar({ author, small }: { author: Author; small?: boolean }) {
-  if (author.kind === "agent") return <Avatar name={author.name || "?"} kind="agent" small={small} />;
-  if (author.kind === "me") return <Avatar name={author.name || "?"} small={small} />;
-  return <Avatar name={author.name || "?"} hue={hue(author.name)} small={small} />;
+/** `name` is the label shown beside it, used when the author row carries no name of its own. */
+export function AuthorAvatar({ author, small, name }: { author: Author; small?: boolean; name?: string }) {
+  const shown = author.name || name || "?";
+  if (author.kind === "agent") return <Avatar name={shown} kind="agent" small={small} />;
+  if (author.kind === "me") return <Avatar name={shown} small={small} />;
+  return <Avatar name={shown} hue={hue(shown)} small={small} />;
 }
 
 export function MessageText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
@@ -45,6 +50,30 @@ export function MessageText({ text, names, small }: { text: string; names: strin
   );
 }
 
+/** Why the server refused a message, in the app's words: never the server's own. */
+const REFUSED_COPY = {
+  "signed-out": "refusedSignedOut",
+  denied: "refusedDenied",
+  "not-member": "refusedNotMember",
+  "not-found": "refusedNotFound",
+  unsupported: "refusedUnsupported",
+  outdated: "refusedOutdated",
+  invalid: "refusedInvalid",
+  "rate-limited": "refusedRateLimited",
+} as const satisfies Record<TurnRefusal, keyof typeof convMessages.en>;
+
+const SHARED_KIND = {
+  image: "sharedImage",
+  video: "sharedVideo",
+  audio: "sharedAudio",
+  document: "sharedDocument",
+} as const;
+
+/** The names of the files a message carried, as sent or as history lists them. */
+function messageFiles(m: ChatMessage): string[] {
+  return m.fileNames ?? m.media?.map((f) => f.filename) ?? [];
+}
+
 function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }) {
   const t = useT(convMessages);
   const tr = useT(readMessages);
@@ -55,7 +84,13 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
   const settledBadly = m.delivery === "failed" || m.delivery === "unknown";
   const waitS = useSecondsLeft(settledBadly ? (m.failure?.retryAt ?? null) : null) ?? 0;
   const waiting = waitS > 0;
-  const reason = m.failure?.clientReason ? tc(m.failure.clientReason) : m.failure?.reason;
+  const reason = m.failure?.clientReason
+    ? tc(m.failure.clientReason)
+    : m.failure?.fileRefusal
+      ? t(turnRefusalCopy(m.failure.fileRefusal, messageFiles(m).length))
+      : m.failure?.refused
+        ? t(REFUSED_COPY[m.failure.refused])
+        : undefined;
   switch (m.delivery) {
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
@@ -109,8 +144,11 @@ export const MessageItem = memo(function MessageItem({
   names,
   compact,
   handlers,
+  fallbackName,
 }: {
   m: ChatMessage;
+  /** The name this author goes by elsewhere in the conversation, for rows that carry none. */
+  fallbackName?: string;
   /** Same author as the previous message moments ago: hide the avatar and author line. */
   continued?: boolean;
   names: string[];
@@ -118,8 +156,12 @@ export const MessageItem = memo(function MessageItem({
   handlers: MessageHandlers;
 }) {
   const t = useT(convMessages);
+  const files = messageFiles(m);
   const locale = useLocale();
-  const name = m.author.name || (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
+  const name =
+    m.author.name ||
+    fallbackName ||
+    (m.author.kind === "me" ? t("you") : m.author.kind === "agent" ? t("agentFallback") : t("unknownMember"));
   const meta = [m.at === undefined ? "" : formatTime(new Date(m.at), locale), m.forName ? t("forName", { name: m.forName }) : ""]
     .filter(Boolean)
     .join(" · ");
@@ -134,13 +176,38 @@ export const MessageItem = memo(function MessageItem({
       {continued ? (
         <span style={{ width: compact ? 24 : 32, flex: "none" }} aria-hidden="true" />
       ) : (
-        <AuthorAvatar author={m.author} small={compact} />
+        <AuthorAvatar author={m.author} name={name} small={compact} />
       )}
       <div className="grow" style={{ minWidth: 0 }}>
         <div className={continued ? "who sr" : "who"}>
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
-        {m.text && <MessageText text={m.text} names={names} small={compact} />}
+        {m.text &&
+          (m.author.kind === "agent" ? (
+            <MarkdownText text={m.text} names={names} small={compact} />
+          ) : (
+            <MessageText text={m.text} names={names} small={compact} />
+          ))}
+        {files.length > 0 && (
+          <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
+            {files.map((name, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+              <li key={i}>{name}</li>
+            ))}
+          </ul>
+        )}
+        {m.attachments && m.attachments.length > 0 && (
+          <ul className="cv-shared row wrap small" aria-label={t("sharedFiles")}>
+            {m.attachments.map((a, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: attachments are positional and immutable
+              <li key={i} className="cv-shared-file" title={t("sharedNoPreview")}>
+                <b>{t(SHARED_KIND[a.kind])}</b>
+                {a.name && <span className="muted"> · {a.name}</span>}
+                <span className="sub"> — {t("sharedNoPreview")}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         {m.widget && <WidgetView data={m.widget} />}
         {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
         {m.thread &&

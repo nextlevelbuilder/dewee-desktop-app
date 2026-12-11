@@ -1,17 +1,90 @@
 import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { Link, NavLink, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
 import { panelHref, safeAppId } from "../apps/panel/panel-link";
-import { useFailureReason } from "./errors";
+import { useReadReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
 import { useConversationSamples } from "./samples";
 import { SignInLink } from "./sign-in-link";
 import type { AgentSummary } from "./types";
+
+/** Further conversations the list can read on request. */
+export interface MoreEntries {
+  loading: boolean;
+  /** The last read failed; its Try again stays in place. */
+  failed: boolean;
+  error?: unknown;
+  load(): unknown;
+}
+
+/**
+ * "Show more" under the list, with a failed read explained by the shared read rule. While
+ * loading it stays focusable (`aria-disabled`, the press is ignored). Focus that was on it
+ * is kept when it changes: on the retry once a read failed, and on the last conversation
+ * listed once the list ends.
+ */
+function ShowMore({ more, listRef }: { more?: MoreEntries; listRef: RefObject<HTMLElement | null> }) {
+  const t = useT(roomMessages);
+  const box = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  const failed = !!more?.failed;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the control changes shape
+  useLayoutEffect(() => {
+    if (!focused.current) return;
+    const now = document.activeElement;
+    if (now && now !== document.body) return;
+    const target = more
+      ? box.current?.querySelector<HTMLElement>("button, a")
+      : [...(listRef.current?.querySelectorAll<HTMLElement>("a.list-i") ?? [])].at(-1);
+    if (!more) focused.current = false;
+    target?.focus();
+  }, [!!more, failed]);
+  const present = !!more;
+  // Focus anywhere in it (the button, or a failure's retry) counts; only a move to another
+  // element ends it, as a control removed while focused moves focus nowhere.
+  useEffect(() => {
+    const el = box.current;
+    if (!present || !el) return;
+    const onIn = () => {
+      focused.current = true;
+    };
+    const onOut = (e: FocusEvent) => {
+      if (e.relatedTarget) focused.current = false;
+    };
+    el.addEventListener("focusin", onIn);
+    el.addEventListener("focusout", onOut);
+    return () => {
+      el.removeEventListener("focusin", onIn);
+      el.removeEventListener("focusout", onOut);
+    };
+  }, [present]);
+  if (!more) return null;
+  return (
+    <div ref={box}>
+      {more.failed ? (
+        <ListFailure error={more.error} generic={t("moreError")} onRetry={() => void more.load()} busy={more.loading} />
+      ) : (
+        <button
+          type="button"
+          className="btn-g btn-sm"
+          style={{ alignSelf: "flex-start", margin: "4px 10px" }}
+          onClick={() => {
+            if (!more.loading) void more.load();
+          }}
+          aria-disabled={more.loading}
+          aria-busy={more.loading}
+        >
+          {more.loading ? t("loadingMore") : t("showMore")}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export interface ConversationEntry {
   id: string;
@@ -42,7 +115,7 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
   const t = useT(roomMessages);
   const tl = useT(laneMessages);
   const failure = useReadFailure(error);
-  const reasonOf = useFailureReason();
+  const reasonOf = useReadReason();
   const text =
     failure.kind === "signed-out"
       ? tl("signedOutBody")
@@ -52,7 +125,7 @@ export function ListFailure({ error, generic, onRetry, busy }: { error: unknown;
           ? tl("notMemberBody")
           : failure.kind === "unreadable"
             ? t("listUnreadable")
-            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error)].filter(Boolean).join(" ");
+            : [generic, failure.noAnswer ? t("noAnswer") : reasonOf(error, failure)].filter(Boolean).join(" ");
   return (
     <div className="small row wrap" role="alert" style={{ padding: "0 10px", gap: 8 }}>
       <span className="grow">{text}</span>
@@ -84,6 +157,7 @@ export function RoomSidebar({
   agentsBusy,
   workingAgent,
   alone,
+  more,
 }: {
   title: string;
   entries: ConversationEntry[];
@@ -101,8 +175,11 @@ export function RoomSidebar({
   workingAgent?: string;
   /** Compact layout: the list is its own full-width view. */
   alone?: boolean;
+  /** Further conversations exist past those listed. */
+  more?: MoreEntries;
 }) {
   const t = useT(roomMessages);
+  const listRef = useRef<HTMLElement>(null);
   const tc = useT(convMessages);
   const { samples } = useConversationSamples();
   // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
@@ -115,7 +192,7 @@ export function RoomSidebar({
   };
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title}>
-      <nav className="col" style={{ gap: 2 }} aria-label={title}>
+      <nav ref={listRef} className="col" style={{ gap: 2 }} aria-label={title}>
         <Heading
           action={
             <Link to="/rooms/new" aria-label={t("newRoom")} title={t("newRoom")} className="btn-g" style={{ padding: 2 }}>
@@ -147,6 +224,7 @@ export function RoomSidebar({
             {e.shared && <Tag bronze>{t("shared")}</Tag>}
           </NavLink>
         ))}
+        {status === "success" && <ShowMore more={more} listRef={listRef} />}
       </nav>
       {samples && (
         <nav className="col" style={{ gap: 2 }} aria-label={t("direct")}>

@@ -71,26 +71,6 @@
   text-decoration: underline;
 }
 
-/* Segmented control. */
-.st-seg {
-  display: inline-flex;
-  gap: 4px;
-  background: var(--paper-2);
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  padding: 4px;
-  margin: 0;
-  min-width: 0;
-}
-.st-seg label {
-  cursor: pointer;
-  position: relative;
-}
-.st-seg label:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
 /* Selectable card (radio or choice). */
 .st-choice {
   text-align: left;

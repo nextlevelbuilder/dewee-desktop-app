@@ -4,7 +4,21 @@
  * credentials: an adapter performs the handoff and returns only display identity.
  */
 
-export const DEWEE_CLOUD_ORIGIN = "https://dewee.sh";
+/** Dewee Cloud for a build that names no other target: stable builds. */
+export const PRODUCTION_CLOUD_ORIGIN = "https://dewee.sh";
+
+/**
+ * Dewee Cloud for a build's target, `VITE_DEWEE_CLOUD_ISSUER`: none, or empty, means
+ * production. A desktop beta build is compiled with the staging issuer, the same value the
+ * native host compiles in. The host decides where a sign-in goes and ignores the address
+ * the app sends for Dewee Cloud; this is what the app shows and checks against.
+ */
+export function cloudOriginFor(target: string | undefined): string {
+  return target ? target : PRODUCTION_CLOUD_ORIGIN;
+}
+
+/** Dewee Cloud in this build, fixed when it was built: nothing at run time changes it. */
+export const DEWEE_CLOUD_ORIGIN = cloudOriginFor(import.meta.env.VITE_DEWEE_CLOUD_ISSUER);
 
 export type ServerChoice = { kind: "cloud" } | { kind: "self-hosted"; address: string };
 
@@ -68,7 +82,8 @@ export interface SignedInAccount {
  * a session safely, so the app refuses to start one rather than store it in plain text.
  * `account-limit`: the device already keeps the most accounts it can. `local-check`: the
  * system does not let the app check that the browser's return comes from this computer
- * account, so the app does not start a sign-in it could not protect.
+ * account, so the app does not start a sign-in it could not protect. `managed-server`: the
+ * organization's policy does not allow this server on this device.
  */
 export type SignInError =
   | "invalid-address"
@@ -81,6 +96,7 @@ export type SignInError =
   | "secure-store"
   | "account-limit"
   | "local-check"
+  | "managed-server"
   | "failed";
 
 /** Typed failure an adapter throws so the UI can explain it and offer the right next step. */

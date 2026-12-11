@@ -131,6 +131,7 @@ async function mountSignedIn(
         csrfToken: "c".repeat(43),
       });
     if (p === "/bff/api/workspaces" || p === "/bff/api/workspaces?fresh=1") return workspaces(p);
+    if (p.endsWith("/capabilities")) return Response.json({ features: { chat: { state: "on" } } });
     return answer(p);
   };
   const probe = await probeBff({ fetch, nav: browserNavigator(), timeoutMs: 1_000, notify });
@@ -160,7 +161,7 @@ describe("new conversation on the web", () => {
 });
 
 describe("no open workspace in the real app", () => {
-  // The press is recognised by the screen's own Try again (a fresh request), not by browser user activation.
+  // The press is recognised by the capability state's own Try again (a fresh read), not by browser user activation.
   it("offers Retry, and a press asks the server past the BFF's cached answer", async () => {
     let ready = false;
     const none = () => Response.json({ workspaces: [] });
@@ -169,13 +170,11 @@ describe("no open workspace in the real app", () => {
       workspaces: (p) => (ready && p.endsWith("?fresh=1") ? ACME() : none()),
     });
     const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 8_000 });
-    // The workspace is set up meanwhile; the first load and the automatic retry used the cache.
+    // The workspace is set up meanwhile; the automatic capability read used the cache, and
+    // with no workspace open the screen never rendered or asked anything itself.
     ready = true;
-    expect(asked.filter((p) => p.startsWith("/bff/api/workspaces"))).toEqual([
-      "/bff/api/workspaces?fresh=1",
-      "/bff/api/workspaces",
-      "/bff/api/workspaces",
-    ]);
+    expect(asked.filter((p) => p.startsWith("/bff/api/workspaces"))).toEqual(["/bff/api/workspaces?fresh=1", "/bff/api/workspaces"]);
+    expect(screen.getByText("No workspace is open yet")).toBeTruthy();
     fireEvent.click(retry);
     await waitFor(() => expect(asked).toContain("/bff/api/workspaces/ws_1/agents"));
     expect(asked.filter((p) => p === "/bff/api/workspaces?fresh=1")).toHaveLength(2);

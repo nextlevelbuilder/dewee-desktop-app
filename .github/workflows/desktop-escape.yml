@@ -1,0 +1,153 @@
+name: Desktop escape test
+
+# Builds a debug Windows app with the demo flag and drives its real WebView2 over CDP,
+# checking that mini-app frames served from the `dewee-app` scheme cannot reach the
+# host page, its storage, native commands or the network; WebRTC and preconnect, which
+# the frame policy cannot stop yet (#158), are reported as known gaps. The evidence JSON
+# is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
+#
+# The same build then gets the messages Windows sends when a session ends (logging off,
+# shutting down), with and without unsent work: tests/e2e/desktop-end-session/run.mjs.
+#
+# Then the file-drop check: a file dropped outside a drop zone never replaces the app, and
+# the navigation guard keeps the window on it (tests/e2e/desktop-file-drop/run.mjs).
+#
+# Then the density check, on the same build: Settings, Appearance, Comfortable and
+# Compact, by keyboard, kept across a relaunch and applied before the first paint
+# (tests/e2e/desktop-density/run.mjs).
+#
+# Pull requests and pushes run it as the `escape` job of ci.yml, behind that workflow's
+# path filter, so `ci-ok` waits for it. The weekly run re-checks the default branch
+# against the runner's current WebView2, which updates without any change here, and is
+# the only run that fails when a known gap changes state. GitHub runs schedules only
+# from the default branch: until this file is on `main`, a WebView2 update is noticed
+# only by a pull request or push that touches the escape paths (or a manual dispatch).
+on:
+  workflow_call:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-escape-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  webview2:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop/src-tauri
+          key: desktop-escape
+      - run: pnpm install --frozen-lockfile
+      # The test build carries a loopback DevTools port in its WebView2 arguments; the
+      # runner's WebView2 ignores the environment variable for them. Never shipped.
+      - name: Build the debug demo app with a DevTools port
+        id: build
+        env:
+          VITE_DEWEE_DEMO: "1"
+        run: |
+          node tests/e2e/desktop-escape/debug-port-config.mjs 9333 > "$RUNNER_TEMP/escape-overlay.json"
+          pnpm --filter @dewee/desktop tauri build --debug --no-bundle --config "$RUNNER_TEMP/escape-overlay.json"
+      - name: Install the escape test
+        working-directory: tests/e2e/desktop-escape
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      - name: WebView2 runtime on this runner
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          if (Test-Path $key) { "WebView2 Runtime $((Get-ItemProperty $key).pv)" } else { 'No machine-wide WebView2 Runtime registration' }
+          # Browser policies that can turn off remote debugging or argument overrides.
+          foreach ($root in 'HKLM:\SOFTWARE\Policies\Microsoft', 'HKCU:\SOFTWARE\Policies\Microsoft') {
+            Get-ChildItem $root -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'Edge*' } | ForEach-Object {
+              "$($_.Name)"; Get-ChildItem $_.PSPath -Recurse -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name)" }
+              (Get-ItemProperty $_.PSPath | Out-String).Trim()
+            }
+          }
+          Get-ChildItem env: | Where-Object Name -like 'WEBVIEW2*' | ForEach-Object { "env $($_.Name)" }
+      # Only the weekly run fails when a known gap stops reproducing; pull requests
+      # and pushes get a warning, so an engine update does not block unrelated work.
+      - name: Run the escape test
+        working-directory: tests/e2e/desktop-escape
+        env:
+          STRICT_GAPS: ${{ github.event_name == 'schedule' && '--strict-gaps' || '' }}
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-escape" $STRICT_GAPS
+      - name: Install the end-session test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-end-session
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # Runs even when the escape test failed (it checks something else on the same build),
+      # but only on a build that succeeded.
+      - name: Run the end-session test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-end-session
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-end-session"
+      - name: Keep the end-session evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-end-session-evidence
+          path: ${{ runner.temp }}/desktop-end-session
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Install the density test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-density
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # Runs even when the escape test failed (it checks something else on the same build),
+      # but only on a build that succeeded.
+      - name: Run the density test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-density
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-density"
+      - name: Keep the density evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-density-evidence
+          path: ${{ runner.temp }}/desktop-density
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Install the file-drop test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-file-drop
+        run: pnpm install --frozen-lockfile --ignore-workspace
+      # Runs even when the escape test failed (it checks something else on the same build),
+      # but only on a build that succeeded.
+      - name: Run the file-drop test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: tests/e2e/desktop-file-drop
+        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-file-drop"
+      - name: Keep the file-drop evidence
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-file-drop-evidence
+          path: ${{ runner.temp }}/desktop-file-drop
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-escape-evidence
+          path: ${{ runner.temp }}/desktop-escape
+          if-no-files-found: warn
+          retention-days: 30

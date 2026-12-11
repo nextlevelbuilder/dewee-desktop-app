@@ -1,0 +1,13 @@
+{
+  "fixture": "refused.command.not_a_file.json",
+  "code": "not_a_file",
+  "refused_at": "execute",
+  "given": {
+    "entries": [
+      {
+        "path": "notes",
+        "kind": "dir"
+      }
+    ]
+  }
+}

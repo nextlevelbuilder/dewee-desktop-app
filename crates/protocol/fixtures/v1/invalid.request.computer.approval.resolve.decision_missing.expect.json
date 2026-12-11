@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.request.computer.approval.resolve.decision_missing.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

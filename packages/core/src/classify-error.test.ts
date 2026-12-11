@@ -52,6 +52,7 @@ const EXPECTED: ReadonlyArray<readonly [code: string, kind: ErrorKind, retryable
   ["NOT_LINKED", "unknown", false],
   ["IDEMPOTENCY_IN_PROGRESS", "unknown", false],
   ["CHALLENGE_REQUIRED", "unknown", false],
+  ["CANCELLED", "unknown", false],
 ];
 
 describe("classifyError: Gateway codes", () => {
@@ -88,6 +89,15 @@ describe("classifyError: Gateway codes", () => {
       code: "CHALLENGE_REQUIRED",
     });
     expect(classifyError({ code: "CHALLENGE_REQUIRED", retryable: true }).serverRetryable).toBe(false);
+  });
+
+  it("never offers a retry for a read this client cancelled itself, even flagged retryable", () => {
+    expect(classifyError(rpc("CANCELLED", { retryable: true }), { operation: "read" })).toEqual({
+      kind: "unknown",
+      retryable: false,
+      serverRetryable: false,
+      code: "CANCELLED",
+    });
   });
 });
 

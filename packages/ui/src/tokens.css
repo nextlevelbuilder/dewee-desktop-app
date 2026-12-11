@@ -197,6 +197,27 @@ a {
   padding: 5px 10px;
   font-size: 12px;
 }
+/* Segmented control track (`Segmented`): one style for its radio, tab and toggle forms. */
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 4px;
+  margin: 0;
+  min-width: 0;
+}
+.seg > label {
+  cursor: pointer;
+  position: relative;
+}
+/* The radio form's input is visually hidden, so its focus ring is drawn on the segment. */
+.seg > label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 /* Selected option of a segmented control. Its fill sits close to the track, so the state is
    carried by weight and a ring that keeps 3:1 against both fill and track in either theme. */
 .seg-on {
@@ -1095,6 +1116,17 @@ body {
 .shell-main > * {
   min-height: 0;
 }
+/* Routed screen frame: a screen's side column and its main sit in one row. */
+.shell-route {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.shell-route > :only-child {
+  flex: 1;
+  min-width: 0;
+}
 .sysbanner {
   display: flex;
   align-items: center;
@@ -1147,9 +1179,16 @@ body {
   align-items: center;
   gap: 8px 10px;
 }
+.shortcut-groups {
+  padding-bottom: 8px;
+}
+.shortcut-group {
+  margin: 10px 16px 0;
+  font-weight: 400;
+}
 .shortcut-list {
   margin: 0;
-  padding: 8px 16px 16px;
+  padding: 8px 16px;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 10px 16px;

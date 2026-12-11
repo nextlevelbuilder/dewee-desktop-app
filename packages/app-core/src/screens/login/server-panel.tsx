@@ -1,16 +1,22 @@
 import { Button, Chip } from "@dewee/ui";
 import { useId } from "react";
+import type { ManagedServerPreset } from "../../features/start/managed-server";
 import { OFF_STYLE } from "../../features/start/off-control";
-import type { ServerChoice } from "../../features/start/sign-in-flow";
+import { DEWEE_CLOUD_ORIGIN, type ServerChoice } from "../../features/start/sign-in-flow";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
+import { PresetNote } from "./managed-notice";
 import { loginMessages } from "./messages";
 import { useErrorText } from "./sign-in-text";
+
+/** The Dewee Cloud this build signs in to, as the person reads it. */
+const CLOUD_HOST = new URL(DEWEE_CLOUD_ORIGIN).host;
 
 export function ServerPanel({
   kind,
   address,
   host,
+  locked,
   signIn,
   onKind,
   onAddress,
@@ -20,6 +26,8 @@ export function ServerPanel({
   kind: ServerChoice["kind"];
   address: string;
   host: string | null;
+  /** The only server the organization allows on this device; the choice is then fixed. */
+  locked: ManagedServerPreset | null;
   signIn: SignInApi;
   onKind: (kind: ServerChoice["kind"]) => void;
   onAddress: (address: string) => void;
@@ -35,6 +43,7 @@ export function ServerPanel({
   const errorId = useId();
   const trustId = useId();
   const addressId = useId();
+  const presetId = useId();
   const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
   const unavailable = signIn.status === "unavailable";
   const unavailableNote = unavailable ? noticeBodyId : undefined;
@@ -43,26 +52,29 @@ export function ServerPanel({
   const server = signIn.server;
   return (
     <>
-      <fieldset className="st-two" style={{ border: 0, padding: 0, margin: 0 }}>
-        <legend className="eyebrow" style={{ padding: "0 0 8px" }}>
-          {t("whereLegend")}
-        </legend>
-        {(["cloud", "self-hosted"] as const).map((k) => (
-          <label
-            key={k}
-            className={kind === k ? "card pad row st-choice on" : "card pad row st-choice"}
-            style={{ alignItems: "flex-start" }}
-          >
-            <input type="radio" name="dewee-server" checked={kind === k} onChange={() => onKind(k)} disabled={busy} />
-            <span>
-              <b>{k === "cloud" ? t("cloud") : t("selfHosted")}</b>
-              <span className="small muted" style={{ display: "block" }}>
-                {k === "cloud" ? t("cloudHint") : t("selfHostedHint")}
+      <PresetNote describedId={presetId} />
+      {!locked && (
+        <fieldset className="st-two" style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend className="eyebrow" style={{ padding: "0 0 8px" }}>
+            {t("whereLegend")}
+          </legend>
+          {(["cloud", "self-hosted"] as const).map((k) => (
+            <label
+              key={k}
+              className={kind === k ? "card pad row st-choice on" : "card pad row st-choice"}
+              style={{ alignItems: "flex-start" }}
+            >
+              <input type="radio" name="dewee-server" checked={kind === k} onChange={() => onKind(k)} disabled={busy} />
+              <span>
+                <b>{k === "cloud" ? t("cloud") : t("selfHosted")}</b>
+                <span className="small muted" style={{ display: "block" }}>
+                  {k === "cloud" ? t("cloudHint", { host: CLOUD_HOST }) : t("selfHostedHint")}
+                </span>
               </span>
-            </span>
-          </label>
-        ))}
-      </fieldset>
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       <form
         className="card pad col"
@@ -73,7 +85,7 @@ export function ServerPanel({
           else signIn.check(choice);
         }}
       >
-        {kind === "self-hosted" && (
+        {kind === "self-hosted" && !locked && (
           <div className="field">
             <label htmlFor={addressId}>{t("address")}</label>
             <div className="row">
@@ -96,15 +108,20 @@ export function ServerPanel({
             </div>
           </div>
         )}
-        {kind === "self-hosted" && (
+        {kind === "self-hosted" && !locked && (
           <div id={hintId} className="small muted">
             {t("addressHint")}
           </div>
         )}
-        {kind === "cloud" && !server && (
+        {(kind === "cloud" || locked) && !server && (
           <div className="row wrap s13">
-            <span className="grow sub">{t("cloudHint")}</span>
-            <button type="submit" className="btn" disabled={busy} aria-describedby={unavailableNote}>
+            <span className="grow sub">{locked ? locked.host : t("cloudHint", { host: CLOUD_HOST })}</span>
+            <button
+              type="submit"
+              className="btn"
+              disabled={busy}
+              aria-describedby={[unavailableNote, locked ? presetId : undefined].filter(Boolean).join(" ") || undefined}
+            >
               {signIn.status === "checking" ? t("checking") : t("check")}
             </button>
           </div>

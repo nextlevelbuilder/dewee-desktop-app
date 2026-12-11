@@ -1,17 +1,41 @@
 /**
  * The web transport over the BFF relay. Only the client methods the first-party client
- * contract serves are mapped (agents, own sessions, history, send with streaming, stop);
+ * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
+ * and a chat file's upload);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
- * shapes the shared screens read.
+ * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
  */
-import { ClientError, type ClientMethod, type ConnectionState, Emitter, type RequestOptions, RpcError, type Transport } from "@dewee/core";
+import {
+  AGENT_KEY,
+  ClientError,
+  type ClientMethod,
+  type ConnectionState,
+  chatErrorShape,
+  Emitter,
+  type HistoryPage,
+  type MediaRef,
+  mapAgents,
+  mapSessionsPage,
+  mediaOfParams,
+  mediaWire,
+  parseMediaRef,
+  type RelayFrame,
+  type RelayTurn,
+  type RequestOptions,
+  RpcError,
+  readHistory,
+  relayPosition,
+  SESSIONS_PAGE,
+  sessionKeySegment,
+  type Transport,
+  takeFrame,
+  uploadOfParams,
+} from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
-const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-/** History is a follow log; the client reads only the newest page. */
-const HISTORY_PAGE = 200;
-const PAST_END = "999999999";
+/** The largest conversation list offset the BFF reads. */
+const MAX_OFFSET = 1_000_000;
 
 export interface WorkspaceSource {
   workspaceId(): string | null;
@@ -23,14 +47,15 @@ export interface WorkspaceSource {
   ensureWorkspace?(fresh?: boolean): Promise<string | null>;
 }
 
+export { mapHistory } from "@dewee/core";
+
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
-const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(v[key]) ? (v[key] as unknown[]) : []);
 
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
 /**
- * The client relay cannot start an empty conversation yet (nextlevelbuilder/dewee#3376):
+ * The client relay cannot start an empty conversation yet (an upstream request):
  * a send needs an existing conversation of this member.
  */
 const newConversationUnavailable = () =>
@@ -40,47 +65,35 @@ const newConversationUnavailable = () =>
     details: { relayCode: "new_conversation_unavailable" },
   });
 
-function params(v: unknown): { agentId?: string; sessionKey?: string; message?: string } {
+interface Params {
+  agentId?: string;
+  sessionKey?: string;
+  message?: string;
+  /** `chat.history`: read the page that ends right before this position. */
+  before?: string;
+  /** `chat.history`: read from this position to the newest message. */
+  since?: string;
+  /** `sessions.list`: the `nextCursor` of the previous page. */
+  cursor?: string;
+  /** `chat.send`: files the turn names; null when the list is not valid. */
+  media?: MediaRef[] | null;
+}
+
+function params(v: unknown): Params {
   if (!isRec(v)) return {};
-  return { agentId: str(v.agentId), sessionKey: str(v.sessionKey), message: str(v.message) };
-}
-
-export function mapAgents(raw: unknown): { agents: Record<string, unknown>[] } {
   return {
-    agents: list(raw, "agents").flatMap((a) =>
-      isRec(a) && str(a.key) ? [{ id: a.key, key: a.key, name: str(a.name), status: str(a.status), isSuper: a.is_super === true }] : [],
-    ),
+    media: mediaOfParams(v),
+    agentId: str(v.agentId),
+    sessionKey: str(v.sessionKey),
+    message: str(v.message),
+    before: str(v.before),
+    since: str(v.since),
+    cursor: str(v.cursor),
   };
-}
-
-export function mapSessions(raw: unknown): { sessions: Record<string, unknown>[] } {
-  return {
-    sessions: list(raw, "sessions").flatMap((s) =>
-      isRec(s) && str(s.key)
-        ? [{ key: s.key, agentId: str(s.agent_key), title: str(s.title), updatedAt: str(s.updated_at), messageCount: s.message_count }]
-        : [],
-    ),
-  };
-}
-
-/** Server-written turns (`injected`) are never shown as something a person or agent said. */
-export function mapHistory(raw: unknown): { messages: Record<string, unknown>[] } {
-  return {
-    messages: list(raw, "messages").flatMap((m) =>
-      isRec(m) && m.injected !== true && (m.role === "user" || m.role === "assistant")
-        ? [{ id: str(m.id), role: m.role, content: str(m.content) ?? "", createdAt: str(m.created_at) }]
-        : [],
-    ),
-  };
-}
-
-interface Frame {
-  event: string;
-  data: Record<string, unknown>;
 }
 
 /** Splits a server-sent event stream into frames with JSON data; malformed frames are skipped. */
-export async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Frame> {
+async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<RelayFrame> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -112,40 +125,6 @@ export async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenera
   }
 }
 
-/** Translates one relay stream frame to the `agent` event the conversation screens follow. */
-export function toAgentEvent(frame: Frame, ctx: { agentId: string; sessionKey: string; runId?: string }): Record<string, unknown> | null {
-  const base = { runId: ctx.runId, agentId: ctx.agentId, sessionKey: ctx.sessionKey };
-  const d = frame.data;
-  const tool = isRec(d.tool_call) ? d.tool_call : {};
-  switch (frame.event) {
-    case "chat.started":
-      return { ...base, type: "run.started", runId: str(d.run_id) ?? ctx.runId };
-    case "message.delta":
-      return { ...base, type: "chunk", payload: { content: str(d.delta) ?? "" } };
-    case "thinking.delta":
-      return { ...base, type: "thinking" };
-    case "reasoning.activity":
-      return { ...base, type: "activity" };
-    case "tool.call.started":
-      return { ...base, type: "tool.call", payload: { id: str(tool.id), name: str(tool.name) } };
-    case "tool.call.completed":
-    case "tool.call.error":
-      return { ...base, type: "tool.result", payload: { id: str(tool.id), name: str(tool.name) } };
-    case "message.completed": {
-      const message = isRec(d.message) ? d.message : {};
-      return { ...base, type: "run.completed", payload: { content: str(message.content) ?? "" } };
-    }
-    case "chat.error":
-      return { ...base, type: "run.failed", payload: { message: str(d.message) ?? "", code: str(d.code) } };
-    case "chat.stopped":
-      return { ...base, type: "run.cancelled" };
-    default:
-      return null;
-  }
-}
-
-const TERMINAL = new Set(["message.completed", "chat.error", "chat.stopped"]);
-
 export class BffTransport implements Transport {
   readonly kind = "web" as const;
   private readonly states = new Emitter<ConnectionState>();
@@ -160,7 +139,7 @@ export class BffTransport implements Transport {
     this.current = source.getSession().status === "signed-in" ? "connected" : "signed-out";
   }
 
-  /** Stops reading every answer still streaming. */
+  /** Stops reading every answer still streaming, and every upload still sending. */
   abortStreams(): void {
     for (const c of this.streams) c.abort();
     this.streams.clear();
@@ -213,6 +192,32 @@ export class BffTransport implements Transport {
   }
 
   /**
+   * The open workspace's capability read (`/capabilities`): what this sign-in may use there.
+   * Advisory only; the capability map is built from it, and every route still re-checks. A
+   * `fresh` read (a person's Try again) reads the workspace list past the BFF's short cache.
+   */
+  async readCapabilities(signal?: AbortSignal, fresh = false): Promise<unknown> {
+    const res = await this.client.call("GET", `${await this.workspacePath(fresh)}/capabilities`, undefined, signal);
+    // Decided by content type: a page (a body that is not JSON) says the route is missing. A JSON
+    // body that does not parse (cut off) and an empty body are failed reads, never a missing route.
+    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
+    const text = await res.text();
+    const unexpected = (relayCode?: string) =>
+      new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server gave an unexpected answer.",
+        ...(relayCode ? { details: { relayCode } } : {}),
+      });
+    if (!text.trim()) throw unexpected();
+    if (!json) throw unexpected("not_json");
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw unexpected();
+    }
+  }
+
+  /**
    * Reads take the caller's `signal`, which cancels their `fetch`, and its `fresh` flag. A
    * side effect (send, stop) takes neither: once sent it cannot be withdrawn.
    */
@@ -222,12 +227,24 @@ export class BffTransport implements Transport {
     switch (method) {
       case "agents.list":
         return mapAgents(await this.client.json("GET", `${await this.workspacePath(fresh)}/agents`, undefined, signal)) as T;
-      case "sessions.list":
-        return mapSessions(await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions?limit=50`, undefined, signal)) as T;
+      case "sessions.list": {
+        const offset = relayPosition(p.cursor, MAX_OFFSET) ?? 0;
+        const query = `?limit=${SESSIONS_PAGE}${offset ? `&offset=${offset}` : ""}`;
+        const raw = await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions${query}`, undefined, signal);
+        return mapSessionsPage(raw, offset, MAX_OFFSET) as T;
+      }
       case "chat.history":
-        return (await this.history(p.sessionKey, options)) as T;
+        return (await this.history(p, options)) as T;
       case "chat.send":
         return (await this.send(p)) as T;
+      case "chat.session.status": {
+        // The relay answers `{running, run_id}`; `parseRunStatus` reads it as it comes.
+        const segment = sessionKeySegment(p.sessionKey);
+        if (!segment) throw invalid("A conversation is required.");
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions/${segment}/status`, undefined, signal)) as T;
+      }
+      case "chat.media.upload":
+        return (await this.upload(raw, options)) as T;
       case "chat.abort": {
         if (!p.sessionKey) throw invalid("A conversation is required.");
         const body: Record<string, string> = { session_key: p.sessionKey };
@@ -239,25 +256,51 @@ export class BffTransport implements Transport {
     }
   }
 
-  private async history(
-    sessionKey: string | undefined,
-    { signal, fresh }: RequestOptions,
-  ): Promise<{ messages: Record<string, unknown>[] }> {
-    if (!sessionKey) throw invalid("A conversation is required.");
+  /** One read of a conversation's history (`readHistory`), each relay read a BFF request. */
+  private async history(p: Params, { signal, fresh }: RequestOptions): Promise<HistoryPage> {
+    if (!p.sessionKey) throw invalid("A conversation is required.");
+    const sessionKey = p.sessionKey;
+    // Positions are checked before the workspace is read, as each read would refuse them.
+    relayPosition(p.before);
+    relayPosition(p.since);
     const path = `${await this.workspacePath(fresh)}/chat/history`;
-    // Ask past the end to learn the log length, then read the newest page.
-    const probe = await this.client.json("POST", path, { session_key: sessionKey, cursor: PAST_END, limit: 1 }, signal);
-    const length = isRec(probe) ? Number(probe.next_cursor) : Number.NaN;
-    const cursor = Number.isInteger(length) && length > HISTORY_PAGE ? String(length - HISTORY_PAGE) : "0";
-    return mapHistory(await this.client.json("POST", path, { session_key: sessionKey, cursor, limit: HISTORY_PAGE }, signal));
+    return readHistory({ before: p.before, since: p.since }, (cursor, limit) =>
+      this.client.json("POST", path, { session_key: sessionKey, cursor, limit }, signal),
+    );
+  }
+
+  /**
+   * Uploads one chat file and resolves with the server's reference to it. The caller's signal
+   * stops it, as does the session changing; a stopped upload may still have been stored, and
+   * its reference is then simply never used.
+   */
+  private async upload(raw: unknown, { signal, onProgress }: RequestOptions): Promise<MediaRef> {
+    const upload = uploadOfParams(raw);
+    if (!upload) throw invalid("A file of at most 10 MB is required.");
+    const path = `${await this.workspacePath()}/chat/media`;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    if (signal?.aborted) stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    this.streams.add(controller);
+    try {
+      const answer = await this.client.upload(path, upload.file, upload.fileName, { signal: controller.signal, onProgress });
+      const ref = parseMediaRef(answer);
+      if (!ref) throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+      return ref;
+    } finally {
+      signal?.removeEventListener("abort", stop);
+      this.streams.delete(controller);
+    }
   }
 
   /**
    * Sends a message and streams the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that.
    */
-  private async send(p: ReturnType<typeof params>): Promise<{ runId?: string }> {
+  private async send(p: Params): Promise<{ runId?: string }> {
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+    if (p.media === null) throw invalid("The attached files are not valid.");
     if (!p.sessionKey) throw newConversationUnavailable();
     const path = `${await this.workspacePath()}/chat/stream`;
     const controller = new AbortController();
@@ -267,7 +310,7 @@ export class BffTransport implements Transport {
       res = await this.client.call(
         "POST",
         path,
-        { agent_key: p.agentId, session_key: p.sessionKey, message: p.message },
+        { agent_key: p.agentId, session_key: p.sessionKey, message: p.message, ...(p.media ? { media: mediaWire(p.media) } : {}) },
         controller.signal,
       );
     } catch (error) {
@@ -279,10 +322,10 @@ export class BffTransport implements Transport {
       throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
     }
     const frames = readFrames(res.body);
-    const ctx: { agentId: string; sessionKey: string; runId?: string } = { agentId: p.agentId, sessionKey: p.sessionKey };
+    const ctx: RelayTurn = { agentId: p.agentId, sessionKey: p.sessionKey };
     // An aborted stream delivers nothing more, even frames already read: the page that
     // stopped it (signed out, or its account ended) must not show them.
-    const pump = async (first?: Frame) => {
+    const pump = async (first?: RelayFrame) => {
       let ended = false;
       try {
         if (first && !controller.signal.aborted) ended = this.emit(first, ctx);
@@ -302,7 +345,7 @@ export class BffTransport implements Transport {
     };
 
     // Wait for the run to start: an error before it means the message was not accepted.
-    let first: IteratorResult<Frame>;
+    let first: IteratorResult<RelayFrame>;
     try {
       first = await frames.next();
     } catch {
@@ -315,28 +358,16 @@ export class BffTransport implements Transport {
     }
     if (first.value.event === "chat.error") {
       this.streams.delete(controller);
-      const d = first.value.data;
-      const retryAfter = typeof d.retry_after_seconds === "number" ? d.retry_after_seconds : undefined;
-      throw new RpcError({
-        code: str(d.code) === "rate_limited" ? "RATE_LIMITED" : "UNAVAILABLE",
-        message: str(d.message) ?? "",
-        details: { relayCode: str(d.code) ?? "", recoveryAction: str(d.recovery_action) ?? "" },
-        retryAfterMs: retryAfter !== undefined ? retryAfter * 1000 : undefined,
-      });
+      throw new RpcError(chatErrorShape(first.value.data));
     }
     void pump(first.value);
     return { runId: ctx.runId };
   }
 
   /** Emits one frame; true when it ended the run. */
-  private emit(frame: Frame, ctx: { agentId: string; sessionKey: string; runId?: string }): boolean {
-    if (frame.event === "chat.started") {
-      ctx.runId = str(frame.data.run_id) ?? ctx.runId;
-      const key = str(frame.data.session_key);
-      if (key) ctx.sessionKey = key;
-    }
-    const event = toAgentEvent(frame, ctx);
+  private emit(frame: RelayFrame, ctx: RelayTurn): boolean {
+    const { event, ended } = takeFrame(frame, ctx);
     if (event) this.agentEvents.emit(event);
-    return TERMINAL.has(frame.event);
+    return ended;
   }
 }

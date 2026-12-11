@@ -1,0 +1,5 @@
+{
+  "fixture": "invalid.command.capture_target_mismatch.json",
+  "code": "invalid_command",
+  "refused_at": "parse"
+}

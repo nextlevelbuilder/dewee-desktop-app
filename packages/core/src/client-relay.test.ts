@@ -1,0 +1,404 @@
+import { describe, expect, it } from "vitest";
+import { classifyError } from "./classify-error";
+import {
+  chatErrorShape,
+  HISTORY_PAST_END,
+  mapAgents,
+  mapHistory,
+  mapSessions,
+  mapSessionsPage,
+  type RelayTurn,
+  readHistory,
+  relayFrame,
+  relayPosition,
+  TERMINAL_FRAMES,
+  takeFrame,
+  toAgentEvent,
+} from "./client-relay";
+import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
+import { clientReasonOf, RpcError } from "./transport";
+
+const turn = (): RelayTurn => ({ agentId: "lan-bot", sessionKey: "s1", runId: "r1" });
+const base = { runId: "r1", agentId: "lan-bot", sessionKey: "s1" };
+
+describe("relay stream frames", () => {
+  it.each([
+    ["chat.started", { run_id: "r9" }, { ...base, type: "run.started", runId: "r9" }],
+    ["message.delta", { delta: "Xin " }, { ...base, type: "chunk", payload: { content: "Xin " } }],
+    ["message.delta", {}, { ...base, type: "chunk", payload: { content: "" } }],
+    ["thinking.delta", { delta: "hmm" }, { ...base, type: "thinking" }],
+    ["reasoning.activity", {}, { ...base, type: "activity" }],
+    [
+      "tool.call.started",
+      { tool_call: { id: "t1", name: "search" } },
+      { ...base, type: "tool.call", payload: { id: "t1", name: "search" } },
+    ],
+    [
+      "tool.call.completed",
+      { tool_call: { id: "t1", name: "search" } },
+      { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
+    ],
+    [
+      "tool.call.error",
+      { tool_call: { id: "t1", name: "search" } },
+      { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
+    ],
+    ["message.completed", { message: { content: "Xin chào" } }, { ...base, type: "run.completed", payload: { content: "Xin chào" } }],
+    [
+      "chat.error",
+      { code: "agent_failed", message: "Failed." },
+      { ...base, type: "run.failed", payload: { message: "Failed.", code: "agent_failed" } },
+    ],
+    ["chat.stopped", {}, { ...base, type: "run.cancelled" }],
+  ])("turns %s into the agent event the screens follow", (event, data, expected) => {
+    expect(toAgentEvent({ event, data }, turn())).toEqual(expected);
+  });
+
+  it("ignores frames the screens do not follow", () => {
+    expect(toAgentEvent({ event: "chat.heartbeat", data: {} }, turn())).toBeNull();
+  });
+
+  it("ends a run on a completed message, an error or a stop, and on nothing else", () => {
+    expect([...TERMINAL_FRAMES].sort()).toEqual(["chat.error", "chat.stopped", "message.completed"]);
+    for (const event of ["chat.started", "message.delta", "tool.call.started"])
+      expect(takeFrame({ event, data: {} }, turn()).ended).toBe(false);
+    expect(takeFrame({ event: "chat.stopped", data: {} }, turn())).toEqual({ event: { ...base, type: "run.cancelled" }, ended: true });
+  });
+
+  it("names the run and the conversation from chat.started", () => {
+    const ctx: RelayTurn = { agentId: "lan-bot", sessionKey: "s1" };
+    takeFrame({ event: "chat.started", data: { run_id: "r2", session_key: "s1-renamed" } }, ctx);
+    expect(ctx).toEqual({ agentId: "lan-bot", sessionKey: "s1-renamed", runId: "r2" });
+    const next = takeFrame({ event: "message.delta", data: { delta: "x" } }, ctx).event;
+    expect(next).toMatchObject({ runId: "r2", sessionKey: "s1-renamed" });
+
+    // A start without names keeps what the turn already had.
+    takeFrame({ event: "chat.started", data: {} }, ctx);
+    expect(ctx).toEqual({ agentId: "lan-bot", sessionKey: "s1-renamed", runId: "r2" });
+  });
+
+  it("takes only frames with JSON object data", () => {
+    expect(relayFrame({ event: "chat.started", data: { run_id: "r1" } })).toEqual({ event: "chat.started", data: { run_id: "r1" } });
+    for (const bad of [null, "x", { event: 1, data: {} }, { event: "x", data: null }, { event: "x", data: [1] }])
+      expect(relayFrame(bad)).toBeNull();
+  });
+});
+
+describe("a refused turn", () => {
+  it("is rate limited, with its wait, only for the rate_limited code", () => {
+    expect(chatErrorShape({ code: "rate_limited", message: "Slow down.", retry_after_seconds: 7, recovery_action: "wait" })).toEqual({
+      code: "RATE_LIMITED",
+      message: "Slow down.",
+      details: { relayCode: "rate_limited", recoveryAction: "wait" },
+      retryAfterMs: 7000,
+    });
+    expect(chatErrorShape({ code: "rate_limited" }).retryAfterMs).toBeUndefined();
+  });
+
+  it("is unavailable for any other code, keeping the server's code for the screens", () => {
+    const shape = chatErrorShape({ code: "agent_paused", message: "Paused." });
+    expect(shape).toEqual({
+      code: "UNAVAILABLE",
+      message: "Paused.",
+      details: { relayCode: "agent_paused", recoveryAction: "" },
+      retryAfterMs: undefined,
+    });
+    expect(new RpcError(chatErrorShape({})).code).toBe("UNAVAILABLE");
+  });
+});
+
+/**
+ * The relay's history follow log: entries indexed from 0, a read of `[cursor, cursor + limit)`,
+ * `next_cursor` at its end, and `reset` for a cursor past the end. `hidden` entries are server-written.
+ */
+function followLog(length: number, hidden: (i: number) => boolean = () => false) {
+  const reads: Array<{ cursor: string; limit: number }> = [];
+  const read = async (cursor: string, limit: number) => {
+    reads.push({ cursor, limit });
+    const start = Number(cursor);
+    if (start > length) return { cursor, next_cursor: String(length), reset: true, messages: [] };
+    const end = Math.min(start + limit, length);
+    const messages = Array.from({ length: end - start }, (_, k) => {
+      const i = start + k;
+      return {
+        id: `m${i}`,
+        role: i % 2 ? "assistant" : "user",
+        content: `#${i}`,
+        created_at: "t",
+        ...(hidden(i) ? { injected: true } : {}),
+      };
+    });
+    return { cursor, next_cursor: String(end), reset: false, messages };
+  };
+  return { read, reads };
+}
+
+const ids = (page: { messages: Record<string, unknown>[] }) => page.messages.map((m) => m.id);
+const PROBE = { cursor: HISTORY_PAST_END, limit: 1 };
+
+describe("history paging", () => {
+  const history = async (length: number, positions: { before?: string; since?: string }, hidden?: (i: number) => boolean) => {
+    const log = followLog(length, hidden);
+    return { page: await readHistory(positions, log.read), reads: log.reads };
+  };
+
+  it("reads the newest page and offers older ones only when it does not start the log", async () => {
+    const exact = await history(200, {});
+    expect(exact.reads).toEqual([PROBE, { cursor: "0", limit: 200 }]);
+    expect(exact.page.before).toBeUndefined();
+    expect(exact.page.messages).toHaveLength(200);
+
+    const oneMore = await history(201, {});
+    expect(oneMore.reads.at(-1)).toEqual({ cursor: "1", limit: 200 });
+    expect(oneMore.page.before).toBe("1");
+    expect(ids(oneMore.page)[0]).toBe("m1");
+
+    // A short log reads from its start.
+    const short = await history(30, {});
+    expect(short.reads.at(-1)).toEqual({ cursor: "0", limit: 200 });
+    expect(await history(0, {})).toMatchObject({ page: { messages: [] } });
+  });
+
+  it("reads the page right before a position, never overlapping what is shown", async () => {
+    const deep = await history(450, { before: "250" });
+    expect(deep.reads).toEqual([{ cursor: "50", limit: 200 }]);
+    expect(deep.page.before).toBe("50");
+    expect(ids(deep.page)).toEqual(Array.from({ length: 200 }, (_, k) => `m${50 + k}`));
+
+    const near = await history(450, { before: "150" });
+    expect(near.reads).toEqual([{ cursor: "0", limit: 150 }]);
+    expect(near.page.before).toBeUndefined();
+
+    const none = await history(450, { before: "0" });
+    expect(none.reads).toEqual([]);
+    expect(none.page).toEqual({ messages: [] });
+  });
+
+  it("keeps reading back past pages that show nothing, within a bound", async () => {
+    const skipped = await history(800, { before: "600" }, (i) => i >= 400 && i < 600);
+    expect(skipped.reads).toEqual([
+      { cursor: "400", limit: 200 },
+      { cursor: "200", limit: 200 },
+    ]);
+    expect(skipped.page.before).toBe("200");
+
+    const bounded = await history(2000, { before: "2000" }, () => true);
+    expect(bounded.reads).toHaveLength(5);
+    expect(bounded.page).toEqual({ messages: [], before: "1000" });
+  });
+
+  it("reports a reset log instead of an empty older page", async () => {
+    expect((await history(100, { before: "350" })).page).toEqual({ messages: [], reset: true });
+  });
+
+  it("reads from a kept start to the newest message, and says when the log was reset", async () => {
+    const kept = await history(650, { since: "100" });
+    expect(kept.reads).toEqual([PROBE, { cursor: "100", limit: 200 }, { cursor: "300", limit: 200 }, { cursor: "500", limit: 200 }]);
+    expect(kept.page.messages).toHaveLength(550);
+    expect(kept.page.before).toBe("100");
+
+    const reset = await history(250, { since: "400" });
+    expect(reset.reads).toEqual([PROBE, { cursor: "50", limit: 200 }]);
+    expect(reset.page).toMatchObject({ before: "50", reset: true });
+  });
+
+  it("does not trust a log length it cannot read", async () => {
+    const read = async (cursor: string) =>
+      cursor === HISTORY_PAST_END
+        ? { messages: [], next_cursor: "lots" }
+        : { messages: cursor === "0" ? [{ id: "m0", role: "user", content: "Hi" }] : [], next_cursor: "1" };
+    expect(await readHistory({}, read)).toEqual({ messages: [{ id: "m0", role: "user", content: "Hi", createdAt: undefined }] });
+    const kept = await readHistory({ since: "40" }, read).catch((e: unknown) => e);
+    expect(clientReasonOf(kept)).toBe("unexpected-answer");
+    // A failed read worth retrying, never a reset that drops the pages shown.
+    expect(classifyError(kept)).toMatchObject({ retryable: true, code: "UNAVAILABLE" });
+  });
+
+  it("stops a kept-start read whose answer does not move forward", async () => {
+    const reads: string[] = [];
+    const read = async (cursor: string) => {
+      reads.push(cursor);
+      return cursor === HISTORY_PAST_END
+        ? { messages: [], next_cursor: "900" }
+        : { messages: [{ id: `m${cursor}`, role: "user", content: "x" }], next_cursor: cursor };
+    };
+    const page = await readHistory({ since: "10" }, read);
+    expect(reads).toEqual([HISTORY_PAST_END, "10"]);
+    expect(ids(page)).toEqual(["m10"]);
+  });
+
+  it("refuses a position it never handed out, before any read", async () => {
+    const log = followLog(500);
+    for (const bad of ["abc", "-1", "1e3", "1.5", "", "1234567890"]) {
+      for (const key of ["before", "since"]) {
+        expect(clientReasonOf(await readHistory({ [key]: bad }, log.read).catch((e: unknown) => e))).toBe("incomplete-request");
+      }
+    }
+    expect(log.reads).toEqual([]);
+  });
+
+  it("drops server-written and empty turns, and names a row without an id by its position", () => {
+    const raw = {
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: "x", injected: true },
+        { role: "tool", content: "y" },
+        { role: "assistant", content: "" },
+        { id: "m4", role: "assistant", content: "Hello", created_at: "t" },
+      ],
+    };
+    expect(mapHistory(raw, 100).messages).toEqual([
+      { id: "p100", role: "user", content: "Hi", createdAt: undefined },
+      { id: "m4", role: "assistant", content: "Hello", createdAt: "t" },
+    ]);
+    expect(mapHistory(raw).messages[0]?.id).toBeUndefined();
+  });
+
+  it("keeps the files a turn holds by kind and name, never their signed path", () => {
+    const shot = { id: "u1", kind: "image", mime_type: "image/png", path: "/v1/files/ws/shot.png?ft=secret" };
+    const raw = {
+      messages: [
+        { role: "assistant", content: "Screenshot's in", media_refs: [shot] },
+        { role: "tool", content: "raw tool output", media_refs: [shot, { kind: "binary", path: "/x" }] },
+        { role: "assistant", content: "", media_refs: [{ mime_type: "application/pdf", path: "/a/report.pdf" }] },
+      ],
+    };
+    const out = mapHistory(raw, 0).messages;
+    const image = { kind: "image", name: "shot.png", mimeType: "image/png" };
+    expect(out).toEqual([
+      { id: "p0", role: "assistant", content: "Screenshot's in", createdAt: undefined, attachments: [image] },
+      { id: "p1", role: "assistant", content: "", createdAt: undefined, attachments: [image] },
+      {
+        id: "p2",
+        role: "assistant",
+        content: "",
+        createdAt: undefined,
+        attachments: [{ kind: "document", name: "report.pdf", mimeType: "application/pdf" }],
+      },
+    ]);
+    expect(JSON.stringify(out)).not.toContain("ft=");
+  });
+});
+
+describe("conversation list paging", () => {
+  const rows = (n: number) => Array.from({ length: n }, (_, k) => ({ key: `s${k}`, agent_key: "lan-bot" }));
+
+  it("offers the next page while the total says more remain, counting rows it drops", () => {
+    expect(mapSessionsPage({ sessions: rows(50), total: 120 }, 0, 1000)).toMatchObject({ nextCursor: "50" });
+    expect(mapSessionsPage({ sessions: rows(20), total: 120 }, 100, 1000)).not.toHaveProperty("nextCursor");
+    const dropped = mapSessionsPage({ sessions: [...rows(49), { title: "no key" }], total: 51 }, 0, 1000);
+    expect(dropped.sessions).toHaveLength(49);
+    expect(dropped.nextCursor).toBe("50");
+  });
+
+  it("offers no next page without a usable total, after an empty page, at the total, or past the largest offset", () => {
+    for (const answer of [
+      { sessions: rows(50) },
+      { sessions: rows(50), total: "many" },
+      { sessions: rows(50), total: -1 },
+      { sessions: [], total: 120 },
+      { sessions: rows(50), total: 50 },
+    ]) {
+      expect(mapSessionsPage(answer, 0, 1000)).not.toHaveProperty("nextCursor");
+    }
+    expect(mapSessionsPage({ sessions: rows(50), total: 5000 }, 950, 1000)).toHaveProperty("nextCursor", "1000");
+    expect(mapSessionsPage({ sessions: rows(50), total: 5000 }, 1000, 1000)).not.toHaveProperty("nextCursor");
+  });
+
+  it("takes a list position only within its bound", () => {
+    expect(relayPosition(undefined, 100)).toBeUndefined();
+    expect(relayPosition("100", 100)).toBe(100);
+    const refused = (() => {
+      try {
+        relayPosition("101", 100);
+      } catch (error) {
+        return error;
+      }
+    })();
+    expect(clientReasonOf(refused)).toBe("incomplete-request");
+  });
+});
+
+describe("agents and conversations", () => {
+  it("maps each agent by its key, and drops rows without one", () => {
+    const raw = {
+      agents: [{ key: "lan-bot", name: "Lan", status: "ready", is_super: true }, { key: "helper" }, { name: "no key" }, "x"],
+    };
+    expect(mapAgents(raw)).toEqual({
+      agents: [
+        { id: "lan-bot", key: "lan-bot", name: "Lan", status: "ready", isSuper: true },
+        { id: "helper", key: "helper", name: undefined, status: undefined, isSuper: false },
+      ],
+    });
+    expect(mapAgents({ agents: [{ key: "x", is_super: "true" }] }).agents[0]?.isSuper).toBe(false);
+    expect(mapAgents(null)).toEqual({ agents: [] });
+  });
+
+  it("maps each conversation by its key, with its agent, title, time and count", () => {
+    const raw = {
+      sessions: [
+        { key: "s1", agent_key: "lan-bot", title: "Plans", updated_at: "2026-01-02T03:04:05Z", message_count: 4 },
+        { title: "no key" },
+      ],
+    };
+    expect(mapSessions(raw)).toEqual({
+      sessions: [{ key: "s1", agentId: "lan-bot", title: "Plans", updatedAt: "2026-01-02T03:04:05Z", messageCount: 4 }],
+    });
+    expect(mapSessions({ sessions: "x" })).toEqual({ sessions: [] });
+  });
+
+  it("drops a conversation whose key no host would send, and pages past it", () => {
+    const ok = "agent:lan-bot:app:direct:u_1-1";
+    const bad = ["a/b", "..", "a%zz", "a%", "k".repeat(SESSION_KEY_MAX + 1), "a\u0085b", "", 7];
+    const raw = { sessions: [{ key: ok }, ...bad.map((key) => ({ key }))], total: 20 };
+    expect(mapSessions(raw).sessions.map((s) => s.key)).toEqual([ok]);
+    // The page still counts the dropped rows, so the next page starts after them.
+    expect(mapSessionsPage(raw, 0, 1000)).toMatchObject({ sessions: [{ key: ok }], nextCursor: String(bad.length + 1) });
+  });
+});
+
+describe("a session key in a path", () => {
+  it("encodes a key as one segment, colons and all", () => {
+    expect(sessionKeySegment("agent:super-agent:app:direct:u_1-1")).toBe("agent%3Asuper-agent%3Aapp%3Adirect%3Au_1-1");
+    expect(sessionKeySegment("a b%2F?#")).toBe("a%20b%252F%3F%23");
+    expect(sessionKeySegment("k".repeat(SESSION_KEY_MAX))).toBe("k".repeat(SESSION_KEY_MAX));
+  });
+
+  it("refuses a key that could name another path", () => {
+    for (const key of [
+      "",
+      ".",
+      "..",
+      "a/b",
+      "a\\b",
+      "\\",
+      "/",
+      "a\nb",
+      "a\u0000b",
+      "a\u007fb",
+      "k".repeat(SESSION_KEY_MAX + 1),
+      7,
+      null,
+      undefined,
+    ])
+      expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
+    // Dots inside a key are part of its name, not a segment.
+    expect(sessionKeySegment("a..b")).toBe("a..b");
+  });
+
+  it("applies the rule the desktop host applies: code points, valid escapes, the same encoded set", () => {
+    // 512 characters is the cap however many UTF-16 units they take.
+    expect(sessionKeySegment("😀".repeat(SESSION_KEY_MAX))).not.toBeNull();
+    expect(sessionKeySegment("😀".repeat(SESSION_KEY_MAX + 1))).toBeNull();
+    // A `%` is taken only as the start of an escape, and is then encoded itself.
+    expect(sessionKeySegment("a%41")).toBe("a%2541");
+    for (const key of ["a%", "a%2", "a%zz", "%"]) expect(sessionKeySegment(key), key).toBeNull();
+    // Every byte outside the unreserved set is encoded, including the ones encodeURIComponent leaves.
+    expect(sessionKeySegment("!'()*")).toBe("%21%27%28%29%2A");
+    expect(sessionKeySegment("a-b.c_d~e")).toBe("a-b.c_d~e");
+    // A C1 control character and a lone surrogate are not keys.
+    for (const key of ["a\u0085b", "a\ud800b", "a\udc00"]) expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
+    expect(isSessionKey("agent:a1:app:direct:u_1-1")).toBe(true);
+    expect(isSessionKey("a%")).toBe(false);
+  });
+});

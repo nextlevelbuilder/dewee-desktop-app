@@ -1,0 +1,1006 @@
+//! The broker's side of the host IPC: a reader thread turns stdin into [`Event`]s, and
+//! [`run`] handles them one at a time on the thread that owns the broker, writing replies
+//! to stdout. The OS stop hotkey sends [`Event::Stop`] into the same queue after tripping
+//! the [`StopSwitch`], so the stop takes effect at once and is reported in order. The
+//! Gateway relay posts what the Gateway sends into the same queue too ([`Event::Relay`]).
+
+use crate::broker::{ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
+use crate::install_key::{InstallKey, SecretStore};
+use crate::ipc::{
+    parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
+    Hello, HostMessage, IpcError, RelayState, StateReport,
+};
+use crate::relay::wire::LaneReport;
+use crate::relay::{
+    authority, local_grant, Attached, DisplaySnapshot, Outbound, Relay, RelayEvent, RelayNote,
+    RelayOptions, RelayParams, RelaySetup, SharedBackoff, COMMAND_INPUTS,
+};
+use dewee_desktop_control::{Clock, DesktopProvider, Enablement, GrantCreate};
+use dewee_device_broker::{FileJournal, LoadOutcome, CONSENT_TTL_MS};
+use dewee_device_protocol::{PrincipalId, RequestId, TenantId};
+use dewee_relay_url::RelayUrl;
+use std::collections::VecDeque;
+use std::io::{self, BufRead, Write};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// The grant journal's file name in the host's data directory.
+pub const JOURNAL_FILE: &str = "computer-use-grants.journal";
+
+/// This broker's version, reported in `ready`.
+pub const BROKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Something the broker's loop handles.
+#[derive(Debug)]
+pub enum Event {
+    /// A host line, parsed or refused.
+    Line(Result<HostMessage, IpcError>),
+    /// The host closed stdin.
+    End,
+    /// The stop switch was tripped from another thread.
+    Stop,
+    /// The Gateway relay.
+    Relay(RelayNote),
+}
+
+/// Reads host lines from `input` until it ends or a line is refused, sending each as an
+/// [`Event`]. A refused line is the last one read.
+pub fn spawn_reader<R: BufRead + Send + 'static>(
+    mut input: R,
+    events: Sender<Event>,
+) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("host-ipc-reader".into())
+        .spawn(move || loop {
+            let event = match read_line(&mut input) {
+                Ok(Some(line)) => Event::Line(parse_host_message(&line)),
+                Ok(None) => Event::End,
+                Err(e) => Event::Line(Err(e)),
+            };
+            let last = !matches!(event, Event::Line(Ok(_)));
+            if events.send(event).is_err() || last {
+                return;
+            }
+        })
+}
+
+/// How the broker ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// `shutdown` or the end of input.
+    Clean,
+    /// An error was reported, or stdout failed.
+    Failed,
+}
+
+/// What the provider factory gets when `hello` arrives.
+pub struct ProviderSetup<'a> {
+    /// The host's `hello`.
+    pub hello: &'a Hello,
+    /// This build's secure store, for state the provider keeps across runs (the Wayland
+    /// portal's restore token).
+    pub secrets: &'a dyn SecretStore,
+    /// The stop switch, for the provider's interrupt lane and the OS stop hotkey.
+    pub switch: &'a StopSwitch,
+}
+
+/// Opens this build's secure store, given the build name.
+pub type SecretStoreFactory = Box<dyn Fn(&str) -> Box<dyn SecretStore>>;
+
+/// What the loop needs besides the host's messages.
+pub struct HostOptions {
+    /// This broker's OS as `hello` names it.
+    pub platform: &'static str,
+    /// Whether this is a beta build compiled against a non-production issuer.
+    pub staging_build: bool,
+    /// The broker's clock.
+    pub clock: Clock,
+    /// The secure store for a build name.
+    pub secrets: SecretStoreFactory,
+    /// The Gateway relay's event queue and timings. Without it `connect` is only
+    /// recorded and the relay stays `offline`.
+    pub relay: Option<RelaySetup>,
+}
+
+/// Whether the loop goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// Handle the next event.
+    Continue,
+    /// End the broker.
+    Exit(Exit),
+}
+
+/// An attached socket session of the relay.
+#[derive(Debug)]
+struct Session {
+    id: u64,
+    tenant_id: TenantId,
+    principal_id: PrincipalId,
+    clock_offset_ms: i128,
+}
+
+/// A running broker and its connection to the host.
+pub struct Host<P: DesktopProvider, W: Write> {
+    broker: Broker<P>,
+    out: W,
+    secrets: Box<dyn SecretStore>,
+    clock: Clock,
+    platform: String,
+    connect: Option<Connect>,
+    relay_setup: Option<RelaySetup>,
+    relay: Option<Relay>,
+    /// The displays each attach reports, refreshed from the provider when a relay starts
+    /// and when its socket ends.
+    displays: DisplaySnapshot,
+    /// The one backoff for every attempt to reach the Gateway, which only an attach
+    /// resets. A refused key schedules the earliest next attempt on it too: without that
+    /// a host that answers `need_ticket` at once would make the relay refuse keys in a loop.
+    backoff: SharedBackoff,
+    /// No relay connects before this, after a refused key.
+    retry_at: Option<Instant>,
+    links: u64,
+    session: Option<Session>,
+    relay_state: RelayState,
+    /// The lane state the Gateway was last told, or reported at attach.
+    reported_lane: LaneReport,
+    /// The device was stopped and the Gateway has not yet answered that it applied a
+    /// stop. Sending the stop is not enough: the socket can end before the Gateway reads it.
+    stop_unreported: bool,
+    /// The relay link and session that stop was last sent on. It is sent again only on a
+    /// later session, so a stop the Gateway refused is not repeated (each applied stop
+    /// fences the lease).
+    stop_sent_on: Option<(u64, u64)>,
+    grant_creates: Vec<GrantCreate>,
+    /// The consent request each `computer.grant.create` answers, by consent id, with when
+    /// the person allowed it, so a grant that does not take effect is reported against the
+    /// request the person answered. Oldest first; each is kept until its create has a
+    /// result, or for [`ANSWERED_CONSENT_KEEP_MS`] when none comes.
+    answered_consents: VecDeque<AnsweredConsent>,
+    /// The requests whose create was sent on a socket that ended before the Gateway
+    /// answered, to report to the host.
+    lost_creates: Vec<RequestId>,
+    /// The provider's display generation when the displays were last read.
+    display_generation: u64,
+    /// When the display generation is next compared, while attached.
+    next_display_check: Option<Instant>,
+}
+
+/// An allowed consent whose `computer.grant.create` has no result yet.
+struct AnsweredConsent {
+    consent_id: String,
+    request_id: RequestId,
+    allowed_at_ms: u64,
+    /// The socket session its create was sent on; `None` while it waits for an attach.
+    sent_on: Option<u64>,
+}
+
+/// How long an allowed consent's request is remembered when its create gets no result
+/// (the socket ended before the Gateway answered). Twice the consent's lifetime: after
+/// that no grant can be created from it, so no result is still to come.
+const ANSWERED_CONSENT_KEEP_MS: u64 = 2 * CONSENT_TTL_MS;
+
+fn fail<W: Write>(out: &mut W, code: ErrorCode, message: &'static str) -> Exit {
+    let _ = write_message(out, &BrokerMessage::error(code, message));
+    Exit::Failed
+}
+
+impl<P: DesktopProvider, W: Write> Host<P, W> {
+    /// Starts the broker for `hello`: opens the grant journal in its data directory,
+    /// starts the provider and opens the store. On failure the error is written to `out`.
+    pub fn start(
+        hello: Hello,
+        mut out: W,
+        switch: StopSwitch,
+        options: HostOptions,
+        make_provider: impl FnOnce(ProviderSetup<'_>) -> Result<P, String>,
+    ) -> Result<Self, Exit> {
+        if hello.platform != options.platform {
+            return Err(fail(
+                &mut out,
+                ErrorCode::UnsupportedPlatform,
+                "hello names another platform",
+            ));
+        }
+        // Off unless this is a beta build against a non-production issuer and both
+        // switches are on: nothing is opened, started or shown, and no `ready` is sent.
+        if !options.staging_build || !hello.server_switch_on || !hello.device_opt_in {
+            return Err(fail(
+                &mut out,
+                ErrorCode::CapabilityOff,
+                "computer use is off",
+            ));
+        }
+        let secrets = (options.secrets)(&hello.build);
+        if std::fs::create_dir_all(&hello.data_dir).is_err() {
+            return Err(fail(
+                &mut out,
+                ErrorCode::StateUnavailable,
+                "data directory unavailable",
+            ));
+        }
+        let journal = match FileJournal::open(hello.data_dir.join(JOURNAL_FILE)) {
+            Ok(j) => Arc::new(j),
+            Err(e) => {
+                eprintln!("dewee-device-broker: journal: {e}");
+                return Err(fail(
+                    &mut out,
+                    ErrorCode::StateUnavailable,
+                    "grant journal unavailable",
+                ));
+            }
+        };
+        let provider = match make_provider(ProviderSetup {
+            hello: &hello,
+            secrets: secrets.as_ref(),
+            switch: &switch,
+        }) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("dewee-device-broker: provider: {e}");
+                return Err(fail(
+                    &mut out,
+                    ErrorCode::ProviderUnavailable,
+                    "desktop provider unavailable",
+                ));
+            }
+        };
+        let enablement = Enablement {
+            staging_build: options.staging_build,
+            server_switch_on: hello.server_switch_on,
+            device_consent: hello.device_opt_in,
+        };
+        let clock = options.clock.clone();
+        let broker = match Broker::open(provider, journal, enablement, options.clock, switch) {
+            Ok((mut broker, outcome)) => {
+                if outcome != LoadOutcome::Clean {
+                    eprintln!("dewee-device-broker: grant journal loaded: {outcome:?}");
+                }
+                // Folder access exists only in a build that may enable Computer Use; every
+                // other build neither advertises nor runs a folder action.
+                if options.staging_build {
+                    broker.attach_folders(Box::new(dewee_provider_files::FileFolders::new()));
+                }
+                broker
+            }
+            Err(e) => {
+                eprintln!("dewee-device-broker: journal: {e}");
+                return Err(fail(
+                    &mut out,
+                    ErrorCode::StateUnavailable,
+                    "grant journal unavailable",
+                ));
+            }
+        };
+        let mut host = Self {
+            broker,
+            out,
+            secrets,
+            clock,
+            platform: hello.platform.clone(),
+            connect: None,
+            backoff: SharedBackoff::new(
+                &options
+                    .relay
+                    .as_ref()
+                    .map_or_else(RelayOptions::default, |s| s.options.clone()),
+            ),
+            retry_at: None,
+            relay_setup: options.relay,
+            relay: None,
+            displays: DisplaySnapshot::default(),
+            links: 0,
+            session: None,
+            relay_state: RelayState::Offline,
+            reported_lane: LaneReport::Running,
+            stop_unreported: false,
+            stop_sent_on: None,
+            grant_creates: Vec::new(),
+            answered_consents: VecDeque::new(),
+            lost_creates: Vec::new(),
+            display_generation: 0,
+            next_display_check: None,
+        };
+        let ready = BrokerMessage::Ready {
+            broker_version: BROKER_VERSION.into(),
+            actions: host
+                .broker
+                .actions()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        };
+        host.send(&ready).map_err(|_| Exit::Failed)?;
+        Ok(host)
+    }
+
+    /// The broker.
+    pub fn broker_mut(&mut self) -> &mut Broker<P> {
+        &mut self.broker
+    }
+
+    /// What `connect` handed the relay, if it came.
+    pub fn connect_params(&self) -> Option<&Connect> {
+        self.connect.as_ref()
+    }
+
+    /// Sets the relay's state as the host sees it.
+    pub fn set_relay(&mut self, relay: RelayState) {
+        self.relay_state = relay;
+    }
+
+    /// The grant requests made from the person's consent and not sent yet: they wait for
+    /// the next attach.
+    pub fn take_grant_creates(&mut self) -> Vec<GrantCreate> {
+        std::mem::take(&mut self.grant_creates)
+    }
+
+    /// Writes one message to the host.
+    pub fn send(&mut self, message: &BrokerMessage) -> io::Result<()> {
+        write_message(&mut self.out, message)
+    }
+
+    /// Writes the broker's state.
+    pub fn send_state(&mut self) -> io::Result<()> {
+        let state = BrokerMessage::State(StateReport {
+            relay: self.relay_state,
+            stopped: self.broker.is_stopped(),
+            paused: self.broker.is_paused(),
+            active_grant: self.broker.active_grant(),
+        });
+        self.send(&state)
+    }
+
+    fn reply(&mut self, result: io::Result<()>) -> Flow {
+        match result {
+            Ok(()) => Flow::Continue,
+            Err(_) => Flow::Exit(Exit::Failed),
+        }
+    }
+
+    fn error(&mut self, code: ErrorCode, message: &'static str) -> Flow {
+        let sent = self.send(&BrokerMessage::error(code, message));
+        self.reply(sent)
+    }
+
+    /// Handles one event, then tells the Gateway if the stop lane changed.
+    pub fn handle(&mut self, event: Event) -> Flow {
+        let flow = self.dispatch(event);
+        if flow != Flow::Continue {
+            return flow;
+        }
+        self.sync_lane();
+        // A pause (a takeover) closes every open approval prompt: the command it asks
+        // about would be refused, and the Gateway withdraws or lets the request expire.
+        if self.broker.is_paused() {
+            for id in self.broker.close_approval_prompts() {
+                if self.send(&BrokerMessage::ApprovalClosed(id)).is_err() {
+                    return Flow::Exit(Exit::Failed);
+                }
+            }
+        }
+        for request_id in std::mem::take(&mut self.lost_creates) {
+            eprintln!("dewee-device-broker: relay: the socket ended before a grant was created");
+            if self.grant_not_created(Some(request_id)).is_err() {
+                return Flow::Exit(Exit::Failed);
+            }
+        }
+        Flow::Continue
+    }
+
+    fn lane(&self) -> LaneReport {
+        if self.broker.is_stopped() {
+            LaneReport::Stopped
+        } else if self.broker.is_paused() {
+            LaneReport::Paused
+        } else {
+            LaneReport::Running
+        }
+    }
+
+    /// Reports the local stop lane to the Gateway when it differs from what the Gateway
+    /// was last told. A stop and a takeover fence the lease there, so a stop that came and
+    /// went while the relay was offline is still reported before the current state.
+    fn sync_lane(&mut self) {
+        let lane = self.lane();
+        if lane == LaneReport::Stopped && self.reported_lane != LaneReport::Stopped {
+            self.stop_unreported = true;
+        }
+        let (Some(relay), Some(session)) = (&self.relay, &self.session) else {
+            return;
+        };
+        // A stop not yet applied, and not yet sent on this session, goes first.
+        let sent_on = Some((relay.link(), session.id));
+        if self.stop_unreported && self.stop_sent_on != sent_on {
+            relay.send(session.id, Outbound::ControlState(LaneReport::Stopped));
+            self.reported_lane = LaneReport::Stopped;
+            self.stop_sent_on = sent_on;
+        }
+        if lane != self.reported_lane {
+            relay.send(session.id, Outbound::ControlState(lane));
+            self.reported_lane = lane;
+            if lane == LaneReport::Stopped {
+                self.stop_sent_on = sent_on;
+            }
+        }
+    }
+
+    /// The Gateway's lease is stopped: no stop is left to report.
+    fn stop_applied(&mut self) {
+        self.stop_unreported = false;
+        self.stop_sent_on = None;
+    }
+
+    fn set_relay_state(&mut self, state: RelayState) -> io::Result<()> {
+        self.relay_state = state;
+        self.send_state()
+    }
+
+    /// Ends the attached session: no command runs until the next attach. A create sent on
+    /// it with no answer yet gets none: the person is told it did not take effect, and it
+    /// is not sent again. Every open approval prompt closes unanswered, so none outlives a
+    /// cancellation the Gateway sent while the socket was down; the Gateway sends the
+    /// requests still open again on the next attach.
+    fn detach(&mut self) -> io::Result<()> {
+        if let Some(ended) = self.session.take() {
+            let (lost, kept) = std::mem::take(&mut self.answered_consents)
+                .into_iter()
+                .partition(|a| a.sent_on == Some(ended.id));
+            self.answered_consents = kept;
+            self.lost_creates
+                .extend(lost.into_iter().map(|a: AnsweredConsent| a.request_id));
+        }
+        self.next_display_check = None;
+        self.broker.set_connection(None);
+        for id in self.broker.close_approval_prompts() {
+            self.send(&BrokerMessage::ApprovalClosed(id))?;
+        }
+        Ok(())
+    }
+
+    fn connection(session: &Session, policy_epoch: u64) -> Connection {
+        Connection {
+            tenant_id: session.tenant_id.clone(),
+            principal_id: session.principal_id.clone(),
+            policy: authority(policy_epoch),
+            // The Gateway attaches only while Computer Use is on for the tenant, and
+            // detaches every installation when it turns off.
+            capability_enabled: true,
+            clock_offset_ms: session.clock_offset_ms,
+        }
+    }
+
+    fn attached(&mut self, link: u64, session: u64, a: Attached) -> io::Result<()> {
+        let s = Session {
+            id: session,
+            tenant_id: a.tenant_id,
+            principal_id: a.principal_id,
+            clock_offset_ms: a.clock_offset_ms,
+        };
+        // The key was accepted: the next refusal waits only the shortest backoff.
+        self.backoff.reset();
+        self.retry_at = None;
+        self.broker
+            .set_connection(Some(Self::connection(&s, a.policy_epoch)));
+        // Grants at a lower generation stay refused as stale.
+        let lease_behind = self.adopt_generation(a.lease.generation);
+        let ended = self.broker.retain_grants(&a.grants);
+        if ended > 0 {
+            eprintln!("dewee-device-broker: relay: {ended} grant(s) ended while offline");
+        }
+        self.session = Some(s);
+        self.reported_lane = a.lease.state;
+        if a.lease.state == LaneReport::Stopped {
+            self.stop_applied();
+        }
+        if let Some(relay) = self.relay.as_ref().filter(|r| r.link() == link) {
+            for create in std::mem::take(&mut self.grant_creates) {
+                for a in self
+                    .answered_consents
+                    .iter_mut()
+                    .filter(|a| a.consent_id == create.consent_id)
+                {
+                    a.sent_on = Some(session);
+                }
+                relay.send(session, Outbound::GrantCreate(create));
+            }
+            self.next_display_check = Some(Instant::now() + self.display_poll());
+            // The relay posts a socket's end before the next socket's attach on this same
+            // queue, so the end was handled first and the displays were read again then,
+            // however late this broker got to it. The new socket attached with the list read
+            // before that; the link sends the latest only if it differs.
+            relay.send(session, Outbound::DisplaysChanged);
+        }
+        self.set_relay_state(RelayState::Attached)?;
+        if lease_behind {
+            self.lease_behind()?;
+        }
+        Ok(())
+    }
+
+    /// Adopts the Gateway's lease generation; true when the store refused it as lower than
+    /// its own.
+    fn adopt_generation(&mut self, generation: u64) -> bool {
+        match self.broker.adopt_lease_generation(generation) {
+            Ok(()) => false,
+            Err(e) => {
+                eprintln!(
+                    "dewee-device-broker: relay: lease generation went back from {} to {}",
+                    e.current, e.reported
+                );
+                true
+            }
+        }
+    }
+
+    /// Tells the host that grants at the Gateway's generation will not run.
+    fn lease_behind(&mut self) -> io::Result<()> {
+        self.send(&BrokerMessage::GrantFailed {
+            request_id: None,
+            code: GrantFailure::LeaseBehind,
+        })
+    }
+
+    /// Tells the host that the grant for an allowed consent did not take effect.
+    fn grant_not_created(&mut self, request_id: Option<RequestId>) -> io::Result<()> {
+        self.send(&BrokerMessage::GrantFailed {
+            request_id,
+            code: GrantFailure::GrantNotCreated,
+        })
+    }
+
+    /// Remembers the request an allowed consent answers until its create has a result.
+    fn remember_answered(
+        &mut self,
+        consent_id: String,
+        request_id: RequestId,
+        sent_on: Option<u64>,
+    ) {
+        let now = self.broker.now_ms();
+        while self
+            .answered_consents
+            .front()
+            .is_some_and(|a| now.saturating_sub(a.allowed_at_ms) > ANSWERED_CONSENT_KEEP_MS)
+        {
+            self.answered_consents.pop_front();
+        }
+        self.answered_consents.push_back(AnsweredConsent {
+            consent_id,
+            request_id,
+            allowed_at_ms: now,
+            sent_on,
+        });
+    }
+
+    /// The consent request the grant for `consent_id` answers, forgotten once asked for.
+    fn answered_request(&mut self, consent_id: &str) -> Option<RequestId> {
+        let index = self
+            .answered_consents
+            .iter()
+            .position(|a| a.consent_id == consent_id)?;
+        self.answered_consents.remove(index).map(|a| a.request_id)
+    }
+
+    /// Runs one relayed command: its ACK, then its result or `outcome_unknown`. A command
+    /// the Gateway cancelled before it started does not run.
+    fn command(&mut self, session: u64, bytes: &[u8]) -> io::Result<()> {
+        let Some(relay) = &self.relay else {
+            return Ok(());
+        };
+        let activity = match self.broker.receive_command(bytes) {
+            Err(code) => {
+                eprintln!("dewee-device-broker: relay: command refused: {code}");
+                None
+            }
+            Ok(Inbound::Repeat(message)) => {
+                relay.send(session, Outbound::Device(message));
+                None
+            }
+            Ok(Inbound::Fresh(pending)) => {
+                if relay.take_cancelled(&pending.command().command_id) {
+                    let message = self.broker.cancel_command(pending);
+                    relay.send(session, Outbound::Device(message));
+                    None
+                } else {
+                    relay.send(session, Outbound::Device(pending.ack().clone()));
+                    let outcome = self.broker.run_command(pending, COMMAND_INPUTS);
+                    relay.send(session, Outbound::Device(outcome.message));
+                    outcome.activity
+                }
+            }
+        };
+        match activity {
+            Some(activity) => self.send(&BrokerMessage::Activity(activity)),
+            None => Ok(()),
+        }
+    }
+
+    /// Handles what the relay posted.
+    fn relay_event(&mut self, note: RelayNote) -> io::Result<()> {
+        let RelayNote {
+            link,
+            session,
+            event,
+        } = note;
+        // A replaced relay's notes, and a session's after it ended, are stale.
+        if self.relay.as_ref().map(Relay::link) != Some(link) {
+            return Ok(());
+        }
+        let current = self.session.as_ref().filter(|s| s.id == session).is_some();
+        match event {
+            RelayEvent::Connecting => {
+                self.detach()?;
+                self.set_relay_state(RelayState::Connecting)
+            }
+            RelayEvent::Offline => {
+                self.detach()?;
+                // The relay waits out its backoff before the next attach, which reports
+                // the displays as they are now.
+                self.refresh_displays();
+                self.set_relay_state(RelayState::Offline)
+            }
+            RelayEvent::NeedTicket => {
+                self.detach()?;
+                self.relay = None;
+                self.retry_at = Some(Instant::now() + self.backoff.next());
+                self.set_relay_state(RelayState::Offline)?;
+                self.send(&BrokerMessage::NeedTicket)
+            }
+            RelayEvent::Attached(a) => self.attached(link, session, *a),
+            _ if !current => Ok(()),
+            RelayEvent::Command(bytes) => self.command(session, &bytes),
+            RelayEvent::GrantRequest(bytes) => match self.broker.consent_request(&bytes) {
+                Ok(prompt) => self.send(&BrokerMessage::ConsentRequest(prompt)),
+                Err(code) => {
+                    eprintln!("dewee-device-broker: relay: grant request refused: {code}");
+                    Ok(())
+                }
+            },
+            RelayEvent::ApprovalRequest(bytes) => match self.broker.approval_request(&bytes) {
+                Ok(ApprovalAsk::Prompt(prompt)) => {
+                    self.send(&BrokerMessage::ApprovalRequest(prompt))
+                }
+                Ok(ApprovalAsk::AlreadyOpen) => Ok(()),
+                Ok(ApprovalAsk::Expired) => {
+                    // Its answer time is over by this device's clock: the Gateway ends it.
+                    eprintln!("dewee-device-broker: an approval request arrived past its deadline");
+                    Ok(())
+                }
+                Ok(ApprovalAsk::AlreadyApproved(resolve)) => {
+                    if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                        relay.send(session.id, Outbound::ApprovalResolve(resolve));
+                    }
+                    Ok(())
+                }
+                Err(code) => {
+                    // Unanswered, the Gateway's request expires.
+                    eprintln!("dewee-device-broker: relay: approval request refused: {code}");
+                    Ok(())
+                }
+            },
+            RelayEvent::ApprovalCancelled(bytes) => match self.broker.cancel_approval(&bytes) {
+                Ok(Some(id)) => self.send(&BrokerMessage::ApprovalClosed(id)),
+                Ok(None) => Ok(()),
+                Err(code) => {
+                    eprintln!("dewee-device-broker: relay: approval cancellation refused: {code}");
+                    Ok(())
+                }
+            },
+            RelayEvent::GrantCreated(wire) => {
+                let Some(s) = &self.session else {
+                    return Ok(());
+                };
+                let grant = local_grant(
+                    &wire,
+                    &s.tenant_id,
+                    &s.principal_id,
+                    s.clock_offset_ms,
+                    self.broker.now_ms(),
+                );
+                let request_id = self.answered_request(&wire.consent_id);
+                match self.broker.accept_grant(grant, &wire.consent_id) {
+                    Ok(()) => self.send_state(),
+                    Err(e) => {
+                        eprintln!("dewee-device-broker: relay: grant refused: {e}");
+                        self.grant_not_created(request_id)
+                    }
+                }
+            }
+            RelayEvent::GrantNotCreated(consent_id) => {
+                let request_id = self.answered_request(&consent_id);
+                self.grant_not_created(request_id)
+            }
+            RelayEvent::GrantRevoked(id) => {
+                self.broker.revoke_grant(&id);
+                self.send_state()
+            }
+            RelayEvent::PolicyEpoch(epoch) => {
+                if let Some(s) = &self.session {
+                    self.broker.set_connection(Some(Self::connection(s, epoch)));
+                }
+                Ok(())
+            }
+            RelayEvent::Generation { generation, lane } => {
+                if lane == Some(LaneReport::Stopped) {
+                    self.stop_applied();
+                }
+                if self.adopt_generation(generation) {
+                    self.lease_behind()?;
+                }
+                self.send_state()
+            }
+        }
+    }
+
+    /// Reads the provider's displays for the next attach. Listing them raises no
+    /// permission prompt.
+    fn refresh_displays(&mut self) {
+        let provider = self.broker.session().provider();
+        self.display_generation = provider.display_generation();
+        self.displays.set(&provider.displays());
+    }
+
+    /// How often the display generation is compared while attached.
+    fn display_poll(&self) -> Duration {
+        self.relay_setup.as_ref().map_or_else(
+            || RelayOptions::default().display_poll,
+            |s| s.options.display_poll,
+        )
+    }
+
+    /// How long until the display generation is next compared; `None` when not attached.
+    pub fn until_display_check(&self) -> Option<Duration> {
+        self.next_display_check
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Compares the provider's display generation when it is due, and when it changed
+    /// reads the displays again and has the relay report them.
+    pub fn check_displays(&mut self) {
+        let Some(at) = self.next_display_check else {
+            return;
+        };
+        let now = Instant::now();
+        if now < at {
+            return;
+        }
+        self.next_display_check = Some(now + self.display_poll());
+        let generation = self.broker.session().provider().display_generation();
+        if generation == self.display_generation {
+            return;
+        }
+        self.refresh_displays();
+        if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+            relay.send(session.id, Outbound::DisplaysChanged);
+        }
+    }
+
+    /// Starts the relay for `connect`, replacing the one running.
+    fn start_relay(&mut self, connect: &Connect) -> Flow {
+        let Some(setup) = self.relay_setup.clone() else {
+            return Flow::Continue;
+        };
+        let install_key = match InstallKey::load_or_create(self.secrets.as_ref()) {
+            Ok(key) => key,
+            Err(e) => {
+                eprintln!("dewee-device-broker: {e}");
+                return self.error(ErrorCode::SecureStore, "install key unavailable");
+            }
+        };
+        let Some(url) = RelayUrl::parse(&connect.ws_url) else {
+            return self.error(ErrorCode::Malformed, "the relay address is refused");
+        };
+        // The running relay stops when dropped; its socket session ends with it.
+        self.relay = None;
+        if let Err(e) = self.detach() {
+            return self.reply(Err(e));
+        }
+        self.refresh_displays();
+        self.links += 1;
+        let params = RelayParams {
+            url,
+            key: connect.relay_key.clone(),
+            device_id: connect.device_id.clone(),
+            install_key,
+            platform: self.platform.clone(),
+            broker_version: BROKER_VERSION.into(),
+            actions: self
+                .broker
+                .actions()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            displays: self.displays.clone(),
+            backoff: self.backoff.clone(),
+            first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
+                at.saturating_duration_since(Instant::now())
+            }),
+        };
+        match Relay::start(self.links, params, &setup, self.clock.clone()) {
+            Ok(relay) => {
+                self.relay = Some(relay);
+                self.relay_state = RelayState::Connecting;
+            }
+            Err(e) => {
+                eprintln!("dewee-device-broker: relay thread: {e}");
+                self.relay_state = RelayState::Offline;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn dispatch(&mut self, event: Event) -> Flow {
+        let message = match event {
+            Event::End => return Flow::Exit(Exit::Clean),
+            Event::Relay(note) => {
+                let result = self.relay_event(note);
+                return self.reply(result);
+            }
+            Event::Stop => {
+                self.broker.sync_stop();
+                let sent = self.send_state();
+                return self.reply(sent);
+            }
+            Event::Line(Err(e)) => {
+                let _ = self.send(&e.reply());
+                return Flow::Exit(Exit::Failed);
+            }
+            Event::Line(Ok(message)) => message,
+        };
+        // A stop from another thread lands before anything else.
+        if self.broker.sync_stop() && self.send_state().is_err() {
+            return Flow::Exit(Exit::Failed);
+        }
+        match message {
+            HostMessage::Hello(_) => {
+                let _ = self.send(&BrokerMessage::error(
+                    ErrorCode::Unexpected,
+                    "hello was already received",
+                ));
+                Flow::Exit(Exit::Failed)
+            }
+            HostMessage::PublicKey => match InstallKey::load_or_create(self.secrets.as_ref()) {
+                Ok(key) => {
+                    let sent = self.send(&BrokerMessage::PublicKey {
+                        key: key.public_key(),
+                    });
+                    self.reply(sent)
+                }
+                Err(e) => {
+                    eprintln!("dewee-device-broker: {e}");
+                    self.error(ErrorCode::SecureStore, "install key unavailable")
+                }
+            },
+            HostMessage::Connect(connect) => {
+                self.broker.set_device_id(connect.device_id.clone());
+                if let Flow::Exit(exit) = self.start_relay(&connect) {
+                    return Flow::Exit(exit);
+                }
+                self.connect = Some(connect);
+                let sent = self.send_state();
+                self.reply(sent)
+            }
+            HostMessage::Consent(answer) => match self.broker.answer_consent(&answer) {
+                Ok(Some(create)) => {
+                    let sent_on = self.relay.as_ref().and(self.session.as_ref()).map(|s| s.id);
+                    self.remember_answered(
+                        create.consent_id.clone(),
+                        answer.request_id.clone(),
+                        sent_on,
+                    );
+                    match (&self.relay, &self.session) {
+                        (Some(relay), Some(session)) => {
+                            relay.send(session.id, Outbound::GrantCreate(create));
+                        }
+                        // Sent once the relay attaches; the consent lasts five minutes.
+                        _ => self.grant_creates.push(create),
+                    }
+                    Flow::Continue
+                }
+                Ok(None) => Flow::Continue,
+                Err(ConsentAnswerError::UnknownRequest) => {
+                    self.error(ErrorCode::UnknownRequest, "no pending consent request")
+                }
+                Err(ConsentAnswerError::Stopped) => {
+                    self.error(ErrorCode::Stopped, "the device is stopped")
+                }
+                Err(e) => {
+                    eprintln!("dewee-device-broker: {e}");
+                    self.error(ErrorCode::ConsentFailed, "consent not recorded")
+                }
+            },
+            HostMessage::Approval(answer) => match self.broker.answer_approval(&answer) {
+                Ok(resolve) => {
+                    // Without an attached socket the decision is not sent; the Gateway's
+                    // request then expires unanswered.
+                    if let (Some(relay), Some(session)) = (&self.relay, &self.session) {
+                        relay.send(session.id, Outbound::ApprovalResolve(resolve));
+                    }
+                    Flow::Continue
+                }
+                Err(_) => self.error(ErrorCode::UnknownRequest, "no pending approval request"),
+            },
+            HostMessage::Stop => {
+                self.broker.stop();
+                let sent = self.send_state();
+                self.reply(sent)
+            }
+            HostMessage::Resume => {
+                if let Err(e) = self.broker.resume() {
+                    eprintln!("dewee-device-broker: resume: {e}");
+                    let error = BrokerMessage::error(
+                        ErrorCode::StateUnavailable,
+                        "grant journal unavailable",
+                    );
+                    if self.send(&error).is_err() {
+                        return Flow::Exit(Exit::Failed);
+                    }
+                }
+                let sent = self.send_state();
+                self.reply(sent)
+            }
+            HostMessage::Shutdown => Flow::Exit(Exit::Clean),
+        }
+    }
+
+    /// Ends the broker: releases held input and records a clean shutdown.
+    pub fn finish(mut self) {
+        if let Err(e) = self.broker.shutdown() {
+            eprintln!("dewee-device-broker: shutdown: {e}");
+        }
+    }
+}
+
+/// Runs the broker on `events`, writing to `out`: waits for `hello`, starts the broker
+/// with the provider `make_provider` builds, then handles every event until `shutdown`,
+/// the end of input or an error.
+pub fn run<P: DesktopProvider, W: Write>(
+    events: &Receiver<Event>,
+    mut out: W,
+    switch: StopSwitch,
+    options: HostOptions,
+    make_provider: impl FnOnce(ProviderSetup<'_>) -> Result<P, String>,
+) -> Exit {
+    let hello = loop {
+        match events.recv().unwrap_or(Event::End) {
+            Event::Line(Ok(HostMessage::Hello(hello))) => break hello,
+            Event::Line(Ok(_)) => {
+                return fail(&mut out, ErrorCode::Unexpected, "hello must come first")
+            }
+            Event::Line(Err(e)) => {
+                let _ = write_message(&mut out, &e.reply());
+                return Exit::Failed;
+            }
+            Event::End => return Exit::Clean,
+            // Nothing runs yet; the stop is kept by the switch's lanes.
+            Event::Stop => {}
+            // No relay runs before the broker starts.
+            Event::Relay(_) => {}
+        }
+    };
+    let mut host = match Host::start(hello, out, switch, options, make_provider) {
+        Ok(host) => host,
+        Err(exit) => return exit,
+    };
+    let exit = loop {
+        // While attached, the wait ends in time to compare the display generation.
+        let event = match host.until_display_check() {
+            Some(wait) => match events.recv_timeout(wait) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Event::End),
+            },
+            None => Some(events.recv().unwrap_or(Event::End)),
+        };
+        if let Some(event) = event {
+            if let Flow::Exit(exit) = host.handle(event) {
+                break exit;
+            }
+        }
+        host.check_displays();
+    };
+    host.finish();
+    exit
+}

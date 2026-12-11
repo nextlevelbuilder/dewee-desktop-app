@@ -1,0 +1,64 @@
+[package]
+name = "dewee-device-host"
+version = "0.0.0"
+description = "The Dewee Device Broker as a supervised process: the host IPC contract, the install key and the broker core over an OS provider"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "dewee_device_host"
+
+[[bin]]
+name = "dewee-device-broker"
+path = "src/main.rs"
+
+[features]
+# A beta build compiled against a non-production issuer. Off by default: without it the
+# control session refuses every command with `capability_off`.
+staging-build = []
+
+[dependencies]
+dewee-device-protocol = { path = "../protocol" }
+dewee-device-broker = { path = "../device-broker", features = ["file-journal"] }
+dewee-desktop-control = { path = "../desktop-control" }
+dewee-relay-url = { path = "../relay-url" }
+# Folders the person picked, opened only in a build that may enable Computer Use.
+dewee-provider-files = { path = "../provider-files" }
+serde.workspace = true
+# `raw_value` keeps a Gateway payload's bytes, so the strict readers see exactly what was
+# sent (a repeated member is refused there, not dropped by an intermediate parse).
+serde_json = { workspace = true, features = ["raw_value"] }
+# The install key: Ed25519, already in the lockfile through the protocol crate's tests.
+ed25519-dalek = "2"
+# Standard padded base64 for keys, signatures and capture images.
+base64 = "0.22"
+# The install key's seed from the OS's secure random source.
+getrandom = "0.2"
+# Clears the key seed and the relay key from memory when dropped.
+zeroize = { version = "1", features = ["serde"] }
+# The OS secure store, with the desktop app's version and features. On Linux it links the
+# system libdbus dynamically: building needs libdbus-1-dev and pkg-config, and the
+# packages depend on the libdbus runtime library.
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+# The Gateway relay: a blocking WebSocket client on a thread of its own (no async runtime),
+# over rustls with the OS's certificate verifier and the aws-lc-rs provider (post-quantum key
+# exchange), with the desktop host's features.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+rustls-platform-verifier = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dewee-provider-macos = { path = "../provider-macos" }
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dewee-provider-linux = { path = "../provider-linux" }
+
+[dev-dependencies]
+dewee-desktop-control = { path = "../desktop-control", features = ["fake"] }
+tempfile = "3"
+
+[lints]
+workspace = true

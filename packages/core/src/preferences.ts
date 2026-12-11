@@ -1,8 +1,16 @@
 import { create } from "zustand";
+import { type Density, type Locale, PREFERENCES_KEY, readSavedPreferences, type ThemePref } from "./early-preferences";
 
-export type Locale = "en" | "vi";
-export type ThemePref = "light" | "dark" | "system";
-export type Density = "comfortable" | "compact";
+export {
+  applyDocumentPreferences,
+  type Density,
+  type DocumentPreferences,
+  detectLocale,
+  documentPreferences,
+  type Locale,
+  resolveTheme,
+  type ThemePref,
+} from "./early-preferences";
 
 export interface PreferencesState {
   locale: Locale;
@@ -32,24 +40,18 @@ export const memoryStorage = (): PreferenceStorage => {
   return { get: (k) => m.get(k) ?? null, set: (k, v) => void m.set(k, v) };
 };
 
-const KEY = "dewee.prefs.v1";
-
-export function detectLocale(languages: readonly string[] | undefined): Locale {
-  return languages?.some((l) => l.toLowerCase().startsWith("vi")) ? "vi" : "en";
-}
-
 export function createPreferences(storage: PreferenceStorage, defaultLocale: Locale) {
-  let saved: Partial<Record<keyof Saved, unknown>> = {};
+  let raw: string | null = null;
   try {
-    const parsed: unknown = JSON.parse(storage.get(KEY) ?? "{}");
-    if (parsed && typeof parsed === "object") saved = parsed as typeof saved;
+    raw = storage.get(PREFERENCES_KEY);
   } catch {
-    saved = {};
+    raw = null;
   }
+  const saved = readSavedPreferences(raw, defaultLocale);
   const persist = (s: Saved) => {
     try {
       storage.set(
-        KEY,
+        PREFERENCES_KEY,
         JSON.stringify({ locale: s.locale, theme: s.theme, density: s.density, ornaments: s.ornaments, reduceMotion: s.reduceMotion }),
       );
     } catch {
@@ -62,11 +64,7 @@ export function createPreferences(storage: PreferenceStorage, defaultLocale: Loc
       persist(get());
     };
     return {
-      locale: saved.locale === "vi" || saved.locale === "en" ? saved.locale : defaultLocale,
-      theme: saved.theme === "light" || saved.theme === "dark" || saved.theme === "system" ? saved.theme : "system",
-      density: saved.density === "compact" ? "compact" : "comfortable",
-      ornaments: typeof saved.ornaments === "boolean" ? saved.ornaments : true,
-      reduceMotion: typeof saved.reduceMotion === "boolean" ? saved.reduceMotion : false,
+      ...saved,
       setLocale: (locale) => update({ locale }),
       setTheme: (theme) => update({ theme }),
       setDensity: (density) => update({ density }),
@@ -74,8 +72,4 @@ export function createPreferences(storage: PreferenceStorage, defaultLocale: Loc
       setReduceMotion: (reduceMotion) => update({ reduceMotion }),
     };
   });
-}
-
-export function resolveTheme(pref: ThemePref, prefersDark: boolean): "light" | "dark" {
-  return pref === "system" ? (prefersDark ? "dark" : "light") : pref;
 }

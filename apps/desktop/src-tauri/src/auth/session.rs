@@ -15,20 +15,26 @@
 //! - Secure-store calls run on blocking threads; listing reads a cached copy.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-use super::api::{Api, ApiError, Probe, StreamEnd, StreamFrame, CLIENT_ID};
+use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
+use super::managed::{ManagedConfig, PolicyView};
+use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
+use super::reads::{Reads, Running};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
+use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
 
 /// Refresh this long before the access token's stated expiry.
@@ -103,6 +109,9 @@ pub struct SessionSnapshot {
     pub session: SessionView,
     /// Which secure store this platform uses, for messages that name it.
     pub secure_store: &'static str,
+    /// The name of this app's entries in that store (its identifier), when it keeps any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secure_store_entry: Option<&'static str>,
 }
 
 impl SessionSnapshot {
@@ -112,6 +121,7 @@ impl SessionSnapshot {
             generation: 0,
             session: SessionView::SIGNED_OUT,
             secure_store: SECURE_STORE,
+            secure_store_entry: None,
         }
     }
 }
@@ -154,6 +164,36 @@ pub struct ServerView {
     pub private_ca: bool,
 }
 
+/// The organization's policy as the sign-in screen shows it (`auth_managed_server`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedServerView {
+    #[serde(flatten)]
+    pub policy: PolicyView,
+    /// The server of the account the start did not restore because the policy does not
+    /// allow it, as accounts store it.
+    pub restore_skipped: Option<String>,
+    /// Stored accounts on servers the policy does not allow: listed, never switched to.
+    pub excluded_accounts: Vec<String>,
+    /// The local log file that holds the start-up line, when the app has a log folder.
+    pub log: Option<String>,
+    /// The organization set certificate pins that this build does not enforce.
+    pub pin_not_enforced: bool,
+}
+
+impl ManagedServerView {
+    /// No managed policy: a demo build, or a build that could not start a session.
+    pub fn absent() -> Self {
+        Self {
+            policy: PolicyView::Absent,
+            restore_skipped: None,
+            excluded_accounts: Vec::new(),
+            log: None,
+            pin_not_enforced: false,
+        }
+    }
+}
+
 /// Why a sign-in step failed, as the start screens explain it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -171,6 +211,10 @@ pub enum AuthFailure {
     /// The system does not let the app check which account a connection to its sign-in
     /// listener comes from, so the sign-in does not start.
     LocalCheck,
+    /// The organization's managed policy allows only its own server on this device.
+    ManagedServer,
+    /// The server's chain does not run through the CA pinned for it, so nothing was sent.
+    CertificateChanged,
     Failed,
 }
 
@@ -220,7 +264,7 @@ impl ClientError {
         Self::new("UNAUTHENTICATED", "Sign in to Dewee to continue.")
     }
 
-    fn invalid(message: &str) -> Self {
+    pub(crate) fn invalid(message: &str) -> Self {
         Self::new("INVALID_REQUEST", message)
     }
 
@@ -250,6 +294,12 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// The app stopped waiting for this read and cancelled it. The WebView has already
+    /// moved on, so nobody sees this answer.
+    fn cancelled() -> Self {
+        Self::new("CANCELLED", "The app stopped waiting for this.").with_relay_code("cancelled")
+    }
+
     /// This build keeps no session (demo and beta builds use sample data).
     pub fn not_in_this_build() -> Self {
         Self::new("NOT_IMPLEMENTED", "Sign-in is off in this build.")
@@ -257,23 +307,49 @@ impl ClientError {
 }
 
 /// Map a relay answer to the client's error codes. `side_effect` marks calls whose
-/// outcome is unknown when no answer arrives (a chat turn, a stop).
+/// outcome is unknown when no usable answer arrives (a chat turn, a stop). A call that
+/// got no answer at all carries the `no_answer` relay code, so the app can say the
+/// server did not answer instead of explaining it as the server's own failure. An
+/// answer that came but could not be read carries `unexpected_answer`, as the web
+/// client names it.
 pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     let ApiError::Status {
         status,
         code,
         message,
         retry_after_seconds,
+        reason,
     } = error
     else {
-        return if side_effect {
-            ClientError::new(
-                "INTERNAL",
-                "No answer from the server; the outcome is unknown.",
+        if matches!(error, ApiError::CertificateChanged) {
+            // Refused before any request was sent, so the outcome is known: nothing happened.
+            // `certificate_changed` lets a screen say why, instead of "check your connection".
+            let mut refused = ClientError::new(
+                "UNAVAILABLE",
+                "Nothing was sent: the server's certificate does not match the CA pinned for it.",
+            );
+            refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
+            return refused;
+        }
+        let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
+            (
+                "The server gave an unexpected answer.",
+                "The server's answer could not be read; the outcome is unknown.",
+                UNEXPECTED_ANSWER,
             )
         } else {
-            ClientError::new("UNAVAILABLE", "The server could not be reached.")
+            (
+                "The server could not be reached.",
+                "No answer from the server; the outcome is unknown.",
+                NO_ANSWER,
+            )
         };
+        let failed = if side_effect {
+            ClientError::new("INTERNAL", effect)
+        } else {
+            ClientError::new("UNAVAILABLE", read)
+        };
+        return failed.with_relay_code(relay_code);
     };
     let mapped = match (*status, code.as_str()) {
         (401, _) => "UNAUTHENTICATED",
@@ -298,13 +374,55 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         out.retryable = Some(true);
         out.retry_after_ms = retry_after_seconds.map(|s| s.saturating_mul(1000));
     }
-    out.details = Some(json!({ "relay_code": code, "status": status }));
+    if code == MEDIA_TYPE_REFUSED {
+        // The server will not take this kind of file: sending it again cannot help.
+        out.retryable = Some(false);
+    }
+    out.details = Some(match reason {
+        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
+        None => json!({ "relay_code": code, "status": status }),
+    });
     out
+}
+
+/// Relay code of an upload whose file type the server does not take.
+pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
+
+/// Relay code of a call that got no answer at all (see `map_api_error`).
+pub const NO_ANSWER: &str = "no_answer";
+
+/// Relay code of a call whose answer came but could not be read (see `map_api_error`).
+pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
+
+/// What a relay call is. Only a read can be cancelled; a side effect that was sent
+/// cannot be withdrawn, so it has no way to take a cancel.
+enum Call<'a> {
+    Read(Option<&'a Running<'a>>),
+    SideEffect,
+}
+
+/// Wait for `work` unless `read` is cancelled first; then `work` is dropped, unsent or
+/// mid-flight, which ends its request. A read cancelled before it starts is never polled,
+/// so nothing of it is sent.
+pub(crate) async fn unless_cancelled<T>(
+    read: Option<&Running<'_>>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, ClientError> {
+    let Some(read) = read else {
+        return Ok(work.await);
+    };
+    tokio::select! {
+        biased;
+        () = read.cancelled() => Err(ClientError::cancelled()),
+        out = work => Ok(out),
+    }
 }
 
 type Opener = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 type Notifier = Box<dyn Fn(&SessionSnapshot) + Send + Sync>;
 type Resolver = Box<dyn Fn(&str, &str) -> Result<Issuer, String> + Send + Sync>;
+/// Writes one line to the app's local log.
+pub type Logger = Box<dyn Fn(&str) + Send + Sync>;
 
 /// What the session manager needs from its host: a browser, a way to announce
 /// session changes, the secure store and the issuer rules.
@@ -323,6 +441,17 @@ pub struct Host {
     /// Open the browser at the listener's `/start`, which redirects to the authorization
     /// URL, instead of at that URL itself.
     pub start_page: bool,
+    /// The secure-store service the accounts are kept under, for messages that name it.
+    pub secure_store_entry: &'static str,
+    /// The organization's managed policy (`auth::managed`), read once at start. It decides
+    /// which servers this device may use: sign in, switch to or restore an account there.
+    pub managed: ManagedConfig,
+    /// The person's certificate pins (`auth::tls_pins`).
+    pub pins: PinStore,
+    /// Whether this build applies certificate pins (`tls_pins::BUILD_ALLOWS`).
+    pub pinning: bool,
+    /// The app's local log, for each pin decision.
+    pub log: Logger,
 }
 
 /// What happened to an account's stored copy at sign-out.
@@ -401,6 +530,13 @@ pub struct SessionManager {
     /// The tombstone file does not hold `doomed` (a rewrite failed); the next store
     /// access retries it.
     tombstones_stale: AtomicBool,
+    /// Reads the app may cancel, by request id.
+    reads: Reads,
+    /// The organization set certificate pins that this build does not enforce.
+    organization_pin_not_enforced: bool,
+    /// The server of the stored active account the start did not restore because the
+    /// managed policy does not allow it.
+    restore_skipped: SyncMutex<Option<String>>,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -411,10 +547,23 @@ fn lock<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
 
 impl SessionManager {
     pub fn new(host: Host) -> Self {
+        let view = SessionSnapshot {
+            secure_store_entry: Some(host.secure_store_entry),
+            ..SessionSnapshot::signed_out()
+        };
+        // Pins apply before any request: every client to a pinned origin is built with them.
+        let plan = tls_pins::plan(host.pinning, &host.managed, host.pins.load());
+        for line in &plan.log {
+            (host.log)(line);
+        }
+        for applied in &plan.applied {
+            host.api.set_pins(&applied.origin, &applied.pins);
+        }
         Self {
+            organization_pin_not_enforced: plan.organization_pin_not_enforced,
             host,
             active: Mutex::new(None),
-            view: SyncMutex::new(SessionSnapshot::signed_out()),
+            view: SyncMutex::new(view),
             generation: AtomicU64::new(0),
             pending: SyncMutex::new(None),
             attempts: AtomicU64::new(0),
@@ -423,6 +572,98 @@ impl SessionManager {
             record: SyncMutex::new(RecordState::Known),
             stored_this_run: SyncMutex::new(HashSet::new()),
             tombstones_stale: AtomicBool::new(false),
+            reads: Reads::default(),
+            restore_skipped: SyncMutex::new(None),
+        }
+    }
+
+    /// The managed policy for the sign-in screen, with the account the start did not
+    /// restore and the stored accounts the policy excludes. The secure store is read only
+    /// when the policy can exclude a server; if it cannot be read, no account is named and
+    /// switching to one is still refused.
+    pub async fn managed_server(&self) -> ManagedServerView {
+        let excluded_accounts = if self.host.managed.restricts() {
+            match self.store(|a| a.index()).await {
+                Ok(index) => index
+                    .accounts
+                    .iter()
+                    .filter(|record| !self.is_withheld(record))
+                    .filter(|record| {
+                        (self.host.resolve_issuer)("self-hosted", &record.issuer)
+                            .map_or(true, |issuer| self.check_server(&issuer).is_err())
+                    })
+                    .map(|record| record.id.clone())
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        ManagedServerView {
+            policy: self.host.managed.view(),
+            restore_skipped: lock(&self.restore_skipped).clone(),
+            excluded_accounts,
+            log: None,
+            pin_not_enforced: self.organization_pin_not_enforced,
+        }
+    }
+
+    /// The server turned `tls_server_trust` off for `issuer`: the person's pins for it are
+    /// removed, here and on disk, so its connections are checked by the operating system
+    /// alone. An organization's pins stay until its policy changes.
+    fn server_trust_off(&self, issuer: &Issuer) {
+        if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
+            return;
+        }
+        let stored = match self.host.pins.remove(issuer) {
+            Ok(removed) => removed,
+            Err(problem) => {
+                (self.host.log)(&format!("TLS pins: {problem}"));
+                false
+            }
+        };
+        if stored || self.host.api.is_pinned(issuer) {
+            self.host.api.set_pins(issuer, &[]);
+            (self.host.log)(&format!(
+                "TLS pins: the person's pins for {} removed: the server turned tls_server_trust off",
+                issuer.as_str()
+            ));
+        }
+    }
+
+    /// Before the browser opens for a pinned origin, check that the host still reaches it
+    /// through its pins. The browser's own connection cannot be pinned; this shows only that
+    /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
+    async fn pin_preflight(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if !self.host.api.is_pinned(issuer) {
+            return Ok(());
+        }
+        match self.host.api.probe(issuer).await {
+            Probe::Available => Ok(()),
+            Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => {
+                (self.host.log)(&format!(
+                    "TLS pins: sign-in to {} stopped: its certificate does not match its pins",
+                    issuer.as_str()
+                ));
+                Err(AuthFailure::CertificateChanged)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn api(&self) -> &Api {
+        &self.host.api
+    }
+
+    /// Refuses a server the managed policy does not allow. Accounts there stay listed and
+    /// can still be signed out.
+    fn check_server(&self, issuer: &Issuer) -> Result<(), AuthFailure> {
+        if self.host.managed.allows(issuer) {
+            Ok(())
+        } else {
+            Err(AuthFailure::ManagedServer)
         }
     }
 
@@ -648,6 +889,13 @@ impl SessionManager {
         let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) else {
             return;
         };
+        // The lock covers every session, the one restored at start included: an account on
+        // a server the policy does not allow is kept on this device, listed and never used
+        // or refreshed, and the person starts at sign-in.
+        if self.check_server(&issuer).is_err() {
+            *lock(&self.restore_skipped) = Some(issuer.as_str().to_string());
+            return;
+        }
         *active = Some(Active {
             record,
             issuer,
@@ -680,6 +928,7 @@ impl SessionManager {
             generation,
             session: view,
             secure_store: SECURE_STORE,
+            secure_store_entry: Some(self.host.secure_store_entry),
         };
         *lock(&self.view) = snapshot.clone();
         (self.host.notify)(&snapshot);
@@ -687,6 +936,7 @@ impl SessionManager {
 
     pub async fn discover(&self, origin: &str, kind: &str) -> Result<ServerView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         match self.host.api.probe(&issuer).await {
             Probe::Available => Ok(ServerView {
                 origin: issuer.as_str().to_string(),
@@ -705,6 +955,7 @@ impl SessionManager {
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
             Probe::Unreachable => Err(AuthFailure::Unreachable),
+            Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
         }
     }
 
@@ -721,6 +972,8 @@ impl SessionManager {
         on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
         let issuer = (self.host.resolve_issuer)(kind, origin).map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
+        self.pin_preflight(&issuer).await?;
         // Refuse before the browser opens: a session we could not keep is no session,
         // and a full device is explained before the person consents.
         self.store(|a| a.check_can_add())
@@ -756,7 +1009,9 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            .append_pair("scope", "workspaces chat");
+            // `computer` is granted only while the workspace has Computer Use on; otherwise
+            // the server drops it and every other feature works as before.
+            .append_pair("scope", "workspaces chat computer");
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -822,7 +1077,8 @@ impl SessionManager {
             .exchange(issuer, code, verifier, redirect_uri)
             .await
             .map_err(|e| match e {
-                ApiError::Network => AuthFailure::Unreachable,
+                ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
+                ApiError::CertificateChanged => AuthFailure::CertificateChanged,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
             })?;
@@ -885,7 +1141,7 @@ impl SessionManager {
         Ok(account_view(&record))
     }
 
-    /// The signed-in person and the workspace to open: the first ready one, else the first.
+    /// The signed-in person and the workspace to open: the first one open now, if any.
     async fn identify(
         &self,
         issuer: &Issuer,
@@ -914,18 +1170,12 @@ impl SessionManager {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let pick = list
-            .iter()
-            .find(|w| w["status"] == "ready")
-            .or_else(|| list.first())
-            .and_then(|w| {
-                let id = w["id"].as_str()?;
-                valid_segment(id).then(|| WorkspaceRef {
-                    id: id.to_string(),
-                    name: w["name"].as_str().unwrap_or(id).to_string(),
-                })
-            });
-        Ok(AccountRecord::new(issuer.as_str(), user_id, name, pick))
+        Ok(AccountRecord::new(
+            issuer.as_str(),
+            user_id,
+            name,
+            first_open(&list),
+        ))
     }
 
     /// Stop the pending sign-in; its listener closes and nothing is stored.
@@ -991,6 +1241,7 @@ impl SessionManager {
         }
         let issuer = (self.host.resolve_issuer)("self-hosted", &record.issuer)
             .map_err(|_| AuthFailure::Failed)?;
+        self.check_server(&issuer)?;
         let mut candidate = Active {
             record: record.clone(),
             issuer,
@@ -1017,7 +1268,12 @@ impl SessionManager {
                 self.remove_stored(&record).await;
                 Err(AuthFailure::SecureStore)
             }
-            Err(RefreshError::Other(ApiError::Network)) => Err(AuthFailure::Unreachable),
+            Err(RefreshError::Other(ApiError::Network | ApiError::Unreadable)) => {
+                Err(AuthFailure::Unreachable)
+            }
+            Err(RefreshError::Other(ApiError::CertificateChanged)) => {
+                Err(AuthFailure::CertificateChanged)
+            }
             Err(RefreshError::Other(_)) => Err(AuthFailure::Failed),
         }
     }
@@ -1048,14 +1304,22 @@ impl SessionManager {
     /// here first, whatever the secure store does: the app stops using it, tells the
     /// WebView, deletes the stored copy (or marks it for deletion when the store
     /// refuses), then revokes the sign-in on the server with the token it held, within
-    /// a bounded wait. A stored account not in use needs the store to read its token.
-    pub async fn sign_out(&self, id: &str) -> Result<(), AuthFailure> {
+    /// a bounded wait. A stored account not in use needs the store to read its token;
+    /// when it cannot, nothing is signed out and this fails with `SecureStore`.
+    ///
+    /// Resolves with what is left on the device when the store refused the deletion:
+    /// `LocalCopyPending` (marked, never restored) or `LocalCopyKept` (not even marked,
+    /// so a restart may bring it back). The active account's session carries the same
+    /// notice. None when the copy was deleted.
+    pub async fn sign_out(&self, id: &str) -> Result<Option<SignedOutNotice>, AuthFailure> {
         let mut active = self.active.lock().await;
+        let notice;
         let held = if let Some(ended) = active.take_if(|a| a.record.id == id) {
             // Tell the WebView at once; the store call below can block.
             self.publish(&active, None);
-            if let Some(notice) = notice_for(self.remove_stored(&ended.record).await) {
-                self.publish(&active, Some(notice));
+            notice = notice_for(self.remove_stored(&ended.record).await);
+            if notice.is_some() {
+                self.publish(&active, notice);
             }
             Some((ended.issuer, ended.refresh))
         } else {
@@ -1067,15 +1331,16 @@ impl SessionManager {
                 .ok_or(AuthFailure::Failed)?;
             if self.is_marked(&record) {
                 // Already signed out; only the local deletion is waiting for the store.
-                return Ok(());
+                // The mark may exist only in memory (its tombstone write failed): write it
+                // again and say whether a restart could still bring the account back.
+                let removal = if self.save_tombstones() {
+                    Removal::Marked
+                } else {
+                    Removal::Kept
+                };
+                return Ok(notice_for(removal));
             }
-            if self.remove_stored(&record).await != Removal::Deleted {
-                drop(active);
-                if let Ok(issuer) = (self.host.resolve_issuer)("self-hosted", &record.issuer) {
-                    self.revoke(&issuer, &refresh).await;
-                }
-                return Err(AuthFailure::SecureStore);
-            }
+            notice = notice_for(self.remove_stored(&record).await);
             (self.host.resolve_issuer)("self-hosted", &record.issuer)
                 .ok()
                 .map(|issuer| (issuer, refresh))
@@ -1084,14 +1349,15 @@ impl SessionManager {
         if let Some((issuer, refresh)) = held {
             self.revoke(&issuer, &refresh).await;
         }
-        Ok(())
+        Ok(notice)
     }
 
     /// Rotate `account`'s tokens. Callers hold the session lock, so refreshes never overlap.
     async fn refresh(&self, account: &mut Active) -> Result<Secret, RefreshError> {
         let api = &self.host.api;
         let mut answer = api.refresh(&account.issuer, &account.refresh).await;
-        let lost = matches!(answer, Err(ApiError::Network));
+        // An answer that could not be read is as good as lost: the token may have rotated.
+        let lost = matches!(answer, Err(ApiError::Network | ApiError::Unreadable));
         if lost {
             // The server may have rotated the token and the answer been lost on the way.
             // Asking again with the same token settles it now: either the first request
@@ -1197,18 +1463,37 @@ impl SessionManager {
         })
     }
 
+    /// Start a read the app may cancel under `id`; a read without an id runs to the end.
+    fn start_read(&self, id: Option<&str>) -> Result<Option<Running<'_>>, ClientError> {
+        id.map(|id| self.reads.start(id))
+            .transpose()
+            .map_err(ClientError::invalid)
+    }
+
+    /// Cancel the read started under `id`, or the one that starts under it next: its
+    /// request is dropped, which ends it. Side effects never have an id.
+    pub fn cancel_read(&self, id: &str) {
+        self.reads.cancel(id);
+    }
+
     /// Run a relay call with the current token; after a 401 retry once with a fresh
-    /// one, as the same account only.
-    async fn call<F, Fut>(&self, side_effect: bool, request: F) -> Result<Value, ClientError>
+    /// one, as the same account only. A cancelled read drops only its request to the
+    /// client API, never a token refresh: a refresh dropped after the server rotated the
+    /// token would lose the sign-in.
+    async fn call<T, F, Fut>(&self, kind: Call<'_>, request: F) -> Result<T, ClientError>
     where
         F: Fn(Issuer, Secret) -> Fut,
-        Fut: std::future::Future<Output = Result<Value, ApiError>>,
+        Fut: std::future::Future<Output = Result<T, ApiError>>,
     {
+        let (side_effect, read) = match kind {
+            Call::Read(read) => (false, read),
+            Call::SideEffect => (true, None),
+        };
         let (issuer, token, generation) = self.bearer(None).await?;
-        let answer = match request(issuer, token.clone()).await {
+        let answer = match unless_cancelled(read, request(issuer, token.clone())).await? {
             Err(e) if e.status() == Some(401) => {
                 let (issuer, token, _) = self.bearer(Some((generation, &token))).await?;
-                request(issuer, token).await
+                unless_cancelled(read, request(issuer, token)).await?
             }
             other => other,
         };
@@ -1216,26 +1501,65 @@ impl SessionManager {
         answer.map_err(|e| map_api_error(&e, side_effect))
     }
 
-    pub async fn workspaces(&self) -> Result<Value, ClientError> {
+    pub async fn workspaces(&self, id: Option<&str>) -> Result<Value, ClientError> {
+        let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(false, |issuer, token| async move {
+        self.call(Call::Read(read.as_ref()), |issuer, token| async move {
             api.get_json(&issuer, "/api/client/v1/workspaces", &[], &token)
                 .await
         })
         .await
     }
 
-    pub async fn agents(&self, workspace_id: &str) -> Result<Value, ClientError> {
+    pub async fn agents(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
         let path = workspace_path(workspace_id, "agents")?;
+        let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(false, |issuer, token| {
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
             let path = path.clone();
             async move { api.get_json(&issuer, &path, &[], &token).await }
         })
         .await
     }
 
-    pub async fn sessions(&self, request: &SessionsRequest) -> Result<Value, ClientError> {
+    /// The workspace's capability read. Advisory: the app shows or explains features from
+    /// it, and every route still re-checks its scope, permission and flags. A success answer
+    /// whose whole body is not JSON (an older server without the route answering with a page)
+    /// fails with the relay code `not_json`, which the app reads as "no such route".
+    pub async fn capabilities(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "capabilities")?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        let answer = self
+            .call(Call::Read(read.as_ref()), |issuer, token| {
+                let path = path.clone();
+                async move {
+                    let answer = api.get_json_if_json(&issuer, &path, &token).await;
+                    // Only for the server this read went to.
+                    if let Ok(Some(read)) = &answer {
+                        if tls_pins::capability_off(read) {
+                            self.server_trust_off(&issuer);
+                        }
+                    }
+                    answer
+                }
+            })
+            .await?;
+        answer.ok_or_else(|| {
+            ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+                .with_relay_code("not_json")
+        })
+    }
+
+    pub async fn sessions(
+        &self,
+        request: &SessionsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "sessions")?;
         let mut query = vec![
             (
@@ -1253,17 +1577,22 @@ impl SessionManager {
             }
             query.push(("agent_key", agent_key.clone()));
         }
+        let read = self.start_read(id)?;
         let api = &self.host.api;
-        self.call(false, |issuer, token| {
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
             let (path, query) = (path.clone(), query.clone());
             async move { api.get_json(&issuer, &path, &query, &token).await }
         })
         .await
     }
 
-    pub async fn history(&self, request: &HistoryRequest) -> Result<Value, ClientError> {
+    pub async fn history(
+        &self,
+        request: &HistoryRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/history")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(cursor) = &request.cursor {
             check_text(cursor, 512, "cursor")?;
@@ -1272,12 +1601,31 @@ impl SessionManager {
         if let Some(limit) = request.limit {
             body["limit"] = json!(limit.clamp(1, 200));
         }
-        self.post(path, body, false).await
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
+    }
+
+    /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key
+    /// is the one path segment the app supplies, so it is checked and encoded here.
+    pub async fn run_status(
+        &self,
+        request: &RunStatusRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let segment = session_key_segment(&request.session_key)?;
+        let path = workspace_path(&request.workspace_id, &format!("sessions/{segment}/status"))?;
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let path = path.clone();
+            async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
     }
 
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
-        check_text(&request.session_key, 256, "session key")?;
+        check_session_key(&request.session_key)?;
         let mut body = json!({ "session_key": request.session_key });
         if let Some(run_id) = &request.run_id {
             check_text(run_id, 256, "run id")?;
@@ -1289,19 +1637,39 @@ impl SessionManager {
             }
             body["agent_key"] = json!(agent_key);
         }
-        self.post(path, body, true).await
+        self.post(path, body, Call::SideEffect).await
     }
 
-    async fn post(
-        &self,
-        path: String,
-        body: Value,
-        side_effect: bool,
-    ) -> Result<Value, ClientError> {
+    async fn post(&self, path: String, body: Value, kind: Call<'_>) -> Result<Value, ClientError> {
         let api = &self.host.api;
-        self.call(side_effect, |issuer, token| {
+        self.call(kind, |issuer, token| {
             let (path, body) = (path.clone(), body.clone());
             async move { api.post_json(&issuer, &path, &body, &token).await }
+        })
+        .await
+    }
+
+    /// Upload one chat file and answer the server's reference to it. Cancellable under
+    /// `meta.request_id` like a read: its only effect is a stored file that nothing names
+    /// until a turn does, so a stopped upload leaves nothing a person sees. A 401 sends it
+    /// once more with a fresh token, as the same account only; the refused request stored
+    /// nothing.
+    pub async fn upload(
+        &self,
+        meta: &UploadMeta,
+        bytes: Bytes,
+        progress: Progress,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&meta.workspace_id, "chat/media")?;
+        check_file(&bytes).map_err(ClientError::invalid)?;
+        let read = self.start_read(Some(&meta.request_id))?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, bytes, progress) = (path.clone(), bytes.clone(), progress.clone());
+            async move {
+                api.upload(&issuer, &path, meta, bytes, &token, progress)
+                    .await
+            }
         })
         .await
     }
@@ -1325,8 +1693,13 @@ impl SessionManager {
             body["agent_key"] = json!(agent_key);
         }
         if let Some(session_key) = &request.session_key {
-            check_text(session_key, 256, "session key")?;
+            check_session_key(session_key)?;
             body["session_key"] = json!(session_key);
+        }
+        // An empty list is no media: a plain turn never names `media`.
+        if let Some(media) = request.media.as_deref().filter(|m| !m.is_empty()) {
+            check_media(media).map_err(ClientError::invalid)?;
+            body["media"] = json!(media);
         }
         let api = &self.host.api;
         let (issuer, token, generation) = self.bearer(None).await?;
@@ -1374,6 +1747,13 @@ pub struct HistoryRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunStatusRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AbortRequest {
     pub workspace_id: String,
     pub session_key: String,
@@ -1388,6 +1768,23 @@ pub struct StreamRequest {
     pub message: String,
     pub agent_key: Option<String>,
     pub session_key: Option<String>,
+    /// Files uploaded for this turn, by the references the server answered.
+    #[serde(default)]
+    pub media: Option<Vec<MediaRef>>,
+}
+
+/// The first workspace this member can open now (active or ready), as the web app picks.
+/// One still being set up is skipped: the app lists workspaces again until one opens.
+pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
+    list.iter()
+        .filter(|w| w["status"] == "active" || w["status"] == "ready")
+        .find_map(|w| {
+            let id = w["id"].as_str()?;
+            valid_segment(id).then(|| WorkspaceRef {
+                id: id.to_string(),
+                name: w["name"].as_str().unwrap_or(id).to_string(),
+            })
+        })
 }
 
 fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
@@ -1395,6 +1792,48 @@ fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError>
         return Err(ClientError::invalid("invalid workspace id"));
     }
     Ok(format!("/api/client/v1/workspaces/{workspace_id}/{tail}"))
+}
+
+/// The longest session key taken, in a body or a path, as the web relay takes it.
+const SESSION_KEY_MAX: usize = 512;
+
+/// The one session-key rule, as the web clients and the Worker apply it
+/// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
+/// control character or dot segment; and no `%` that does not begin an escape of two hex
+/// digits. Sending, history, stop and the status read all take a key under it.
+fn check_session_key(key: &str) -> Result<(), ClientError> {
+    let bytes = key.as_bytes();
+    let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
+        b == b'%'
+            && !(bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit))
+    });
+    if key.is_empty()
+        || key.chars().count() > SESSION_KEY_MAX
+        || key == "."
+        || key == ".."
+        || bare_percent
+        || key.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return Err(ClientError::invalid("invalid session key"));
+    }
+    Ok(())
+}
+
+/// A session key as one path segment. Keys hold colons, so every byte outside the
+/// unreserved set is percent-encoded; a key outside the rule (`check_session_key`) is refused
+/// rather than escaped, because it could only ever name another path.
+pub(crate) fn session_key_segment(key: &str) -> Result<String, ClientError> {
+    check_session_key(key)?;
+    let mut segment = String::with_capacity(key.len() * 3);
+    for byte in key.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            segment.push(char::from(byte));
+        } else {
+            segment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(segment)
 }
 
 fn check_text(value: &str, max: usize, what: &str) -> Result<(), ClientError> {
@@ -1445,7 +1884,12 @@ fn expiry(expires_in: u64) -> Instant {
 fn new_sign_in_id() -> Option<String> {
     let mut bytes = [0u8; 12];
     getrandom::fill(&mut bytes).ok()?;
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    let mut id = String::with_capacity(24);
+    for b in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(id, "{b:02x}");
+    }
+    Some(id)
 }
 
 fn now_ms() -> u64 {
@@ -1457,4 +1901,206 @@ fn now_ms() -> u64 {
 
 fn duration_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// What enrolling this installation for Computer Use sends: the install key's public half
+/// (`ed25519:` and standard base64) and what the installation is.
+pub struct ComputerEnrollment<'a> {
+    pub public_key: &'a str,
+    pub platform: &'a str,
+    pub broker_version: &'a str,
+}
+
+/// A relay key for one enrolled installation. The key is a credential: it has no `Display`
+/// or `Serialize`, its `Debug` shows nothing of it, and it goes only to the broker.
+pub struct ComputerTicket {
+    pub device_id: String,
+    pub relay_key: Secret,
+    /// The Gateway's socket, when the server names one.
+    pub ws_url: Option<String>,
+}
+
+impl std::fmt::Debug for ComputerTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComputerTicket")
+            .field("device_id", &self.device_id)
+            .field("relay_key", &"..")
+            .field("ws_url", &self.ws_url)
+            .finish()
+    }
+}
+
+/// The longest relay key taken, as the broker bounds it.
+const MAX_RELAY_KEY_BYTES: usize = 4096;
+/// The longest socket URL taken, as the broker bounds it.
+const MAX_WS_URL_BYTES: usize = 2048;
+
+impl SessionManager {
+    /// Enrol this installation's install key in a workspace for the signed-in person and
+    /// answer its device id. Enrolling the same key again answers the same device.
+    pub async fn computer_enroll(
+        &self,
+        workspace_id: &str,
+        enrollment: &ComputerEnrollment<'_>,
+    ) -> Result<String, ClientError> {
+        let path = workspace_path(workspace_id, "computer/enroll")?;
+        let body = json!({
+            "public_key": enrollment.public_key,
+            "platform": enrollment.platform,
+            "broker_version": enrollment.broker_version,
+        });
+        let answer = self
+            .post(path, body, Call::SideEffect)
+            .await
+            .map_err(computer_error)?;
+        enrolled_device(&answer).ok_or_else(computer_unreadable)
+    }
+
+    /// A short-lived relay key for an enrolled installation. The key it replaces is revoked
+    /// by the server.
+    pub async fn computer_ticket(
+        &self,
+        workspace_id: &str,
+        device_id: &str,
+    ) -> Result<ComputerTicket, ClientError> {
+        let path = workspace_path(workspace_id, "computer/ticket")?;
+        if !valid_device_id(device_id) {
+            return Err(ClientError::invalid("invalid device id"));
+        }
+        let body = json!({ "device_id": device_id });
+        let answer = self
+            .post(path, body, Call::SideEffect)
+            .await
+            .map_err(computer_error)?;
+        computer_ticket_from(&answer, device_id).ok_or_else(computer_unreadable)
+    }
+}
+
+/// A Computer Use refusal in fixed words: the code and the relay code stay, so the host can
+/// tell an off switch from a failure, and nothing of the server's text is kept.
+fn computer_error(error: ClientError) -> ClientError {
+    let relay = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("relay_code"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let status = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("status"))
+        .cloned();
+    let mut out = ClientError::new(error.code, "The server refused the Computer Use request.");
+    out.retryable = error.retryable;
+    out.retry_after_ms = error.retry_after_ms;
+    out.details = Some(match status {
+        Some(status) => json!({ "relay_code": relay, "status": status }),
+        None => json!({ "relay_code": relay }),
+    });
+    out
+}
+
+fn computer_unreadable() -> ClientError {
+    ClientError::new("UNAVAILABLE", "The server gave an unexpected answer.")
+        .with_relay_code(UNEXPECTED_ANSWER)
+}
+
+/// An id the broker takes as a device id: ASCII letters, digits and `.` `_` `:` `-`, at
+/// most 128 bytes.
+fn valid_device_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `{device: {id, ...}, created}`: the enrolled device id.
+fn enrolled_device(answer: &Value) -> Option<String> {
+    let id = answer.get("device")?.get("id")?.as_str()?;
+    valid_device_id(id).then(|| id.to_string())
+}
+
+/// `{device_id, api_key: {id, key, expires_at}, ws_url?}`, for the device asked about. The
+/// key must be printable ASCII within the broker's bound; `ws_url` is kept as given, within
+/// its bound, for the host to check.
+fn computer_ticket_from(answer: &Value, device_id: &str) -> Option<ComputerTicket> {
+    if answer.get("device_id")?.as_str()? != device_id {
+        return None;
+    }
+    let key = answer.get("api_key")?.get("key")?.as_str()?;
+    if !(1..=MAX_RELAY_KEY_BYTES).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return None;
+    }
+    let ws_url = match answer.get("ws_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(url)) if url.len() <= MAX_WS_URL_BYTES => Some(url.clone()),
+        Some(_) => return None,
+    };
+    Some(ComputerTicket {
+        device_id: device_id.to_string(),
+        relay_key: Secret::new(key.to_string()),
+        ws_url,
+    })
+}
+
+#[cfg(test)]
+mod computer_tests {
+    use super::*;
+
+    const DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+
+    #[test]
+    fn reads_the_enrolled_device_id() {
+        let answer = json!({ "device": { "id": DEVICE, "name": "Mac", "platform": "macos" }, "created": true });
+        assert_eq!(enrolled_device(&answer).as_deref(), Some(DEVICE));
+        assert_eq!(enrolled_device(&json!({ "device": { "id": "a b" } })), None);
+        assert_eq!(enrolled_device(&json!({ "id": DEVICE })), None);
+    }
+
+    #[test]
+    fn reads_a_ticket_and_never_shows_its_key() {
+        let answer = json!({ "device_id": DEVICE, "api_key": { "id": "k1", "key": "rk_secret_value", "expires_at": "x" }, "ws_url": "wss://gw.example/ws" });
+        let ticket = computer_ticket_from(&answer, DEVICE).unwrap();
+        assert_eq!(ticket.relay_key.expose(), "rk_secret_value");
+        assert_eq!(ticket.ws_url.as_deref(), Some("wss://gw.example/ws"));
+        let shown = format!("{ticket:?}");
+        assert!(!shown.contains("rk_secret_value"), "{shown}");
+
+        let no_url = json!({ "device_id": DEVICE, "api_key": { "key": "rk" } });
+        assert_eq!(computer_ticket_from(&no_url, DEVICE).unwrap().ws_url, None);
+        // Another device, a key with a space or none, or a ws_url that is not text: refused.
+        assert!(computer_ticket_from(&answer, "other").is_none());
+        for bad in [
+            json!({ "device_id": DEVICE, "api_key": { "key": "has space" } }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "" } }),
+            json!({ "device_id": DEVICE, "api_key": {} }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "rk" }, "ws_url": 7 }),
+            json!({ "device_id": DEVICE, "api_key": { "key": "k".repeat(MAX_RELAY_KEY_BYTES + 1) } }),
+        ] {
+            assert!(computer_ticket_from(&bad, DEVICE).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_codes_and_none_of_the_server_text() {
+        let server = ApiError::Status {
+            status: 404,
+            code: "client_unavailable".into(),
+            message: "server text rk_secret_value".into(),
+            retry_after_seconds: None,
+            reason: Some("computer_use_disabled".into()),
+        };
+        let refused = computer_error(map_api_error(&server, true));
+        assert_eq!(refused.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            refused.message,
+            "The server refused the Computer Use request."
+        );
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
 }

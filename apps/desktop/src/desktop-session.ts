@@ -10,17 +10,29 @@ import {
   type SignInSession,
 } from "@dewee/app-core";
 import {
-  type Capabilities,
+  appViewOrigin,
+  ClientError,
+  type ClientMethod,
   type ConnectionState,
-  createCapabilities,
+  createServerCapabilities,
   defineMessages,
   Emitter,
   type ErrorShape,
   type Locale,
+  NoAnswerError,
+  type RequestOptions,
   RpcError,
+  recheckOnRefusal,
+  type ServerCapabilities,
   type Transport,
   translate,
 } from "@dewee/core";
+import { createDesktopChat, type DesktopChat } from "./desktop-chat";
+
+/** The host's relay code for a call that got no answer at all from the server. */
+const NO_ANSWER = "no_answer";
+/** The host's relay code for a call whose answer came but could not be read. */
+const UNEXPECTED_ANSWER = "unexpected_answer";
 
 /**
  * What this module needs from the native host. `main.tsx` passes the Tauri functions;
@@ -32,15 +44,46 @@ export interface HostBridge {
   listen<T>(event: string, handler: (payload: T) => void): Promise<() => void>;
   /** A channel the host sends values on while a command runs. */
   channel<T>(onMessage: (value: T) => void): unknown;
+  /**
+   * Runs `command` with `body` as its raw bytes and `meta` as its form-encoded metadata;
+   * values the host sends while it runs go to `onProgress`.
+   */
+  invokeBytes<T>(command: string, body: Uint8Array, meta: Record<string, string>, onProgress: (value: unknown) => void): Promise<T>;
 }
 
 /** The event the host sends on every session change, including expiry and revocation. */
 export const SESSION_EVENT = "dewee://session";
 
+/**
+ * The host's last message on a chat turn's channel. Channel messages keep their order, but
+ * the command's answer may arrive before them, so a turn settles only once this marker came.
+ */
+export const STREAM_END = "dewee-host.stream-end";
+
+/** How long a turn whose command already settled waits for the end marker. */
+export const STREAM_END_GRACE_MS = 1000;
+
+/**
+ * The origin mini-app views are served from (the host's `dewee-app` scheme), or null on
+ * platforms where the host serves none. Panels open only with an origin; without one
+ * they show their "off" notice. Anything the shared origin rules refuse, the app's own
+ * origin, or a host that cannot answer counts as none, so a fault keeps panels off
+ * rather than opening them.
+ */
+export async function loadAppViewOrigin(bridge: HostBridge, appOrigin: string): Promise<string | null> {
+  try {
+    const value = await bridge.invoke<unknown>("app_view_origin");
+    return typeof value === "string" ? appViewOrigin(value, appOrigin) : null;
+  } catch {
+    return null;
+  }
+}
+
 interface Snapshot {
   generation: number;
   session: SignInSession;
   secureStore?: unknown;
+  secureStoreEntry?: unknown;
 }
 
 /** One event of a chat turn, forwarded unchanged from the server. */
@@ -49,28 +92,58 @@ export interface StreamFrame {
   data: unknown;
 }
 
+/** How a read is asked for: its `signal` stops the wait and cancels the host's request. */
+export type ReadOptions = Pick<RequestOptions, "signal">;
+
+/** How an upload is asked for: its `signal` stops it, and `onProgress` follows its bytes. */
+export type UploadOptions = Pick<RequestOptions, "signal" | "onProgress">;
+
 /**
  * The client API relay, run by the native host with the session's credentials. Answers
  * are the server's JSON; failures reject with `RpcError` in the client's error codes.
+ * Reads take a signal; side effects (a stop, a chat turn) take none, because one that
+ * was sent cannot be withdrawn.
  */
 export interface ClientRelay {
-  workspaces(): Promise<unknown>;
-  agents(workspaceId: string): Promise<unknown>;
-  sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }): Promise<unknown>;
-  history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }): Promise<unknown>;
+  workspaces(options?: ReadOptions): Promise<unknown>;
+  agents(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  /** The workspace's capability read: advisory, every route re-checks on its own. */
+  capabilities(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  sessions(request: { workspaceId: string; agentKey?: string; limit?: number; offset?: number }, options?: ReadOptions): Promise<unknown>;
+  history(request: { workspaceId: string; sessionKey: string; cursor?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /** Whether a run is in flight in one conversation: the server's `{running, run_id}`. */
+  runStatus(request: { workspaceId: string; sessionKey: string }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
-  /** Send a chat turn; resolves when the turn's stream ends. Never resent on failure. */
+  /**
+   * Send a chat turn; resolves when the turn's stream ends, after its last frame was
+   * delivered. Never resent on failure.
+   */
   stream(
-    request: { workspaceId: string; message: string; agentKey?: string; sessionKey?: string },
+    request: {
+      workspaceId: string;
+      message: string;
+      agentKey?: string;
+      sessionKey?: string;
+      media?: { path: string; filename: string; mime_type?: string }[];
+    },
     onFrame: (frame: StreamFrame) => void,
   ): Promise<void>;
+  /**
+   * Upload one chat file; resolves with the server's answer (its reference to the stored
+   * file). Its signal stops it, like a read's.
+   */
+  /** `type`: the file's type as the WebView knows it (`File.type`); the host guesses one from the name when it is empty. */
+  upload(request: { workspaceId: string; fileName: string; type?: string; bytes: Uint8Array }, options?: UploadOptions): Promise<unknown>;
 }
 
 export interface DesktopSession {
   adapter: SignInAdapter;
   transport: Transport;
-  capabilities: Capabilities;
+  /** Built from the server's capability read for the signed-in account and its workspace. */
+  capabilities: ServerCapabilities;
   relay: ClientRelay;
+  /** The workspace the signed-in account works in: its own, else the first open one listed. */
+  workspace(signal?: AbortSignal): Promise<string>;
 }
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
@@ -83,6 +156,7 @@ const REASONS: ReadonlySet<string> = new Set<SignInError>([
   "secure-store",
   "account-limit",
   "local-check",
+  "managed-server",
   "failed",
 ]);
 const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([
@@ -93,6 +167,8 @@ const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([
   "ended-for-safety",
 ]);
 const STORES: ReadonlySet<string> = new Set<SecureStoreKind>(["keychain", "credential-manager", "secret-service"]);
+/** A secure-store entry name as the host reports it: the app identifier. */
+const STORE_ENTRY = /^[a-z0-9][a-z0-9.-]{0,99}$/;
 
 const messages = defineMessages({
   en: {
@@ -124,15 +200,39 @@ function toSignInError(error: unknown): Error {
  * `ACCOUNT_CHANGED` means the active account changed while the request ran: the host
  * sent nothing more and dropped any answer. It classifies as `unknown` with its code
  * kept, so the screen that sent the request decides what to do; its message is shown
- * in the app's language.
+ * in the app's language. A call the host marks `no_answer` (no answer came from the
+ * server) becomes a `NoAnswerError`, and one it marks `unexpected_answer` (an answer
+ * came but could not be read) the `unexpected-answer` client error the web client uses;
+ * both keep the host's code.
+ *
+ * Anything else is the IPC layer refusing the call (a permission the app lacks, arguments
+ * the command does not accept, an unknown command): the host did answer, and asking again
+ * fails the same way, so it stays a plain `RpcError` without a code, never a no-answer.
  */
 function toRpcError(error: unknown, locale: Locale): RpcError {
   if (typeof error === "object" && error !== null && "code" in error) {
     const shape = error as ErrorShape;
     if (shape.code === "ACCOUNT_CHANGED") return new RpcError({ ...shape, message: translate(messages, locale, "accountChanged") });
+    const details: unknown = shape.details;
+    const relayCode = typeof details === "object" && details !== null ? (details as { relay_code?: unknown }).relay_code : undefined;
+    if (relayCode === NO_ANSWER) return new NoAnswerError(shape);
+    if (relayCode === UNEXPECTED_ANSWER) return new ClientError("unexpected-answer", shape);
     return new RpcError(shape);
   }
-  return new RpcError({ code: "", message: typeof error === "string" ? error : "The app could not reach its native host." });
+  return new RpcError({ code: "", message: typeof error === "string" ? error : "The app's native host refused the call." });
+}
+
+/**
+ * A request id no other read shares, even one from before a reload. `randomUUID` needs a
+ * secure context, which the app's WebView is; the fallback keeps a read working where it
+ * is missing.
+ */
+function newRequestId(): string {
+  const id = globalThis.crypto?.randomUUID?.();
+  if (id) return id;
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 function isSnapshot(value: unknown): value is Snapshot {
@@ -170,17 +270,27 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const states = new Emitter<ConnectionState>();
   let current: Snapshot = { generation: -1, session: SIGNED_OUT };
   let secureStore: SecureStoreKind | undefined;
+  let secureStoreEntry: string | undefined;
   const stateOf = (session: SignInSession): ConnectionState => (session.status === "signed-in" ? "connected" : "signed-out");
+  /** Set once the relay exists; a session change before that has no turn to stop. */
+  let chat: DesktopChat | null = null;
+  /** Set with the relay; a session change before that has no map to drop. */
+  let capabilities: ServerCapabilities | null = null;
 
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
     if (!isSnapshot(next) || next.generation <= current.generation) return;
     if (typeof next.secureStore === "string" && STORES.has(next.secureStore)) secureStore = next.secureStore as SecureStoreKind;
+    if (typeof next.secureStoreEntry === "string" && STORE_ENTRY.test(next.secureStoreEntry)) secureStoreEntry = next.secureStoreEntry;
     const session = sessionOf(next.session);
     const changed = JSON.stringify(session) !== JSON.stringify(current.session);
     // Same content keeps the same object: it is a useSyncExternalStore snapshot.
     current = { generation: next.generation, session: changed ? session : current.session };
     if (!changed) return;
+    // A running turn belongs to the session it was sent in: it delivers nothing more.
+    chat?.cut();
+    // Nor is the previous account's or workspace's capability map shown any longer.
+    capabilities?.sync();
     // The transport reports the new state before anyone hears of the change.
     states.emit(stateOf(current.session));
     for (const listener of [...listeners]) {
@@ -200,6 +310,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const adapter: SignInAdapter = {
     get secureStore() {
       return secureStore;
+    },
+    get secureStoreEntry() {
+      return secureStoreEntry;
     },
     async discover(origin, kind, signal) {
       try {
@@ -228,6 +341,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
         // A sign-in it finished first stays: signing that account out here would also
         // remove an account this device already kept.
         await sync();
+        // A new sign-in may grant what the previous one did not, even for the same account.
+        capabilities?.refresh();
         if (signal.aborted) throw abortError();
         return account;
       } catch (error) {
@@ -266,7 +381,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     async signOut(accountId, signal) {
       if (signal.aborted) throw abortError();
       try {
-        await bridge.invoke("auth_sign_out", { accountId });
+        const notice = await bridge.invoke<unknown>("auth_sign_out", { accountId });
+        return notice === "local-copy-pending" || notice === "local-copy-kept" ? notice : undefined;
       } catch (error) {
         throw toSignInError(error);
       } finally {
@@ -275,40 +391,132 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     },
   };
 
-  const transport: Transport = {
-    kind: "desktop",
-    async request<T>(method: string): Promise<T> {
-      if (current.session.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
-      // The desktop app reaches the server through the typed client relay, not Gateway RPC.
-      throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
-    },
-    subscribe: () => () => {},
-    onState: (listener) => states.on(listener),
-    state: () => stateOf(current.session),
-    dispose() {
-      stopListening();
-      states.clear();
-      listeners.clear();
-    },
-  };
-
   const relay = <T>(command: string, args?: Record<string, unknown>) =>
     bridge.invoke<T>(command, args).catch((error: unknown) => {
       throw toRpcError(error, locale());
     });
 
+  /**
+   * A read the caller may stop waiting for. Its signal rejects the wait with an
+   * `AbortError` and asks the host to cancel the request under a fresh id; the host keeps
+   * a cancel that arrives before the read, so the order of the two commands does not
+   * matter. An id is random, so one from before a reload never matches a new read.
+   * Never throws: every failure is a rejected promise.
+   */
+  const read = async <T>(command: string, args: Record<string, unknown>, signal: AbortSignal | undefined): Promise<T> => {
+    if (!signal) return relay<T>(command, args);
+    if (signal.aborted) throw abortError();
+    const requestId = newRequestId();
+    const cancel = () => void bridge.invoke("client_cancel", { requestId }).catch(() => undefined);
+    signal.addEventListener("abort", cancel, { once: true });
+    return untilAborted(relay<T>(command, { ...args, requestId }), signal).finally(() => signal.removeEventListener("abort", cancel));
+  };
+
+  /**
+   * A chat turn: frames go to `onFrame` until the host's end marker, which it sends after
+   * the last one. The turn settles only once the command settled and the marker came, or
+   * the marker is overdue, so no frame is delivered after the turn ended.
+   */
+  const streamed = async (request: Parameters<ClientRelay["stream"]>[0], onFrame: (frame: StreamFrame) => void): Promise<void> => {
+    let marked: () => void = () => {};
+    const ended = new Promise<void>((resolve) => {
+      marked = resolve;
+    });
+    let settled = false;
+    const onEvent = bridge.channel<StreamFrame>((frame) => {
+      if (settled) return;
+      if (typeof frame === "object" && frame !== null && frame.event === STREAM_END) marked();
+      else onFrame(frame);
+    });
+    try {
+      await relay<void>("client_stream", { request, onEvent });
+    } finally {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const overdue = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, STREAM_END_GRACE_MS);
+      });
+      await Promise.race([ended, overdue]);
+      clearTimeout(timer);
+      // A frame later than the marker's grace belongs to a turn that already ended.
+      settled = true;
+    }
+  };
+
+  /**
+   * One chat file to the host, as raw bytes: the WebView never names a path for the host to
+   * read. It always runs under a request id, so its signal cancels it as it cancels a read.
+   * Progress values that are not two whole numbers are ignored.
+   */
+  const uploaded = async (request: Parameters<ClientRelay["upload"]>[0], options: UploadOptions = {}): Promise<unknown> => {
+    const { signal, onProgress } = options;
+    if (signal?.aborted) throw abortError();
+    const requestId = newRequestId();
+    const meta: Record<string, string> = { workspace: request.workspaceId, name: request.fileName, request: requestId };
+    if (request.type) meta.type = request.type;
+    const progress = (value: unknown) => {
+      if (typeof value !== "object" || value === null) return;
+      const { sent, total } = value as { sent?: unknown; total?: unknown };
+      if (Number.isSafeInteger(sent) && Number.isSafeInteger(total)) onProgress?.(sent as number, total as number);
+    };
+    const sent = bridge.invokeBytes<unknown>("client_upload", request.bytes, meta, progress).catch((error: unknown) => {
+      throw toRpcError(error, locale());
+    });
+    if (!signal) return sent;
+    const cancel = () => void bridge.invoke("client_cancel", { requestId }).catch(() => undefined);
+    signal.addEventListener("abort", cancel, { once: true });
+    return untilAborted(sent, signal).finally(() => signal.removeEventListener("abort", cancel));
+  };
+
+  const clientRelay: ClientRelay = {
+    workspaces: (options) => read("client_workspaces", {}, options?.signal),
+    agents: (workspaceId, options) => read("client_agents", { workspaceId }, options?.signal),
+    capabilities: (workspaceId, options) => read("client_capabilities", { workspaceId }, options?.signal),
+    sessions: (request, options) => read("client_sessions", { request }, options?.signal),
+    history: (request, options) => read("client_history", { request }, options?.signal),
+    runStatus: (request, options) => read("client_run_status", { request }, options?.signal),
+    abort: (request) => relay("client_abort", { request }),
+    stream: streamed,
+    upload: uploaded,
+  };
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
+  chat = conversation;
+  const map = createServerCapabilities({
+    scope() {
+      const session = current.session;
+      return session.status === "signed-in" ? JSON.stringify([session.account.id, session.account.workspace?.id ?? null]) : null;
+    },
+    // The workspace the chat requests go to: the account's, else the first open one listed.
+    read: async (signal) => clientRelay.capabilities(await conversation.workspace(signal), { signal }),
+  });
+  capabilities = map;
+  map.sync();
+
+  const relayTransport: Transport = {
+    kind: "desktop",
+    async request<T>(method: ClientMethod, params?: unknown, options: RequestOptions = {}): Promise<T> {
+      if (current.session.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: `Sign in to use ${method}` });
+      return conversation.request<T>(method, params, options);
+    },
+    subscribe: (event, listener) => (event === "agent" ? conversation.onAgent(listener) : () => {}),
+    onState: (listener) => states.on(listener),
+    state: () => stateOf(current.session),
+    dispose() {
+      stopListening();
+      conversation.dispose();
+      map.dispose();
+      states.clear();
+      listeners.clear();
+    },
+  };
+
   return {
     adapter,
-    transport,
-    // Every feature stays gated until the client API and its capabilities are verified end to end.
-    capabilities: createCapabilities({}, "gated"),
-    relay: {
-      workspaces: () => relay("client_workspaces"),
-      agents: (workspaceId) => relay("client_agents", { workspaceId }),
-      sessions: (request) => relay("client_sessions", { request }),
-      history: (request) => relay("client_history", { request }),
-      abort: (request) => relay("client_abort", { request }),
-      stream: (request, onFrame) => relay<void>("client_stream", { request, onEvent: bridge.channel<StreamFrame>(onFrame) }),
-    },
+    // A route that refuses for a scope, a flag or a permission has the map read again.
+    transport: recheckOnRefusal(relayTransport, map),
+    // Chat, agents and conversations are on only while the server's capability read says so
+    // for this account and workspace; every other feature stays gated until it is wired.
+    capabilities: map,
+    relay: clientRelay,
+    workspace: (signal) => conversation.workspace(signal),
   };
 }

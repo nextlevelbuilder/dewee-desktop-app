@@ -1,7 +1,7 @@
 import type { Density, Locale, ThemePref } from "@dewee/core";
+import { Segmented } from "@dewee/ui";
 import { type ReactNode, useId, useSyncExternalStore } from "react";
 import { OFF_STYLE } from "../../features/start/off-control";
-import { Segmented } from "../../features/start/segmented";
 import { useRuntime, useT } from "../../runtime";
 import { settingsMessages } from "./messages";
 
@@ -87,7 +87,7 @@ export function AppearanceSection() {
       <b id="settings-appearance">{t("appearance")}</b>
       <div className="row wrap">
         <span className="grow s13">{t("theme")}</span>
-        <Segmented label={t("theme")} value={theme} options={themes} onChange={setTheme} />
+        <Segmented kind="radio" label={t("theme")} value={theme} options={themes} onChange={setTheme} />
       </div>
       <label className="row wrap">
         <span className="grow s13">{t("language")}</span>
@@ -115,7 +115,7 @@ export function AppearanceSection() {
             {t("densityHint")}
           </span>
         </span>
-        <Segmented label={t("density")} value={density} options={densities} onChange={setDensity} describedBy={densityHint} />
+        <Segmented kind="radio" label={t("density")} value={density} options={densities} onChange={setDensity} describedBy={densityHint} />
       </div>
       <ToggleRow label={t("drum")} hint={t("drumHint")} checked off />
       <ToggleRow label={t("reduceMotion")} hint={t("reduceMotionHint")} checked={reducedMotion} off />
