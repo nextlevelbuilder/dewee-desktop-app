@@ -75,7 +75,3 @@ Use plans/MVP.md for initial sequencing and plans/EVIDENCE.md for proof; full PR
 ## Before reporting completion
 
 List exact tests/commands, evidence and failures or not-run checks; verify all affected surfaces, trace parity and docs follow-up or explicit N/A; update plan/ADR/issue; report security and dependency blockers. Distinguish proposed, implemented, verified, deployed and shipped. Source of inspiration: current Dewee root and CCP development rules (reviewed 308e1ba); these are original desktop-adapted rules, not a copy of private repository text. Recheck upstream rules for cross-repo work and resolve contradictions with maintainers.
-
-## Effortless Adaptive Intelligence (post-MVP)
-
-Follow [design](docs/ADAPTIVE-INTELLIGENCE.md): goal-first defaults, progressive disclosure, measured end-to-end slices; reuse existing owners and Gateway authority. Protect reading anchor and complete scoped draft deterministically; optional suggestions/decisions never block or overwrite input. Per-consumer opt-in, explicit processor consent, safe bounded fallback and evidence before activation. No raw sensitive telemetry, new privilege or core release dependency. Local runtime adapters use the separately approved device/identity boundary, never arbitrary shell.
