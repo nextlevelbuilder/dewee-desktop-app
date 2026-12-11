@@ -1,0 +1,652 @@
+{
+  "$comment": "TEST-ONLY. Shared vectors for the core catalog v1 manifest validator and the composition refusals. `manifests` apply an RFC 6902 JSON Patch to test-catalog.manifest.json. `compositions` compile one A2UI 1.0 message against test-catalog.manifest.json, after its optional `catalogPatch`. Every host and the Gateway must reach the same result. Denial codes and refusal reasons are proposals.",
+  "manifests": [
+    { "name": "the test catalog manifest", "patch": [], "result": { "ok": true } },
+    {
+      "name": "a pure function the host does not implement still loads",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/functions/pluralize",
+          "value": { "kind": "pure", "returnType": "string", "allowedCallers": "rendererOnly", "requiresUserActivation": false, "args": {} }
+        }
+      ],
+      "result": { "ok": true }
+    },
+    {
+      "name": "toolCall without requiresUserActivation",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/requiresUserActivation", "value": false }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/requiresUserActivation" } }
+    },
+    {
+      "name": "dataSet without requiresUserActivation",
+      "patch": [{ "op": "replace", "path": "/functions/dataSet/requiresUserActivation", "value": false }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/dataSet/requiresUserActivation" } }
+    },
+    {
+      "name": "navOpen callable by the agent",
+      "patch": [{ "op": "replace", "path": "/functions/navOpen/allowedCallers", "value": "rendererOrAgent" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/navOpen/allowedCallers" } }
+    },
+    {
+      "name": "a pure function callable only by the agent",
+      "patch": [{ "op": "replace", "path": "/functions/regex/allowedCallers", "value": "agentOnly" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/regex/allowedCallers" } }
+    },
+    {
+      "name": "toolCall declared pure",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/kind", "value": "pure" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/kind" } }
+    },
+    {
+      "name": "an effect this build cannot dispatch",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/functions/sendEmail",
+          "value": { "kind": "effect", "returnType": "void", "allowedCallers": "rendererOnly", "requiresUserActivation": true, "args": {} }
+        }
+      ],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/sendEmail/kind" } }
+    },
+    {
+      "name": "a pure function requiring a gesture",
+      "patch": [{ "op": "replace", "path": "/functions/formatString/requiresUserActivation", "value": true }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/formatString/requiresUserActivation" } }
+    },
+    {
+      "name": "an expression argument on an effect",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args/name/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/name/type" } }
+    },
+    {
+      "name": "an action on a passive component",
+      "patch": [{ "op": "add", "path": "/components/Text/properties/onPress", "value": { "type": "action" } }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Text/properties/onPress/type" } }
+    },
+    {
+      "name": "an unknown property type",
+      "patch": [{ "op": "replace", "path": "/components/ChoicePicker/properties/options/type", "value": "dynamicOptions" }],
+      "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/components/ChoicePicker/properties/options/type" } }
+    },
+    {
+      "name": "picker options typed as a binding",
+      "patch": [{ "op": "replace", "path": "/components/ChoicePicker/properties/options/type", "value": "binding" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/ChoicePicker/properties/options/type" } }
+    },
+    {
+      "name": "picker options typed as a dynamic string",
+      "patch": [{ "op": "replace", "path": "/components/ChoicePicker/properties/options/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/ChoicePicker/properties/options/type" } }
+    },
+    {
+      "name": "table columns typed as a binding",
+      "patch": [{ "op": "replace", "path": "/components/Table/properties/columns/type", "value": "binding" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Table/properties/columns/type" } }
+    },
+    {
+      "name": "a passive component marked actionable",
+      "patch": [
+        { "op": "replace", "path": "/components/Text/actionable", "value": true },
+        { "op": "add", "path": "/components/Text/properties/onPress", "value": { "type": "action" } }
+      ],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Text/actionable" } }
+    },
+    {
+      "name": "the button marked passive",
+      "patch": [
+        { "op": "replace", "path": "/components/Button/actionable", "value": false },
+        { "op": "remove", "path": "/components/Button/properties/action" }
+      ],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Button/actionable" } }
+    },
+    {
+      "name": "a new component marked actionable",
+      "patch": [{ "op": "add", "path": "/components/Link", "value": { "actionable": true, "properties": { "action": { "type": "action" } } } }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/components/Link/actionable" } }
+    },
+    {
+      "name": "a formatString template typed as a dynamic string",
+      "patch": [{ "op": "replace", "path": "/functions/formatString/args/value/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/formatString/args/value/type" } }
+    },
+    {
+      "name": "a regex pattern typed as a dynamic string",
+      "patch": [{ "op": "replace", "path": "/functions/regex/args/pattern/type", "value": "dynamicString" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/regex/args/pattern/type" } }
+    },
+    {
+      "name": "a toolCall name typed as a value",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args/name/type", "value": "value" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/name/type" } }
+    },
+    {
+      "name": "a toolCall without a digest",
+      "patch": [{ "op": "remove", "path": "/functions/toolCall/args/digest" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/digest" } }
+    },
+    {
+      "name": "a toolCall with no arguments",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args", "value": {} }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/name" } }
+    },
+    {
+      "name": "an optional toolCall digest",
+      "patch": [{ "op": "replace", "path": "/functions/toolCall/args/digest/required", "value": false }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/digest/required" } }
+    },
+    {
+      "name": "an extra toolCall argument",
+      "patch": [{ "op": "add", "path": "/functions/toolCall/args/target", "value": { "type": "value" } }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/toolCall/args/target" } }
+    },
+    {
+      "name": "a dataSet target path typed as a value",
+      "patch": [{ "op": "replace", "path": "/functions/dataSet/args/path/type", "value": "value" }],
+      "result": { "ok": false, "denial": { "code": "rule_mismatch", "path": "/functions/dataSet/args/path/type" } }
+    },
+    {
+      "name": "a title of 200 code points that are 400 UTF-16 units",
+      "patch": [{ "op": "replace", "path": "/title", "value": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀" }],
+      "result": { "ok": true }
+    },
+    {
+      "name": "a variant with no values",
+      "patch": [{ "op": "remove", "path": "/components/Text/properties/variant/values" }],
+      "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/components/Text/properties/variant/values" } }
+    },
+    {
+      "name": "a reserved property name",
+      "patch": [{ "op": "add", "path": "/components/Text/properties/id", "value": { "type": "literalString" } }],
+      "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/components/Text/properties/id" } }
+    },
+    {
+      "name": "a component named Surface",
+      "patch": [{ "op": "add", "path": "/components/Surface", "value": { "actionable": false, "properties": {} } }],
+      "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/components/Surface" } }
+    },
+    {
+      "name": "an unknown manifest field",
+      "patch": [{ "op": "add", "path": "/basicCatalog", "value": true }],
+      "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/basicCatalog" } }
+    },
+    {
+      "name": "a newer manifest version",
+      "patch": [{ "op": "replace", "path": "/manifestVersion", "value": 2 }],
+      "result": { "ok": false, "denial": { "code": "manifest_version_unsupported", "path": "/manifestVersion" } }
+    },
+    {
+      "name": "another A2UI protocol version",
+      "patch": [{ "op": "replace", "path": "/protocolVersion", "value": "0.9" }],
+      "result": { "ok": false, "denial": { "code": "manifest_version_unsupported", "path": "/protocolVersion" } }
+    },
+    {
+      "name": "a version that is not a positive integer",
+      "patch": [{ "op": "replace", "path": "/version", "value": 0 }],
+      "result": { "ok": false, "denial": { "code": "manifest_malformed", "path": "/version" } }
+    }
+  ],
+  "compositions": [
+    {
+      "name": "a surface using text, a literal picker and a tool button",
+      "message": {
+        "version": "1.0",
+        "createSurface": {
+          "surfaceId": "s1",
+          "catalogId": "dewee.test:core-catalog-v1-TEST-ONLY",
+          "dataModel": { "choice": "a" },
+          "components": [
+            { "id": "root", "component": "Column", "children": ["title", "pick", "go"] },
+            { "id": "title", "component": "Text", "text": "Pick one", "variant": "heading" },
+            {
+              "id": "pick",
+              "component": "ChoicePicker",
+              "label": "Size",
+              "options": [
+                { "label": "Small", "value": "a" },
+                { "label": "Large", "value": "b" }
+              ],
+              "value": { "@path": "/choice" }
+            },
+            {
+              "id": "go",
+              "component": "Button",
+              "label": "Order",
+              "variant": "primary",
+              "@accessibility": { "label": "Order now", "live": "polite" },
+              "action": {
+                "functionCall": {
+                  "@call": "toolCall",
+                  "args": { "name": "orders.create", "digest": "sha256:00", "arguments": { "size": { "@path": "/choice" }, "count": 1 } }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "result": { "ok": true }
+    },
+    {
+      "name": "pure functions in passive bindings",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            { "id": "a", "component": "Text", "text": { "@call": "formatString", "args": { "value": "Total: ${/total}" } } },
+            {
+              "id": "b",
+              "component": "Text",
+              "text": { "@call": "formatString", "args": { "value": "ok" } },
+              "@accessibility": { "hidden": { "@call": "regex", "args": { "value": { "@path": "/code" }, "pattern": "^[A-Z]+$" } } }
+            },
+            {
+              "id": "c",
+              "component": "Chart",
+              "kind": "bar",
+              "series": { "@path": "/series" },
+              "label": { "@call": "equals", "args": { "left": { "@path": "/a" }, "right": "b" } }
+            }
+          ]
+        }
+      },
+      "result": { "ok": true }
+    },
+    {
+      "name": "a keyed list template, a table and an event with literal and bound context",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            { "id": "rows", "component": "List", "children": { "componentId": "row", "path": "/items" }, "itemKey": "id" },
+            { "id": "row", "component": "Text", "text": { "@path": "title" } },
+            {
+              "id": "t",
+              "component": "Table",
+              "rows": { "@path": "/items" },
+              "columns": [{ "label": "Title", "value": "title" }]
+            },
+            { "id": "ask", "component": "Button", "label": "Ask", "action": { "event": { "name": "ask", "context": { "q": { "@path": "/q" }, "n": 1, "tags": ["x"] } } } },
+            {
+              "id": "save",
+              "component": "Button",
+              "label": "Save",
+              "action": { "functionCall": { "@call": "dataSet", "args": { "path": "/saved", "value": { "@path": "/draft" } } } }
+            },
+            {
+              "id": "open",
+              "component": "Button",
+              "label": "Open",
+              "action": { "functionCall": { "@call": "navOpen", "args": { "url": "https://example.com/" } } }
+            }
+          ]
+        }
+      },
+      "result": { "ok": true }
+    },
+    {
+      "name": "a form with a text field",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            { "id": "f", "component": "Form", "children": ["name"] },
+            { "id": "name", "component": "TextField", "label": "Name", "value": { "@path": "/name" } }
+          ]
+        }
+      },
+      "result": { "ok": true }
+    },
+    { "name": "a data model update", "message": { "version": "1.0", "updateDataModel": { "surfaceId": "s1", "path": "/a", "value": 1 } }, "result": { "ok": true } },
+    { "name": "a surface delete", "message": { "version": "1.0", "deleteSurface": { "surfaceId": "s1" } }, "result": { "ok": true } },
+    {
+      "name": "sendDataModel true",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "sendDataModel": true } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "send_data_model", "path": "/createSurface/sendDataModel" } }
+    },
+    {
+      "name": "sendDataModel false",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "sendDataModel": false } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "send_data_model", "path": "/createSurface/sendDataModel" } }
+    },
+    {
+      "name": "a component outside the catalog",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "m", "component": "Modal" }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_component", "path": "/updateComponents/components/0/component" } }
+    },
+    {
+      "name": "the reserved Surface component",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "m", "component": "Surface", "child": "root" }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_component", "path": "/updateComponents/components/0/component" } }
+    },
+    {
+      "name": "a prototype name as a component",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "m", "component": "__proto__" }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_component", "path": "/updateComponents/components/0/component" } }
+    },
+    {
+      "name": "a call outside the function table",
+      "message": {
+        "version": "1.0",
+        "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": { "@call": "openUrl", "args": { "url": "https://example.com" } } }] }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_function", "path": "/updateComponents/components/0/text/@call" } }
+    },
+    {
+      "name": "a prototype name as a function",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": { "@call": "constructor" } }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_function", "path": "/updateComponents/components/0/text/@call" } }
+    },
+    {
+      "name": "the A2UI system function @index",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": { "@call": "@index" } }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_function", "path": "/updateComponents/components/0/text/@call" } }
+    },
+    {
+      "name": "a declared function the host does not implement",
+      "catalogPatch": [
+        {
+          "op": "add",
+          "path": "/functions/pluralize",
+          "value": { "kind": "pure", "returnType": "string", "allowedCallers": "rendererOnly", "requiresUserActivation": false, "args": {} }
+        }
+      ],
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": { "@call": "pluralize" } }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "function_not_implemented", "path": "/updateComponents/components/0/text/@call" } }
+    },
+    {
+      "name": "mediaPlay before the attachment pipeline",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "p", "component": "Button", "label": "Play", "action": { "functionCall": { "@call": "mediaPlay", "args": { "mediaRef": "att_1" } } } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "media_unavailable", "path": "/updateComponents/components/0/action/functionCall/@call" } }
+    },
+    {
+      "name": "the media widget before the attachment pipeline",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "m", "component": "Media", "mediaRef": "att_1", "alt": "Photo" }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "media_unavailable", "path": "/updateComponents/components/0/component" } }
+    },
+    {
+      "name": "picker options bound to a path",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "p", "component": "ChoicePicker", "label": "Pick", "options": { "@path": "/results" }, "value": { "@path": "/v" } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "options_not_literal", "path": "/updateComponents/components/0/options" } }
+    },
+    {
+      "name": "a picker option bound to a path",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "p",
+              "component": "ChoicePicker",
+              "label": "Pick",
+              "options": [{ "label": "A", "value": "a" }, { "@path": "/results/0" }],
+              "value": { "@path": "/v" }
+            }
+          ]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "options_not_literal", "path": "/updateComponents/components/0/options/1" } }
+    },
+    {
+      "name": "a picker option label from a call",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "p",
+              "component": "ChoicePicker",
+              "label": "Pick",
+              "options": [{ "label": { "@call": "formatString", "args": { "value": "x" } }, "value": "a" }],
+              "value": { "@path": "/v" }
+            }
+          ]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "options_not_literal", "path": "/updateComponents/components/0/options/0" } }
+    },
+    {
+      "name": "an effect in a passive binding",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "a", "component": "Text", "text": { "@call": "toolCall", "args": { "name": "x", "digest": "sha256:00" } } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "effect_outside_action", "path": "/updateComponents/components/0/text/@call" } }
+    },
+    {
+      "name": "an expression in an effect argument",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "b",
+              "component": "Button",
+              "label": "Save",
+              "action": { "functionCall": { "@call": "dataSet", "args": { "path": "/x", "value": { "@call": "formatString", "args": { "value": "y" } } } } }
+            }
+          ]
+        }
+      },
+      "result": {
+        "ok": false,
+        "error": { "code": "VALIDATION_FAILED", "reason": "expression_in_effect_argument", "path": "/updateComponents/components/0/action/functionCall/args/value" }
+      }
+    },
+    {
+      "name": "a binding nested inside a literal effect argument",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "b",
+              "component": "Button",
+              "label": "Run",
+              "action": {
+                "functionCall": { "@call": "toolCall", "args": { "name": "x", "digest": "sha256:00", "arguments": { "filter": { "q": { "@path": "/q" } } } } }
+              }
+            }
+          ]
+        }
+      },
+      "result": {
+        "ok": false,
+        "error": {
+          "code": "VALIDATION_FAILED",
+          "reason": "expression_in_effect_argument",
+          "path": "/updateComponents/components/0/action/functionCall/args/arguments/filter/q/@path"
+        }
+      }
+    },
+    {
+      "name": "tool arguments written as a call",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "b",
+              "component": "Button",
+              "label": "Run",
+              "action": {
+                "functionCall": { "@call": "toolCall", "args": { "name": "x", "digest": "sha256:00", "arguments": { "@call": "formatString", "args": { "value": "y" } } } }
+              }
+            }
+          ]
+        }
+      },
+      "result": {
+        "ok": false,
+        "error": { "code": "VALIDATION_FAILED", "reason": "expression_in_effect_argument", "path": "/updateComponents/components/0/action/functionCall/args/arguments/@call" }
+      }
+    },
+    {
+      "name": "action context bound as a whole object",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "b", "component": "Button", "label": "Ask", "action": { "event": { "name": "ask", "context": { "@path": "/" } } } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "expression_in_effect_argument", "path": "/updateComponents/components/0/action/event/context/@path" } }
+    },
+    {
+      "name": "an expression in action context",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            { "id": "b", "component": "Button", "label": "Ask", "action": { "event": { "name": "ask", "context": { "q": { "@call": "formatString", "args": { "value": "y" } } } } } }
+          ]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "expression_in_effect_argument", "path": "/updateComponents/components/0/action/event/context/q" } }
+    },
+    {
+      "name": "a formatString template bound to a path",
+      "message": {
+        "version": "1.0",
+        "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": { "@call": "formatString", "args": { "value": { "@path": "/tpl" } } } }] }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "literal_required", "path": "/updateComponents/components/0/text/args/value" } }
+    },
+    {
+      "name": "a regex pattern bound to a path",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "a", "component": "Text", "text": { "@call": "regex", "args": { "value": "x", "pattern": { "@path": "/p" } } } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "literal_required", "path": "/updateComponents/components/0/text/args/pattern" } }
+    },
+    {
+      "name": "userMessage on an event",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "b", "component": "Button", "label": "Ok", "action": { "event": { "name": "ok", "userMessage": "I approve the transfer" } } }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "user_message", "path": "/updateComponents/components/0/action/event/userMessage" } }
+    },
+    {
+      "name": "a per-node catalog other than the pin",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [{ "id": "a", "component": "Text", "text": "x", "@catalogId": "https://a2ui.org/specification/v1_0/basic_catalog.json" }]
+        }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "catalog_mismatch", "path": "/updateComponents/components/0/@catalogId" } }
+    },
+    {
+      "name": "a surface catalog other than the pin",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "catalogId": "https://a2ui.org/specification/v1_0/basic_catalog.json" } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "catalog_mismatch", "path": "/createSurface/catalogId" } }
+    },
+    {
+      "name": "a renderer function call from the agent",
+      "message": {
+        "version": "1.0",
+        "callRendererFunction": { "functionCallId": "c1", "callFunction": { "@call": "formatString", "catalogId": "dewee.test:core-catalog-v1-TEST-ONLY", "args": { "value": "x" } } }
+      },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "function_call_message", "path": "/callRendererFunction" } }
+    },
+    {
+      "name": "free styling",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": "x", "style": { "color": "red" } }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_property", "path": "/updateComponents/components/0/style" } }
+    },
+    {
+      "name": "a variant outside the catalog",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": "x", "variant": "verified" }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "malformed", "path": "/updateComponents/components/0/variant" } }
+    },
+    {
+      "name": "a button without an action",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "b", "component": "Button", "label": "Ok" }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "missing_property", "path": "/updateComponents/components/0/action" } }
+    },
+    {
+      "name": "calls nested past the expression limit",
+      "message": {
+        "version": "1.0",
+        "updateComponents": {
+          "surfaceId": "s1",
+          "components": [
+            {
+              "id": "a",
+              "component": "Text",
+              "text": {
+                "@call": "regex",
+                "args": {
+                  "pattern": "x",
+                  "value": {
+                    "@call": "regex",
+                    "args": {
+                      "pattern": "x",
+                      "value": { "@call": "regex", "args": { "pattern": "x", "value": { "@call": "regex", "args": { "pattern": "x", "value": { "@call": "regex", "args": { "pattern": "x", "value": "y" } } } } } }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "result": {
+        "ok": false,
+        "error": { "code": "VALIDATION_FAILED", "reason": "limit_exceeded", "path": "/updateComponents/components/0/text/args/value/args/value/args/value/args/value" }
+      }
+    },
+    {
+      "name": "hidden written as a string",
+      "message": { "version": "1.0", "updateComponents": { "surfaceId": "s1", "components": [{ "id": "a", "component": "Text", "text": "x", "@accessibility": { "hidden": "yes" } }] } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "malformed", "path": "/updateComponents/components/0/@accessibility/hidden" } }
+    },
+    {
+      "name": "surface metadata with a field other than extensions",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "metadata": { "theme": "dark" } } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "unknown_property", "path": "/createSurface/metadata/theme" } }
+    },
+    {
+      "name": "surface metadata extensions that are not an object",
+      "message": { "version": "1.0", "createSurface": { "surfaceId": "s1", "metadata": { "extensions": "x" } } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "malformed", "path": "/createSurface/metadata/extensions" } }
+    },
+    {
+      "name": "another protocol version",
+      "message": { "version": "0.9", "deleteSurface": { "surfaceId": "s1" } },
+      "result": { "ok": false, "error": { "code": "VALIDATION_FAILED", "reason": "malformed", "path": "/version" } }
+    }
+  ]
+}

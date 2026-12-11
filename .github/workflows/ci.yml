@@ -116,7 +116,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+        id: install
+      # Runs on every PR, whatever the affected selection below picks: an apps-only change
+      # selects no package that holds this guard.
+      - name: Test catalog guard
+        run: pnpm --filter @dewee/app-core exec vitest run src/features/core-catalog/test-catalog-guard.test.ts
       - name: Lint changed files
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -139,6 +145,7 @@ jobs:
             --workspace dummy --idp-password-path /dummy --out "$RUNNER_TEMP/smoke-invalid"
           test $? -eq 1
       - name: Typecheck and test affected packages
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -153,9 +160,17 @@ jobs:
           # The root package only re-runs these scripts recursively, so it is never selected.
           pnpm "${SELECT[@]}" --filter '!dewee-client' -r --if-present typecheck
           pnpm "${SELECT[@]}" --filter '!dewee-client' -r --if-present test
+      # The web build and its test-catalog check run even when an earlier check failed, so a
+      # leaked test catalog is always reported from the artifact itself.
       - name: Build web
+        id: build-web
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm --filter @dewee/web build
+      - name: No test catalog in the web build
+        if: ${{ !cancelled() && steps.build-web.outcome == 'success' }}
+        run: node .github/scripts/check-no-test-catalog.mjs apps/web/dist
       - name: Check the built service worker
+        if: ${{ !cancelled() && steps.build-web.outcome == 'success' }}
         run: pnpm --filter @dewee/web check:sw
 
   # The host is compiled on every desktop release OS, so code behind

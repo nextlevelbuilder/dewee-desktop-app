@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./app-view": "./src/app-view.ts",
+    "./core-catalog-test": "./src/core-catalog-test-fixture.ts",
     "./session-key": "./src/session-key.ts",
     "./chat-media": "./src/chat-media.ts"
   },
