@@ -273,6 +273,9 @@ Each child issue contains dependencies, user journey, allowed authority, explici
 
 Start with F01, F02, F05 in parallel on fresh branches; an independent review lane validates each accepted slice; use synthetic fixtures. D/E agree bootstrap and room/event DTOs; E builds minimal shell and declarative registry, D builds real auth/room proof after contract review; F03/F04 risk spikes run independently with no production secrets. Keep a daily engineering log with measured evidence and decision changes. First demo: new user -> Dewee SSO -> create/join -> resume setup -> first useful conversation/native test room -> send/receive -> extension panel install/disable -> reconnect/revoke. Next demo: DevBox TUI in right sidebar. No code is started by this plan.
 
+## Interaction/live implementation handoff
+
+[Design](../docs/MULTIMODAL-LIVE-WORKSPACE.md) defines owners and exit evidence. I0 #122 + dewee#3464; I1 #213 + #3234 and existing app lanes; #214 L0–L6, dewee#3455/#3465/#3459/#3461/#3466. Consent baseline before any provider ingestion, independent promotion/release. Reuse existing lane ownership, no overlapping composer/app code work. No new core release dependency or automatic dispatch.
 ## Adaptive Intelligence handoff
 
 [Design](../docs/ADAPTIVE-INTELLIGENCE.md), #342. Recheck active owners/branches; one journey, baseline, minimal integration, matched eval, independent review, per-consumer activation/rollback. #329/#330/#331 retain timeline/composer, #343 suggestions, #344 node. Reuse catalog and existing task/authority. No MVP dependency expansion or automatic implementation.

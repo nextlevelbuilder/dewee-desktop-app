@@ -209,6 +209,9 @@ Third-party `ui://` apps, including official MCP App samples, wait only on the g
 
 p95 durable message ACK <=300 ms and room delivery <=500 ms in the same test region; 1,000 concurrent clients/cell alpha, 10,000 beta subject to benchmark; no loss of acknowledged messages in defined recovery tests; zero unauthorized delivery/side effect in negative suites; local emergency stop p95 <=250 ms for prevention of further input (cannot undo committed actions). Startup p95 <=4 s and total idle memory p95 <=350 MB measured on reference machines. GA availability target 99.9%, define service boundary and RPO/RTO in infrastructure spec. No target is measured yet.
 
+## Owner-approved interaction and Live Workspace expansion
+
+[D25–D27 / C-D3-E3 design](MULTIMODAL-LIVE-WORKSPACE.md) adds typed @ / # $, multimodal assets, spoken interaction, camera/screen, group live sessions, interpretation, adaptive agent roles and E3 review/knowledge lifecycle. #122/#121/#213/#214 own client delta under #212. This extends target scope without changing D23 mini-app lane gates, G7 or production readiness. Native mobile separately implements shared schemas.
 ## Post-MVP adaptive intelligence outcomes
 
 [Design](ADAPTIVE-INTELLIGENCE.md) and #342: protected composer and semantic reading continuity, optional 0–3 contextual suggestions, intelligent approved widget selection, eligible execution profiles, safe remote and local-node execution, verified results and privacy-aware learning. Existing MVP scope and ownership unchanged; no claims of implementation.

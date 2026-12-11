@@ -58,4 +58,5 @@ Apache-2.0. See [LICENSE](LICENSE). This applies to original Dewee client materi
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
 
+Planned independent capability program: [Multimodal Live Workspace](docs/MULTIMODAL-LIVE-WORKSPACE.md) · [Epic #212](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/212).
 Post-MVP direction: [Adaptive Intelligence & Effortless UX](docs/ADAPTIVE-INTELLIGENCE.md). Planning, independent capability gates.

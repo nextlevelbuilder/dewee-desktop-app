@@ -26,6 +26,14 @@ Initial status: NOT TESTED for all gates. G0–G7 shared scope requires web/PWA 
 
 For each gate: exact scenario/user/role/scope (synthetic IDs only), pinned Dewee client/Dewee SHA, OS/edition/transport and capability versions, build digest, test commands/results, denied/retry/revoke/recovery evidence, authorized trace reference, limitations, independent reviewer and owner decision. Use PASS only if acceptance demonstrated on actual required environment; FAIL when tested and unmet; BLOCKED with exact dependency and next action; NOT TESTED otherwise. Mock-only evidence never passes real integration gate. Security/privilege denial, no acknowledged-message loss within declared fault model, no false advertised compatibility and rollback are required where applicable. Record actual accepted slices per day, review pass, retry and blocked elapsed time, not human hours. No production actions without explicit approval.
 
+| Independent capability | Issue | Status |
+|---|---|---|
+| I0 typed composer | #122 | NOT TESTED |
+| I1 media/speech | #213 | NOT TESTED |
+| L0–L6 / D3 / E3 | #214 | NOT TESTED |
+
+See [multimodal design](../docs/MULTIMODAL-LIVE-WORKSPACE.md). No change to previously recorded gate evidence.
+
 ## Independent Adaptive Intelligence evidence (post-MVP)
 
 | Slice | Owner | Status |

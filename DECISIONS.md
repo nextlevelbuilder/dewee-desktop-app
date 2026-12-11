@@ -148,6 +148,15 @@ Validate with 3–5 design-partner teams, including a user new to Dewee and a cr
 
 Revisit decisions via an ADR/PR with alternatives, evidence and migration cost. Never treat this brief as a production security assessment.
 
+## Owner decision D25–D27 (2026-12-03): C / D3 / E3
+
+| ID | Decision |
+|---|---|
+| D25 | C: universal typed @ / # $ interaction, multimodal live workspace, voice controls, camera/screen, multiparty and translation; independent capability gates |
+| D26 | D3: adaptive agent participation (listener/on-demand/proactive/moderator), per-track consent and human priority |
+| D27 | E3: configurable knowledge lifecycle with provenance, retention and canonical promotion |
+
+See [ADR 0013](docs/adr/0013-multimodal-live-workspace.md), [design](docs/MULTIMODAL-LIVE-WORKSPACE.md). Preserve D23 safety lanes, G7 and mobile release independence. Candidates require L0, no dependency/release approval.
 ## Adaptive Intelligence (owner decision, 2026-12-08)
 
 [ADR 0015](docs/adr/0015-adaptive-intelligence.md) and [design](docs/ADAPTIVE-INTELLIGENCE.md): cross-cutting post-MVP, outcome-driven slices. Existing core decisions and trust lanes remain in force; per-consumer opt-in and qualified activation, no new dependency or release approval.
