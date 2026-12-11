@@ -58,7 +58,9 @@ export type FeatureId =
   | "crash-reports"
   | "member-roles"
   | "spend-caps"
-  | "run-status";
+  | "run-status"
+  | "desktop-grants"
+  | "device-grants";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -196,4 +198,10 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "member-roles": "gated",
   "spend-caps": "gated",
   "run-status": "demo",
+  // Desktop (Computer Use) grants on the Devices screen: shown only when the server's
+  // top-level `computer_use` switch reads `on`, never from a demo or fixed map.
+  "desktop-grants": "dark",
+  // Device grants read and revoke: proposed Gateway routes, so dark until the server
+  // reports the `devices.grants` route group on.
+  "device-grants": "dark",
 };

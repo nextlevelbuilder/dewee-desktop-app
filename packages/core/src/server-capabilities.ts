@@ -67,6 +67,11 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The workspace's Computer Use switch. The server reports it at the top level of the read,
   // beside `features`, as `computer_use: {state}`; `parseCapabilityRead` files it under this name.
   "computer-use": ["computer_use"],
+  // Desktop (Computer Use) grants on the Devices screen, behind the same top-level switch.
+  "desktop-grants": ["computer_use"],
+  // PROPOSAL: the device grants read and revoke (`devices.grants.list/revoke`). No Gateway
+  // route or capability entry exists yet, so this stays unreported and the grants stay dark.
+  "device-grants": ["devices.grants"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

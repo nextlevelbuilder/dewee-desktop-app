@@ -213,6 +213,40 @@ describe("resolving an id from a read", () => {
     expect(KEPT_FEATURE_IDS).not.toContain("run-status");
   });
 
+  it("shows desktop grants only when the read's top-level computer_use switch is on", () => {
+    const read = (extra: Record<string, unknown>) => parseCapabilityRead({ ...answer({ chat: "on" }), ...extra }) ?? {};
+    expect(resolveFeature("desktop-grants", read({ computer_use: { state: "on" } }))).toEqual({ availability: "live" });
+    expect(resolveFeature("desktop-grants", read({ computer_use: { state: "off", reason: "client_unavailable" } }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    // Missing, not an object, or a state this client does not know: off.
+    for (const extra of [{}, { computer_use: "on" }, { computer_use: null }, { computer_use: { state: "maybe" } }])
+      expect(resolveFeature("desktop-grants", read(extra)).availability, JSON.stringify(extra)).toBe("gated");
+    // A `features` group of the same name is not the switch, and cannot stand in for it.
+    const nested = { contract_version: "2026-12-02", features: { chat: { state: "on" }, computer_use: { state: "on" } } };
+    expect(resolveFeature("desktop-grants", parseCapabilityRead(nested) ?? {}).availability).toBe("gated");
+    expect(resolveFeature("desktop-grants", parseCapabilityRead({ ...nested, computer_use: { state: "off" } }) ?? {})).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("desktop-grants", LEGACY_FEATURES).availability).toBe("gated");
+  });
+
+  it("keeps desktop grants on the Computer Use switch and device grants dark until the server reports them", () => {
+    expect(SERVER_ENTRIES["desktop-grants"]).toEqual(SERVER_ENTRIES["computer-use"]);
+    expect(DEMO_CAPABILITIES["desktop-grants"]).toBe("dark");
+    expect(DEMO_CAPABILITIES["device-grants"]).toBe("dark");
+    const on = parseCapabilityRead({ ...answer({ chat: "on" }), computer_use: { state: "on" } }) ?? {};
+    expect(resolveFeature("device-grants", on).availability).toBe("gated");
+    expect(resolveFeature("device-grants", LEGACY_FEATURES).availability).toBe("gated");
+    const routes = parseCapabilityRead({
+      contract_version: "2026-12-02",
+      features: { devices: { state: "on", children: { grants: { state: "on" } } } },
+    });
+    expect(resolveFeature("device-grants", routes ?? {})).toEqual({ availability: "live" });
+  });
+
   it("explains what the person cannot change before what they can", () => {
     const pins = (group: string, child: string) => resolveFeature("room-pins", features({ chat: group, "chat.pins": child })).reason;
     expect(pins("scope_required", "off")).toBe("off");
@@ -375,6 +409,24 @@ describe("the server capability map", () => {
     expect(caps.reason("room-pins")).toBe("unsupported");
     // The fallback never stands for "demo".
     expect(ALL_IDS.map((id) => caps.get(id))).not.toContain("demo");
+  });
+
+  it("follows the computer_use switch of each read, and drops it on a failed read", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve({ ...answer({ chat: "on" }), computer_use: { state: "on" } });
+    await settle();
+    expect(caps.get("desktop-grants")).toBe("live");
+    expect(caps.get("device-grants")).toBe("gated");
+    caps.refresh();
+    s.reads[1]?.resolve({ ...answer({ chat: "on" }), computer_use: { state: "off", reason: "client_unavailable" } });
+    await settle();
+    expect([caps.get("desktop-grants"), caps.reason("desktop-grants")]).toEqual(["gated", "off"]);
+    caps.refresh();
+    s.reads[2]?.reject(new RpcError({ code: "UNAVAILABLE", message: "" }));
+    await settle();
+    expect(caps.get("desktop-grants")).toBe("gated");
   });
 
   it("treats an answer that is not a read as a failed read", async () => {
