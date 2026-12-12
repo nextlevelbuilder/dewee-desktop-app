@@ -8,7 +8,6 @@
 import type { SignInSession } from "@dewee/app-core";
 import {
   AGENT_KEY,
-  agentNamesById,
   ClientError,
   type ClientMethod,
   chatErrorShape,
@@ -21,7 +20,6 @@ import {
   mapAgents,
   mapSessionsPage,
   mapUsageCaps,
-  mapUsageSummary,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -29,6 +27,7 @@ import {
   type RequestOptions,
   RpcError,
   readHistory,
+  readUsageSummary,
   relayFrame,
   relayPosition,
   SESSIONS_PAGE,
@@ -312,12 +311,12 @@ export function createDesktopChat(
         case "usage.summary": {
           const workspaceId = await workspace(signal);
           const { from, to, group_by: groupBy } = currentMonthUsageQuery();
-          // Agent names label the breakdown when the agent list can be read; usage never waits on it failing.
-          const [usage, names] = await Promise.all([
-            relay.usage({ workspaceId, from, to, groupBy }, { signal }),
-            relay.agents(workspaceId, { signal }).then(agentNamesById, () => undefined),
-          ]);
-          return mapUsageSummary(usage, names) as T;
+          // The agent list only labels rows, under its own bound (`readUsageSummary`).
+          return (await readUsageSummary(
+            () => relay.usage({ workspaceId, from, to, groupBy }, { signal }),
+            (labels) => relay.agents(workspaceId, { signal: labels }),
+            signal,
+          )) as T;
         }
         case "quota.usage":
           return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;

@@ -674,8 +674,43 @@ describe("desktop chat over the relay", () => {
     expect(capabilities.get("usage")).toBe("gated");
     const denied = await transport.request("quota.usage").catch((e: unknown) => e);
     expect(classifyError(denied, { operation: "read" })).toMatchObject({ kind: "denied", retryable: false });
+    expect(denied).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "forbidden" } });
     const off = await transport.request("usage.summary").catch((e: unknown) => e);
     expect(classifyError(off, { operation: "read" })).toMatchObject({ kind: "unsupported", retryable: false });
+    expect(off).toMatchObject({ code: "NOT_IMPLEMENTED", details: { relay_code: "client_unavailable" } });
+    // Each refusal came from the host's own command, not from a method left unmapped.
+    expect(host.calls.filter((c) => c.command === "client_usage_caps")).toHaveLength(1);
+    expect(host.calls.filter((c) => c.command === "client_usage")).toHaveLength(1);
+  });
+
+  it("answers usage without waiting on a slow agent list, and cancels that read", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_usage: () => ({ breakdown_group_by: "agent", total_cost: 2, breakdown: [{ key: "a1", total_cost: 2 }] }),
+      client_agents: () => new Promise(() => {}),
+      client_cancel: () => undefined,
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("usage.summary")).toEqual({ spent: 2, breakdown: [{ id: "a1", kind: "agent", amount: 2 }] });
+    const agentsRead = host.calls.find((c) => c.command === "client_agents")?.args?.requestId;
+    expect(host.calls).toContainEqual({ command: "client_cancel", args: { requestId: agentsRead } });
+  });
+
+  it("keeps the Usage screen gated when the sign-in was not granted the usage scope", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "scope_required", reason: "scope_required" } } }),
+      client_usage: reject({ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required" } }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("usage")).toBe("gated");
+    expect(capabilities.reason("usage")).toBe("scope-required");
+    const refused = await transport.request("usage.summary").catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "scope_required" } });
+    // Everything else the sign-in was granted keeps working.
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
   });
 
   const STORED = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mime_type: "text/plain" };

@@ -963,6 +963,55 @@ async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_accoun
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_usage_scope_keeps_everything_else_and_refuses_usage_as_sign_in_again(
+) {
+    // The usage group is off where the person signs in, so the server drops the scope; turning
+    // it on later does not add it to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.usage_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.usage_on = true);
+    let ask = UsageRequest {
+        workspace_id: "ws_acme".into(),
+        from: None,
+        to: None,
+        group_by: None,
+        agent_id: None,
+    };
+    for refused in [
+        h.manager.usage(&ask, None).await,
+        h.manager.usage_quota("ws_acme", None).await,
+        h.manager.usage_caps("ws_acme", None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "scope_required", "status": 403 }))
+        );
+    }
+    // Everything else the sign-in was granted keeps working.
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+}
+
+#[test]
+fn a_usage_request_with_an_unknown_field_is_refused_by_its_argument_check() {
+    let known = json!({ "workspaceId": "ws_acme", "from": "2026-12-01", "groupBy": "agent" });
+    assert!(serde_json::from_value::<UsageRequest>(known).is_ok());
+    for unknown in [
+        json!({ "workspaceId": "ws_acme", "period": "this-month" }),
+        json!({ "workspaceId": "ws_acme", "group_by": "agent" }),
+        json!({ "workspaceId": "ws_acme", "tenantId": "t1" }),
+    ] {
+        assert!(
+            serde_json::from_value::<UsageRequest>(unknown.clone()).is_err(),
+            "{unknown}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_usage_reads_send_only_checked_queries_and_keep_the_servers_refusals() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;

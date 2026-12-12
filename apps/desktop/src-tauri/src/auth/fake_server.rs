@@ -22,6 +22,7 @@ struct CodeGrant {
     redirect_uri: String,
     user: String,
     computer: bool,
+    usage: bool,
 }
 
 struct RefreshEntry {
@@ -29,11 +30,12 @@ struct RefreshEntry {
     used: bool,
 }
 
-/// A sign-in: its person, and whether it was granted the `computer` scope. A refresh keeps
-/// the scope of the sign-in it continues.
+/// A sign-in: its person, and whether it was granted the `computer` and `usage` scopes. A
+/// refresh keeps the scopes of the sign-in it continues.
 struct Family {
     user: String,
     computer: bool,
+    usage: bool,
 }
 
 /// Server state and the switches tests turn.
@@ -53,6 +55,10 @@ pub struct State {
     /// Computer Use is on where the person signs in, so the consent grants the `computer`
     /// scope the client asks for; while it is off the scope is dropped without a word.
     pub computer_use_on: bool,
+    /// The usage group is on, so the consent grants the `usage` scope the client asks for;
+    /// while it is off the scope is dropped without a word and the usage reads answer 403
+    /// `scope_required`.
+    pub usage_on: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -117,12 +123,14 @@ impl State {
                 used: false,
             },
         );
-        let computer = self.families.get(family).is_some_and(|f| f.computer);
-        let scope = if computer {
-            "workspaces chat computer usage"
-        } else {
-            "workspaces chat usage"
-        };
+        let granted = self.families.get(family);
+        let mut scope = String::from("workspaces chat");
+        if granted.is_some_and(|f| f.computer) {
+            scope.push_str(" computer");
+        }
+        if granted.is_some_and(|f| f.usage) {
+            scope.push_str(" usage");
+        }
         json!({
             "access_token": access, "token_type": "Bearer", "expires_in": 900,
             "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": scope,
@@ -177,6 +185,7 @@ impl FakeServer {
                 capabilities_page: None,
                 ticket_ws_url: Some("wss://gateway.example/ws"),
                 computer_use_on: true,
+                usage_on: true,
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -261,6 +270,7 @@ impl FakeServer {
                     redirect_uri: redirect.clone(),
                     user: s.user.clone(),
                     computer: s.computer_use_on,
+                    usage: s.usage_on,
                 },
             );
             code
@@ -338,6 +348,7 @@ impl FakeServer {
                 Family {
                     user: grant.user,
                     computer: grant.computer,
+                    usage: grant.usage,
                 },
             );
             Some(s.issue(&family))
@@ -422,9 +433,11 @@ impl FakeServer {
         let (route, query) = target.split_once('?').unwrap_or((target, ""));
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
-            s.families.get(family).map(|f| (f.user.clone(), f.computer))
+            s.families
+                .get(family)
+                .map(|f| (f.user.clone(), f.computer, f.usage))
         });
-        let Some((user, computer)) = user else {
+        let Some((user, computer, usage)) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
         let hold = self.with(|s| {
@@ -475,6 +488,14 @@ impl FakeServer {
             return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
         }
         let tail = route.strip_prefix("/api/client/v1/workspaces/ws_acme/");
+        if tail.is_some_and(|t| t == "usage" || t.starts_with("usage/")) && !usage {
+            return respond(
+                stream,
+                403,
+                &error("scope_required", "Sign in again to see usage."),
+            )
+            .await;
+        }
         if tail.is_some_and(|t| t.starts_with("computer/")) && !computer {
             return respond(
                 stream,

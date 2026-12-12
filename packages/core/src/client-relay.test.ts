@@ -13,6 +13,7 @@ import {
   mapUsageSummary,
   type RelayTurn,
   readHistory,
+  readUsageSummary,
   relayFrame,
   relayPosition,
   TERMINAL_FRAMES,
@@ -468,6 +469,64 @@ describe("usage reads", () => {
       { id: UNATTRIBUTED_USAGE, kind: "other", amount: 2.5 },
     ]);
     expect(agentNamesById(null).size).toBe(0);
+  });
+
+  it("carries how fresh the numbers are, and a period not computed yet as null", () => {
+    expect(mapUsageSummary({ ...usage, data_through: "2026-12-12T14:00:00Z" }).dataThrough).toBe("2026-12-12T14:00:00Z");
+    expect(mapUsageSummary({ ...usage, data_through: null }).dataThrough).toBeNull();
+    expect(mapUsageSummary(usage)).not.toHaveProperty("dataThrough");
+    expect(mapUsageSummary({ ...usage, data_through: 5 })).not.toHaveProperty("dataThrough");
+  });
+
+  describe("readUsageSummary", () => {
+    const agents = { agents: [{ key: "lan-bot", id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", name: "Lan Bot" }] };
+    const labelOf = (out: Record<string, unknown>) => (out.breakdown as { label?: string }[])[0]?.label;
+
+    it("labels rows when the agent list answers in time", async () => {
+      expect(
+        labelOf(
+          await readUsageSummary(
+            async () => usage,
+            async () => agents,
+          ),
+        ),
+      ).toBe("Lan Bot");
+    });
+
+    it("never fails or waits past its grace on the agent list", async () => {
+      expect(
+        labelOf(
+          await readUsageSummary(
+            async () => usage,
+            () => Promise.reject(new Error("no")),
+          ),
+        ),
+      ).toBeUndefined();
+      let stopped: AbortSignal | undefined;
+      const hanging = (signal: AbortSignal) => {
+        stopped = signal;
+        return new Promise<unknown>(() => {});
+      };
+      const out = await readUsageSummary(async () => usage, hanging, undefined, 5);
+      expect(out.spent).toBe(12.5);
+      expect(labelOf(out)).toBeUndefined();
+      expect(stopped?.aborted).toBe(true);
+    });
+
+    it("fails with the usage read, and stops the agent read with it or with the caller", async () => {
+      let stopped: AbortSignal | undefined;
+      const watch = (signal: AbortSignal) => {
+        stopped = signal;
+        return new Promise<unknown>(() => {});
+      };
+      await expect(readUsageSummary(() => Promise.reject(new Error("usage")), watch)).rejects.toThrow("usage");
+      expect(stopped?.aborted).toBe(true);
+      const caller = new AbortController();
+      const pending = readUsageSummary(() => new Promise(() => {}), watch, caller.signal);
+      caller.abort();
+      expect(stopped?.aborted).toBe(true);
+      void pending;
+    });
   });
 
   it("reports no breakdown for another grouping or a breakdown that is not a list", () => {

@@ -348,6 +348,9 @@ export function mapUsageSummary(raw: unknown, names: ReadonlyMap<string, string>
   if (currency) out.currency = currency;
   const from = str(raw.from);
   if (from) out.periodStart = from;
+  // How far the numbers are complete; `null` is the server saying nothing is computed yet.
+  if (raw.data_through === null) out.dataThrough = null;
+  else if (str(raw.data_through)) out.dataThrough = raw.data_through;
   if (raw.breakdown_group_by === "agent" && Array.isArray(raw.breakdown)) {
     out.breakdown = raw.breakdown.flatMap((row) => {
       if (!isRec(row) || typeof row.key !== "string") return [];
@@ -368,10 +371,14 @@ const CAP_MICROS = 1_000_000;
  * The relay's spend caps (`GET …/usage/caps`) in the shape the Usage screen's limits read
  * (`quota.usage`). The monthly cap is the tightest enabled workspace-wide policy (no agent,
  * provider or model) with a monthly cost limit; with none set it is `null`, which the screen
- * shows as not reported. Agent-scoped and daily caps differ per agent, provider or model, so
- * no single "per agent per day" figure is derived, and nothing is said about what happens at
- * the limit (the Gateway enforces it). An answer without a policy list maps to an empty
- * record, which the screen reports as unreadable.
+ * shows as "no monthly cap set" (distinct from a cap not reported at all). Agent-scoped and
+ * daily caps differ per agent, provider or model, so no single "per agent per day" figure is
+ * derived, and nothing is said about what happens at the limit (the Gateway enforces it). An
+ * answer without a policy list maps to an empty record, which the screen reports as unreadable.
+ *
+ * Known gap: a cap can be scoped to one run origin (proactive, cron, …), but the client contract
+ * does not project the run origin yet, so such a monthly cap reads as workspace-wide here. Once
+ * the server sends it (nextlevelbuilder/dewee#4097), only caps without a run origin count.
  */
 export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
@@ -382,4 +389,38 @@ export function mapUsageCaps(raw: unknown): Record<string, unknown> {
     return micros !== undefined && micros > 0 ? [micros] : [];
   });
   return { currency: "USD", monthlyCap: limits.length ? Math.min(...limits) / CAP_MICROS : null };
+}
+
+/** How long the agent list may take, once the usage answer is in, to label its rows. */
+export const USAGE_LABEL_GRACE_MS = 1_000;
+
+/**
+ * `usage.summary` over a relay: `readUsage` is the usage read (the caller's signal on it), and
+ * `readAgents` reads the agent list under its own signal, only to label rows. The agent read
+ * never decides the result: its failure leaves the rows unlabelled, and once the usage answer
+ * is in it gets at most `graceMs` before it is stopped and the rows go out unlabelled. A usage
+ * read that fails stops the agent read too.
+ */
+export async function readUsageSummary(
+  readUsage: () => Promise<unknown>,
+  readAgents: (signal: AbortSignal) => Promise<unknown>,
+  signal?: AbortSignal,
+  graceMs = USAGE_LABEL_GRACE_MS,
+): Promise<Record<string, unknown>> {
+  const labels = new AbortController();
+  const stop = () => labels.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  const names = readAgents(labels.signal).then(agentNamesById, () => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const usage = await readUsage();
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), graceMs);
+    });
+    return mapUsageSummary(usage, await Promise.race([names, late]));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+    labels.abort();
+  }
 }

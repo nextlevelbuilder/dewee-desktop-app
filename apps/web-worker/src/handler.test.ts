@@ -1143,6 +1143,26 @@ describe("relay allowlist", () => {
     for (const call of calls) expect(call.method).toBe("GET");
   });
 
+  it("signs in when the usage scope is withheld, and relays the usage routes' scope_required as sent", async () => {
+    const h = createHarness();
+    // The upstream leaves `usage` out while its group is off: fewer scopes, never an error.
+    const issue = h.upstream.routes.get("POST /api/client/v1/auth/exchange")!;
+    h.upstream.routes.set("POST /api/client/v1/auth/exchange", async (call) => {
+      const body = (await (await issue(call)).json()) as Record<string, unknown>;
+      return Response.json({ ...body, scope: "workspaces chat" });
+    });
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage", () =>
+      Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
+    );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const usage = await get("/bff/api/workspaces/ws_1/usage");
+    expect(usage.status).toBe(403);
+    expect(((await usage.json()) as { error: { code: string } }).error.code).toBe("scope_required");
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(200);
+  });
+
   it.each(["quota", "caps"])("reads usage/%s as a GET without a query", async (tail) => {
     const h = createHarness();
     const upstream = `/api/client/v1/workspaces/ws_1/usage/${tail}`;

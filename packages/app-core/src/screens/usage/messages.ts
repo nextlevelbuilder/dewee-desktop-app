@@ -41,7 +41,11 @@ export const usageMessages = defineMessages({
     edit: "Edit",
     editOff: "Changing budgets is a workspace policy change and is off in this build.",
     limitsUnavailable: "Budget limits aren't reported by your server yet.",
+    noMonthlyCap: "No monthly cap set",
     limitsError: "Limits aren't available right now.",
+    limitsAdminOnly: "Only a workspace owner or admin can see spend caps.",
+    dataThrough: "Data through {time} UTC.",
+    notComputed: "Usage for this period hasn't been computed yet.",
     illustrative: "Illustrative numbers in this preview.",
   },
   vi: {
@@ -84,7 +88,11 @@ export const usageMessages = defineMessages({
     edit: "Sửa",
     editOff: "Đổi ngân sách là thay đổi chính sách workspace và đang tắt trong bản này.",
     limitsUnavailable: "Máy chủ chưa báo hạn mức ngân sách.",
+    noMonthlyCap: "Chưa đặt hạn mức tháng",
     limitsError: "Hiện chưa xem được hạn mức.",
+    limitsAdminOnly: "Chỉ chủ sở hữu hoặc quản trị viên workspace mới xem được hạn mức chi tiêu.",
+    dataThrough: "Số liệu tính đến {time} UTC.",
+    notComputed: "Mức sử dụng của kỳ này chưa được tính.",
     illustrative: "Số liệu minh hoạ trong bản xem trước này.",
   },
 });

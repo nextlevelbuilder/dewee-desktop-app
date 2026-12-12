@@ -8,7 +8,6 @@
  */
 import {
   AGENT_KEY,
-  agentNamesById,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -20,7 +19,6 @@ import {
   mapAgents,
   mapSessionsPage,
   mapUsageCaps,
-  mapUsageSummary,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -29,6 +27,7 @@ import {
   type RequestOptions,
   RpcError,
   readHistory,
+  readUsageSummary,
   relayPosition,
   SESSIONS_PAGE,
   sessionKeySegment,
@@ -252,12 +251,12 @@ export class BffTransport implements Transport {
       case "usage.summary": {
         const ws = await this.workspacePath(fresh);
         const query = new URLSearchParams({ ...currentMonthUsageQuery() }).toString();
-        // Agent names label the breakdown when the agent list can be read; usage never waits on it failing.
-        const [usage, names] = await Promise.all([
-          this.client.json("GET", `${ws}/usage?${query}`, undefined, signal),
-          this.client.json("GET", `${ws}/agents`, undefined, signal).then(agentNamesById, () => undefined),
-        ]);
-        return mapUsageSummary(usage, names) as T;
+        // The agent list only labels rows, under its own bound (`readUsageSummary`).
+        return (await readUsageSummary(
+          () => this.client.json("GET", `${ws}/usage?${query}`, undefined, signal),
+          (labels) => this.client.json("GET", `${ws}/agents`, undefined, labels),
+          signal,
+        )) as T;
       }
       case "quota.usage":
         return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;

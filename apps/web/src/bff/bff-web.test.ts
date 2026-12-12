@@ -844,6 +844,51 @@ describe("transport", () => {
     expect(gated.parts.parts.capabilities.get("usage")).toBe("gated");
   });
 
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+  ])("hands a usage.summary %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      const { parts, bff } = await boot({
+        [`GET ${usage}`]: () => Response.json({ error: { code, message: "No." } }, { status }),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+      });
+      const err = await parts.parts.transport.request("usage.summary").catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" })).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ details: { relayCode: code } });
+      expect(bff.calls.filter((c) => c.path === usage)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers usage without waiting on a slow agent list, and stops that read", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      let agentsSignal: AbortSignal | null | undefined;
+      const { parts } = await boot({
+        [`GET ${usage}`]: () => Response.json({ breakdown_group_by: "agent", total_cost: 2, breakdown: [{ key: "a1", total_cost: 2 }] }),
+        "GET /bff/api/workspaces/ws_1/agents": (call) => {
+          agentsSignal = call.signal;
+          return new Promise<Response>(() => {});
+        },
+      });
+      expect(await parts.parts.transport.request("usage.summary")).toEqual({
+        spent: 2,
+        breakdown: [{ id: "a1", kind: "agent", amount: 2 }],
+      });
+      expect(agentsSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends no CSRF header on reads and never a credential of its own", async () => {
     const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces });
     const client = new BffClient({ fetch: bff.fetch });
