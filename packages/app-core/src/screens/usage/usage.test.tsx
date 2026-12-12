@@ -157,14 +157,14 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText("Near cap")).toBeNull();
   });
 
-  it("says how fresh the numbers are, and a period not computed yet instead of no spend", async () => {
+  it("says how fresh the numbers are, and nothing about freshness when the server does not know", async () => {
     show({ "usage.summary": () => ({ spent: 0, breakdown: [], dataThrough: "2026-12-12T14:00:00Z" }), "quota.usage": quota });
     expect(await screen.findByText("Data through 12 Dec, 14:00 UTC.")).toBeTruthy();
     expect(screen.getByText("No spend recorded for this period.")).toBeTruthy();
     cleanup();
     show({ "usage.summary": () => ({ spent: 0, breakdown: [], dataThrough: null }), "quota.usage": quota });
-    expect(await screen.findByText("Usage for this period hasn't been computed yet.")).toBeTruthy();
-    expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
+    expect(await screen.findByText("No spend recorded for this period.")).toBeTruthy();
+    expect(screen.queryByText(/^Data through/)).toBeNull();
   });
 
   it("keeps budget edits switched off", async () => {

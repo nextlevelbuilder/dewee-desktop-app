@@ -34,11 +34,10 @@ export interface UsageSummary {
   /** Undefined when the server reports no breakdown; an empty list means no spend. */
   breakdown?: SpendLine[];
   /**
-   * How far the period's numbers are complete (an RFC 3339 time, exclusive). `null` means the
-   * server has not computed any usage yet, so no spend is not a real zero; undefined means the
-   * server did not say.
+   * How far the period's numbers are complete (an RFC 3339 time, exclusive). Undefined when the
+   * server did not say or does not know (its `null`): the screen then shows no freshness line.
    */
-  dataThrough?: string | null;
+  dataThrough?: string;
 }
 
 function toKind(v: string | undefined): ConsumerKind {
@@ -97,7 +96,7 @@ export function parseUsageSummary(raw: unknown): UsageSummary {
     failedOrRetried: num(r, ...FAILED),
     // An empty breakdown beside a non-zero total does not mean "no spend": treat it as not reported.
     breakdown: breakdown && breakdown.length === 0 && spent !== undefined && spent > 0 ? undefined : breakdown,
-    ...(r.dataThrough === null ? { dataThrough: null } : str(r, "dataThrough") ? { dataThrough: str(r, "dataThrough") } : {}),
+    ...(str(r, "dataThrough") ? { dataThrough: str(r, "dataThrough") } : {}),
   };
 }
 

@@ -23,10 +23,10 @@ function formatThrough(value: string, locale: Locale): string | undefined {
  * Horizontal bars of spend per consumer. The bars are decorative; each row
  * carries its name, amount and share as text, so nothing depends on the graphic.
  * An undefined breakdown means the server did not report one, which is not the
- * same as no spend. `dataThrough` says how fresh the numbers are; `null` means the
- * server has not computed this period yet, so an empty list is not "no spend".
+ * same as no spend. `dataThrough` says how fresh the numbers are; without it no
+ * freshness line is shown.
  */
-export function SpendChart({ lines, currency, dataThrough }: { lines?: SpendLine[]; currency?: string; dataThrough?: string | null }) {
+export function SpendChart({ lines, currency, dataThrough }: { lines?: SpendLine[]; currency?: string; dataThrough?: string }) {
   const t = useT(usageMessages);
   const tl = useT(laneMessages);
   const locale = useLocale();
@@ -41,7 +41,7 @@ export function SpendChart({ lines, currency, dataThrough }: { lines?: SpendLine
       {!lines ? (
         <span className="small muted">{t("spendNotReported")}</span>
       ) : lines.length === 0 ? (
-        <span className="small muted">{dataThrough === null ? t("notComputed") : t("spendEmpty")}</span>
+        <span className="small muted">{t("spendEmpty")}</span>
       ) : (
         <ul aria-label={t("spendCaption")} className="col" style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {spendShares(lines).map((l) => (

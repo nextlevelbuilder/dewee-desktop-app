@@ -210,9 +210,9 @@ describe("relay usage answers", () => {
     expect(() => parseUsageSummary(mapUsageSummary({ total_requests: 3 }))).toThrow(PayloadShapeError);
   });
 
-  it("keep a period not computed yet apart from a fresh one and from one that says nothing", () => {
+  it("carry a freshness time, and nothing when the server does not know it", () => {
     const base = { breakdown_group_by: "agent", total_cost: 0, breakdown: [] };
-    expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: null })).dataThrough).toBeNull();
+    expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: null }))).not.toHaveProperty("dataThrough");
     expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: "2026-12-12T14:00:00Z" })).dataThrough).toBe("2026-12-12T14:00:00Z");
     expect(parseUsageSummary(mapUsageSummary(base))).not.toHaveProperty("dataThrough");
   });

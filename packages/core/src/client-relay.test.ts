@@ -471,9 +471,10 @@ describe("usage reads", () => {
     expect(agentNamesById(null).size).toBe(0);
   });
 
-  it("carries how fresh the numbers are, and a period not computed yet as null", () => {
+  it("carries how fresh the numbers are, and nothing when the server does not know", () => {
     expect(mapUsageSummary({ ...usage, data_through: "2026-12-12T14:00:00Z" }).dataThrough).toBe("2026-12-12T14:00:00Z");
-    expect(mapUsageSummary({ ...usage, data_through: null }).dataThrough).toBeNull();
+    // `null` is the server not knowing: nothing is carried, so no freshness line is shown.
+    expect(mapUsageSummary({ ...usage, data_through: null })).not.toHaveProperty("dataThrough");
     expect(mapUsageSummary(usage)).not.toHaveProperty("dataThrough");
     expect(mapUsageSummary({ ...usage, data_through: 5 })).not.toHaveProperty("dataThrough");
   });
@@ -491,6 +492,11 @@ describe("usage reads", () => {
           ),
         ),
       ).toBe("Lan Bot");
+    });
+
+    it("waits for an agent list that answers after usage but inside the grace", async () => {
+      const late = () => new Promise<unknown>((resolve) => setTimeout(() => resolve(agents), 20));
+      expect(labelOf(await readUsageSummary(async () => usage, late, undefined, 200))).toBe("Lan Bot");
     });
 
     it("never fails or waits past its grace on the agent list", async () => {

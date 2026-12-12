@@ -348,9 +348,9 @@ export function mapUsageSummary(raw: unknown, names: ReadonlyMap<string, string>
   if (currency) out.currency = currency;
   const from = str(raw.from);
   if (from) out.periodStart = from;
-  // How far the numbers are complete; `null` is the server saying nothing is computed yet.
-  if (raw.data_through === null) out.dataThrough = null;
-  else if (str(raw.data_through)) out.dataThrough = raw.data_through;
+  // How far the numbers are complete. The server sends `null` when it does not know (its
+  // watermark lookup failed, say), which carries nothing: the screen then omits the line.
+  if (str(raw.data_through)) out.dataThrough = raw.data_through;
   if (raw.breakdown_group_by === "agent" && Array.isArray(raw.breakdown)) {
     out.breakdown = raw.breakdown.flatMap((row) => {
       if (!isRec(row) || typeof row.key !== "string") return [];

@@ -879,7 +879,11 @@ describe("transport", () => {
           return new Promise<Response>(() => {});
         },
       });
-      expect(await parts.parts.transport.request("usage.summary")).toEqual({
+      // Fake only the grace timer from here, so the test does not spend the second for real.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date("2026-12-12T15:04:05Z") });
+      const answer = parts.parts.transport.request("usage.summary");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answer).toEqual({
         spent: 2,
         breakdown: [{ id: "a1", kind: "agent", amount: 2 }],
       });

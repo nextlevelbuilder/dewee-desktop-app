@@ -691,7 +691,16 @@ describe("desktop chat over the relay", () => {
       client_cancel: () => undefined,
     });
     const { transport } = await createDesktopSession(host.bridge);
-    expect(await transport.request("usage.summary")).toEqual({ spent: 2, breakdown: [{ id: "a1", kind: "agent", amount: 2 }] });
+    // Fake only the grace timer from here, so the test does not spend the second for real.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answer: Promise<unknown>;
+    try {
+      answer = transport.request("usage.summary");
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await answer).toEqual({ spent: 2, breakdown: [{ id: "a1", kind: "agent", amount: 2 }] });
     const agentsRead = host.calls.find((c) => c.command === "client_agents")?.args?.requestId;
     expect(host.calls).toContainEqual({ command: "client_cancel", args: { requestId: agentsRead } });
   });
