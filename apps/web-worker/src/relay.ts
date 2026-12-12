@@ -214,6 +214,50 @@ const knowledgeEntitiesQuery = (search: URLSearchParams) =>
     limit: wholeIn(1, 500),
   });
 
+/** An activity time bound as the upstream takes it: a UTC date, or an RFC 3339 time with its offset. */
+const ACTIVITY_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ACTIVITY_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ACTIVITY_OUTCOMES: ReadonlySet<string> = new Set(["succeeded", "failed", "denied", "unknown"]);
+
+/** The instant an activity bound stands for, as the upstream widens it: a date covers its whole UTC day. */
+function activityBound(v: string, edge: "start" | "end"): number {
+  if (v.length > 40) return Number.NaN;
+  if (ACTIVITY_DATE.test(v)) return Date.parse(`${v}T${edge === "start" ? "00:00:00" : "23:59:59"}Z`);
+  return ACTIVITY_INSTANT.test(v) ? Date.parse(v) : Number.NaN;
+}
+
+/**
+ * Activity query, as the upstream accepts it: `from`/`to` a date or an RFC 3339 time (at most 40
+ * characters, `from` not after `to`), `outcome` one of the four outcomes, `actor` 1 to 128
+ * characters without a control character, `action` `^[A-Za-z0-9_.:-]{1,128}$`, the upstream's
+ * opaque `cursor` (`^[A-Za-z0-9_-]{1,200}$`, never decoded here) and `limit` 1 to 100. Each is
+ * non-empty: the upstream reads an empty value as absent, so it is refused here rather than sent.
+ */
+function activityQuery(search: URLSearchParams): string | null {
+  const q = strictQuery(search, {
+    from: (v) => Number.isFinite(activityBound(v, "start")),
+    to: (v) => Number.isFinite(activityBound(v, "end")),
+    outcome: (v) => ACTIVITY_OUTCOMES.has(v),
+    actor: (v) => /^[^\p{Cc}]{1,128}$/u.test(v),
+    action: (v) => /^[A-Za-z0-9_.:-]{1,128}$/.test(v),
+    cursor: (v) => /^[A-Za-z0-9_-]{1,200}$/.test(v),
+    limit: (v) => /^\d{1,3}$/.test(v) && Number(v) >= 1 && Number(v) <= 100,
+  });
+  const from = search.get("from");
+  const to = search.get("to");
+  if (q !== null && from !== null && to !== null && activityBound(from, "start") > activityBound(to, "end")) return null;
+  return q;
+}
+
+/** A connector id as the upstream takes it: `mcp_<uuid>` or `channel_<uuid>`; anything else names none. */
+const CONNECTOR_ID = /^(mcp|channel)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Installed inventory query: exactly one `kind`, `skill` or `package`, as the upstream requires. */
+function installedQuery(search: URLSearchParams): string | null {
+  if (!search.has("kind")) return null;
+  return strictQuery(search, { kind: (v) => v === "skill" || v === "package" });
+}
+
 const notFound = () => errorResponse(404, "not_found", "This operation is not available.");
 const badRequest = () => errorResponse(400, "invalid_request", "The request is not valid.");
 const wrongMethod = () => errorResponse(405, "method_not_allowed", "This method is not allowed here.");
@@ -370,6 +414,43 @@ export async function resolveOperation(request: Request, path: string, search: U
       upstreamPath: `${base}/knowledge/documents/${encodeURIComponent(id)}`,
       stream: false,
     };
+  }
+
+  // The activity group: the workspace activity feed, a read. The upstream re-checks its scope,
+  // the Activity surface rule, its permission and the flag. Its trace detail is not carried.
+  if (tail === "activity") {
+    if (method !== "GET") return wrongMethod();
+    const q = activityQuery(search);
+    if (q === null) return badRequest();
+    return { name: "activity", method: "GET", upstreamPath: `${base}/activity${q}`, stream: false };
+  }
+
+  // The connectors group: reads only. Reconnecting (a POST under a connector) is not carried, so
+  // that path and every other one under a connector answers 404.
+  if (tail === "connectors") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    return { name: "connectors", method: "GET", upstreamPath: `${base}/connectors`, stream: false };
+  }
+  // One connector. Its id is decoded once, checked and encoded again, so it names one connector.
+  if (parts.length === 4 && parts[2] === "connectors") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!CONNECTOR_ID.test(id)) return badRequest();
+    return { name: "connector", method: "GET", upstreamPath: `${base}/connectors/${encodeURIComponent(id)}`, stream: false };
+  }
+  // The installed skills or packages; the upstream also checks the asked kind's own permission.
+  if (tail === "installed") {
+    if (method !== "GET") return wrongMethod();
+    const q = installedQuery(search);
+    if (q === null) return badRequest();
+    return { name: "installed", method: "GET", upstreamPath: `${base}/installed${q}`, stream: false };
   }
 
   // An upload is resolved from its headers only; its body is read once the session's checks pass.

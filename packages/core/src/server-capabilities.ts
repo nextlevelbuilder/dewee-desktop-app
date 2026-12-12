@@ -40,6 +40,11 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The Knowledge screen: the knowledge group (document list and detail reads). The server
   // reports it by the document read rule, so a member it reports `on` may read documents.
   knowledge: ["knowledge"],
+  // The Audit log screen: the activity group (the workspace activity feed read).
+  audit: ["activity"],
+  // The Connectors & MCP screen: the connectors group (connector list and installed inventory
+  // reads). Each installed kind also needs its own permission, which its read re-checks.
+  plugins: ["connectors"],
   attachments: ["chat.attachments"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],

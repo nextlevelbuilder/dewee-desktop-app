@@ -1,14 +1,17 @@
 /**
  * The web transport over the BFF relay. Only the client methods the first-party client
  * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
- * a chat file's upload, the Usage screen's usage and spend cap reads, and the Knowledge
- * screen's document list and detail reads);
+ * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
+ * screen's document list and detail reads, the Audit log's activity read, and the
+ * Connectors screen's connector list and installed inventory reads);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
  */
 import {
   AGENT_KEY,
+  activityQuery,
+  activitySearch,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -16,11 +19,15 @@ import {
   currentMonthUsageQuery,
   Emitter,
   type HistoryPage,
+  installedKindOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
   type MediaRef,
+  mapActivityPage,
   mapAgents,
+  mapConnectors,
+  mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapSessionsPage,
@@ -277,6 +284,20 @@ export class BffTransport implements Transport {
         const id = encodeURIComponent(knowledgeDocumentIdOf(raw));
         const path = `${await this.workspacePath(fresh)}/knowledge/documents/${id}`;
         return mapKnowledgeDocumentDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The Audit log: one page of the activity feed under an outcome filter.
+      case "activity.list": {
+        const query = activitySearch(activityQuery(raw));
+        const path = `${await this.workspacePath(fresh)}/activity?${query}`;
+        return mapActivityPage(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The Connectors screen: the connector list, and the installed skills or packages.
+      case "connectors.list":
+        return mapConnectors(await this.client.json("GET", `${await this.workspacePath(fresh)}/connectors`, undefined, signal)) as T;
+      case "installed.list": {
+        const kind = installedKindOf(raw);
+        const path = `${await this.workspacePath(fresh)}/installed?kind=${kind}`;
+        return mapInstalled(await this.client.json("GET", path, undefined, signal)) as T;
       }
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;

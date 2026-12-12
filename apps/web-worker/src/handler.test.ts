@@ -38,6 +38,8 @@ async function signIn(h: Harness, returnTo = "/chat"): Promise<{ session: string
 const ACCOUNT = "u_1";
 /** A Knowledge Base document id (a UUID). */
 const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+/** A connector id: an MCP server's UUID under its kind. */
+const MCP = `mcp_${DOC}`;
 
 const postJson = (path: string, body: unknown, c: { session: string; csrf: string }, headers: Record<string, string> = {}) =>
   req(path, {
@@ -325,7 +327,7 @@ describe("sign-in", () => {
     expect(target.searchParams.get("client_id")).toBe("dewee-chat-web");
     expect(target.searchParams.get("redirect_uri")).toBe(`${APP}/bff/auth/callback`);
     expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(target.searchParams.get("scope")).toBe("workspaces chat usage knowledge");
+    expect(target.searchParams.get("scope")).toBe("workspaces chat usage knowledge activity connectors");
     expect(target.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(target.searchParams.has("client_secret")).toBe(false);
     const login = setCookies(res).find((c) => c.startsWith(`${LOGIN_COOKIE}=`))!;
@@ -920,6 +922,10 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces/ws_1/usage/caps",
     "/bff/api/workspaces/ws_1/knowledge/documents",
     `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`,
+    "/bff/api/workspaces/ws_1/activity",
+    "/bff/api/workspaces/ws_1/connectors",
+    `/bff/api/workspaces/ws_1/connectors/${MCP}`,
+    "/bff/api/workspaces/ws_1/installed?kind=skill",
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -944,6 +950,10 @@ describe("the account a state-changing request acts for", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage/caps", () => Response.json({ policies: [], utilization: [] }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/knowledge/documents", () => Response.json({ documents: [] }));
     h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/knowledge/documents/${DOC}`, () => Response.json({ document: { id: DOC } }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/activity", () => Response.json({ rows: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/connectors", () => Response.json({ connectors: [] }));
+    h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/connectors/${MCP}`, () => Response.json({ connector: {} }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/installed", () => Response.json({ items: [] }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
@@ -1128,6 +1138,56 @@ describe("relay allowlist", () => {
     ["GET", `/bff/api/workspaces/ws_1/knowledge/entities?query=${"a".repeat(201)}`, 400],
     ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?limit=501", 400],
     ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?type=person", 400],
+    // The activity group: one GET read, each query key once, non-empty and in the upstream's shape.
+    ["POST", "/bff/api/workspaces/ws_1/activity", 405],
+    ["DELETE", "/bff/api/workspaces/ws_1/activity", 405],
+    ["GET", "/bff/api/workspaces/ws_1/activity/export", 404],
+    ["GET", `/bff/api/workspaces/ws_1/activity/traces/${DOC}`, 404],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}`, 404],
+    ["GET", "/bff/api/workspaces/ws_1/activity?view=breakdown", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=allowed", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=Denied", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=failed&outcome=denied", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=yesterday", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T00:00:00", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-02&to=2026-12-01", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T10:00:00Z&to=2026-12-01T09:59:59Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=", 400],
+    ["GET", `/bff/api/workspaces/ws_1/activity?actor=${"a".repeat(129)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=a%0Ab", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?action=email%20send", 400],
+    ["GET", `/bff/api/workspaces/ws_1/activity?action=${"a".repeat(129)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?cursor=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?cursor=abc%3D", 400],
+    ["GET", `/bff/api/workspaces/ws_1/activity?cursor=${"a".repeat(201)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?limit=0", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?limit=101", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?limit=0100", 400],
+    // The connectors group: GET reads only; reconnecting is a write and is not carried.
+    ["POST", "/bff/api/workspaces/ws_1/connectors", 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/connectors/${MCP}`, 405],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 404],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 404],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/tools`, 404],
+    ["GET", "/bff/api/workspaces/ws_1/connectors/", 404],
+    ["GET", "/bff/api/workspaces/ws_1/connectors?kind=mcp", 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}?fresh=1`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/skill_${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}x`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/connectors/..%2Fagents", 400],
+    ["GET", "/bff/api/workspaces/ws_1/connectors/%E0%A4%A", 400],
+    // Decoded once: a doubly encoded id is not a connector id.
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${encodeURIComponent(encodeURIComponent(`${MCP}/`))}`, 400],
+    ["POST", "/bff/api/workspaces/ws_1/installed?kind=skill", 405],
+    ["GET", "/bff/api/workspaces/ws_1/installed", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=plugin", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=Skill", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=skill&kind=package", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=skill&limit=10", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed/skill", 404],
   ])("refuses %s %s with %i before any upstream call", async (method, path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -1316,6 +1376,104 @@ describe("relay allowlist", () => {
     const c = await signIn(h);
     for (const tail of tails) {
       const res = await handle(req(`/bff/api/workspaces/ws_1/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status, tail).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+    }
+  });
+
+  it("reads the activity feed with only the allowed query keys, built again, as a GET", async () => {
+    const h = createHarness();
+    const activity = "/api/client/v1/workspaces/ws_1/activity";
+    h.upstream.routes.set(`GET ${activity}`, () => Response.json({ rows: [], next_cursor: "eyJiIjoiMjAyNiJ9" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get("/bff/api/workspaces/ws_1/activity?outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ rows: [], next_cursor: "eyJiIjoiMjAyNiJ9" });
+    expect((await get("/bff/api/workspaces/ws_1/activity")).status).toBe(200);
+    // Every key the upstream takes, at the edges of its shapes; a date `to` covers its whole day.
+    const full =
+      "from=2026-12-01&to=2026-12-01&actor=u_1%20Lan&action=client.connector.reconnect" +
+      `&limit=100&cursor=${"a".repeat(200)}&outcome=denied`;
+    expect((await get(`/bff/api/workspaces/ws_1/activity?${full}`)).status).toBe(200);
+    expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.123%2B07:00&limit=1")).status).toBe(200);
+    expect(h.upstream.callsTo(activity).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${activity}?outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9`],
+      ["GET", activity],
+      [
+        "GET",
+        `${activity}?from=2026-12-01&to=2026-12-01&actor=u_1+Lan&action=client.connector.reconnect&limit=100&cursor=${"a".repeat(200)}&outcome=denied`,
+      ],
+      ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.123%2B07%3A00&limit=1`],
+    ]);
+  });
+
+  it("reads the connector list, one connector and the installed inventory as GETs, nothing else forwarded", async () => {
+    const h = createHarness();
+    const base = "/api/client/v1/workspaces/ws_1";
+    h.upstream.routes.set(`GET ${base}/connectors`, () => Response.json({ connectors: [], truncated: true }));
+    h.upstream.routes.set(`GET ${base}/connectors/${MCP}`, () => Response.json({ connector: { id: MCP }, tools_reported: false }));
+    h.upstream.routes.set(`GET ${base}/installed`, () => Response.json({ items: [], unavailable_sources: ["pip"] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const list = await get("/bff/api/workspaces/ws_1/connectors");
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ connectors: [], truncated: true });
+    expect((await get(`/bff/api/workspaces/ws_1/connectors/${MCP}`)).status).toBe(200);
+    // The same id with a percent-encoded hyphen names the same connector.
+    expect((await get(`/bff/api/workspaces/ws_1/connectors/${MCP.replace("-", "%2D")}`)).status).toBe(200);
+    const packages = await get("/bff/api/workspaces/ws_1/installed?kind=package");
+    expect(await packages.json()).toEqual({ items: [], unavailable_sources: ["pip"] });
+    expect((await get("/bff/api/workspaces/ws_1/installed?kind=skill")).status).toBe(200);
+    expect(h.upstream.calls.filter((call) => /\/(connectors|installed)/.test(call.path)).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${base}/connectors`],
+      ["GET", `${base}/connectors/${MCP}`],
+      ["GET", `${base}/connectors/${MCP}`],
+      ["GET", `${base}/installed?kind=package`],
+      ["GET", `${base}/installed?kind=skill`],
+    ]);
+  });
+
+  it("signs in when the activity and connectors scopes are withheld, and relays their scope_required as sent", async () => {
+    const h = createHarness();
+    // The upstream leaves a group's scope out while the group is off: fewer scopes, never an error.
+    const issue = h.upstream.routes.get("POST /api/client/v1/auth/exchange")!;
+    h.upstream.routes.set("POST /api/client/v1/auth/exchange", async (call) => {
+      const body = (await (await issue(call)).json()) as Record<string, unknown>;
+      return Response.json({ ...body, scope: "workspaces chat usage knowledge" });
+    });
+    for (const tail of ["activity", "connectors", "installed"])
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
+      );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    for (const path of ["activity", "connectors", "installed?kind=skill"]) {
+      const res = await get(`/bff/api/workspaces/ws_1/${path}`);
+      expect(res.status, path).toBe(403);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("scope_required");
+    }
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(200);
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [403, "scope_required"],
+    [404, "client_unavailable"],
+    [404, "not_found"],
+    [429, "rate_limited"],
+  ])("relays an activity or connectors route's %i %s as the server's own answer", async (status, relay) => {
+    const h = createHarness();
+    const tails = ["activity", "connectors", `connectors/${MCP}`, "installed"];
+    for (const tail of tails)
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: relay, message: "No." } }, { status }),
+      );
+    const c = await signIn(h);
+    for (const tail of tails) {
+      const path = tail === "installed" ? "installed?kind=package" : tail;
+      const res = await handle(req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
       expect(res.status, tail).toBe(status);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
     }

@@ -976,6 +976,117 @@ describe("transport", () => {
     }
   });
 
+  const ACTIVITY = "/bff/api/workspaces/ws_1/activity";
+  const CONNECTORS = "/bff/api/workspaces/ws_1/connectors";
+  const INSTALLED = "/bff/api/workspaces/ws_1/installed";
+  const MCP = `mcp_${DOC}`;
+
+  it("reads the activity feed for the Audit log and the connector inventory for the Connectors screen, as GETs", async () => {
+    const row = {
+      at: "2026-12-12T09:16:02Z",
+      actor_chain: [{ kind: "user", id: "u_1", name: "Lan" }],
+      action: "email.send",
+      target: { type: "chat", id: "agent:quote:main" },
+      outcome: "succeeded",
+      trace_ref: DOC,
+    };
+    const connector = {
+      id: MCP,
+      kind: "mcp",
+      name: "Sheets",
+      transport: "sse",
+      enabled: true,
+      status: "authorization_required",
+      needs_reconnect: true,
+    };
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on" }, activity: { state: "on" }, connectors: { state: "on" } } }),
+      [`GET ${ACTIVITY}?limit=50`]: () =>
+        Response.json({ rows: [row, { at: "x" }], next_cursor: "eyJwIjoyfQ", unavailable_sources: ["audit"] }),
+      [`GET ${ACTIVITY}?outcome=unknown&limit=50&cursor=eyJwIjoyfQ`]: () => Response.json({ rows: [] }),
+      [`GET ${CONNECTORS}`]: () => Response.json({ connectors: [connector], truncated: true }),
+      [`GET ${INSTALLED}?kind=skill`]: () =>
+        Response.json({ items: [{ name: "pdf", version: "3", source: "workspace", status: "active" }] }),
+      [`GET ${INSTALLED}?kind=package`]: () => Response.json({ items: [], unavailable_sources: ["pip"] }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("audit")).toBe("live"));
+    expect(parts.parts.capabilities.get("plugins")).toBe("live");
+    const t = parts.parts.transport;
+    // A row the screen cannot show is dropped; the cursor and the unread log are carried.
+    expect(await t.request("activity.list")).toEqual({
+      rows: [
+        {
+          at: "2026-12-12T09:16:02Z",
+          actors: [{ kind: "user", id: "u_1", name: "Lan" }],
+          action: "email.send",
+          target: { type: "chat", id: "agent:quote:main" },
+          outcome: "succeeded",
+          traceRef: DOC,
+        },
+      ],
+      nextCursor: "eyJwIjoyfQ",
+      unavailableSources: ["audit"],
+    });
+    expect(await t.request("activity.list", { outcome: "unknown", cursor: "eyJwIjoyfQ" })).toEqual({ rows: [] });
+    expect(await t.request("connectors.list")).toEqual({
+      connectors: [
+        { id: MCP, kind: "mcp", name: "Sheets", transport: "sse", enabled: true, status: "authorization_required", needsReconnect: true },
+      ],
+      truncated: true,
+    });
+    expect(await t.request("installed.list", { kind: "skill" })).toEqual({
+      items: [{ name: "pdf", version: "3", source: "workspace", status: "active" }],
+    });
+    expect(await t.request("installed.list", { kind: "package" })).toEqual({ items: [], unavailableSources: ["pip"] });
+    const sent = bff.calls.filter((c) => /\/(activity|connectors|installed)/.test(c.path));
+    expect(sent.map((c) => [c.method, c.path])).toEqual([
+      ["GET", `${ACTIVITY}?limit=50`],
+      ["GET", `${ACTIVITY}?outcome=unknown&limit=50&cursor=eyJwIjoyfQ`],
+      ["GET", CONNECTORS],
+      ["GET", `${INSTALLED}?kind=skill`],
+      ["GET", `${INSTALLED}?kind=package`],
+    ]);
+  });
+
+  it.each([
+    ["activity.list", { outcome: "allowed" }],
+    ["activity.list", { outcome: "" }],
+    ["activity.list", { cursor: "a=b" }],
+    ["activity.list", { cursor: "a".repeat(201) }],
+    ["installed.list", {}],
+    ["installed.list", { kind: "plugin" }],
+    ["installed.list", { kind: "skill&kind=package" }],
+  ] as const)("refuses %s with %j before any request", async (method, params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+  ])("hands an activity or connectors read's %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    const refuse = () => Response.json({ error: { code, message: "No." } }, { status });
+    const { parts, bff } = await boot({
+      [`GET ${ACTIVITY}?limit=50`]: refuse,
+      [`GET ${CONNECTORS}`]: refuse,
+      [`GET ${INSTALLED}?kind=package`]: refuse,
+    });
+    for (const [method, params, path] of [
+      ["activity.list", undefined, `${ACTIVITY}?limit=50`],
+      ["connectors.list", undefined, CONNECTORS],
+      ["installed.list", { kind: "package" }, `${INSTALLED}?kind=package`],
+    ] as const) {
+      const err = await parts.parts.transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ details: { relayCode: code } });
+      expect(bff.calls.filter((c) => c.path === path)).toHaveLength(1);
+    }
+  });
+
   it("sends no CSRF header on reads and never a credential of its own", async () => {
     const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces });
     const client = new BffClient({ fetch: bff.fetch });

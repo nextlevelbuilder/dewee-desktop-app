@@ -1,16 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { classifyError } from "./classify-error";
 import {
+  ACTIVITY_PAGE,
+  activityQuery,
+  activitySearch,
   agentNamesById,
+  CONNECTOR_ID,
   chatErrorShape,
   currentMonthUsageQuery,
   HISTORY_PAST_END,
+  installedKindOf,
   KNOWLEDGE_PAGE,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
+  mapActivityPage,
   mapAgents,
+  mapConnectors,
   mapHistory,
+  mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapSessions,
@@ -665,5 +673,162 @@ describe("knowledge relay reads", () => {
     expect(mapKnowledgeDocumentDetail({ document: { id: DOC, content: "" } })).toEqual({ document: { id: DOC, content: "" } });
     expect(mapKnowledgeDocumentDetail({ document: { id: DOC, content: null } })).toEqual({ document: { id: DOC } });
     for (const raw of [null, {}, { document: null }, { document: { title: "no id" } }]) expect(mapKnowledgeDocumentDetail(raw)).toEqual({});
+  });
+});
+
+describe("activity relay reads", () => {
+  const TRACE = "0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+
+  it("builds the activity query with the fixed page size, refusing an outcome or cursor outside the relay's shape", () => {
+    expect(activityQuery(undefined)).toEqual({ limit: ACTIVITY_PAGE });
+    const query = activityQuery({ outcome: "unknown", cursor: "eyJiIjoiMjAyNiJ9", limit: 100 });
+    // The page size is never the caller's.
+    expect(query).toEqual({ outcome: "unknown", limit: 50, cursor: "eyJiIjoiMjAyNiJ9" });
+    expect(activitySearch(query)).toBe("outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9");
+    expect(activitySearch({ limit: 50 })).toBe("limit=50");
+    // The relay's cursor may be longer than a knowledge cursor: up to 200 characters.
+    expect(activityQuery({ cursor: "a".repeat(200) }).cursor).toHaveLength(200);
+    for (const bad of [
+      { outcome: "allowed" },
+      { outcome: "" },
+      { outcome: "Denied" },
+      { cursor: "" },
+      { cursor: "a=b" },
+      { cursor: 3 },
+      { cursor: "a".repeat(201) },
+    ])
+      expect(() => activityQuery(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+  });
+
+  it("maps an activity page, carrying only fields the relay sent and dropping rows it cannot show", () => {
+    const row = {
+      at: "2026-12-12T09:16:02Z",
+      actor_chain: [{ kind: "user", id: "u_1", name: "Lan" }],
+      action: "email.send",
+      target: { type: "chat", id: "agent:quote:main" },
+      outcome: "succeeded",
+      trace_ref: TRACE,
+      summary: "never carried",
+    };
+    expect(
+      mapActivityPage({
+        rows: [row, { at: "x", action: "a", outcome: "unknown" }, null, { ...row, target: { id: "no type" } }],
+        next_cursor: "eyJwIjoyfQ",
+        unavailable_sources: ["audit", 3],
+      }),
+    ).toEqual({
+      rows: [
+        {
+          at: "2026-12-12T09:16:02Z",
+          actors: [{ kind: "user", id: "u_1", name: "Lan" }],
+          action: "email.send",
+          target: { type: "chat", id: "agent:quote:main" },
+          outcome: "succeeded",
+          traceRef: TRACE,
+        },
+      ],
+      nextCursor: "eyJwIjoyfQ",
+      unavailableSources: ["audit"],
+    });
+    // A system row: no actor id or name, no target id, no trace. Null stays absent.
+    expect(
+      mapActivityPage({
+        rows: [
+          {
+            at: "t",
+            actor_chain: [{ kind: "system", id: null }],
+            action: "a",
+            target: { type: "workspace", id: null },
+            outcome: "unknown",
+            trace_ref: null,
+          },
+        ],
+        next_cursor: null,
+      }),
+    ).toEqual({ rows: [{ at: "t", actors: [{ kind: "system" }], action: "a", target: { type: "workspace" }, outcome: "unknown" }] });
+    // An empty page is a real answer; a missing list is unreadable.
+    expect(mapActivityPage({ rows: [] })).toEqual({ rows: [] });
+    for (const raw of [null, {}, { rows: "x" }]) expect(mapActivityPage(raw)).toEqual({});
+  });
+});
+
+describe("connectors relay reads", () => {
+  const MCP = "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+  const CHANNEL = "channel_0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+
+  it("takes only skill or package as an installed kind", () => {
+    expect(installedKindOf({ kind: "skill" })).toBe("skill");
+    expect(installedKindOf({ kind: "package" })).toBe("package");
+    for (const bad of [undefined, {}, { kind: "" }, { kind: "Skill" }, { kind: "plugin" }, { kind: ["skill"] }])
+      expect(() => installedKindOf(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+  });
+
+  it("checks a connector id as an MCP server or channel UUID", () => {
+    expect(CONNECTOR_ID.test(MCP)).toBe(true);
+    expect(CONNECTOR_ID.test(CHANNEL.toUpperCase().replace("CHANNEL", "channel"))).toBe(true);
+    for (const bad of ["", "mcp_", "mcp_x", `skill_${MCP.slice(4)}`, `${MCP}/reconnect`, `../${MCP}`])
+      expect(CONNECTOR_ID.test(bad), bad).toBe(false);
+  });
+
+  it("maps the connector list, keeping the server's status word and only a true needs_reconnect", () => {
+    const mcp = {
+      id: MCP,
+      kind: "mcp",
+      name: "Sheets",
+      transport: "streamable-http",
+      enabled: true,
+      status: "reauthorization_required",
+      last_error_code: "invalid_grant",
+      needs_reconnect: true,
+      url: "https://never.carried",
+    };
+    const channel = {
+      id: CHANNEL,
+      kind: "channel",
+      name: "Zalo OA",
+      transport: "zalo_oa",
+      enabled: false,
+      status: "disabled",
+      needs_reconnect: false,
+    };
+    expect(
+      mapConnectors({ connectors: [mcp, channel, { id: "mcp_x", kind: "mcp" }, { ...channel, enabled: "yes" }], truncated: true }),
+    ).toEqual({
+      connectors: [
+        {
+          id: MCP,
+          kind: "mcp",
+          name: "Sheets",
+          transport: "streamable-http",
+          enabled: true,
+          status: "reauthorization_required",
+          lastErrorCode: "invalid_grant",
+          needsReconnect: true,
+        },
+        { id: CHANNEL, kind: "channel", name: "Zalo OA", transport: "zalo_oa", enabled: false, status: "disabled", needsReconnect: false },
+      ],
+      truncated: true,
+    });
+    // A null error code stays absent, and a missing needs_reconnect is false.
+    expect(mapConnectors({ connectors: [{ ...channel, last_error_code: null, needs_reconnect: undefined }] })).toEqual({
+      connectors: [
+        { id: CHANNEL, kind: "channel", name: "Zalo OA", transport: "zalo_oa", enabled: false, status: "disabled", needsReconnect: false },
+      ],
+    });
+    expect(mapConnectors({ connectors: [] })).toEqual({ connectors: [] });
+    for (const raw of [null, {}, { connectors: "x" }]) expect(mapConnectors(raw)).toEqual({});
+  });
+
+  it("maps the installed inventory, keeping which package managers could not be listed", () => {
+    const skill = { name: "pdf", version: "3", source: "workspace", status: "missing_dependencies" };
+    expect(mapInstalled({ items: [skill, { name: "x", version: 3, source: "pip", status: "installed" }] })).toEqual({ items: [skill] });
+    expect(mapInstalled({ items: [], unavailable_sources: ["pip", null], truncated: true })).toEqual({
+      items: [],
+      truncated: true,
+      unavailableSources: ["pip"],
+    });
+    // An empty list of failed managers is carried: every manager was listed.
+    expect(mapInstalled({ items: [], unavailable_sources: [] })).toEqual({ items: [], unavailableSources: [] });
+    for (const raw of [null, {}, { items: "x" }]) expect(mapInstalled(raw)).toEqual({});
   });
 });

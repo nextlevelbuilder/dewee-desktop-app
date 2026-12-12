@@ -200,6 +200,29 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("knowledge-write", features({ knowledge: "on" })).availability).toBe("gated");
   });
 
+  it("turns the Audit log on only when the activity group is on, and the Connectors screen only when the connectors group is on", () => {
+    const pairs: Array<[FeatureId, string]> = [
+      ["audit", "activity"],
+      ["plugins", "connectors"],
+    ];
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [id, group] of pairs) {
+      expect(resolveFeature(id, features({ chat: "on", [group]: "on" })), id).toEqual({ availability: "live" });
+      for (const [state, reason] of cases)
+        expect(resolveFeature(id, features({ chat: "on", [group]: state })), `${id} ${state}`).toEqual({ availability: "gated", reason });
+      expect(resolveFeature(id, features({ chat: "on" })), id).toEqual({ availability: "gated", reason: "unsupported" });
+    }
+    // Neither group turns the other screen on, and the activity read does not turn export on.
+    expect(resolveFeature("audit", features({ connectors: "on" })).availability).toBe("gated");
+    expect(resolveFeature("plugins", features({ activity: "on" })).availability).toBe("gated");
+    expect(resolveFeature("audit-export", features({ activity: "on" })).availability).toBe("gated");
+  });
+
   it("keeps every id without a wired client route gated whatever the server reports", () => {
     const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
     const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);
