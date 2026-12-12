@@ -143,6 +143,7 @@ describe("the Connectors screen on a server that serves the connectors group", (
       refuseOnDesktop("PERMISSION_DENIED", "scope_required", 403),
       /You don't have access to this/,
     ],
+    ["a sign-in without the connectors scope (web)", refuse("PERMISSION_DENIED", "scope_required"), /You don't have access to this/],
     ["the group switched off (web)", refuse("UNAVAILABLE", "client_unavailable"), /Not available on this server/],
     ["the group switched off (desktop)", refuseOnDesktop("NOT_IMPLEMENTED", "client_unavailable", 404), /Not available on this server/],
   ])("shows the connector list's state for %s, without a retry", async (_name, handler, notice) => {

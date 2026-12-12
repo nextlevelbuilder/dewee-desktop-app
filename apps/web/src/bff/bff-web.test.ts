@@ -1013,7 +1013,7 @@ describe("transport", () => {
     await vi.waitFor(() => expect(parts.parts.capabilities.get("audit")).toBe("live"));
     expect(parts.parts.capabilities.get("plugins")).toBe("live");
     const t = parts.parts.transport;
-    // A row the screen cannot show is dropped; the cursor and the unread log are carried.
+    // A malformed row stays in place as null, so the screen still sees it; the cursor and the unread log are carried.
     expect(await t.request("activity.list")).toEqual({
       rows: [
         {
@@ -1024,6 +1024,7 @@ describe("transport", () => {
           outcome: "succeeded",
           traceRef: DOC,
         },
+        null,
       ],
       nextCursor: "eyJwIjoyfQ",
       unavailableSources: ["audit"],

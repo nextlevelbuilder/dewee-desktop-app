@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { type ActivityPage, distinctRows, formatAuditTime, parseActivityPage, parseOutcomeFilter, unreadSources } from "./activity";
+import {
+  type ActivityPage,
+  distinctRows,
+  formatAuditTime,
+  parseActivityPage,
+  parseOutcomeFilter,
+  rowKeys,
+  unreadSources,
+} from "./activity";
 
 const TRACE = "0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
 const row = (action: string, extra: Record<string, unknown> = {}) => ({
@@ -50,6 +58,22 @@ describe("activity rows", () => {
     expect(parseActivityPage({ rows: [] })).toEqual({ rows: [] });
     expect(() => parseActivityPage({})).toThrow();
     expect(() => parseActivityPage({ rows: [{ action: "a" }] })).toThrow();
+  });
+
+  it("keeps a row with an empty action or target type, which the server may send", () => {
+    const [only] = parseActivityPage({ rows: [row("", { target: { type: "" } })] }).rows;
+    expect(only).toMatchObject({ action: "", target: { type: "" }, outcome: "succeeded" });
+    // A malformed row is still dropped, and a page of only those is unreadable, never empty.
+    expect(() => parseActivityPage({ rows: [null, row("a", { action: 3 }), row("a", { target: "chat" })] })).toThrow();
+  });
+
+  it("keys each row by what the server sent, so rows added on top do not take another row's key", () => {
+    const { rows } = parseActivityPage({ rows: [row("a"), row("a"), row("b")] });
+    const before = rowKeys(rows);
+    expect(new Set(before).size).toBe(3);
+    const [c] = parseActivityPage({ rows: [row("c")] }).rows;
+    const after = rowKeys([c as never, ...rows]);
+    expect(after.slice(1)).toEqual(before);
   });
 
   it("keeps a time that is not a date as text", () => {

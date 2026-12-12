@@ -11,7 +11,15 @@ import { withdraws } from "../../shared/held-read";
 import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
-import { type ActivityActor, type ActivityRow, formatAuditTime, OUTCOME_FILTERS, type OutcomeFilter, parseOutcomeFilter } from "./activity";
+import {
+  type ActivityActor,
+  type ActivityRow,
+  formatAuditTime,
+  OUTCOME_FILTERS,
+  type OutcomeFilter,
+  parseOutcomeFilter,
+  rowKeys,
+} from "./activity";
 import { auditMessages } from "./messages";
 import { SettingsNav } from "./settings-nav";
 import { useActivity } from "./use-activity";
@@ -114,6 +122,7 @@ function ActivityTable({ rows }: { rows: ActivityRow[] }) {
   const t = useT(auditMessages);
   const locale = useLocale();
   const now = new Date();
+  const keys = rowKeys(rows);
   return (
     <div className="card" style={{ overflowX: "auto" }}>
       <table className="tbl" style={{ minWidth: 760 }}>
@@ -128,15 +137,14 @@ function ActivityTable({ rows }: { rows: ActivityRow[] }) {
         </thead>
         <tbody>
           {rows.map((r, i) => (
-            // Rows have no id of their own; a list only grows at its end, so the position is stable.
-            // biome-ignore lint/suspicious/noArrayIndexKey: activity rows carry no identity of their own.
-            <tr key={i}>
+            <tr key={keys[i]}>
               <td className="mono">{r.at ? formatAuditTime(r.at, locale, now) : r.time}</td>
               <td>
                 <Who actor={r.actor} />
               </td>
               <td>
-                <span className="mono">{r.action}</span> → {r.target.type}
+                {r.action ? <span className="mono">{r.action}</span> : <span className="muted">{t("noAction")}</span>} →{" "}
+                {r.target.type || <span className="muted">{t("noTarget")}</span>}
                 {r.target.id && (
                   <div>
                     <CopyId value={r.target.id} label={t("targetId")} />
@@ -216,10 +224,17 @@ function LiveActivity() {
             {t("partial", { sources })}
           </div>
         )}
-        {rows.length === 0 ? (
-          <StateNotice title={t("emptyTitle")} body={outcome === "all" ? t("emptyBody") : t("emptyFiltered")} />
-        ) : (
+        {rows.length > 0 ? (
           <ActivityTable rows={rows} />
+        ) : more ? (
+          // The server filters each window it reads, so an empty page can still have older rows.
+          <div className="row small muted" role="status">
+            {outcome === "all" ? t("emptyWindow") : t("emptyWindowFiltered")}
+          </div>
+        ) : sources ? (
+          <StateNotice title={t("emptyPartial")} />
+        ) : (
+          <StateNotice title={t("emptyTitle")} body={outcome === "all" ? t("emptyBody") : t("emptyFiltered")} />
         )}
         {/* A passing failure of "Show more" keeps the rows already read. */}
         {more?.failed ? (

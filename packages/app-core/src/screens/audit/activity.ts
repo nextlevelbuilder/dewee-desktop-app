@@ -62,11 +62,14 @@ function toActor(raw: unknown): ActivityActor | undefined {
 function toRow(raw: unknown): ActivityRow | undefined {
   if (!isRec(raw)) return undefined;
   const time = str(raw, "at");
-  const action = str(raw, "action");
-  const type = isRec(raw.target) ? str(raw.target, "type") : undefined;
-  if (!time || !action || !type) return undefined;
+  const target = isRec(raw.target) ? raw.target : undefined;
+  // An empty action or target type is the server's answer (a system event may name no target
+  // type) and is shown as not recorded; only a row without a time, an action or a target is malformed.
+  if (!time || typeof raw.action !== "string" || !target || typeof target.type !== "string") return undefined;
+  const action = raw.action.trim();
+  const type = target.type.trim();
   const at = new Date(time);
-  const targetId = isRec(raw.target) ? str(raw.target, "id") : undefined;
+  const targetId = str(target, "id");
   const row: ActivityRow = {
     time,
     action,
@@ -82,8 +85,8 @@ function toRow(raw: unknown): ActivityRow | undefined {
 }
 
 /**
- * One page of activity. A missing row list is unreadable, an empty one is "no activity", and rows
- * without a time, action or target type are dropped (a non-empty page with none usable is unreadable).
+ * One page of activity. A missing row list is unreadable, an empty one is "no activity", and a
+ * malformed row is dropped (a non-empty page with none readable is unreadable).
  */
 export function parseActivityPage(raw: unknown): ActivityPage {
   const rows = readEntries("activity.list", requireList("activity.list", raw, "rows"), toRow);
@@ -121,6 +124,21 @@ export function distinctRows(pages: readonly ActivityPage[]): ActivityRow[] {
     for (const key of keys) earlier.add(key);
   }
   return out;
+}
+
+/**
+ * A stable key for each row shown: what the server sent about it, with how many alike rows came
+ * before it. Rows a recheck adds on top do not take over another row's key, so a row's copy state
+ * and focus stay with it; two alike rows of one page still get two keys.
+ */
+export function rowKeys(rows: readonly ActivityRow[]): string[] {
+  const seen = new Map<string, number>();
+  return rows.map((row) => {
+    const id = identity(row);
+    const n = seen.get(id) ?? 0;
+    seen.set(id, n + 1);
+    return `${id}#${n}`;
+  });
 }
 
 /** The logs that could not be read on any page shown, once each. */

@@ -99,6 +99,59 @@ describe("the Audit log on a server that serves the activity feed", () => {
     expect(await screen.findByText(/No activity with this result/)).toBeTruthy();
   });
 
+  it.each([
+    ["every row", "/audit", "Nothing in the newest activity yet. Show more to look further back."],
+    ["a result filter", "/audit?outcome=denied", "Nothing with this result in the newest activity. Show more to look further back."],
+  ])("does not call the feed empty under %s while the server offers older pages", async (_name, path, line) => {
+    const { request } = show(
+      {
+        "activity.list": (params) =>
+          (params as { cursor?: string }).cursor ? { rows: [row("older", { outcome: "denied" })] } : { rows: [], nextCursor: "c2" },
+      },
+      path,
+    );
+    expect(await screen.findByText(line)).toBeTruthy();
+    expect(screen.queryByText("No activity yet")).toBeNull();
+    expect(screen.queryByText(/No activity with this result/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await vi.waitFor(() => expect(actions()).toEqual(["older"]));
+    expect(calls(request)).toHaveLength(2);
+  });
+
+  it("does not call the feed empty when part of it could not be read", async () => {
+    show({ "activity.list": () => ({ rows: [], unavailableSources: ["audit"] }) });
+    expect(await screen.findByText(/Part of the activity couldn't be read/)).toBeTruthy();
+    expect(screen.getByText("Nothing to show from the logs that could be read")).toBeTruthy();
+    expect(screen.queryByText("No activity yet")).toBeNull();
+  });
+
+  it("shows a row with no action or target type as not recorded, and a malformed reply as unreadable", async () => {
+    show({ "activity.list": () => ({ rows: [row("", { target: { type: "" } })] }) });
+    const table = await screen.findByRole("table");
+    expect(within(table).getByText("No action recorded")).toBeTruthy();
+    expect(within(table).getByText("no target recorded")).toBeTruthy();
+    cleanup();
+    show({ "activity.list": () => ({ rows: [null, null] }) });
+    expect(await screen.findByText(/answered in a format this version of Dewee can't read/)).toBeTruthy();
+    expect(screen.queryByText("No activity yet")).toBeNull();
+  });
+
+  it("keeps a row's copy control with its row when a recheck adds rows on top", async () => {
+    const feed = { rows: [row("email.send")] as unknown[] };
+    show({ "activity.list": () => ({ rows: feed.rows }) });
+    const copy = await screen.findByRole("button", { name: "Copy Trace" });
+    copy.focus();
+    feed.rows = [row("newer", { traceRef: undefined }), ...feed.rows];
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await vi.waitFor(() => expect(actions()).toEqual(["newer", "email.send"]));
+    // The same element, still focused: React kept the row rather than moving it to another event.
+    expect(screen.getByRole("button", { name: "Copy Trace" })).toBe(copy);
+    expect(document.activeElement).toBe(copy);
+  });
+
   it("says which log could not be read when the server reads only part of the feed", async () => {
     show({ "activity.list": () => ({ rows: [row("a")], unavailableSources: ["runtime"] }) });
     expect(await screen.findByText(/Part of the activity couldn't be read \(agent runtime activity\)/)).toBeTruthy();

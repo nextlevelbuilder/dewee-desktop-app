@@ -700,7 +700,7 @@ describe("activity relay reads", () => {
       expect(() => activityQuery(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
   });
 
-  it("maps an activity page, carrying only fields the relay sent and dropping rows it cannot show", () => {
+  it("maps an activity page, carrying only fields the relay sent and leaving a malformed row as null", () => {
     const row = {
       at: "2026-12-12T09:16:02Z",
       actor_chain: [{ kind: "user", id: "u_1", name: "Lan" }],
@@ -712,7 +712,13 @@ describe("activity relay reads", () => {
     };
     expect(
       mapActivityPage({
-        rows: [row, { at: "x", action: "a", outcome: "unknown" }, null, { ...row, target: { id: "no type" } }],
+        rows: [
+          row,
+          { at: "x", action: "a", outcome: "unknown" },
+          null,
+          { ...row, target: { id: "no type" } },
+          { ...row, action: "", target: { type: "" } },
+        ],
         next_cursor: "eyJwIjoyfQ",
         unavailable_sources: ["audit", 3],
       }),
@@ -723,6 +729,18 @@ describe("activity relay reads", () => {
           actors: [{ kind: "user", id: "u_1", name: "Lan" }],
           action: "email.send",
           target: { type: "chat", id: "agent:quote:main" },
+          outcome: "succeeded",
+          traceRef: TRACE,
+        },
+        null,
+        null,
+        null,
+        // An empty action or target type is the server's answer, carried as sent.
+        {
+          at: "2026-12-12T09:16:02Z",
+          actors: [{ kind: "user", id: "u_1", name: "Lan" }],
+          action: "",
+          target: { type: "" },
           outcome: "succeeded",
           traceRef: TRACE,
         },
@@ -806,6 +824,8 @@ describe("connectors relay reads", () => {
           needsReconnect: true,
         },
         { id: CHANNEL, kind: "channel", name: "Zalo OA", transport: "zalo_oa", enabled: false, status: "disabled", needsReconnect: false },
+        null,
+        null,
       ],
       truncated: true,
     });
@@ -821,7 +841,9 @@ describe("connectors relay reads", () => {
 
   it("maps the installed inventory, keeping which package managers could not be listed", () => {
     const skill = { name: "pdf", version: "3", source: "workspace", status: "missing_dependencies" };
-    expect(mapInstalled({ items: [skill, { name: "x", version: 3, source: "pip", status: "installed" }] })).toEqual({ items: [skill] });
+    expect(mapInstalled({ items: [skill, { name: "x", version: 3, source: "pip", status: "installed" }] })).toEqual({
+      items: [skill, null],
+    });
     expect(mapInstalled({ items: [], unavailable_sources: ["pip", null], truncated: true })).toEqual({
       items: [],
       truncated: true,

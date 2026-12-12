@@ -592,8 +592,9 @@ function mapActivityActor(raw: unknown): Record<string, unknown> | undefined {
 
 /**
  * One relay activity row in the shape the Audit log reads. A field is carried only when the
- * relay sent it in its type, so a missing trace or target id stays missing; a row without its
- * time, action, target type or outcome is dropped.
+ * relay sent it in its type, so a missing trace or target id stays missing. An empty action or
+ * target type is carried (a system event may name no target type); a row whose time, action,
+ * target type or outcome is not a string is malformed.
  */
 function mapActivityRow(raw: unknown): Record<string, unknown> | undefined {
   if (!isRec(raw) || typeof raw.at !== "string" || typeof raw.action !== "string" || typeof raw.outcome !== "string") return undefined;
@@ -612,6 +613,15 @@ function mapActivityRow(raw: unknown): Record<string, unknown> | undefined {
 }
 
 /**
+ * Maps each entry of a relay list in place. An entry the mapper cannot read stays as `null`, so
+ * the screen still sees it and a list made only of such entries reads as an unreadable reply,
+ * never as an empty one.
+ */
+function keepPlace(map: (raw: unknown) => Record<string, unknown> | undefined) {
+  return (raw: unknown): Record<string, unknown> | null => map(raw) ?? null;
+}
+
+/**
  * The relay's activity page (`GET …/activity`) as `activity.list` reads it:
  * `{rows, nextCursor?, unavailableSources?}`. No `next_cursor` means the last page;
  * `unavailable_sources` names a log the server could not read, so the page holds only the
@@ -619,7 +629,7 @@ function mapActivityRow(raw: unknown): Record<string, unknown> | undefined {
  */
 export function mapActivityPage(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.rows)) return {};
-  const out: Record<string, unknown> = { rows: raw.rows.flatMap((r) => mapActivityRow(r) ?? []) };
+  const out: Record<string, unknown> = { rows: raw.rows.map(keepPlace(mapActivityRow)) };
   const next = str(raw.next_cursor);
   if (next !== undefined && ACTIVITY_CURSOR.test(next)) out.nextCursor = next;
   if (Array.isArray(raw.unavailable_sources)) {
@@ -645,7 +655,7 @@ export function installedKindOf(raw: unknown): InstalledKind {
 /**
  * One relay connector in the shape the Connectors screen reads. The server's status word is
  * carried as sent (the screen reads one it does not know as unknown); a row without an id, kind,
- * name, transport, `enabled` or status is dropped. `needs_reconnect` is true only when sent true.
+ * name, transport, `enabled` or status is malformed. `needs_reconnect` is true only when sent true.
  */
 function mapConnector(raw: unknown): Record<string, unknown> | undefined {
   if (!isRec(raw)) return undefined;
@@ -664,11 +674,11 @@ function mapConnector(raw: unknown): Record<string, unknown> | undefined {
  */
 export function mapConnectors(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.connectors)) return {};
-  const connectors = raw.connectors.flatMap((c) => mapConnector(c) ?? []);
+  const connectors = raw.connectors.map(keepPlace(mapConnector));
   return raw.truncated === true ? { connectors, truncated: true } : { connectors };
 }
 
-/** One installed skill or package; a row without its four strings is dropped. */
+/** One installed skill or package; a row without its four strings is malformed. */
 function mapInstalledItem(raw: unknown): Record<string, unknown> | undefined {
   if (!isRec(raw)) return undefined;
   const { name, version, source, status } = raw;
@@ -684,7 +694,7 @@ function mapInstalledItem(raw: unknown): Record<string, unknown> | undefined {
  */
 export function mapInstalled(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.items)) return {};
-  const out: Record<string, unknown> = { items: raw.items.flatMap((i) => mapInstalledItem(i) ?? []) };
+  const out: Record<string, unknown> = { items: raw.items.map(keepPlace(mapInstalledItem)) };
   if (raw.truncated === true) out.truncated = true;
   if (Array.isArray(raw.unavailable_sources)) {
     out.unavailableSources = raw.unavailable_sources.filter((s): s is string => typeof s === "string");
