@@ -8,24 +8,30 @@ import { DocumentTable } from "./document-list";
 import { searchTextOf, searchTooLong } from "./documents";
 import { knowledgeMessages } from "./messages";
 import { KnowledgeLoadError, StaleNote } from "./read-states";
-import { KNOWLEDGE_SEARCH_DEBOUNCE_MS, useKnowledgeSearch, withdraws } from "./use-documents";
+import { KNOWLEDGE_SEARCH_DEBOUNCE_MS, KNOWLEDGE_SEARCH_LIMIT, useKnowledgeSearch, withdraws } from "./use-documents";
 
 /**
  * The Knowledge search box. What the person types goes to the address as `?q=` (trimmed, in
  * place of the current entry) once typing pauses for `KNOWLEDGE_SEARCH_DEBOUNCE_MS`; clearing it
  * returns to the plain list at once. A search covers every document this person may read, so it
- * drops the list filter. The box follows the address when it changes from elsewhere (Back, a
- * filter link).
+ * drops the list filter. The box follows the address whenever it changes from elsewhere (Back, a
+ * filter link), which also cancels a search still waiting for typing to pause: the place the
+ * person chose wins over what they had half typed.
  */
 export function DocumentSearchBox() {
   const t = useT(knowledgeMessages);
   const [params, setParams] = useSearchParams();
   const inAddress = params.get("q") ?? "";
+  const address = params.toString();
   const [text, setText] = useState(inAddress);
 
+  // Keyed on the whole address, not only `q`: a filter link changes `filter` alone, and the
+  // pending search must give way to it. The box's own write leaves `q` equal to what was typed
+  // (trimmed), so the text stays as typed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `address` is the trigger; its value is read through `inAddress`.
   useEffect(() => {
     setText((current) => (searchTextOf(current) === searchTextOf(inAddress) ? current : inAddress));
-  }, [inAddress]);
+  }, [address, inAddress]);
 
   useEffect(() => {
     const wanted = searchTextOf(text);
@@ -77,33 +83,44 @@ export function DocumentSearchBox() {
  * server takes is explained and never sent. A refusal or a switched-off group replaces the
  * results (nothing found before stays visible, even after a later passing failure); a passing
  * failure of a recheck keeps them with a note.
+ *
+ * One live region stays mounted for as long as a search is shown, through loading, failures and a
+ * change of query, and only its text changes, so screen readers announce each new count.
  */
 export function SearchResults({ text }: { text: string }) {
   const t = useT(knowledgeMessages);
-  if (searchTooLong(text)) {
-    return <StateNotice title={t("searchTooLongTitle")} body={t("searchTooLongBody", { max: KNOWLEDGE_SEARCH_QUERY_MAX })} />;
-  }
-  return <SearchHits text={text} />;
-}
-
-function SearchHits({ text }: { text: string }) {
-  const t = useT(knowledgeMessages);
-  const found = useKnowledgeSearch(text);
-  if (found.isPending) return <Skeleton lines={5} />;
-  if (found.isError && (withdraws(found.failure) || !found.data)) {
-    return <KnowledgeLoadError error={found.error} onRetry={() => void refetchPressed(found)} />;
-  }
+  const tooLong = searchTooLong(text);
+  const found = useKnowledgeSearch(text, !tooLong);
+  const failed = found.isError && (withdraws(found.failure) || !found.data);
   const documents = found.data ?? [];
+  const status = tooLong
+    ? t("searchTooLongStatus")
+    : found.isPending || failed
+      ? ""
+      : documents.length >= KNOWLEDGE_SEARCH_LIMIT
+        ? t("searchCountTop", { count: documents.length })
+        : t("searchCount", { count: documents.length });
   return (
     <>
-      {found.stale && <StaleNote error={found.error} onRetry={() => void refetchPressed(found)} />}
       <div className="sr" role="status" aria-live="polite">
-        {t("searchCount", { count: documents.length })}
+        {status}
       </div>
-      {documents.length === 0 ? (
-        <StateNotice title={t("searchEmptyTitle")} body={t("searchEmptyBody")} />
+      {tooLong ? (
+        <StateNotice title={t("searchTooLongTitle")} body={t("searchTooLongBody", { max: KNOWLEDGE_SEARCH_QUERY_MAX })} />
+      ) : found.isPending ? (
+        <Skeleton lines={5} />
+      ) : failed ? (
+        <KnowledgeLoadError error={found.error} onRetry={() => void refetchPressed(found)} />
       ) : (
-        <DocumentTable documents={documents} caption={t("searchCaption")} />
+        <>
+          {found.stale && <StaleNote error={found.error} onRetry={() => void refetchPressed(found)} />}
+          {documents.length >= KNOWLEDGE_SEARCH_LIMIT && <p className="muted">{t("searchCountTop", { count: documents.length })}</p>}
+          {documents.length === 0 ? (
+            <StateNotice title={t("searchEmptyTitle")} body={t("searchEmptyBody")} />
+          ) : (
+            <DocumentTable documents={documents} caption={t("searchCaption")} />
+          )}
+        </>
       )}
     </>
   );

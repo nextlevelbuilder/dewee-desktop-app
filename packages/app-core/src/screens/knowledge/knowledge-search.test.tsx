@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { type RequestOptions, RpcError } from "@dewee/core";
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
@@ -38,6 +38,14 @@ function refocus() {
   act(() => {
     focusManager.setFocused(false);
     focusManager.setFocused(true);
+  });
+}
+
+/** The browser reports the network lost and back again (what the `online` event reports). */
+function reconnect() {
+  act(() => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
   });
 }
 
@@ -198,6 +206,66 @@ describe("Knowledge search", () => {
     expect(searches(request)).toHaveLength(3);
   });
 
+  it("never sends a search again when the browser comes back online, failed or held", async () => {
+    let answer: () => unknown = () => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "Offline.", retryable: true });
+    };
+    const { request } = show({ "knowledge.documents.search": () => answer() }, "/knowledge?q=returns");
+    await flush(50);
+    expect(searches(request)).toHaveLength(1);
+    reconnect();
+    await flush(50);
+    expect(searches(request)).toHaveLength(1);
+    answer = () => hits(RETURNS);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await flush(50);
+    expect(screen.getByRole("link", { name: "Return policy" })).toBeTruthy();
+    reconnect();
+    await flush(50);
+    expect(searches(request)).toHaveLength(2);
+  });
+
+  it("sends a search even while the browser reports no network, so it ends in an answer, not a wait", async () => {
+    act(() => onlineManager.setOnline(false));
+    try {
+      const { request } = show({ "knowledge.documents.search": () => hits(RETURNS) }, "/knowledge?q=returns");
+      await flush(50);
+      expect(searches(request)).toHaveLength(1);
+      expect(screen.getByRole("link", { name: "Return policy" })).toBeTruthy();
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+
+  it("does not send a first search refused by a rate limit again on its own, even after the wait", async () => {
+    const { request } = show(
+      {
+        "knowledge.documents.search": () => {
+          throw new RpcError({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 30_000 });
+        },
+      },
+      "/knowledge?q=returns",
+    );
+    await flush(50);
+    expect(screen.queryByRole("table")).toBeNull();
+    await flush(KNOWLEDGE_RECHECK_MS * 3);
+    refocus();
+    await flush(50);
+    expect(searches(request)).toHaveLength(1);
+  });
+
+  it("says when the answer may leave matches out: it holds as many results as were asked for", async () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ id: `${DOC.slice(0, -2)}${String(i).padStart(2, "0")}`, title: `Doc ${i}` }));
+    show({ "knowledge.documents.search": () => hits(...many) }, "/knowledge?q=doc");
+    await flush(50);
+    expect(screen.getAllByRole("row")).toHaveLength(51);
+    expect(screen.getByRole("status").textContent).toBe("Showing the 50 best matches. Add words to narrow the search.");
+    cleanup();
+    show({ "knowledge.documents.search": () => hits(...many.slice(0, 49)) }, "/knowledge?q=doc");
+    await flush(50);
+    expect(screen.getByRole("status").textContent).toBe("Documents found: 49");
+  });
+
   it.each([
     ["web", "PERMISSION_DENIED", "forbidden", /needs your workspace owner's permission/],
     ["desktop", "PERMISSION_DENIED", "forbidden", /needs your workspace owner's permission/],
@@ -239,8 +307,8 @@ describe("Knowledge search as the person types", () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, KNOWLEDGE_SEARCH_DEBOUNCE_MS / 3)));
     expect(searches(request)).toEqual([]);
     const link = await screen.findByRole("link", { name: "Return policy" }, wait);
-    // One search for the text the typing stopped at, trimmed; no limit (the server's default).
-    expect(searches(request)).toEqual([{ query: "return policy" }]);
+    // One search for the text the typing stopped at, trimmed, asking for the most the server returns.
+    expect(searches(request)).toEqual([{ query: "return policy", limit: 50 }]);
     expect(link.getAttribute("href")).toBe(`/knowledge/${DOC}?q=return+policy`);
     expect(screen.getByRole("link", { name: "Price list" })).toBeTruthy();
     // The results replace the list.
@@ -262,7 +330,7 @@ describe("Knowledge search as the person types", () => {
     });
     await screen.findByText("No documents yet");
     type("slow");
-    await vi.waitFor(() => expect(searches(request)).toEqual([{ query: "slow" }]), wait);
+    await vi.waitFor(() => expect(searches(request)).toEqual([{ query: "slow", limit: 50 }]), wait);
     type("fast");
     await screen.findByRole("link", { name: "Price list" }, wait);
     // The older search was cancelled, and its late answer never reaches the screen.
@@ -270,7 +338,10 @@ describe("Knowledge search as the person types", () => {
     await act(async () => slow.resolve(hits(RETURNS)));
     expect(screen.queryByRole("link", { name: "Return policy" })).toBeNull();
     expect(screen.getByRole("link", { name: "Price list" })).toBeTruthy();
-    expect(searches(request)).toEqual([{ query: "slow" }, { query: "fast" }]);
+    expect(searches(request)).toEqual([
+      { query: "slow", limit: 50 },
+      { query: "fast", limit: 50 },
+    ]);
   });
 
   it("returns to the plain list at once when the search is cleared or only spaces are left", async () => {
@@ -293,7 +364,10 @@ describe("Knowledge search as the person types", () => {
     fireEvent.keyDown(box(), { key: "Escape" });
     expect(box().value).toBe("");
     await screen.findByRole("link", { name: "Listed only" }, { timeout: 300 });
-    expect(searches(request)).toEqual([{ query: "returns" }, { query: "returns" }]);
+    expect(searches(request)).toEqual([
+      { query: "returns", limit: 50 },
+      { query: "returns", limit: 50 },
+    ]);
   });
 
   it("forgets the results once left, so coming back from a document shows nothing from before", async () => {
@@ -329,11 +403,71 @@ describe("Knowledge search as the person types", () => {
     const link = await screen.findByRole("link", { name: "Return policy" }, wait);
     expect(link.getAttribute("href")).toBe(`/knowledge/${DOC}?q=returns`);
     expect(screen.getByRole("link", { name: "Team" }).getAttribute("aria-current")).toBeNull();
-    expect(searches(request)).toEqual([{ query: "returns" }]);
+    expect(searches(request)).toEqual([{ query: "returns", limit: 50 }]);
     fireEvent.click(screen.getByRole("link", { name: "Personal" }));
     await screen.findByRole("link", { name: "Listed only" });
     expect(box().value).toBe("");
     expect(methodCalls(request, "knowledge.documents.list").at(-1)?.[1]).toEqual({ filter: "personal" });
     expect(searches(request)).toHaveLength(1);
+  });
+
+  it("keeps one live region through loading and a change of query, changing only its words", async () => {
+    show(
+      {
+        "knowledge.documents.search": (params: unknown) =>
+          (params as { query: string }).query === "returns" ? hits(RETURNS) : hits(PRICES, RETURNS),
+      },
+      "/knowledge?q=returns",
+    );
+    await screen.findByRole("link", { name: "Return policy" });
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Documents found: 1");
+    type("prices");
+    await screen.findByRole("link", { name: "Price list" }, wait);
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Documents found: 2");
+    type("x".repeat(501));
+    await vi.waitFor(() => expect(region.textContent).toBe("This search is too long to send."), wait);
+    expect(region.isConnected).toBe(true);
+  });
+
+  it("sends a new search typed while a rate limit holds back the last one", async () => {
+    const { request } = show(
+      {
+        "knowledge.documents.search": (params: unknown) => {
+          if ((params as { query: string }).query === "returns") {
+            throw new RpcError({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 120_000 });
+          }
+          return hits(PRICES);
+        },
+      },
+      "/knowledge?q=returns",
+    );
+    await vi.waitFor(() => expect(searches(request)).toHaveLength(1), wait);
+    type("prices");
+    await screen.findByRole("link", { name: "Price list" }, wait);
+    expect(searches(request)).toEqual([
+      { query: "returns", limit: 50 },
+      { query: "prices", limit: 50 },
+    ]);
+  });
+
+  it("lets a filter link chosen while typing pauses win: the half-typed search is never sent", async () => {
+    const { request } = show(
+      {
+        "knowledge.documents.list": () => ({ documents: [LISTED] }),
+        "knowledge.documents.search": () => hits(RETURNS),
+      },
+      "/knowledge?filter=team",
+    );
+    await screen.findByRole("link", { name: "Listed only" });
+    type("returns");
+    fireEvent.click(screen.getByRole("link", { name: "Personal" }));
+    await vi.waitFor(() => expect(methodCalls(request, "knowledge.documents.list").at(-1)?.[1]).toEqual({ filter: "personal" }), wait);
+    await act(() => new Promise((resolve) => setTimeout(resolve, KNOWLEDGE_SEARCH_DEBOUNCE_MS * 2)));
+    expect(searches(request)).toEqual([]);
+    expect(box().value).toBe("");
+    expect(screen.getByRole("link", { name: "Personal" }).getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Listed only" })).toBeTruthy();
   });
 });

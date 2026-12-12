@@ -1,4 +1,4 @@
-import { RpcError } from "@dewee/core";
+import { KNOWLEDGE_SEARCH_LIMIT_MAX, RpcError } from "@dewee/core";
 import { type InfiniteData, type Query, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
@@ -140,6 +140,9 @@ export function useKnowledgeDocument(documentId: string | undefined) {
 /** How long typing pauses before a search is sent: each search spends the workspace's search budget. */
 export const KNOWLEDGE_SEARCH_DEBOUNCE_MS = 400;
 
+/** How many results a search asks for: the most the server returns for one search. */
+export const KNOWLEDGE_SEARCH_LIMIT = KNOWLEDGE_SEARCH_LIMIT_MAX;
+
 /**
  * Whether the page becoming visible again reads a search again: only while its results are on
  * screen (to notice revocation), and not before a rate limit's requested wait has passed. With
@@ -163,10 +166,15 @@ function refocusWhileHeld(query: Query<KnowledgeDocument[]>): boolean {
  * becomes visible again, not kept once left (`gcTime: 0`), asked even while the browser reports
  * no network, and removed from memory by a failure that withdraws them. A search is a POST the
  * server does not mark idempotent, so a failed one is never sent again automatically: no retry
- * (`retry: false`), and no timed or on-focus read once nothing is held. A recheck is a new read of
- * results still on screen; a person's Try again sends exactly one.
+ * (`retry: false`), no read when the browser comes back online (`refetchOnReconnect: false`), and
+ * no timed or on-focus read once nothing is held. A recheck is a new read of results still on
+ * screen; a person's Try again sends exactly one.
+ *
+ * It asks for the server's most results (`KNOWLEDGE_SEARCH_LIMIT`); the server offers no further
+ * page, so an answer of exactly that many may leave matches out. `enabled: false` (a search the
+ * server would refuse) sends nothing.
  */
-export function useKnowledgeSearch(text: string) {
+export function useKnowledgeSearch(text: string, enabled = true) {
   const { transport } = useRuntime();
   const ws = useScope();
   const queryKey = [ws, "knowledge.documents.search", text];
@@ -176,8 +184,13 @@ export function useKnowledgeSearch(text: string) {
     retry: false,
     refetchInterval: recheckWhileHeld,
     refetchOnWindowFocus: refocusWhileHeld,
+    refetchOnReconnect: false,
     networkMode: "always",
-    queryFn: async (ctx) => parseSearchResults(await transport.request("knowledge.documents.search", { query: text }, readRequest(ctx))),
+    enabled,
+    queryFn: async (ctx) =>
+      parseSearchResults(
+        await transport.request("knowledge.documents.search", { query: text, limit: KNOWLEDGE_SEARCH_LIMIT }, readRequest(ctx)),
+      ),
   });
   const failure = useWithdrawal(query, queryKey);
   return {
