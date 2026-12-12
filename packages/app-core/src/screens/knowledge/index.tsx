@@ -8,7 +8,8 @@ import { useRuntime, useT } from "../../runtime";
 import { AddDocumentDialog, ConnectDriveDialog } from "./dialogs";
 import { DocumentDetail } from "./document-detail";
 import { DocumentList } from "./document-list";
-import { DOCUMENT_FILTERS, documentIdOf, parseDocumentFilter } from "./documents";
+import { DocumentSearchBox, SearchResults } from "./document-search";
+import { DOCUMENT_FILTERS, documentIdOf, parseDocumentFilter, searchTextOf } from "./documents";
 import { knowledgeMessages } from "./messages";
 import { SourceTable } from "./source-table";
 import { filterSources, parseSourceFilter, SOURCE_FILTERS } from "./sources";
@@ -70,7 +71,8 @@ function WritesOff({ reason }: { reason: string }) {
 }
 
 /**
- * Board 13 on a server that serves Knowledge: the documents this person may read and, at
+ * Board 13 on a server that serves Knowledge: the documents this person may read, a search over
+ * them (`?q=`, which replaces the list and its filter while it is not empty) and, at
  * `/knowledge/{id}`, one of them. The route is shown only while the server reports Knowledge on
  * for this person (the capability read), and every read re-checks that on the server.
  */
@@ -80,13 +82,17 @@ function LiveKnowledge() {
   const [params] = useSearchParams();
   const { documentId: raw } = useParams();
   const filter = parseDocumentFilter(params.get("filter"));
+  const text = searchTextOf(params.get("q"));
   const documentId = documentIdOf(raw);
+  // A search covers every document, so no filter is current while one is shown; a filter link
+  // leaves the search.
+  const current = (f: string) => f === filter && !text;
   const nav = DOCUMENT_FILTERS.map((f) => (
     <Link
       key={f}
-      className={f === filter ? "list-i on" : "list-i"}
+      className={current(f) ? "list-i on" : "list-i"}
       to={f === "all" ? "/knowledge" : `/knowledge?filter=${f}`}
-      aria-current={f === filter && !raw ? "page" : undefined}
+      aria-current={current(f) && !raw ? "page" : undefined}
     >
       <Icon name={f === "personal" ? "lock" : "knowledge"} size={16} />
       {t(`filter-${f}`)}
@@ -95,7 +101,10 @@ function LiveKnowledge() {
   return (
     <Frame nav={nav} actions={<WritesOff reason={t("writesOff")} />}>
       {raw === undefined ? (
-        <DocumentList filter={filter} />
+        <>
+          <DocumentSearchBox />
+          {text ? <SearchResults text={text} /> : <DocumentList filter={filter} />}
+        </>
       ) : documentId ? (
         <DocumentDetail key={documentId} documentId={documentId} />
       ) : (

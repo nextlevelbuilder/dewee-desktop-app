@@ -840,6 +840,7 @@ describe("the account a state-changing request acts for", () => {
     ["history", "/bff/api/workspaces/ws_1/chat/history", { session_key: "k", limit: 50 }],
     ["stream", "/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi", session_key: "k" }],
     ["abort", "/bff/api/workspaces/ws_1/chat/abort", { session_key: "k" }],
+    ["knowledge search", "/bff/api/workspaces/ws_1/knowledge/search", { query: "returns" }],
     ["logout", "/bff/auth/logout", {}],
   ];
 
@@ -856,6 +857,7 @@ describe("the account a state-changing request acts for", () => {
           : Response.json({ ok: true }),
       );
     }
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/knowledge/search", () => Response.json({ results: [] }));
     const a = await signIn(h);
     expect((await handle(postJson("/bff/auth/logout", {}, a), h.deps)).status).toBe(200);
     h.upstream.routes.set("GET /api/client/v1/me", () =>
@@ -1113,8 +1115,17 @@ describe("relay allowlist", () => {
     ["DELETE", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
     ["PUT", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
     ["POST", "/bff/api/workspaces/ws_1/knowledge/entities", 405],
-    ["POST", "/bff/api/workspaces/ws_1/knowledge/search", 404],
-    ["GET", "/bff/api/workspaces/ws_1/knowledge/search", 404],
+    // The search is the group's one POST; no other method and no query is carried on it, and
+    // nothing under it is a route. (Its body checks are in their own test below.)
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/search", 405],
+    ["PUT", "/bff/api/workspaces/ws_1/knowledge/search", 405],
+    ["DELETE", "/bff/api/workspaces/ws_1/knowledge/search", 405],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search?query=returns", 400],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search/", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search/documents", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search%2Fx", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/entities/search", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge", 404],
     ["GET", "/bff/api/workspaces/ws_1/knowledge", 404],
     ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/", 404],
     ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}/content`, 404],
@@ -1388,6 +1399,178 @@ describe("relay allowlist", () => {
     expect(h.upstream.callsTo(entities).map((call) => [call.method, call.path])).toEqual([
       ["GET", `${entities}?query=Lan+B%C3%ACnh&limit=500`],
     ]);
+  });
+
+  describe("knowledge search (the one POST read of the knowledge group)", () => {
+    const SEARCH = "/bff/api/workspaces/ws_1/knowledge/search";
+    const UPSTREAM = "/api/client/v1/workspaces/ws_1/knowledge/search";
+    const hit = { document: { id: DOC, title: "Return policy", scope: "shared" }, score: 0.82 };
+
+    async function searching() {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json({ results: [hit] }));
+      const c = await signIn(h);
+      return { h, c, before: h.upstream.calls.length };
+    }
+    /** A search POST with the page's headers and `raw` as the body's exact text. */
+    const post = (c: { session: string; csrf: string }, raw: string, headers: Record<string, string> = {}) =>
+      req(SEARCH, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+        body: raw,
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+
+    it("forwards a checked body, built again with the query trimmed, as one POST with no query string", async () => {
+      const { h, c } = await searching();
+      const res = await handle(post(c, JSON.stringify({ query: "  return policy　", limit: 50 })), h.deps);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ results: [hit] });
+      // Absent `limit` stays absent: the upstream's default applies.
+      expect((await handle(post(c, JSON.stringify({ query: "Lan Bình" })), h.deps)).status).toBe(200);
+      // U+0085 is not ECMAScript whitespace: a query made of it is a query, on every host.
+      expect((await handle(post(c, JSON.stringify({ query: "\u0085" })), h.deps)).status).toBe(200);
+      // Exactly 500 code points once trimmed, astral characters counted once each.
+      const longest = ` ${"😀".repeat(500)} `;
+      expect((await handle(post(c, JSON.stringify({ query: longest, limit: 1 })), h.deps)).status).toBe(200);
+      const calls = h.upstream.callsTo(UPSTREAM);
+      expect(calls.map((call) => [call.method, call.path, call.headers.get("content-type")])).toEqual([
+        ["POST", UPSTREAM, "application/json"],
+        ["POST", UPSTREAM, "application/json"],
+        ["POST", UPSTREAM, "application/json"],
+        ["POST", UPSTREAM, "application/json"],
+      ]);
+      expect(calls.map((call) => call.body)).toEqual([
+        { query: "return policy", limit: 50 },
+        { query: "Lan Bình" },
+        { query: "\u0085" },
+        { query: "😀".repeat(500), limit: 1 },
+      ]);
+    });
+
+    it.each([
+      ["not an object", "[]"],
+      ["a string", '"returns"'],
+      ["null", "null"],
+      ["not JSON", "{query:"],
+      ["an empty object", "{}"],
+      ["an unknown key", JSON.stringify({ query: "a", filter: "shared" })],
+      ["an unknown key beside a valid body", JSON.stringify({ query: "a", limit: 5, cursor: "x" })],
+      ["a null query", JSON.stringify({ query: null })],
+      ["a number query", JSON.stringify({ query: 5 })],
+      ["an empty query", JSON.stringify({ query: "" })],
+      ["a whitespace-only query", JSON.stringify({ query: " \t\n　 " })],
+      ["a query of byte-order marks", JSON.stringify({ query: "﻿﻿" })],
+      ["a query of line and paragraph separators", JSON.stringify({ query: "  " })],
+      ["501 code points once trimmed", JSON.stringify({ query: "😀".repeat(501) })],
+      ["a lone surrogate", '{"query":"a\\ud800"}'],
+      ["a null limit", JSON.stringify({ query: "a", limit: null })],
+      ["a limit of 0", JSON.stringify({ query: "a", limit: 0 })],
+      ["a limit of 51", JSON.stringify({ query: "a", limit: 51 })],
+      ["a fractional limit", JSON.stringify({ query: "a", limit: 2.5 })],
+      ["a string limit", JSON.stringify({ query: "a", limit: "20" })],
+    ])("refuses %s with 400 before any upstream call", async (_what, raw) => {
+      const { h, c, before } = await searching();
+      const res = await handle(post(c, raw), h.deps);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("invalid_request");
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("caps the body at the upstream's 8 KiB, whatever length is declared, and takes JSON only", async () => {
+      const { h, c, before } = await searching();
+      // The query fits once trimmed; the padding takes the body past 8 KiB.
+      const padded = JSON.stringify({ query: `${" ".repeat(8 * 1024)}a` });
+      const over = await handle(post(c, padded), h.deps);
+      expect(over.status).toBe(413);
+      // The largest body that fits is taken: 8192 bytes exactly.
+      const fits = JSON.stringify({ query: `${" ".repeat(8 * 1024 - 13)}a` });
+      expect(new TextEncoder().encode(fits).byteLength).toBe(8 * 1024);
+      const declaredSmall = await handle(post(c, padded, { "content-length": "20" }), h.deps);
+      expect(declaredSmall.status).toBe(413);
+      const declaredLarge = await handle(post(c, JSON.stringify({ query: "a" }), { "content-length": "9000" }), h.deps);
+      expect(declaredLarge.status).toBe(413);
+      const form = await handle(post(c, "query=a", { "content-type": "application/x-www-form-urlencoded" }), h.deps);
+      expect(form.status).toBe(415);
+      expect(h.upstream.calls.length).toBe(before);
+      expect((await handle(post(c, fits), h.deps)).status).toBe(200);
+      expect(h.upstream.callsTo(UPSTREAM).map((call) => call.body)).toEqual([{ query: "a" }]);
+    });
+
+    it("refuses a query string beside a valid body: the query travels in the body only", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ query: "returns" });
+      for (const query of ["?query=returns", "?limit=5", "?fresh=1"]) {
+        const asked = post(c, body);
+        const res = await handle(new Request(`${asked.url}${query}`, asked), h.deps);
+        expect(res.status, query).toBe(400);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("keeps the origin, CSRF and account checks of every POST", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ query: "returns" });
+      const refused: Record<string, string>[] = [
+        { origin: "https://evil.example" },
+        { [CSRF_HEADER]: "forged" },
+        { "sec-fetch-site": "cross-site" },
+      ];
+      for (const headers of refused) {
+        const res = await handle(post(c, body, headers), h.deps);
+        expect(res.status, JSON.stringify(headers)).toBe(403);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("csrf_failed");
+      }
+      const missing = post(c, body);
+      missing.headers.delete(CSRF_HEADER);
+      expect((await handle(missing, h.deps)).status).toBe(403);
+      const other = await handle(post(c, body, { [ACCOUNT_HEADER]: "u_2" }), h.deps);
+      expect(other.status).toBe(409);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      [403, "forbidden"],
+      [403, "scope_required"],
+      [404, "client_unavailable"],
+      [404, "not_found"],
+      [400, "invalid_request"],
+    ])("relays the search's %i %s as the server's own answer", async (status, relay) => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json({ error: { code: relay, message: "No." } }, { status }));
+      const res = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+
+    it("relays a rate limit with its wait, and sends a failed search once only", async () => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () =>
+        Response.json({ error: { code: "rate_limited", message: "Slow down." } }, { status: 429, headers: { "retry-after": "42" } }),
+      );
+      const limited = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("retry-after")).toBe("42");
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => new Response("down", { status: 503 }));
+      const down = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(down.status).toBe(503);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(2);
+    });
+
+    it("sends the search again only after a 401, once, under the refreshed token", async () => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, (call) =>
+        call.headers.get("authorization") === "Bearer dfa_access_1"
+          ? Response.json({ error: { code: "token_expired", message: "Expired" } }, { status: 401 })
+          : Response.json({ results: [] }),
+      );
+      const res = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(res.status).toBe(200);
+      expect(h.upstream.callsTo(UPSTREAM).map((call) => call.body)).toEqual([{ query: "returns" }, { query: "returns" }]);
+      expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+    });
   });
 
   it("signs in when the knowledge scope is withheld, and relays the knowledge routes' scope_required as sent", async () => {

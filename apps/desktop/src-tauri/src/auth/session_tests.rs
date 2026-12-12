@@ -27,9 +27,9 @@ use super::session::{
     first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, ActivityRequest,
     AuthError, AuthFailure, ClientError, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
     KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest, NO_ANSWER,
-    SECURE_STORE, UNEXPECTED_ANSWER,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot,
+    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest,
+    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1346,6 +1346,9 @@ async fn a_sign_in_without_the_knowledge_scope_keeps_everything_else_and_refuses
         h.manager
             .knowledge_entities(&entities(None, None), None)
             .await,
+        h.manager
+            .knowledge_search(&search("returns", None), None)
+            .await,
     ] {
         let refused = refused.unwrap_err();
         assert_eq!(refused.code, "PERMISSION_DENIED");
@@ -1358,6 +1361,172 @@ async fn a_sign_in_without_the_knowledge_scope_keeps_everything_else_and_refuses
     assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
     let usage = h.manager.usage_quota("ws_acme", None).await.unwrap();
     assert_eq!(usage["requests_today"], json!(3));
+}
+
+fn search(query: &str, limit: Option<Option<u64>>) -> KnowledgeSearchRequest {
+    KnowledgeSearchRequest {
+        workspace_id: "ws_acme".into(),
+        query: query.into(),
+        limit,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_search_sends_one_checked_body_trimmed_as_ecmascript_trims() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let found = h
+        .manager
+        .knowledge_search(&search("  return policy\u{3000}", Some(Some(50))), None)
+        .await
+        .unwrap();
+    assert_eq!(found["results"][0]["document"]["id"], json!(FAKE_DOCUMENT));
+    assert_eq!(found["results"][0]["score"], json!(0.82));
+    // Absent `limit` stays absent, for the server's default.
+    h.manager
+        .knowledge_search(&search("Lan Bình", None), None)
+        .await
+        .unwrap();
+    // U+0085 is not ECMAScript whitespace (Rust's `trim` would strip it): it is a query.
+    h.manager
+        .knowledge_search(&search("\u{85}", None), None)
+        .await
+        .unwrap();
+    // 500 characters once trimmed, each astral character counted once.
+    let longest = format!(" {} ", "😀".repeat(500));
+    h.manager
+        .knowledge_search(&search(&longest, Some(Some(1))), None)
+        .await
+        .unwrap();
+    // The largest body a client may send: `{"query":"…"}` of exactly 8 KiB.
+    let fits = format!("{}a", " ".repeat(8 * 1024 - 13));
+    h.manager
+        .knowledge_search(&search(&fits, None), None)
+        .await
+        .unwrap();
+    let path = "/api/client/v1/workspaces/ws_acme/knowledge/search".to_string();
+    assert_eq!(
+        h.server.with(|s| s.knowledge_searches.clone()),
+        vec![
+            (
+                path.clone(),
+                json!({ "query": "return policy", "limit": 50 })
+            ),
+            (path.clone(), json!({ "query": "Lan Bình" })),
+            (path.clone(), json!({ "query": "\u{85}" })),
+            (
+                path.clone(),
+                json!({ "query": "😀".repeat(500), "limit": 1 })
+            ),
+            (path, json!({ "query": "a" })),
+        ]
+    );
+
+    // A body outside the server's rule never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let too_long = "😀".repeat(501);
+    let padded = format!("{}a", " ".repeat(8 * 1024 - 12));
+    for bad in [
+        search("", None),
+        search(" \t\n\u{3000} ", None),
+        // ECMAScript's trim strips U+FEFF and the line and paragraph separators.
+        search("\u{FEFF}\u{FEFF}", None),
+        search("\u{2028}\u{2029}", None),
+        search(&too_long, None),
+        // Fits once trimmed, but the body as a client sends it is one byte over 8 KiB.
+        search(&padded, None),
+        search("a", Some(None)),
+        search("a", Some(Some(0))),
+        search("a", Some(Some(51))),
+        KnowledgeSearchRequest {
+            workspace_id: "../x".into(),
+            ..search("a", None)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_search(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn a_knowledge_search_with_an_unknown_missing_or_mistyped_field_is_refused_by_its_argument_check() {
+    let parse = |v: Value| serde_json::from_value::<KnowledgeSearchRequest>(v);
+    let absent = parse(json!({ "workspaceId": "ws_acme", "query": "a" })).unwrap();
+    assert_eq!(absent.limit, None);
+    let sent = parse(json!({ "workspaceId": "ws_acme", "query": "a", "limit": 5 })).unwrap();
+    assert_eq!(sent.limit, Some(Some(5)));
+    // An explicit `null` is told apart from an absent `limit`, and is refused when checked.
+    let null = parse(json!({ "workspaceId": "ws_acme", "query": "a", "limit": null })).unwrap();
+    assert_eq!(null.limit, Some(None));
+    for bad in [
+        json!({ "workspaceId": "ws_acme" }),
+        json!({ "workspaceId": "ws_acme", "query": null }),
+        json!({ "workspaceId": "ws_acme", "query": 5 }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "filter": "team" }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "limit": 2.5 }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "limit": -1 }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "limit": "20" }),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_search_keeps_the_servers_refusals_and_is_sent_once() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A member the document read rule does not admit.
+    h.server.with(|s| s.knowledge_reader = false);
+    let denied = h
+        .manager
+        .knowledge_search(&search("returns", None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    // Only the knowledge group switched off: the search answers `client_unavailable` while
+    // the other reads of the same sign-in keep answering.
+    h.server.with(|s| {
+        s.knowledge_reader = true;
+        s.knowledge_group_on = false;
+    });
+    let off = h
+        .manager
+        .knowledge_search(&search("returns", None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+    assert!(h.manager.agents("ws_acme", None).await.is_ok());
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+    // A rate limit carries its wait, and the search is not sent again by the host.
+    h.server.with(|s| {
+        s.knowledge_group_on = true;
+        s.rate_limited = true;
+    });
+    let calls = h.server.with(|s| s.calls.len());
+    let limited = h
+        .manager
+        .knowledge_search(&search("returns", None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(limited.code, "RATE_LIMITED");
+    assert_eq!(limited.retry_after_ms, Some(7000));
+    assert_eq!(
+        limited.details,
+        Some(json!({ "relay_code": "rate_limited", "status": 429 }))
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
 }
 
 fn activity() -> ActivityRequest {

@@ -439,6 +439,11 @@ describe("desktop session", () => {
         relay.knowledgeDocument({ workspaceId: "ws_acme", documentId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
     ],
     ["knowledge entities", "client_knowledge_entities", (relay, signal) => relay.knowledgeEntities({ workspaceId: "ws_acme" }, { signal })],
+    [
+      "knowledge search",
+      "client_knowledge_search",
+      (relay, signal) => relay.knowledgeSearch({ workspaceId: "ws_acme", query: "returns" }, { signal }),
+    ],
     ["activity", "client_activity", (relay, signal) => relay.activity({ workspaceId: "ws_acme" }, { signal })],
     ["connectors", "client_connectors", (relay, signal) => relay.connectors("ws_acme", { signal })],
     [
@@ -809,6 +814,68 @@ describe("desktop chat over the relay", () => {
       // The refusal came from the host's own command, not from a method left unmapped.
       expect(host.calls.filter((c) => c.command === command)).toHaveLength(1);
     }
+  });
+
+  it("searches the Knowledge Base through the host with the trimmed body, sent once", async () => {
+    const hit = { document: { id: DOC, title: "Return policy", scope: "shared" }, score: 0.82 };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_knowledge_search: () => ({ results: [hit, { document: { title: "no id" } }] }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("knowledge.documents.search", { query: "  return policy\u3000", limit: 10 })).toEqual({
+      results: [{ document: { id: DOC, title: "Return policy", scope: "shared" }, score: 0.82 }, null],
+    });
+    await transport.request("knowledge.documents.search", { query: "Lan Bình" });
+    const sent = host.calls.filter((c) => c.command === "client_knowledge_search").map((c) => c.args?.request);
+    expect(sent).toEqual([
+      { workspaceId: "ws_acme", query: "return policy", limit: 10 },
+      { workspaceId: "ws_acme", query: "Lan Bình" },
+    ]);
+  });
+
+  it("refuses a Knowledge search outside the relay's rule before asking the host", async () => {
+    const host = fakeHost({ auth_session: ready(), client_knowledge_search: () => ({ results: [] }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [
+      undefined,
+      { query: "" },
+      { query: "\ufeff " },
+      { query: "😀".repeat(501) },
+      { query: "a", limit: null },
+      { query: "a", limit: 51 },
+      { query: "a", filter: "team" },
+    ]) {
+      await expect(transport.request("knowledge.documents.search", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_knowledge_search")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden", status: 403 } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+    [
+      {
+        code: "RATE_LIMITED",
+        message: "Slow down.",
+        retryable: true,
+        retryAfterMs: 7000,
+        details: { relay_code: "rate_limited", status: 429 },
+      },
+      "rate-limited",
+    ],
+    [{ code: "UNAVAILABLE", message: "Down.", details: { relay_code: "upstream_unavailable", status: 503 } }, "unavailable"],
+  ])("hands a Knowledge search failure %j to the screen as %s, asking the host once", async (error, kind) => {
+    const host = fakeHost({ auth_session: ready(), client_knowledge_search: reject(error) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const err = await transport.request("knowledge.documents.search", { query: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+    if (error.code === "RATE_LIMITED") expect(err).toMatchObject({ retryAfterMs: 7000 });
+    expect(host.calls.filter((c) => c.command === "client_knowledge_search")).toHaveLength(1);
   });
 
   it("keeps the Knowledge screen gated when the sign-in was not granted the knowledge scope", async () => {

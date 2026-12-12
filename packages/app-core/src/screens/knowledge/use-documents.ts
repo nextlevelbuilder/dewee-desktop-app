@@ -1,10 +1,19 @@
-import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { KNOWLEDGE_SEARCH_LIMIT_MAX, RpcError } from "@dewee/core";
+import { type InfiniteData, type Query, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { HELD_RECHECK_MS, recheckWhileHeld, useWithdrawal, withdraws } from "../../shared/held-read";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
-import { type DocumentFilter, type DocumentPage, type KnowledgeDocument, parseDocumentDetail, parseDocumentPage } from "./documents";
+import {
+  type DocumentFilter,
+  type DocumentPage,
+  type KnowledgeDocument,
+  parseDocumentDetail,
+  parseDocumentPage,
+  parseSearchResults,
+  type SearchFound,
+} from "./documents";
 
 /**
  * The Knowledge screen's reads. Keys start with the workspace id, so a workspace switch never
@@ -127,4 +136,70 @@ export function useKnowledgeDocument(documentId: string | undefined) {
   });
   const failure = useWithdrawal(query, queryKey);
   return { ...query, queryKey, failure };
+}
+
+/** How long typing pauses before a search is sent: each search spends the workspace's search budget. */
+export const KNOWLEDGE_SEARCH_DEBOUNCE_MS = 400;
+
+/** How many results a search asks for: the most the server returns for one search. */
+export const KNOWLEDGE_SEARCH_LIMIT = KNOWLEDGE_SEARCH_LIMIT_MAX;
+
+/**
+ * Whether the page becoming visible again reads a search again: only while its results are on
+ * screen (to notice revocation), and not before a rate limit's requested wait has passed. With
+ * nothing held, a failed search is sent again only by a person's Try again.
+ */
+function refocusWhileHeld(query: Query<SearchFound>): boolean {
+  if (query.state.data === undefined) return false;
+  const error = query.state.error;
+  const wait = error instanceof RpcError ? (error.retryAfterMs ?? 0) : 0;
+  return Date.now() >= query.state.errorUpdatedAt + wait;
+}
+
+/**
+ * The documents matching `text` (already trimmed, not empty, within the server's length), best
+ * match first. The key carries the text, so what is shown is always the answer for the text in
+ * the address: a newer search replaces the older one, whose request is cancelled through its
+ * signal and whose late answer is never shown.
+ *
+ * Results obey revocation as the list does while they are on screen: rechecked every
+ * `KNOWLEDGE_RECHECK_MS` (longer when the server asked for a longer wait) and when the page
+ * becomes visible again, not kept once left (`gcTime: 0`), asked even while the browser reports
+ * no network, and removed from memory by a failure that withdraws them. A search is a POST the
+ * server does not mark idempotent, so a failed one is never sent again automatically: no retry
+ * (`retry: false`), no read when the browser comes back online (`refetchOnReconnect: false`), and
+ * no timed or on-focus read once nothing is held. A recheck is a new read of results still on
+ * screen; a person's Try again sends exactly one.
+ *
+ * It asks for the server's most results (`KNOWLEDGE_SEARCH_LIMIT`); the server offers no further
+ * page, so an answer of exactly that many may leave matches out. `enabled: false` (a search the
+ * server would refuse) sends nothing.
+ */
+export function useKnowledgeSearch(text: string, enabled = true) {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  const queryKey = [ws, "knowledge.documents.search", text];
+  const query = useQuery<SearchFound>({
+    queryKey,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: recheckWhileHeld,
+    refetchOnWindowFocus: refocusWhileHeld,
+    refetchOnReconnect: false,
+    networkMode: "always",
+    enabled,
+    queryFn: async (ctx) =>
+      parseSearchResults(
+        await transport.request("knowledge.documents.search", { query: text, limit: KNOWLEDGE_SEARCH_LIMIT }, readRequest(ctx)),
+        KNOWLEDGE_SEARCH_LIMIT,
+      ),
+  });
+  const failure = useWithdrawal(query, queryKey);
+  return {
+    ...query,
+    queryKey,
+    failure,
+    /** A recheck failed for a passing reason, once settled: the results stay, marked. */
+    stale: query.isRefetchError && query.fetchStatus === "idle" && query.data !== undefined,
+  };
 }

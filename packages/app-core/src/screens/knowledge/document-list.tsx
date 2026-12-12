@@ -10,7 +10,8 @@ import { knowledgeMessages } from "./messages";
 import { KnowledgeLoadError, StaleNote } from "./read-states";
 import { useKnowledgeDocuments, withdraws } from "./use-documents";
 
-function DocumentTable({ documents }: { documents: KnowledgeDocument[] }) {
+/** Documents as rows; each links to its detail with the current address query, so Back returns to the same list or search. */
+export function DocumentTable({ documents, caption }: { documents: KnowledgeDocument[]; caption?: string }) {
   const t = useT(knowledgeMessages);
   const locale = useLocale();
   const { search } = useLocation();
@@ -18,7 +19,7 @@ function DocumentTable({ documents }: { documents: KnowledgeDocument[] }) {
   return (
     <div className="card" style={{ overflowX: "auto" }}>
       <table className="tbl" style={{ minWidth: 520 }}>
-        <caption className="sr">{t("docsCaption")}</caption>
+        <caption className="sr">{caption ?? t("docsCaption")}</caption>
         <thead>
           <tr>
             <th scope="col">{t("colDocument")}</th>

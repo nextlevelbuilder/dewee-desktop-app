@@ -2,7 +2,7 @@
  * The web transport over the BFF relay. Only the client methods the first-party client
  * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
  * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
- * screen's document list and detail reads, the Audit log's activity read and the trace
+ * screen's document list and detail reads and its search, the Audit log's activity read and the trace
  * detail behind its rows, and the Connectors screen's connector list and installed
  * inventory reads);
  * every other method is refused here as unsupported, and the matching features are
@@ -24,6 +24,7 @@ import {
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
+  knowledgeSearchOf,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -31,6 +32,7 @@ import {
   mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
+  mapKnowledgeSearch,
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
@@ -287,6 +289,14 @@ export class BffTransport implements Transport {
         const id = encodeURIComponent(knowledgeDocumentIdOf(raw));
         const path = `${await this.workspacePath(fresh)}/knowledge/documents/${id}`;
         return mapKnowledgeDocumentDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The Knowledge search: a read the relay takes as a POST, with the CSRF header of every
+      // POST and the caller's signal. The body is checked first, as the relay would refuse it,
+      // and it is sent once: a failed search is never sent again from here.
+      case "knowledge.documents.search": {
+        const body = knowledgeSearchOf(raw);
+        const path = `${await this.workspacePath(fresh)}/knowledge/search`;
+        return mapKnowledgeSearch(await this.client.json("POST", path, body, signal)) as T;
       }
       // The Audit log: one page of the activity feed under an outcome filter.
       case "activity.list": {

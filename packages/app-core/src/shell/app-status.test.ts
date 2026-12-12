@@ -98,6 +98,8 @@ describe("method classification", () => {
     expect(isReadMethod("devices.grants.list")).toBe(true);
     expect(isReadMethod("knowledge.documents.list")).toBe(true);
     expect(isReadMethod("knowledge.documents.get")).toBe(true);
+    // A read: it goes out while the workspace is being confirmed, and its wait is bounded.
+    expect(isReadMethod("knowledge.documents.search")).toBe(true);
     for (const m of ["activity.list", "connectors.list", "installed.list"] as const) expect(isReadMethod(m), m).toBe(true);
     for (const m of [
       "chat.send",
@@ -134,6 +136,10 @@ function harness(handler: (method: ClientMethod) => unknown, unsupported = false
     "chat.send": () => {
       calls.push("chat.send");
       return handler("chat.send");
+    },
+    "knowledge.documents.search": () => {
+      calls.push("knowledge.documents.search");
+      return handler("knowledge.documents.search");
     },
   });
   const sleep = vi.fn(async () => {});
@@ -193,6 +199,19 @@ describe("withAppStatus", () => {
     expect(h.calls).toEqual(["chat.send"]);
     expect(h.sleep).not.toHaveBeenCalled();
     expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+  });
+
+  it("never sends a rate-limited Knowledge search again by itself, even when the failure says it may be", async () => {
+    for (const error of [rateLimited(), rateLimited({ retryable: true })]) {
+      const h = harness(() => {
+        throw error;
+      });
+      await expect(h.transport.request("knowledge.documents.search", { query: "returns" })).rejects.toBe(error);
+      expect(h.calls).toEqual(["knowledge.documents.search"]);
+      expect(h.sleep).not.toHaveBeenCalled();
+      // The banner does not promise a retry that will not come.
+      expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+    }
   });
 
   it("retries a side effect only when the server marks it retryable, and gives up after two retries", async () => {
