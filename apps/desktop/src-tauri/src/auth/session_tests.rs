@@ -1493,6 +1493,8 @@ async fn the_activity_read_sends_only_checked_queries() {
         over("actor", ""),
         over("actor", "   "),
         over("actor", "\u{3000} "),
+        over("actor", "\u{FEFF}"),
+        over("actor", " \u{FEFF}\u{3000}"),
         over("actor", long_actor.as_str()),
         over("actor", "a\nb"),
         over("action", ""),

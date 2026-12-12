@@ -2221,8 +2221,9 @@ fn activity_query(request: &ActivityRequest) -> Result<Vec<(&'static str, String
     if let Some(actor) = &request.actor {
         let count = actor.chars().count();
         // The server reads a value that is only whitespace as absent: refused here instead.
+        // ECMAScript's trim also strips U+FEFF, which Rust's `char::is_whitespace` does not.
         if !(1..=128).contains(&count)
-            || actor.trim().is_empty()
+            || actor.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}')
             || actor.chars().any(char::is_control)
         {
             return Err(ClientError::invalid("invalid actor"));
