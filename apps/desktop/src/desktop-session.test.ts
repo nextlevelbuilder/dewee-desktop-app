@@ -935,6 +935,79 @@ describe("desktop chat over the relay", () => {
     }
   });
 
+  it("reads the trace behind an activity row through its own host command, mapped for the trace view", async () => {
+    const span = {
+      id: "s1",
+      type: "hook",
+      name: "<i>policy</i>",
+      status: "ok",
+      started_at: "2026-12-12T09:16:02Z",
+      duration_ms: 3,
+      hook: { decision: "deny" },
+    };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_trace: () => ({ trace: { id: DOC, status: "error", stop_reason: null, span_count: 1, spans: [span, "x"] } }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("activity.trace.get", { traceId: DOC })).toEqual({
+      trace: {
+        id: DOC,
+        status: "error",
+        spanCount: 1,
+        spans: [
+          {
+            id: "s1",
+            type: "hook",
+            name: "<i>policy</i>",
+            status: "ok",
+            startedAt: "2026-12-12T09:16:02Z",
+            durationMs: 3,
+            hook: { decision: "deny" },
+          },
+          null,
+        ],
+      },
+    });
+    expect(host.calls.filter((c) => c.command === "client_trace").map((c) => c.args?.request)).toEqual([
+      { workspaceId: "ws_acme", traceId: DOC },
+    ]);
+  });
+
+  it("refuses a trace read whose id is not a bare UUID before asking the host", async () => {
+    const host = fakeHost({ auth_session: ready(), client_trace: () => ({ trace: { id: DOC, spans: [] } }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [
+      undefined,
+      { traceId: "" },
+      { traceId: ` ${DOC}` },
+      { traceId: `${DOC}\u3000` },
+      { traceId: `\uFEFF${DOC}` },
+      { traceId: `${DOC}\n` },
+      { traceId: `${DOC}/spans` },
+      { traceId: "../agents" },
+    ]) {
+      await expect(transport.request("activity.trace.get", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_trace")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden", status: 403 } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_FOUND", message: "Not found.", details: { relay_code: "not_found", status: 404 } }, "not-found"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+  ])("hands a trace refusal %j to the screen as %s, without a retry", async (error, kind) => {
+    const host = fakeHost({ auth_session: ready(), client_trace: reject(error) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const err = await transport.request("activity.trace.get", { traceId: DOC }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind, retryable: false });
+    expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+    expect(host.calls.filter((c) => c.command === "client_trace")).toHaveLength(1);
+  });
+
   it("keeps the Audit log and Connectors screens gated when the sign-in was not granted their scopes", async () => {
     const host = fakeHost({
       auth_session: ready(),

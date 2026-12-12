@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::{FakeServer, FAKE_CONNECTOR, FAKE_DOCUMENT};
+use super::fake_server::{FakeServer, FAKE_CONNECTOR, FAKE_DOCUMENT, FAKE_TRACE};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -28,8 +28,8 @@ use super::session::{
     AuthError, AuthFailure, ClientError, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
     KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
     ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, NO_ANSWER, SECURE_STORE,
-    UNEXPECTED_ANSWER,
+    SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1754,6 +1754,141 @@ async fn a_sign_in_without_the_activity_and_connectors_scopes_keeps_everything_e
         .await
         .unwrap();
     assert_eq!(documents["documents"][0]["id"], json!(FAKE_DOCUMENT));
+}
+
+fn trace(id: &str) -> TraceRequest {
+    TraceRequest {
+        workspace_id: "ws_acme".into(),
+        trace_id: id.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trace_read_names_one_trace_by_its_uuid_and_nothing_else() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let detail = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap();
+    assert_eq!(detail["trace"]["id"], json!(FAKE_TRACE));
+    assert_eq!(
+        detail["trace"]["spans"][0]["hook"]["decision"],
+        json!("allow")
+    );
+    // Any case is a valid id and goes out as given; the server reads it in lower case.
+    let upper = FAKE_TRACE.to_uppercase();
+    assert!(h.manager.trace(&trace(&upper), None).await.is_ok());
+    let base = "/api/client/v1/workspaces/ws_acme/traces";
+    assert_eq!(
+        h.server.with(|s| s.inventory_reads.clone()),
+        vec![format!("{base}/{FAKE_TRACE}"), format!("{base}/{upper}")]
+    );
+
+    // A value outside the server's shape never leaves the host. Nothing is trimmed, so
+    // whitespace of any kind around the id, and a byte-order mark, are refused as the web
+    // relay refuses them.
+    let before = h.server.with(|s| s.calls.len());
+    let spaced = [
+        format!(" {FAKE_TRACE}"),
+        format!("{FAKE_TRACE} "),
+        format!("\u{3000}{FAKE_TRACE}"),
+        format!("\u{FEFF}{FAKE_TRACE}"),
+        format!("{FAKE_TRACE}\n"),
+        format!("{FAKE_TRACE}x"),
+        format!("{FAKE_TRACE}/spans"),
+        format!("tr_{FAKE_TRACE}"),
+        format!("../{FAKE_TRACE}"),
+        FAKE_TRACE.replacen('-', "%2D", 1),
+    ];
+    let mut bad: Vec<&str> = vec!["", "not-a-uuid", "../agents"];
+    bad.extend(spaced.iter().map(String::as_str));
+    for bad in bad {
+        assert_eq!(
+            code(h.manager.trace(&trace(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let elsewhere = TraceRequest {
+        workspace_id: "../x".into(),
+        ..trace(FAKE_TRACE)
+    };
+    assert_eq!(
+        code(h.manager.trace(&elsewhere, None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn a_trace_request_with_an_unknown_or_missing_field_is_refused_by_its_argument_check() {
+    let known = json!({ "workspaceId": "ws_acme", "traceId": FAKE_TRACE });
+    assert!(serde_json::from_value::<TraceRequest>(known).is_ok());
+    for refused in [
+        json!({ "workspaceId": "ws_acme" }),
+        json!({ "workspaceId": "ws_acme", "traceId": FAKE_TRACE, "spans": true }),
+        json!({ "workspaceId": "ws_acme", "traceId": 5 }),
+    ] {
+        assert!(
+            serde_json::from_value::<TraceRequest>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trace_read_keeps_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A trace that does not exist or is not this member's: `not_found`, as the server says.
+    let missing = h
+        .manager
+        .trace(&trace("00000000-0000-4000-8000-000000000000"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // A member who may read the feed but not open traces: the trace read is denied alone.
+    h.server.with(|s| s.trace_reader = false);
+    let denied = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    assert!(h.manager.activity(&activity(), None).await.is_ok());
+    // Only the activity group switched off: the trace read answers `client_unavailable`,
+    // while the other groups of the same sign-in keep answering.
+    h.server.with(|s| {
+        s.trace_reader = true;
+        s.activity_group_on = false;
+    });
+    let off = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_activity_scope_cannot_open_a_trace() {
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.activity_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.activity_on = true);
+    let refused = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap_err();
+    assert_eq!(refused.code, "PERMISSION_DENIED");
+    assert_eq!(
+        refused.details,
+        Some(json!({ "relay_code": "scope_required", "status": 403 }))
+    );
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

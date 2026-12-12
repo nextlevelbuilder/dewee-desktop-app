@@ -1704,7 +1704,7 @@ impl SessionManager {
 
     /// One page of the workspace activity feed (`GET …/activity`). Only the seven keys the
     /// server takes are sent, each in its shape (`activity_query`); the server applies the
-    /// Activity surface rule and its per-viewer visibility. Its trace detail is not carried.
+    /// Activity surface rule and its per-viewer visibility.
     pub async fn activity(
         &self,
         request: &ActivityRequest,
@@ -1713,6 +1713,23 @@ impl SessionManager {
         let path = workspace_path(&request.workspace_id, "activity")?;
         let query = activity_query(request)?;
         self.get_read(path, query, id).await
+    }
+
+    /// The trace behind an activity row (`GET …/traces/{id}`), a redacted span summary. The id
+    /// is the one path segment the app supplies, so it must be a UUID, taken as given (never
+    /// trimmed). No query. The server applies the Traces surface rule and, for a member who is
+    /// not an admin, answers a trace that is not theirs as `not_found`.
+    pub async fn trace(
+        &self,
+        request: &TraceRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.trace_id) {
+            return Err(ClientError::invalid("invalid trace id"));
+        }
+        let tail = format!("traces/{}", request.trace_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
     }
 
     /// The workspace's MCP servers and channels (`GET …/connectors`). No query.
@@ -1986,8 +2003,9 @@ pub struct KnowledgeEntitiesRequest {
     pub limit: Option<u32>,
 }
 
-/// A Knowledge Base document id in the server's shape: a UUID (any case), and nothing else,
-/// so it can only ever name one document as one path segment.
+/// A Knowledge Base document or trace id in the server's shape: a UUID (any case), and nothing
+/// else, so it can only ever name one document or trace as one path segment. Nothing is trimmed:
+/// a value with any whitespace or byte-order mark around it is refused, as the web relay does.
 fn valid_document_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
@@ -2069,6 +2087,13 @@ pub struct ActivityRequest {
     pub action: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TraceRequest {
+    pub workspace_id: String,
+    pub trace_id: String,
 }
 
 #[derive(Debug, Deserialize)]

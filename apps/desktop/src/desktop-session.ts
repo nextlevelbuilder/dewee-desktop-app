@@ -164,6 +164,11 @@ export interface ClientRelay {
   connector(request: { workspaceId: string; connectorId: string }, options?: ReadOptions): Promise<unknown>;
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
+   * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
+   * redacted span summary, its JSON unchanged.
+   */
+  trace(request: { workspaceId: string; traceId: string }, options?: ReadOptions): Promise<unknown>;
+  /**
    * Send a chat turn; resolves when the turn's stream ends, after its last frame was
    * delivered. Never resent on failure.
    */
@@ -534,6 +539,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     connectors: (workspaceId, options) => read("client_connectors", { workspaceId }, options?.signal),
     connector: (request, options) => read("client_connector", { request }, options?.signal),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
+    trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
   };

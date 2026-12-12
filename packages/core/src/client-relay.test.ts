@@ -23,6 +23,7 @@ import {
   mapKnowledgeDocumentsPage,
   mapSessions,
   mapSessionsPage,
+  mapTraceDetail,
   mapUsageCaps,
   mapUsageSummary,
   type RelayTurn,
@@ -31,8 +32,10 @@ import {
   relayFrame,
   relayPosition,
   TERMINAL_FRAMES,
+  TRACE_ID,
   takeFrame,
   toAgentEvent,
+  traceIdOf,
   UNATTRIBUTED_USAGE,
 } from "./client-relay";
 import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
@@ -852,5 +855,132 @@ describe("connectors relay reads", () => {
     // An empty list of failed managers is carried: every manager was listed.
     expect(mapInstalled({ items: [], unavailable_sources: [] })).toEqual({ items: [], unavailableSources: [] });
     for (const raw of [null, {}, { items: "x" }]) expect(mapInstalled(raw)).toEqual({});
+  });
+});
+
+describe("trace relay read", () => {
+  const TRACE = "0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+
+  it("takes a trace id only as a UUID, untrimmed, in any case", () => {
+    expect(traceIdOf({ traceId: TRACE })).toBe(TRACE);
+    expect(traceIdOf({ traceId: TRACE.toUpperCase() })).toBe(TRACE.toUpperCase());
+    for (const bad of [
+      undefined,
+      {},
+      { traceId: "" },
+      { traceId: 5 },
+      { traceId: ` ${TRACE}` },
+      { traceId: `${TRACE} ` },
+      { traceId: `${TRACE}\n` },
+      { traceId: `\u3000${TRACE}` },
+      { traceId: `\uFEFF${TRACE}` },
+      { traceId: `${TRACE}x` },
+      { traceId: `${TRACE}/spans` },
+      { traceId: `../${TRACE}` },
+      { traceId: TRACE.replace("-", "%2D") },
+      { traceId: `tr_${TRACE}` },
+    ])
+      expect(() => traceIdOf(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+    expect(TRACE_ID.test(TRACE)).toBe(true);
+  });
+
+  const span = {
+    id: "s1",
+    type: "tool_call",
+    name: "sheets.read",
+    status: "completed",
+    started_at: "2026-12-12T09:16:02Z",
+    duration_ms: 0,
+    tool_name: "sheets.read",
+    hook: { event: "pre_tool_use", decision: "allow", extra: "dropped" },
+    input: "never carried",
+  };
+
+  it("maps the redacted span summary, carrying each field only in its type", () => {
+    const raw = {
+      trace: {
+        id: TRACE,
+        name: "Quote run",
+        status: "cancelled",
+        stop_reason: "Stopped by budget",
+        started_at: "2026-12-12T09:16:00Z",
+        ended_at: "2026-12-12T09:16:05Z",
+        duration_ms: 5000,
+        agent_id: "agent_1",
+        channel: "web",
+        tokens: { input: 0, output: 12 },
+        cost: 0,
+        span_count: 2,
+        spans: [span, { ...span, id: "s2", parent_id: "s1", provider: "anthropic", model: "m", hook: {} }],
+      },
+    };
+    expect(mapTraceDetail(raw)).toEqual({
+      trace: {
+        id: TRACE,
+        name: "Quote run",
+        status: "cancelled",
+        stopReason: "Stopped by budget",
+        startedAt: "2026-12-12T09:16:00Z",
+        endedAt: "2026-12-12T09:16:05Z",
+        durationMs: 5000,
+        agentId: "agent_1",
+        channel: "web",
+        tokens: { input: 0, output: 12 },
+        cost: 0,
+        spanCount: 2,
+        spans: [
+          {
+            id: "s1",
+            type: "tool_call",
+            name: "sheets.read",
+            status: "completed",
+            startedAt: "2026-12-12T09:16:02Z",
+            durationMs: 0,
+            toolName: "sheets.read",
+            hook: { event: "pre_tool_use", decision: "allow" },
+          },
+          {
+            id: "s2",
+            parentId: "s1",
+            type: "tool_call",
+            name: "sheets.read",
+            status: "completed",
+            startedAt: "2026-12-12T09:16:02Z",
+            durationMs: 0,
+            provider: "anthropic",
+            model: "m",
+            toolName: "sheets.read",
+          },
+        ],
+      },
+    });
+  });
+
+  it("leaves out a null or mistyped optional field, and keeps a malformed step in its place as null", () => {
+    const raw = {
+      trace: {
+        id: TRACE,
+        name: null,
+        status: "running",
+        ended_at: null,
+        stop_reason: null,
+        agent_id: 7,
+        duration_ms: Number.NaN,
+        cost: "0.1",
+        tokens: { input: 1 },
+        spans: [{ ...span, duration_ms: "5" }, { ...span, id: undefined }, null, span],
+      },
+    };
+    const mapped = mapTraceDetail(raw) as { trace: Record<string, unknown> };
+    expect(Object.keys(mapped.trace).sort()).toEqual(["id", "spans", "status"]);
+    expect((mapped.trace.spans as unknown[]).slice(0, 3)).toEqual([null, null, null]);
+    expect((mapped.trace.spans as unknown[])[3]).toMatchObject({ id: "s1" });
+    // An empty step list is a real answer: a trace with no recorded steps.
+    expect(mapTraceDetail({ trace: { id: TRACE, spans: [] } })).toEqual({ trace: { id: TRACE, spans: [] } });
+  });
+
+  it("maps an answer without a trace id or a step list to an empty record", () => {
+    for (const raw of [null, {}, { trace: null }, { trace: { id: TRACE } }, { trace: { spans: [] } }, { trace: { id: 1, spans: [] } }])
+      expect(mapTraceDetail(raw), JSON.stringify(raw)).toEqual({});
   });
 });

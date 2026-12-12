@@ -28,6 +28,7 @@ import {
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapSessionsPage,
+  mapTraceDetail,
   mapUsageCaps,
   mediaOfParams,
   mediaWire,
@@ -42,6 +43,7 @@ import {
   SESSIONS_PAGE,
   sessionKeySegment,
   takeFrame,
+  traceIdOf,
   translate,
   uploadOfParams,
 } from "@dewee/core";
@@ -62,6 +64,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "activity.list",
   "connectors.list",
   "installed.list",
+  "activity.trace.get",
 ]);
 
 /** The largest conversation offset the host passes on unchanged. */
@@ -358,6 +361,11 @@ export function createDesktopChat(
         case "installed.list": {
           const kind = installedKindOf(raw);
           return mapInstalled(await relay.installed({ workspaceId: await workspace(signal), kind }, { signal })) as T;
+        }
+        // The trace behind an Audit log row. The id is checked here first, and the host checks it again.
+        case "activity.trace.get": {
+          const traceId = traceIdOf(raw);
+          return mapTraceDetail(await relay.trace({ workspaceId: await workspace(signal), traceId }, { signal })) as T;
         }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;

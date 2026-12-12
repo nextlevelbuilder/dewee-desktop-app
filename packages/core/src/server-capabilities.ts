@@ -40,7 +40,8 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The Knowledge screen: the knowledge group (document list and detail reads). The server
   // reports it by the document read rule, so a member it reports `on` may read documents.
   knowledge: ["knowledge"],
-  // The Audit log screen: the activity group (the workspace activity feed read).
+  // The Audit log screen: the activity group (the workspace activity feed read and the trace
+  // detail behind its rows; the server reports no separate entry for traces).
   audit: ["activity"],
   // The Connectors & MCP screen: the connectors group (connector list and installed inventory
   // reads). Each installed kind also needs its own permission, which its read re-checks.

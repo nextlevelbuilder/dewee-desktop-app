@@ -257,6 +257,9 @@ function activityQuery(search: URLSearchParams): string | null {
   return q;
 }
 
+/** A trace id as the upstream takes it: a UUID, any case; anything else names none. */
+const TRACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** A connector id as the upstream takes it: `mcp_<uuid>` or `channel_<uuid>`; anything else names none. */
 const CONNECTOR_ID = /^(mcp|channel)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -424,13 +427,28 @@ export async function resolveOperation(request: Request, path: string, search: U
     };
   }
 
-  // The activity group: the workspace activity feed, a read. The upstream re-checks its scope,
-  // the Activity surface rule, its permission and the flag. Its trace detail is not carried.
+  // The activity group: the workspace activity feed and the trace behind one of its rows, both
+  // reads. The upstream re-checks its scope, the Activity (or Traces) surface rule, its
+  // permission and the flag.
   if (tail === "activity") {
     if (method !== "GET") return wrongMethod();
     const q = activityQuery(search);
     if (q === null) return badRequest();
     return { name: "activity", method: "GET", upstreamPath: `${base}/activity${q}`, stream: false };
+  }
+  // One trace. Its id is decoded once, checked as a UUID (never trimmed: a value with any space
+  // around it is not a trace id) and encoded again, so it can only ever name one trace.
+  if (parts.length === 4 && parts[2] === "traces") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!TRACE_ID.test(id)) return badRequest();
+    return { name: "trace", method: "GET", upstreamPath: `${base}/traces/${encodeURIComponent(id)}`, stream: false };
   }
 
   // The connectors group: reads only. Reconnecting (a POST under a connector) is not carried, so

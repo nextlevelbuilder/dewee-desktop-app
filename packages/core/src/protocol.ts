@@ -100,6 +100,9 @@ export const CLIENT_METHODS = [
   "activity.list",
   "connectors.list",
   "installed.list",
+  // PROPOSAL (client method name): the trace behind an Audit log row, served by the client
+  // relay under the activity group. Takes `{traceId}`, a UUID (see `traceIdOf`).
+  "activity.trace.get",
 ] as const;
 
 export type ClientMethod = (typeof CLIENT_METHODS)[number];
