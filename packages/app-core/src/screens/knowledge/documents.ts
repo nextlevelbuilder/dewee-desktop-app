@@ -1,4 +1,4 @@
-import { KNOWLEDGE_DOCUMENT_ID, KNOWLEDGE_FILTERS, type KnowledgeFilter } from "@dewee/core";
+import { KNOWLEDGE_DOCUMENT_ID, KNOWLEDGE_FILTERS, KNOWLEDGE_SEARCH_QUERY_MAX, type KnowledgeFilter } from "@dewee/core";
 import { isRec, PayloadShapeError, readEntries, requireList, str } from "../../features/agents/payload";
 
 /**
@@ -94,6 +94,37 @@ export function parseDocumentDetail(raw: unknown): KnowledgeDocument {
   const doc = isRec(raw) ? toDocument(raw.document) : undefined;
   if (!doc) throw new PayloadShapeError("knowledge.documents.get");
   return doc;
+}
+
+/**
+ * The search a `?q=` value asks for: the text trimmed as every host trims it (ECMAScript `trim`).
+ * Empty means no search, and the plain list is shown.
+ */
+export function searchTextOf(value: string | null): string {
+  return (value ?? "").trim();
+}
+
+/** A search longer than the server takes (counted in code points once trimmed): it is not sent. */
+export function searchTooLong(text: string): boolean {
+  return Array.from(text).length > KNOWLEDGE_SEARCH_QUERY_MAX;
+}
+
+/**
+ * The documents a search found, best match first, each once (where it ranks highest). A missing
+ * result list is unreadable, an empty one is "no match", and a hit without a usable document is
+ * dropped (a non-empty answer with none usable is unreadable). The server's score is not shown.
+ */
+export function parseSearchResults(raw: unknown): KnowledgeDocument[] {
+  const items = requireList("knowledge.documents.search", raw, "results");
+  const hits = readEntries("knowledge.documents.search", items, (item) => (isRec(item) ? toDocument(item.document) : undefined));
+  const seen = new Set<string>();
+  const out: KnowledgeDocument[] = [];
+  for (const d of hits) {
+    if (seen.has(d.id)) continue;
+    seen.add(d.id);
+    out.push(d);
+  }
+  return out;
 }
 
 /** A server time as a date, or undefined when it is not one. */

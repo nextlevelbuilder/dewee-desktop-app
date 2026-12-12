@@ -4,7 +4,14 @@ import { useRuntime } from "../../runtime";
 import { HELD_RECHECK_MS, recheckWhileHeld, useWithdrawal, withdraws } from "../../shared/held-read";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
-import { type DocumentFilter, type DocumentPage, type KnowledgeDocument, parseDocumentDetail, parseDocumentPage } from "./documents";
+import {
+  type DocumentFilter,
+  type DocumentPage,
+  type KnowledgeDocument,
+  parseDocumentDetail,
+  parseDocumentPage,
+  parseSearchResults,
+} from "./documents";
 
 /**
  * The Knowledge screen's reads. Keys start with the workspace id, so a workspace switch never
@@ -127,4 +134,43 @@ export function useKnowledgeDocument(documentId: string | undefined) {
   });
   const failure = useWithdrawal(query, queryKey);
   return { ...query, queryKey, failure };
+}
+
+/** How long typing pauses before a search is sent: each search spends the workspace's search budget. */
+export const KNOWLEDGE_SEARCH_DEBOUNCE_MS = 400;
+
+/**
+ * The documents matching `text` (already trimmed, not empty, within the server's length), best
+ * match first. The key carries the text, so what is shown is always the answer for the text in
+ * the address: a newer search replaces the older one, whose request is cancelled through its
+ * signal and whose late answer is never shown.
+ *
+ * Results obey revocation as the list does: rechecked every `KNOWLEDGE_RECHECK_MS` (longer when
+ * the server asked for a longer wait) and when the page becomes visible again, not kept once
+ * left (`gcTime: 0`), asked even while the browser reports no network, and removed from memory
+ * by a failure that withdraws them. A search is a POST the server does not mark idempotent, so
+ * it is never sent again automatically after a failure (`retry: false`); the timed recheck is a
+ * new read of results still on screen, and a person's Try again sends exactly one.
+ */
+export function useKnowledgeSearch(text: string) {
+  const { transport } = useRuntime();
+  const ws = useScope();
+  const queryKey = [ws, "knowledge.documents.search", text];
+  const query = useQuery<KnowledgeDocument[]>({
+    queryKey,
+    gcTime: 0,
+    retry: false,
+    refetchInterval: recheckWhileHeld,
+    refetchOnWindowFocus: true,
+    networkMode: "always",
+    queryFn: async (ctx) => parseSearchResults(await transport.request("knowledge.documents.search", { query: text }, readRequest(ctx))),
+  });
+  const failure = useWithdrawal(query, queryKey);
+  return {
+    ...query,
+    queryKey,
+    failure,
+    /** A recheck failed for a passing reason, once settled: the results stay, marked. */
+    stale: query.isRefetchError && query.fetchStatus === "idle" && query.data !== undefined,
+  };
 }

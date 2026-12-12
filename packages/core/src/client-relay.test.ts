@@ -720,7 +720,10 @@ describe("knowledge relay reads", () => {
       }),
     ).toEqual({
       results: [
-        { document: { id: DOC, title: "Return policy", scope: "shared", docType: "markdown", updatedAt: "2026-12-10T08:00:00Z" }, score: 0.9 },
+        {
+          document: { id: DOC, title: "Return policy", scope: "shared", docType: "markdown", updatedAt: "2026-12-10T08:00:00Z" },
+          score: 0.9,
+        },
         null,
         null,
         { document: { id: DOC } },

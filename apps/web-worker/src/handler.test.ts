@@ -1498,10 +1498,26 @@ describe("relay allowlist", () => {
       expect(h.upstream.callsTo(UPSTREAM).map((call) => call.body)).toEqual([{ query: "a" }]);
     });
 
+    it("refuses a query string beside a valid body: the query travels in the body only", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ query: "returns" });
+      for (const query of ["?query=returns", "?limit=5", "?fresh=1"]) {
+        const asked = post(c, body);
+        const res = await handle(new Request(`${asked.url}${query}`, asked), h.deps);
+        expect(res.status, query).toBe(400);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
     it("keeps the origin, CSRF and account checks of every POST", async () => {
       const { h, c, before } = await searching();
       const body = JSON.stringify({ query: "returns" });
-      for (const headers of [{ origin: "https://evil.example" }, { [CSRF_HEADER]: "forged" }, { "sec-fetch-site": "cross-site" }]) {
+      const refused: Record<string, string>[] = [
+        { origin: "https://evil.example" },
+        { [CSRF_HEADER]: "forged" },
+        { "sec-fetch-site": "cross-site" },
+      ];
+      for (const headers of refused) {
         const res = await handle(post(c, body, headers), h.deps);
         expect(res.status, JSON.stringify(headers)).toBe(403);
         expect(((await res.json()) as { error: { code: string } }).error.code).toBe("csrf_failed");
