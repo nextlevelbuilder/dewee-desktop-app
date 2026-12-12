@@ -533,14 +533,15 @@ const MAX_RECONNECT_BYTES = 16 * 1024;
  * as `{handoff_url, expires_at}` built again, and only when the link is https on the server this
  * session signed in to (`reconnectHandoff`). A link anywhere else is never passed on: the answer
  * is 502 `handoff_refused`, which the page explains without opening anything. A success that
- * cannot be read is 502 `upstream_invalid`, an answer the page reads as an unknown outcome.
- * Every other answer is relayed as any other.
+ * cannot be read, including one that is not JSON, is 502 `upstream_invalid`, an answer the page
+ * reads as an unknown outcome. Every answer that is not a success is relayed as any other.
  */
 async function reconnectResponse(upstream: Response, issuer: string): Promise<Response> {
-  const type = upstream.headers.get("content-type") ?? "";
-  if (!upstream.ok || !/^application\/json\b/i.test(type)) return relayResponse(upstream);
+  if (!upstream.ok) return relayResponse(upstream);
   const unreadable = () => errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
-  if (Number(upstream.headers.get("content-length") ?? "0") > MAX_RECONNECT_BYTES) {
+  // A success of any other type (a stream, a page, no type) is never relayed: its link is unchecked.
+  const type = upstream.headers.get("content-type") ?? "";
+  if (!/^application\/json\b/i.test(type) || Number(upstream.headers.get("content-length") ?? "0") > MAX_RECONNECT_BYTES) {
     void upstream.body?.cancel();
     return unreadable();
   }

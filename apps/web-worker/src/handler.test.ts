@@ -1744,6 +1744,10 @@ describe("relay allowlist", () => {
     it("answers a success it cannot read as upstream_invalid, never as a link", async () => {
       for (const answer of [
         () => new Response("{", { headers: { "content-type": "application/json" } }),
+        // A success that is not JSON is never relayed, whatever link it carries.
+        () => new Response(`data: {"handoff_url":"https://evil.example/x"}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+        () => new Response(`<a href="https://evil.example/x">`, { headers: { "content-type": "text/html" } }),
+        () => new Response(JSON.stringify({ handoff_url: "https://evil.example/x", expires_at: AT })),
         () =>
           new Response(JSON.stringify({ handoff_url: LINK, expires_at: AT, pad: "x".repeat(17 * 1024) }), {
             headers: { "content-type": "application/json" },
