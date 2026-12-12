@@ -1,16 +1,23 @@
 /**
  * The connector reconnect (`POST /api/client/v1/workspaces/{id}/connectors/{connector_id}/reconnect`)
  * under the one rule every host applies: the web Worker and the clients here, the desktop host in
- * Rust (`valid_reconnect_key`, `reconnect_handoff`). This module has no imports, so the Worker can
+ * Rust (`connector_reconnect` checks the key as a UUID, `reconnect_handoff` the answer). This module has no imports, so the Worker can
  * apply the same rule without bundling the rest of the core package.
  *
  * The upstream takes no fields (an empty body or `{}`, at most 1 KiB) and a required
  * `Idempotency-Key` header, and answers `{handoff_url, expires_at}`: a link to the Dewee console
  * page where a workspace owner or admin authorizes the MCP server again. It starts no OAuth flow
- * and returns no token. A replay of the same key, by the same person, for the same connector,
- * within the answer's life (10 minutes) answers the same link without a second audit row, so a
- * person's Try again with the same key is safe. The upstream builds the link on its own public
- * origin, the server the client API is called on.
+ * and returns no token. A replay of the same key, from the same client and person, for the same
+ * connector in the same workspace, within the answer's life (10 minutes) answers the same link
+ * without a second audit row, so a person's Try again with the same key is safe.
+ *
+ * The upstream builds the link from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never
+ * from the request's host, and this client has no way to learn that URL. Both hosts therefore
+ * accept only a link on the origin this account signed in to (the sign-in issuer). On Dewee Cloud
+ * and staging the two are the same origin, so the rule holds. On a self-hosted install whose
+ * public app URL is another host than the one the client signs in to (an alias), every reconnect
+ * fails closed as `handoff_refused`: the link is never opened, by design, until the server
+ * advertises its canonical app origin.
  */
 
 /**

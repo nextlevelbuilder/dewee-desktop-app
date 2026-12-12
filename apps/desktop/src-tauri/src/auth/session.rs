@@ -2263,9 +2263,13 @@ const RECONNECT_EXPIRY_MAX: usize = 64;
 
 /// The reconnect answer as it is passed on, built again, under the rule the web Worker applies
 /// (`reconnectHandoff` in `packages/core/src/connector-reconnect.ts`): `handoff_url` an absolute
-/// https URL with no user info on the host and port of `issuer`, the server the request went to
-/// (an https origin outside tests, so this is its exact origin); `expires_at` a string of 1 to 64
-/// characters with no control character. Any other field is dropped. None: not a link to open.
+/// https URL with no user info on the host and port of `issuer`, the server the account signed in
+/// to (an https origin outside tests, so this is its exact origin); `expires_at` a string of 1 to
+/// 64 characters with no control character. Any other field is dropped. None: not a link to open.
+/// The server builds the link from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never
+/// from the request's host. On Dewee Cloud and staging that is the issuer's origin; on a
+/// self-hosted install whose public app URL is an alias of another host, every reconnect fails
+/// closed as `handoff_refused` until the server advertises its canonical app origin.
 pub(crate) fn reconnect_handoff(issuer: &Issuer, answer: &Value) -> Option<Value> {
     let link = answer.get("handoff_url")?.as_str()?;
     let expires = answer.get("expires_at")?.as_str()?;
