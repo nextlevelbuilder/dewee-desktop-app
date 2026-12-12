@@ -1,3 +1,4 @@
+import { RpcError } from "@dewee/core";
 import { type InfiniteData, type QueryKey, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
@@ -11,8 +12,8 @@ import { type DocumentFilter, type DocumentPage, type KnowledgeDocument, parseDo
  * shows the previous workspace's documents; the list key carries its filter, since the server's
  * cursor belongs to one filter and page size. Payloads are mapped from `unknown` here.
  *
- * Both reads are rechecked while open (every `KNOWLEDGE_RECHECK_MS` and when the window regains
- * focus), are not kept once closed (`gcTime: 0`), and are asked even while the browser reports
+ * Both reads are rechecked while open (every `KNOWLEDGE_RECHECK_MS` and when the page becomes
+ * visible again; the focus manager follows `visibilitychange` only), are not kept once closed (`gcTime: 0`), and are asked even while the browser reports
  * no network (`networkMode: "always"`), so an offline read fails with a retry instead of waiting
  * without a word. A failure that withdraws what was read (`withdraws`) also removes it from the
  * query, so no later answer but a successful one can show it again.
@@ -27,10 +28,14 @@ export const KNOWLEDGE_RECHECK_MS = 60_000;
 /**
  * Re-read on a timer while something read is held, including after a passing failure that left
  * it on screen marked as possibly out of date. Once nothing is held (never read, or withdrawn),
- * nothing is asked again on a timer: the next read is a person's Try again or a refocus.
+ * nothing is asked again on a timer: the next read is a person's Try again or the page becoming
+ * visible again. After a failure whose server asked for a longer wait (a rate limit's
+ * `retryAfterMs`), the next timed read waits that long.
  */
-function recheckWhileHeld(query: { state: { data: unknown } }): number | false {
-  return query.state.data === undefined ? false : KNOWLEDGE_RECHECK_MS;
+function recheckWhileHeld(query: { state: { data: unknown; error: unknown } }): number | false {
+  if (query.state.data === undefined) return false;
+  const wait = query.state.error instanceof RpcError ? (query.state.error.retryAfterMs ?? 0) : 0;
+  return Math.max(KNOWLEDGE_RECHECK_MS, wait);
 }
 
 /**
@@ -103,7 +108,8 @@ export function useKnowledgeDocuments(filter: DocumentFilter) {
   // from the top, so a document moved up is not left out.
   const loadMore = useCallback(async () => {
     const key = keyNow.current;
-    await fetchNextPage();
+    // A failed page added nothing: the loaded pages are not read again, so its notice stays.
+    if ((await fetchNextPage()).isError) return;
     // A filter or workspace switch meanwhile reads under another key, so its pages are not looked at here.
     const data = queryClient.getQueryData<InfiniteData<DocumentPage>>(key);
     const last = data?.pages.at(-1);
@@ -122,8 +128,12 @@ export function useKnowledgeDocuments(filter: DocumentFilter) {
     ...query,
     queryKey,
     failure,
-    /** A refresh of the whole list failed for a passing reason: what was read stays, marked. */
-    stale: query.isRefetchError && query.data !== undefined && !query.isFetchNextPageError,
+    /**
+     * A refresh of the whole list failed for a passing reason: what was read stays, marked. Only
+     * once the read has settled: while a recheck is in flight, an earlier failed further page
+     * reads as a failed refresh.
+     */
+    stale: query.isRefetchError && query.fetchStatus === "idle" && query.data !== undefined && !query.isFetchNextPageError,
     more: query.hasNextPage ? { loading: query.isFetchingNextPage || rereading, failed: moreFailed, load: loadMore } : undefined,
   };
 }

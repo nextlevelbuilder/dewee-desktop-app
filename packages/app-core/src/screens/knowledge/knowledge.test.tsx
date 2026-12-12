@@ -32,7 +32,7 @@ const refuse =
 
 const methodCalls = (request: { mock: { calls: unknown[][] } }, method: string) => request.mock.calls.filter((c) => c[0] === method);
 
-/** Moves the window out of focus and back, which reads an open document again. */
+/** Hides the page and shows it again (what `visibilitychange` reports), which reads an open document again. */
 function refocus() {
   act(() => {
     focusManager.setFocused(false);
@@ -429,6 +429,67 @@ describe("Knowledge rechecks and withdrawals", () => {
     expect(names).toEqual(["Return policy", "Price list", "Supplier terms"]);
     // The repeat is read again from the top once, not in a loop.
     expect(methodCalls(request, "knowledge.documents.list")).toHaveLength(4);
+  });
+
+  it("waits out a rate limit's longer wait before the next timed read", async () => {
+    const doc = served(() => withText);
+    const { request } = show({ "knowledge.documents.get": doc.handler }, `/knowledge/${DOC}`);
+    await flush(50);
+    doc.state.answer = () => {
+      throw new RpcError({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 120_000 });
+    };
+    await flush(KNOWLEDGE_RECHECK_MS);
+    expect(methodCalls(request, "knowledge.documents.get")).toHaveLength(2);
+    expect(screen.getByText("Couldn't refresh. This may be out of date.")).toBeTruthy();
+    // A minute later the server's two minutes are not over: nothing is asked.
+    await flush(KNOWLEDGE_RECHECK_MS);
+    expect(methodCalls(request, "knowledge.documents.get")).toHaveLength(2);
+    await flush(KNOWLEDGE_RECHECK_MS + 1_000);
+    expect(methodCalls(request, "knowledge.documents.get")).toHaveLength(3);
+  });
+
+  it("does not call the list out of date while a recheck after a failed Show more is still reading", async () => {
+    let first: () => unknown = () => ({ documents: [RETURNS], nextCursor: "eyJwIjoyfQ" });
+    show({
+      "knowledge.documents.list": (params) => {
+        if (!(params as { cursor?: string }).cursor) return first();
+        throw new RpcError({ code: "INTERNAL", message: "Oops.", retryable: false });
+      },
+    });
+    await flush(50);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(100);
+    expect(screen.getByText("Couldn't load more documents.")).toBeTruthy();
+    first = hang;
+    await flush(KNOWLEDGE_RECHECK_MS);
+    expect(screen.getByRole("link", { name: "Return policy" })).toBeTruthy();
+    expect(screen.queryByText("Couldn't refresh. This may be out of date.")).toBeNull();
+  });
+
+  it("does not read the loaded pages again when a further page fails, so its notice stays", async () => {
+    const third = { ...RETURNS, id: DOC.replace("6f", "af"), title: "Supplier terms" };
+    const { request } = show({
+      "knowledge.documents.list": (params) => {
+        const cursor = (params as { cursor?: string }).cursor;
+        if (cursor === "c4") throw new RpcError({ code: "INTERNAL", message: "Oops.", retryable: false });
+        // The server lists Price list on two pages, so the second page repeats it each time.
+        return cursor ? { documents: [ROW, third], nextCursor: "c4" } : { documents: [RETURNS, ROW], nextCursor: "c2" };
+      },
+    });
+    await flush(50);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(100);
+    expect(methodCalls(request, "knowledge.documents.list")).toHaveLength(4);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(100);
+    expect(methodCalls(request, "knowledge.documents.list").map((c) => c[1])).toEqual([
+      {},
+      { cursor: "c2" },
+      {},
+      { cursor: "c2" },
+      { cursor: "c4" },
+    ]);
+    expect(screen.getByText("Couldn't load more documents.")).toBeTruthy();
   });
 
   it("offers a retry instead of loading forever when the device is offline", async () => {
