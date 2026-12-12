@@ -104,6 +104,16 @@ export const CLIENT_METHODS = [
   "activity.list",
   "connectors.list",
   "installed.list",
+  // PROPOSAL (client method name): the reconnect of one connector, served by the client relay
+  // as a POST with an `Idempotency-Key` (a side effect: it writes an audit row, once per key).
+  // Takes `{connectorId, idempotencyKey}`: an `mcp_`/`channel_` id and a UUID the app makes when
+  // the person confirms, both never trimmed (see `connectorReconnectOf`). Answers
+  // `{handoffUrl, expiresAt}`, the Dewee console page where an owner or admin authorizes the MCP
+  // server again, only once each host checked the link is https on the signed-in server's origin
+  // (`reconnectHandoff`, else relay code `handoff_refused`); a link the mapping will not pass on
+  // is `{linkRefused: true}`, and an answer without both strings is `{}` (see
+  // `mapConnectorReconnect`). Never retried automatically; a person's Try again reuses the key.
+  "connectors.reconnect",
   // PROPOSAL (client method name): the trace behind an Audit log row, served by the client
   // relay under the activity group. Takes `{traceId}`, a UUID (see `traceIdOf`).
   "activity.trace.get",

@@ -458,6 +458,28 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// `post_json` with an `Idempotency-Key` header, for the one route that requires one (the
+    /// connector reconnect). `key` is already checked by the caller.
+    pub async fn post_json_keyed(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        key: &str,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .header("Idempotency-Key", key)
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
     /// Upload one chat file as a form with a single `file` part, under `file`'s name and type, and read
     /// the JSON answer. The parts are slices of `bytes`, never copies. `progress` counts the
     /// bytes the connection has taken: a chunk is counted when the next one is asked for (or

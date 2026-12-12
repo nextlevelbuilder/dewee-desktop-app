@@ -3,6 +3,7 @@ export * from "./capabilities";
 export * from "./chat-media";
 export * from "./classify-error";
 export * from "./client-relay";
+export * from "./connector-reconnect";
 export * from "./core-catalog";
 export * from "./core-catalog-signature";
 export * from "./fixture-transport";

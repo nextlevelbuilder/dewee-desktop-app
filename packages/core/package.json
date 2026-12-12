@@ -9,7 +9,8 @@
     "./core-catalog-test": "./src/core-catalog-test-fixture.ts",
     "./session-key": "./src/session-key.ts",
     "./chat-media": "./src/chat-media.ts",
-    "./knowledge-search": "./src/knowledge-search.ts"
+    "./knowledge-search": "./src/knowledge-search.ts",
+    "./connector-reconnect": "./src/connector-reconnect.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

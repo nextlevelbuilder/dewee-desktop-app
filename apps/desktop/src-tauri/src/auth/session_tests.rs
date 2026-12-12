@@ -24,12 +24,13 @@ use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, ActivityRequest,
-    AuthError, AuthFailure, ClientError, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
-    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot,
-    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest,
-    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    first_open, map_api_error, reconnect_handoff, unless_cancelled, AbortRequest, AccountView,
+    ActivityRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
+    RunStatusRequest, SessionManager, SessionSnapshot, SessionView, SessionsRequest,
+    SignedOutNotice, StreamRequest, TraceRequest, UsageRequest, NO_ANSWER, SECURE_STORE,
+    UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1886,6 +1887,243 @@ async fn the_activity_and_connectors_reads_keep_the_servers_refusals() {
     let agents = h.manager.agents("ws_acme", None).await.unwrap();
     assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
     assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+}
+
+const RECONNECT_KEY: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+fn reconnect(id: &str, key: &str) -> ConnectorReconnectRequest {
+    ConnectorReconnectRequest {
+        workspace_id: "ws_acme".into(),
+        connector_id: id.into(),
+        idempotency_key: key.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_sends_one_keyed_empty_body_and_answers_the_checked_console_link() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap();
+    let uuid = &FAKE_CONNECTOR["mcp_".len()..];
+    let link = format!(
+        "https://127.0.0.1:{}/workspaces/ws_acme/mcp/{uuid}?tab=credentials",
+        h.server.port
+    );
+    // Only the two fields, built again.
+    assert_eq!(
+        answer,
+        json!({ "handoff_url": link, "expires_at": "2026-12-13T05:10:00.000Z" })
+    );
+    let route = format!("/api/client/v1/workspaces/ws_acme/connectors/{FAKE_CONNECTOR}/reconnect");
+    assert_eq!(
+        h.server.with(|s| s.reconnects.clone()),
+        vec![(route.clone(), Some(RECONNECT_KEY.into()), "{}".into())]
+    );
+
+    // A refused token sends it once more, with a fresh token and the same key.
+    h.server.with(|s| {
+        s.reconnects.clear();
+        s.expire_access_tokens();
+    });
+    let refreshes = h.server.with(|s| s.refresh_calls);
+    h.manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap();
+    assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
+    assert_eq!(
+        h.server.with(|s| s.reconnects.clone()),
+        vec![(route, Some(RECONNECT_KEY.into()), "{}".into())]
+    );
+
+    // A value outside the shape never leaves the host: the id and the key are never trimmed.
+    let before = h.server.with(|s| s.calls.len());
+    let reconnect_path = format!("{FAKE_CONNECTOR}/reconnect");
+    let spaced = format!(" {FAKE_CONNECTOR}");
+    let bom = format!("{FAKE_CONNECTOR}\u{FEFF}");
+    for bad in [
+        reconnect("", RECONNECT_KEY),
+        reconnect(uuid, RECONNECT_KEY),
+        reconnect(&reconnect_path, RECONNECT_KEY),
+        reconnect(&spaced, RECONNECT_KEY),
+        reconnect(&bom, RECONNECT_KEY),
+        reconnect("../agents", RECONNECT_KEY),
+        reconnect(FAKE_CONNECTOR, ""),
+        reconnect(FAKE_CONNECTOR, "retry-1"),
+        reconnect(FAKE_CONNECTOR, &format!(" {RECONNECT_KEY}")),
+        reconnect(FAKE_CONNECTOR, &format!("{RECONNECT_KEY}\u{FEFF}")),
+        ConnectorReconnectRequest {
+            workspace_id: "../x".into(),
+            ..reconnect(FAKE_CONNECTOR, RECONNECT_KEY)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.connector_reconnect(&bad).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_link_off_the_signed_in_server_is_refused_and_never_passed_on() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let uuid = &FAKE_CONNECTOR["mcp_".len()..];
+    let port = h.server.port;
+    for link in [
+        format!("http://127.0.0.1:{port}/workspaces/ws_acme/mcp/{uuid}"),
+        format!("https://evil.example/workspaces/ws_acme/mcp/{uuid}"),
+        format!(
+            "https://127.0.0.1:{}/workspaces/ws_acme/mcp/{uuid}",
+            port + 1
+        ),
+        format!("https://127.0.0.1/workspaces/ws_acme/mcp/{uuid}"),
+        format!("https://user@127.0.0.1:{port}/workspaces/ws_acme/mcp/{uuid}"),
+        "javascript:alert(1)".to_string(),
+        "/workspaces/ws_acme".to_string(),
+    ] {
+        h.server.with(|s| s.reconnect_link = Some(link.clone()));
+        let refused = h
+            .manager
+            .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "UNAVAILABLE", "{link}");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "handoff_refused" })),
+            "{link}"
+        );
+    }
+}
+
+#[test]
+fn a_reconnect_answer_is_passed_on_only_with_a_link_on_the_servers_https_origin() {
+    let server = Issuer::parse("https://dewee.acme.example").unwrap();
+    let link = "https://dewee.acme.example/workspaces/ws_1/mcp/x?tab=credentials";
+    let at = "2026-12-13T05:10:00.000Z";
+    let ok = reconnect_handoff(
+        &server,
+        &json!({ "handoff_url": link, "expires_at": at, "extra": "dropped" }),
+    );
+    assert_eq!(ok, Some(json!({ "handoff_url": link, "expires_at": at })));
+    // The default port written out is the same origin.
+    let explicit = "https://dewee.acme.example:443/workspaces/ws_1";
+    assert!(reconnect_handoff(
+        &server,
+        &json!({ "handoff_url": explicit, "expires_at": at })
+    )
+    .is_some());
+    for (handoff, expires) in [
+        (
+            json!("https://dewee.acme.example.evil.example/x"),
+            json!(at),
+        ),
+        (json!("https://acme.example/x"), json!(at)),
+        (json!("https://dewee.acme.example:8443/x"), json!(at)),
+        (json!("http://dewee.acme.example/x"), json!(at)),
+        (json!("https://a:b@dewee.acme.example/x"), json!(at)),
+        (json!("not a url"), json!(at)),
+        (json!(null), json!(at)),
+        (json!(link), json!("")),
+        (json!(link), json!(5)),
+        (json!(link), json!("2026\n12")),
+        (json!(link), json!("\u{85}")),
+        (json!(link), json!("a".repeat(65))),
+    ] {
+        let answer = json!({ "handoff_url": handoff, "expires_at": expires });
+        assert_eq!(reconnect_handoff(&server, &answer), None, "{answer}");
+    }
+    assert_eq!(
+        reconnect_handoff(&server, &json!({ "handoff_url": link })),
+        None
+    );
+    // 64 UTF-16 code units, as the web Worker counts them: 32 astral characters fit, 33 do not.
+    let fits = json!({ "handoff_url": link, "expires_at": "😀".repeat(32) });
+    assert!(reconnect_handoff(&server, &fits).is_some());
+    let over = json!({ "handoff_url": link, "expires_at": "😀".repeat(33) });
+    assert_eq!(reconnect_handoff(&server, &over), None);
+}
+
+#[test]
+fn a_reconnect_request_with_an_unknown_or_missing_field_is_refused_by_its_argument_check() {
+    let parse = |v: Value| serde_json::from_value::<ConnectorReconnectRequest>(v);
+    let known = json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "idempotencyKey": RECONNECT_KEY });
+    assert!(parse(known).is_ok());
+    for bad in [
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR }),
+        json!({ "workspaceId": "ws_acme", "idempotencyKey": RECONNECT_KEY }),
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "idempotencyKey": RECONNECT_KEY, "body": {} }),
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "idempotencyKey": 5 }),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_keeps_the_servers_refusals_and_is_never_sent_again_by_the_host() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A member who may manage integrations but is not an owner or admin.
+    h.server.with(|s| s.reconnect_admin = false);
+    let denied = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    // A channel has nothing to reconnect here; another id names no connector.
+    h.server.with(|s| s.reconnect_admin = true);
+    let channel = h
+        .manager
+        .connector_reconnect(&reconnect(
+            "channel_00000000-0000-4000-8000-000000000000",
+            RECONNECT_KEY,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(channel.code, "INVALID_REQUEST");
+    let missing = h
+        .manager
+        .connector_reconnect(&reconnect(
+            "mcp_00000000-0000-4000-8000-000000000000",
+            RECONNECT_KEY,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    // The group switched off.
+    h.server.with(|s| s.connectors_group_on = false);
+    let off = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    // A rate limit carries its wait, and the host does not send it again.
+    h.server.with(|s| {
+        s.connectors_group_on = true;
+        s.rate_limited = true;
+    });
+    let calls = h.server.with(|s| s.calls.len());
+    let limited = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(limited.code, "RATE_LIMITED");
+    assert_eq!(limited.retry_after_ms, Some(7000));
+    assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

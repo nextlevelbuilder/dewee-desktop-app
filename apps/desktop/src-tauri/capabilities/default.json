@@ -32,6 +32,7 @@
     "allow-client-activity",
     "allow-client-connectors",
     "allow-client-connector",
+    "allow-client-connector-reconnect",
     "allow-client-installed",
     "allow-client-trace",
     "allow-client-cancel",

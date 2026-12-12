@@ -265,6 +265,7 @@ pub fn run() {
             auth_commands::client_activity,
             auth_commands::client_connectors,
             auth_commands::client_connector,
+            auth_commands::client_connector_reconnect,
             auth_commands::client_installed,
             auth_commands::client_trace,
             auth_commands::client_cancel,

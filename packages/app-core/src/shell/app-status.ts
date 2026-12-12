@@ -162,11 +162,12 @@ export function isReadMethod(method: ClientMethod): boolean {
 }
 
 /**
- * Reads that are never sent again automatically, whatever the failure says: the Knowledge
- * search is a POST the server does not mark idempotent, and each one spends the workspace's
- * search budget. A person's Try again sends it again.
+ * Methods never sent again automatically, whatever the failure says (the desktop host marks
+ * every rate limit retryable): the Knowledge search is a POST the server does not mark
+ * idempotent, and each one spends the workspace's search budget; a connector reconnect is a
+ * side effect the person confirmed once. A person's Try again sends either again.
  */
-const NEVER_AUTO_RETRIED = new Set<ClientMethod>(["knowledge.documents.search"]);
+const NEVER_AUTO_RETRIED = new Set<ClientMethod>(["knowledge.documents.search", "connectors.reconnect"]);
 
 /** Whether a failed `method` may be sent again without a person asking. */
 export function isAutoRetried(method: ClientMethod): boolean {

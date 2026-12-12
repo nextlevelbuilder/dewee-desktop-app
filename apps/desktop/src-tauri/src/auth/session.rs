@@ -388,6 +388,10 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
 /// Relay code of an upload whose file type the server does not take.
 pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
 
+/// Relay code of a reconnect answer whose link is not on the signed-in server (see
+/// `reconnect_handoff`); the web Worker answers the same code.
+pub const HANDOFF_REFUSED: &str = "handoff_refused";
+
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
 
@@ -1757,9 +1761,51 @@ impl SessionManager {
         self.get_read(path, Vec::new(), id).await
     }
 
+    /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
+    /// writes an audit row) that answers a link to the Dewee console page where a workspace
+    /// owner or admin authorizes the MCP server again. The server starts no OAuth flow and
+    /// returns no token. The id must be `mcp_<uuid>` or `channel_<uuid>` and the key a UUID, both
+    /// never trimmed, and the body is `{}`. It is sent once: only a 401 sends it again, with a
+    /// fresh token, as the same account and under the same key. The answer is passed on only as
+    /// `{handoff_url, expires_at}`, and only when its link is https on the server this account
+    /// signed in to (`reconnect_handoff`). A link anywhere else is `UNAVAILABLE` with relay
+    /// code `handoff_refused` and is never opened.
+    pub async fn connector_reconnect(
+        &self,
+        request: &ConnectorReconnectRequest,
+    ) -> Result<Value, ClientError> {
+        if !valid_connector_id(&request.connector_id) {
+            return Err(ClientError::invalid("invalid connector id"));
+        }
+        if !valid_document_id(&request.idempotency_key) {
+            return Err(ClientError::invalid("invalid idempotency key"));
+        }
+        let tail = format!("connectors/{}/reconnect", request.connector_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        let api = &self.host.api;
+        let key = request.idempotency_key.as_str();
+        let (issuer, answer) = self
+            .call(Call::SideEffect, |issuer, token| {
+                let path = path.clone();
+                async move {
+                    let answer = api
+                        .post_json_keyed(&issuer, &path, &json!({}), &token, key)
+                        .await?;
+                    Ok((issuer, answer))
+                }
+            })
+            .await?;
+        reconnect_handoff(&issuer, &answer).ok_or_else(|| {
+            ClientError::new(
+                "UNAVAILABLE",
+                "The server's reconnect link is not on this server, so it was not opened.",
+            )
+            .with_relay_code(HANDOFF_REFUSED)
+        })
+    }
+
     /// One MCP server or channel (`GET …/connectors/{id}`). The id is the one path segment the
-    /// app supplies, so it must be `mcp_<uuid>` or `channel_<uuid>`. No query. Reconnecting is
-    /// a write and is not carried.
+    /// app supplies, so it must be `mcp_<uuid>` or `channel_<uuid>`. No query.
     pub async fn connector(
         &self,
         request: &ConnectorRequest,
@@ -2199,6 +2245,49 @@ pub struct ConnectorRequest {
 pub struct InstalledRequest {
     pub workspace_id: String,
     pub kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorReconnectRequest {
+    pub workspace_id: String,
+    pub connector_id: String,
+    /// The key of the person's one reconnect action, a UUID made in the app when they confirm,
+    /// and sent again only on that action's Try again.
+    pub idempotency_key: String,
+}
+
+/// The longest `expires_at` of a reconnect answer passed on, in UTF-16 code units as the web
+/// Worker counts it (`RECONNECT_EXPIRY_MAX`); the server sends an ISO 8601 time of 24.
+const RECONNECT_EXPIRY_MAX: usize = 64;
+
+/// The reconnect answer as it is passed on, built again, under the rule the web Worker applies
+/// (`reconnectHandoff` in `packages/core/src/connector-reconnect.ts`): `handoff_url` an absolute
+/// https URL with no user info on the host and port of `issuer`, the server the account signed in
+/// to (an https origin outside tests, so this is its exact origin); `expires_at` a string of 1 to
+/// 64 characters with no control character. Any other field is dropped. None: not a link to open.
+/// The server builds the link from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never
+/// from the request's host. On Dewee Cloud and staging that is the issuer's origin; on a
+/// self-hosted install whose public app URL is an alias of another host, every reconnect fails
+/// closed as `handoff_refused` until the server advertises its canonical app origin.
+pub(crate) fn reconnect_handoff(issuer: &Issuer, answer: &Value) -> Option<Value> {
+    let link = answer.get("handoff_url")?.as_str()?;
+    let expires = answer.get("expires_at")?.as_str()?;
+    let length = expires.encode_utf16().count();
+    if length == 0 || length > RECONNECT_EXPIRY_MAX || expires.chars().any(char::is_control) {
+        return None;
+    }
+    let link = url::Url::parse(link).ok()?;
+    let server = issuer.url("/");
+    if link.scheme() != "https" || !link.username().is_empty() || link.password().is_some() {
+        return None;
+    }
+    if link.host_str() != server.host_str()
+        || link.port_or_known_default() != server.port_or_known_default()
+    {
+        return None;
+    }
+    Some(json!({ "handoff_url": link.as_str(), "expires_at": expires }))
 }
 
 /// A connector id in the server's shape: `mcp_` or `channel_` (any case) and a UUID, so it can

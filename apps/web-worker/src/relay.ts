@@ -14,6 +14,7 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
+import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import { errorResponse } from "./http";
@@ -26,6 +27,8 @@ export type RelayOperation = {
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
+  /** The connector reconnect only: the page's checked `Idempotency-Key`, sent upstream as that header. */
+  idempotencyKey?: string;
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
   fresh?: boolean;
@@ -467,8 +470,8 @@ export async function resolveOperation(request: Request, path: string, search: U
     return { name: "trace", method: "GET", upstreamPath: `${base}/traces/${encodeURIComponent(id)}`, stream: false };
   }
 
-  // The connectors group: reads only. Reconnecting (a POST under a connector) is not carried, so
-  // that path and every other one under a connector answers 404.
+  // The connectors group: its reads, and the reconnect below. Every other path under a connector
+  // answers 404.
   if (tail === "connectors") {
     if (method !== "GET") return wrongMethod();
     if ([...search.keys()].length) return badRequest();
@@ -486,6 +489,37 @@ export async function resolveOperation(request: Request, path: string, search: U
     }
     if (!CONNECTOR_ID.test(id)) return badRequest();
     return { name: "connector", method: "GET", upstreamPath: `${base}/connectors/${encodeURIComponent(id)}`, stream: false };
+  }
+  // Reconnecting one connector: the group's only POST, and a side effect (the upstream writes an
+  // audit row and answers a link to the Dewee console; it starts no OAuth flow and returns no
+  // token). The id is decoded once, checked (never trimmed) and encoded again. The page's
+  // `Idempotency-Key` must be a UUID (`RECONNECT_KEY`) and is the only header passed on; the body
+  // must be `{}` and nothing else, and `{}` is what is forwarded. The session, origin and CSRF
+  // checks of every POST apply. The answer's link is checked before it reaches the page
+  // (`reconnectHandoff`, in the handler).
+  if (parts.length === 5 && parts[2] === "connectors" && parts[4] === "reconnect") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!CONNECTOR_ID.test(id)) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !RECONNECT_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, RECONNECT_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw) || Object.keys(raw).length) return badRequest();
+    return {
+      name: "connector.reconnect",
+      method: "POST",
+      upstreamPath: `${base}/connectors/${encodeURIComponent(id)}/reconnect`,
+      body: {},
+      idempotencyKey: key,
+      stream: false,
+    };
   }
   // The installed skills or packages; the upstream also checks the asked kind's own permission.
   if (tail === "installed") {

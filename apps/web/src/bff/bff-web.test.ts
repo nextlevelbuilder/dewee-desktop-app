@@ -1113,6 +1113,51 @@ describe("transport", () => {
     ]);
   });
 
+  const RECONNECT_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const RECONNECT = `${CONNECTORS}/${MCP}/reconnect`;
+
+  it("reconnects a connector as one POST of `{}` with the CSRF header and the person's key, and no signal", async () => {
+    const link = `https://dewee.example/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
+    const { parts, bff } = await boot({
+      [`POST ${RECONNECT}`]: () => Response.json({ handoff_url: link, expires_at: "2026-12-13T05:10:00.000Z" }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("connectors.reconnect", { connectorId: MCP, idempotencyKey: RECONNECT_KEY })).toEqual({
+      handoffUrl: link,
+      expiresAt: "2026-12-13T05:10:00.000Z",
+    });
+    const sent = bff.calls.filter((c) => c.path.startsWith(RECONNECT));
+    expect(
+      sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key"), c.signal ?? null]),
+    ).toEqual([["POST", RECONNECT, {}, CSRF, RECONNECT_KEY, null]]);
+    // No other request carries a key.
+    expect(bff.calls.filter((c) => !c.path.startsWith(RECONNECT) && c.headers.get("idempotency-key") !== null)).toEqual([]);
+  });
+
+  it.each([
+    [undefined],
+    [{ connectorId: MCP }],
+    [{ idempotencyKey: RECONNECT_KEY }],
+    [{ connectorId: ` ${MCP}`, idempotencyKey: RECONNECT_KEY }],
+    [{ connectorId: `${MCP}﻿`, idempotencyKey: RECONNECT_KEY }],
+    [{ connectorId: MCP, idempotencyKey: "retry-1" }],
+  ])("refuses connectors.reconnect with %j before any request", async (params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("connectors.reconnect", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to a refused link", async () => {
+    let answer = () => Response.json({ error: { code: "handoff_refused", message: "No." } }, { status: 502 });
+    const { parts } = await boot({ [`POST ${RECONNECT}`]: () => answer() });
+    const t = parts.parts.transport;
+    const params = { connectorId: MCP, idempotencyKey: RECONNECT_KEY };
+    await expect(t.request("connectors.reconnect", params)).rejects.toMatchObject({ details: { relayCode: "handoff_refused" } });
+    answer = () => Response.json({ handoff_url: "http://dewee.example/x", expires_at: "t" });
+    expect(await t.request("connectors.reconnect", params)).toEqual({ linkRefused: true });
+  });
+
   it.each([
     ["activity.list", { outcome: "allowed" }],
     ["activity.list", { outcome: "" }],

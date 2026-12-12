@@ -959,6 +959,58 @@ describe("desktop chat over the relay", () => {
     ]);
   });
 
+  const RECONNECT_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+  it("reconnects a connector through the host as a side effect: one command, the key, no request id", async () => {
+    const link = `https://dewee.acme.example/workspaces/ws_acme/mcp/${DOC}?tab=credentials`;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_connector_reconnect: () => ({ handoff_url: link, expires_at: "2026-12-13T05:10:00.000Z" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("connectors.reconnect", { connectorId: MCP, idempotencyKey: RECONNECT_KEY })).toEqual({
+      handoffUrl: link,
+      expiresAt: "2026-12-13T05:10:00.000Z",
+    });
+    const sent = host.calls.filter((c) => c.command === "client_connector_reconnect");
+    // No `requestId`: once sent it cannot be cancelled, and nothing here sends it again.
+    expect(sent).toEqual([
+      {
+        command: "client_connector_reconnect",
+        args: { request: { workspaceId: "ws_acme", connectorId: MCP, idempotencyKey: RECONNECT_KEY } },
+      },
+    ]);
+    expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([]);
+  });
+
+  it("refuses a reconnect with a malformed id or key before asking the host, and hands the host's refusal on unchanged", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_connector_reconnect: reject({
+        code: "UNAVAILABLE",
+        message: "The server's reconnect link is not on this server, so it was not opened.",
+        details: { relay_code: "handoff_refused" },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [
+      {},
+      { connectorId: MCP },
+      { connectorId: ` ${MCP}`, idempotencyKey: RECONNECT_KEY },
+      { connectorId: MCP, idempotencyKey: "retry-1" },
+    ]) {
+      await expect(transport.request("connectors.reconnect", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toEqual([]);
+    const refused = await transport
+      .request("connectors.reconnect", { connectorId: MCP, idempotencyKey: RECONNECT_KEY })
+      .catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "UNAVAILABLE", details: { relay_code: "handoff_refused" } });
+    expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toHaveLength(1);
+  });
+
   it("refuses an activity or installed read with a malformed outcome, cursor or kind before asking the host", async () => {
     const host = fakeHost({
       auth_session: ready(),

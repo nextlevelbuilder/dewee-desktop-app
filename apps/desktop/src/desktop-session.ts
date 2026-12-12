@@ -164,10 +164,17 @@ export interface ClientRelay {
   /**
    * The connectors group's reads: the workspace's MCP servers and channels, one of them
    * (`connectorId` `mcp_<uuid>` or `channel_<uuid>`), and the installed skills or packages
-   * (`kind`). The server's JSON, unchanged. Reconnecting is not carried.
+   * (`kind`). The server's JSON, unchanged.
    */
   connectors(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   connector(request: { workspaceId: string; connectorId: string }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * Reconnect one connector: a side effect, so it takes no signal and is never sent again here
+   * (`idempotencyKey` a UUID, the person's one action's). The host sends `{}` under that key and
+   * answers `{handoff_url, expires_at}` only when the link is https on the signed-in server;
+   * otherwise it fails with relay code `handoff_refused`.
+   */
+  connectorReconnect(request: { workspaceId: string; connectorId: string; idempotencyKey: string }): Promise<unknown>;
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
@@ -545,6 +552,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     activity: (request, options) => read("client_activity", { request }, options?.signal),
     connectors: (workspaceId, options) => read("client_connectors", { workspaceId }, options?.signal),
     connector: (request, options) => read("client_connector", { request }, options?.signal),
+    connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,

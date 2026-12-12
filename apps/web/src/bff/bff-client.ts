@@ -180,6 +180,12 @@ export interface BffClientOptions {
   xhr?: () => XMLHttpRequest;
 }
 
+/** What a call carries beyond its method, path and body. */
+export interface CallOptions {
+  /** A POST that takes one (the connector reconnect): the key of the person's one action, sent again on its Try again. */
+  idempotencyKey?: string;
+}
+
 /** How an upload reports and stops. */
 export interface UploadOptions {
   signal?: AbortSignal;
@@ -320,13 +326,14 @@ export class BffClient {
    * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
-  async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, options: CallOptions = {}): Promise<Response> {
     if (this.changed) throw accountChangedError();
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
     if (method === "POST") {
       headers["content-type"] = "application/json";
       if (this.csrf) headers["x-dewee-csrf"] = this.csrf;
+      if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     }
     let res: Response;
     try {
@@ -444,8 +451,14 @@ export class BffClient {
     });
   }
 
-  async json<T = unknown>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const res = await this.call(method, path, body, signal);
+  async json<T = unknown>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    options: CallOptions = {},
+  ): Promise<T> {
+    const res = await this.call(method, path, body, signal, options);
     try {
       return (await res.json()) as T;
     } catch {

@@ -4,7 +4,7 @@
  * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
  * screen's document list and detail reads and its search, the Audit log's activity read and the trace
  * detail behind its rows, and the Connectors screen's connector list and installed
- * inventory reads);
+ * inventory reads and its reconnect);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -17,6 +17,7 @@ import {
   type ClientMethod,
   type ConnectionState,
   chatErrorShape,
+  connectorReconnectOf,
   currentMonthUsageQuery,
   Emitter,
   type HistoryPage,
@@ -28,6 +29,7 @@ import {
   type MediaRef,
   mapActivityPage,
   mapAgents,
+  mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
   mapKnowledgeDocumentDetail,
@@ -307,6 +309,14 @@ export class BffTransport implements Transport {
       // The Connectors screen: the connector list, and the installed skills or packages.
       case "connectors.list":
         return mapConnectors(await this.client.json("GET", `${await this.workspacePath(fresh)}/connectors`, undefined, signal)) as T;
+      // Reconnecting one connector: a side effect, so it takes no signal (once sent it cannot be
+      // withdrawn) and goes with the CSRF header of every POST. The key is the person's one
+      // action's, sent again only on that action's Try again; nothing here sends it again.
+      case "connectors.reconnect": {
+        const { connectorId, idempotencyKey } = connectorReconnectOf(raw);
+        const path = `${await this.workspacePath()}/connectors/${encodeURIComponent(connectorId)}/reconnect`;
+        return mapConnectorReconnect(await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
       case "installed.list": {
         const kind = installedKindOf(raw);
         const path = `${await this.workspacePath(fresh)}/installed?kind=${kind}`;

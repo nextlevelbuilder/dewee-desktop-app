@@ -1203,11 +1203,22 @@ describe("relay allowlist", () => {
     ["GET", "/bff/api/workspaces/ws_1/activity?limit=0", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?limit=101", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?limit=0100", 400],
-    // The connectors group: GET reads only; reconnecting is a write and is not carried.
+    // The connectors group: GET reads, and the reconnect as its one POST (its key, body and
+    // answer checks are in their own tests below). Nothing else under a connector is a route.
     ["POST", "/bff/api/workspaces/ws_1/connectors", 405],
     ["DELETE", `/bff/api/workspaces/ws_1/connectors/${MCP}`, 405],
-    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 404],
-    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 404],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}`, 405],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 405],
+    ["PUT", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 405],
+    // No Idempotency-Key.
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 400],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect/`, 404],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect/x`, 404],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/authorize`, 404],
+    // One segment under `connectors` is a connector's read, which takes GET only.
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}%2Freconnect`, 405],
+    ["POST", "/bff/api/workspaces/ws_1/connectors/reconnect", 405],
     ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/tools`, 404],
     ["GET", "/bff/api/workspaces/ws_1/connectors/", 404],
     ["GET", "/bff/api/workspaces/ws_1/connectors?kind=mcp", 400],
@@ -1570,6 +1581,215 @@ describe("relay allowlist", () => {
       expect(res.status).toBe(200);
       expect(h.upstream.callsTo(UPSTREAM).map((call) => call.body)).toEqual([{ query: "returns" }, { query: "returns" }]);
       expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+    });
+  });
+
+  describe("connector reconnect (the one POST of the connectors group)", () => {
+    const RECONNECT = `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`;
+    const UPSTREAM = `/api/client/v1/workspaces/ws_1/connectors/${MCP}/reconnect`;
+    const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const LINK = `${ISSUER}/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
+    const AT = "2026-12-13T05:10:00.000Z";
+
+    async function reconnecting(answer: () => Response = () => Response.json({ handoff_url: LINK, expires_at: AT })) {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, answer);
+      const c = await signIn(h);
+      return { h, c, before: h.upstream.calls.length };
+    }
+    /** A reconnect POST with the page's headers, its key and `raw` as the body's exact text. */
+    const post = (c: { session: string; csrf: string }, raw = "{}", headers: Record<string, string> = {}, path = RECONNECT) =>
+      req(path, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: APP,
+          [CSRF_HEADER]: c.csrf,
+          [ACCOUNT_HEADER]: ACCOUNT,
+          "idempotency-key": KEY,
+          ...headers,
+        },
+        body: raw,
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+
+    it("forwards `{}` once under the page's key, and passes on only the checked link and its expiry", async () => {
+      const { h, c } = await reconnecting(() =>
+        Response.json({ handoff_url: LINK, expires_at: AT, authorization_url: "https://idp.example/authorize?code=x" }),
+      );
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ handoff_url: LINK, expires_at: AT });
+      const calls = h.upstream.callsTo(UPSTREAM);
+      expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.headers.get("content-type"), call.body])).toEqual([
+        ["POST", KEY, "application/json", {}],
+      ]);
+      // Nothing of the page's own headers goes along.
+      expect(calls[0]?.headers.get("origin")).toBeNull();
+      expect(calls[0]?.headers.get(CSRF_HEADER)).toBeNull();
+    });
+
+    it("sends no Idempotency-Key on any other route", async () => {
+      const h = createHarness();
+      h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/knowledge/search", () => Response.json({ results: [] }));
+      const c = await signIn(h);
+      const search = req("/bff/api/workspaces/ws_1/knowledge/search", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: APP,
+          [CSRF_HEADER]: c.csrf,
+          [ACCOUNT_HEADER]: ACCOUNT,
+          "idempotency-key": KEY,
+        },
+        body: JSON.stringify({ query: "a" }),
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+      expect((await handle(search, h.deps)).status).toBe(200);
+      expect(h.upstream.callsTo("/api/client/v1/workspaces/ws_1/knowledge/search")[0]?.headers.get("idempotency-key")).toBeNull();
+    });
+
+    it.each([
+      ["no key", { "idempotency-key": "" }],
+      ["a key that is not a UUID", { "idempotency-key": "retry-1" }],
+      ["a key of upstream's wider shape", { "idempotency-key": "a".repeat(36) }],
+      ["two keys", { "idempotency-key": `${KEY}, ${KEY}` }],
+    ])("refuses %s with 400 before any upstream call", async (_what, headers) => {
+      const { h, c, before } = await reconnecting();
+      const asked = post(c, "{}", headers);
+      if (!headers["idempotency-key"]) asked.headers.delete("idempotency-key");
+      const res = await handle(asked, h.deps);
+      expect(res.status).toBe(400);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      ["a field", JSON.stringify({ connector_id: MCP })],
+      ["an empty key", JSON.stringify({ "": 1 })],
+      ["an array", "[]"],
+      ["null", "null"],
+      ["a string", '"x"'],
+      ["not JSON", "{"],
+    ])("refuses a body with %s: only `{}` is taken", async (_what, raw) => {
+      const { h, c, before } = await reconnecting();
+      expect((await handle(post(c, raw), h.deps)).status).toBe(400);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("caps the body at the upstream's 1 KiB, takes JSON only, and takes no query", async () => {
+      const { h, c, before } = await reconnecting();
+      expect((await handle(post(c, `{${" ".repeat(1024)}}`), h.deps)).status).toBe(413);
+      expect((await handle(post(c, "{}", { "content-type": "text/plain" }), h.deps)).status).toBe(415);
+      const asked = post(c);
+      expect((await handle(new Request(`${asked.url}?fresh=1`, asked), h.deps)).status).toBe(400);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("checks the connector id the same way as its read: decoded once, never trimmed", async () => {
+      const { h, c, before } = await reconnecting();
+      // The real characters, each encoded once: a space, a byte-order mark and a line feed.
+      const spaced = [encodeURIComponent(` ${MCP}`), encodeURIComponent(`${MCP}﻿`), encodeURIComponent(`${MCP}\n`)];
+      expect(spaced.map((id) => id.replace(MCP, ""))).toEqual(["%20", "%EF%BB%BF", "%0A"]);
+      for (const id of [
+        DOC,
+        `skill_${DOC}`,
+        `${MCP}x`,
+        ...spaced,
+        // Decoded once: a doubly encoded id is not a connector id.
+        encodeURIComponent(encodeURIComponent(`${MCP}/`)),
+        "%E0%A4%A",
+      ]) {
+        const res = await handle(post(c, "{}", {}, `/bff/api/workspaces/ws_1/connectors/${id}/reconnect`), h.deps);
+        expect(res.status, id).toBe(400);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("keeps the origin, CSRF and account checks of every POST", async () => {
+      const { h, c, before } = await reconnecting();
+      const refused: Record<string, string>[] = [
+        { origin: "https://evil.example" },
+        { [CSRF_HEADER]: "forged" },
+        { "sec-fetch-site": "cross-site" },
+      ];
+      for (const headers of refused) {
+        const res = await handle(post(c, "{}", headers), h.deps);
+        expect(res.status, JSON.stringify(headers)).toBe(403);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("csrf_failed");
+      }
+      const other = await handle(post(c, "{}", { [ACCOUNT_HEADER]: "u_2" }), h.deps);
+      expect(other.status).toBe(409);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      ["on another host", `https://evil.example/workspaces/ws_1/mcp/${DOC}`],
+      ["on a lookalike host", `https://issuer.example.evil.example/x`],
+      ["on another port", "https://issuer.example:8443/x"],
+      ["over http", "http://issuer.example/x"],
+      ["with user info", "https://user@issuer.example/x"],
+      ["not absolute", "/workspaces/ws_1"],
+      ["a script", "javascript:alert(1)"],
+    ])("never passes on a link %s: 502 handoff_refused", async (_what, link) => {
+      const { h, c } = await reconnecting(() => Response.json({ handoff_url: link, expires_at: AT }));
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(502);
+      const body = await res.text();
+      expect(JSON.parse(body).error.code).toBe("handoff_refused");
+      expect(body).not.toContain(link);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+
+    it("answers a success it cannot read as upstream_invalid, never as a link", async () => {
+      for (const answer of [
+        () => new Response("{", { headers: { "content-type": "application/json" } }),
+        // A success that is not JSON is never relayed, whatever link it carries.
+        () => new Response(`data: {"handoff_url":"https://evil.example/x"}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+        () => new Response(`<a href="https://evil.example/x">`, { headers: { "content-type": "text/html" } }),
+        () => new Response(JSON.stringify({ handoff_url: "https://evil.example/x", expires_at: AT })),
+        () =>
+          new Response(JSON.stringify({ handoff_url: LINK, expires_at: AT, pad: "x".repeat(17 * 1024) }), {
+            headers: { "content-type": "application/json" },
+          }),
+      ]) {
+        const { h, c } = await reconnecting(answer);
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(502);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("upstream_invalid");
+      }
+    });
+
+    it.each([
+      [403, "forbidden"],
+      [403, "scope_required"],
+      [404, "client_unavailable"],
+      [404, "not_found"],
+      [400, "invalid_request"],
+      [429, "rate_limited"],
+    ])("relays the reconnect's %i %s as the server's own answer, sent once", async (status, relay) => {
+      const { h, c } = await reconnecting(() => Response.json({ error: { code: relay, message: "No." } }, { status }));
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+
+    it("sends it again only after a 401, once, under the refreshed token and the same key", async () => {
+      const { h, c } = await reconnecting();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, (call) =>
+        call.headers.get("authorization") === "Bearer dfa_access_1"
+          ? Response.json({ error: { code: "token_expired", message: "Expired" } }, { status: 401 })
+          : Response.json({ handoff_url: LINK, expires_at: AT }),
+      );
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(200);
+      expect(h.upstream.callsTo(UPSTREAM).map((call) => call.headers.get("idempotency-key"))).toEqual([KEY, KEY]);
+      expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+      // A server failure is relayed, never sent again.
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => new Response("down", { status: 503 }));
+      expect((await handle(post(c), h.deps)).status).toBe(503);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(3);
     });
   });
 
