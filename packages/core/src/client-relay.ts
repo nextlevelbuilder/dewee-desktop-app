@@ -424,3 +424,107 @@ export async function readUsageSummary(
     labels.abort();
   }
 }
+
+/** The document list's `filter` values: who a document is for. Absent: every document. */
+export const KNOWLEDGE_FILTERS = ["shared", "team", "personal"] as const;
+export type KnowledgeFilter = (typeof KNOWLEDGE_FILTERS)[number];
+
+/** Documents per page of the list. The relay's cursor is bound to this size and to the filter. */
+export const KNOWLEDGE_PAGE = 25;
+
+/** A Knowledge Base document id as the relay takes it: a UUID; nothing else names a document. */
+export const KNOWLEDGE_DOCUMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The relay's opaque document list cursor, in its shape; it is never decoded here. */
+export const KNOWLEDGE_CURSOR = /^[A-Za-z0-9_-]{1,128}$/;
+
+const invalidKnowledge = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
+
+/** The query of one document list read (`GET …/knowledge/documents`), under the relay's key names. */
+export interface KnowledgeDocumentsQuery {
+  filter?: KnowledgeFilter;
+  limit: number;
+  cursor?: string;
+}
+
+/**
+ * `knowledge.documents.list` params (`{filter?, cursor?}`) as a relay query. A filter outside
+ * `KNOWLEDGE_FILTERS` or a cursor outside the relay's shape is refused before any request. The
+ * page size is always `KNOWLEDGE_PAGE`, so a cursor always goes out with the size and filter it
+ * was made for (the screen keys each list by its filter).
+ */
+export function knowledgeDocumentsQuery(raw: unknown): KnowledgeDocumentsQuery {
+  const p = isRec(raw) ? raw : {};
+  const query: KnowledgeDocumentsQuery = { limit: KNOWLEDGE_PAGE };
+  if (p.filter !== undefined) {
+    const filter = KNOWLEDGE_FILTERS.find((f) => f === p.filter);
+    if (!filter) throw invalidKnowledge("This document filter is not valid.");
+    query.filter = filter;
+  }
+  if (p.cursor !== undefined) {
+    if (typeof p.cursor !== "string" || !KNOWLEDGE_CURSOR.test(p.cursor)) throw invalidKnowledge("The position to read from is not valid.");
+    query.cursor = p.cursor;
+  }
+  return query;
+}
+
+/** The query string of a document list read, in a fixed key order. */
+export function knowledgeDocumentsSearch(query: KnowledgeDocumentsQuery): string {
+  const out = new URLSearchParams();
+  if (query.filter) out.set("filter", query.filter);
+  out.set("limit", String(query.limit));
+  if (query.cursor) out.set("cursor", query.cursor);
+  return out.toString();
+}
+
+/** `knowledge.documents.get` params (`{documentId}`): the id, checked, or a refusal before any request. */
+export function knowledgeDocumentIdOf(raw: unknown): string {
+  const id = isRec(raw) ? raw.documentId : undefined;
+  if (typeof id !== "string" || !KNOWLEDGE_DOCUMENT_ID.test(id)) throw invalidKnowledge("A document is required.");
+  return id;
+}
+
+const DOCUMENT_FIELDS: readonly (readonly [string, string])[] = [
+  ["title", "title"],
+  ["path", "path"],
+  ["doc_type", "docType"],
+  ["scope", "scope"],
+  ["summary", "summary"],
+  ["created_at", "createdAt"],
+  ["updated_at", "updatedAt"],
+  ["content", "content"],
+];
+
+/**
+ * One relay document in the shape the Knowledge screen reads. A field is carried only when the
+ * relay sent a string, so a missing field stays missing. `content` (the detail's text, with
+ * secret-like spans already masked by the server) is carried even when empty: an empty document
+ * is not the same as a document whose text was not sent. A row without an id is dropped.
+ */
+function mapKnowledgeDocument(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw) || typeof raw.id !== "string" || !raw.id) return undefined;
+  const out: Record<string, unknown> = { id: raw.id };
+  for (const [from, to] of DOCUMENT_FIELDS) if (typeof raw[from] === "string") out[to] = raw[from];
+  return out;
+}
+
+/**
+ * The relay's document list (`GET …/knowledge/documents`) as `knowledge.documents.list` reads
+ * it: `{documents, nextCursor?}`. No `next_cursor` means the last page. An answer without a
+ * document list maps to an empty record, which the screen reports as unreadable.
+ */
+export function mapKnowledgeDocumentsPage(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.documents)) return {};
+  const documents = raw.documents.flatMap((d) => mapKnowledgeDocument(d) ?? []);
+  const next = str(raw.next_cursor);
+  return next !== undefined && KNOWLEDGE_CURSOR.test(next) ? { documents, nextCursor: next } : { documents };
+}
+
+/**
+ * The relay's document detail (`GET …/knowledge/documents/{id}`) as `knowledge.documents.get`
+ * reads it: `{document}`. An answer without a document maps to an empty record (unreadable).
+ */
+export function mapKnowledgeDocumentDetail(raw: unknown): Record<string, unknown> {
+  const document = isRec(raw) ? mapKnowledgeDocument(raw.document) : undefined;
+  return document ? { document } : {};
+}

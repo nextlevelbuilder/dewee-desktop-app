@@ -88,6 +88,11 @@ export const CLIENT_METHODS = [
   "devices.grants.list",
   "devices.grants.revoke",
   "run.timeline.get",
+  // PROPOSAL (client method names): the Knowledge Base reads of the open workspace, both
+  // served by the client relay. `knowledge.documents.list` takes `{filter?, cursor?}` (see
+  // `knowledgeDocumentsQuery`), `knowledge.documents.get` takes `{documentId}`.
+  "knowledge.documents.list",
+  "knowledge.documents.get",
 ] as const;
 
 export type ClientMethod = (typeof CLIENT_METHODS)[number];

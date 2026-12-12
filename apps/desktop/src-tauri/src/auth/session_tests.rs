@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::FakeServer;
+use super::fake_server::{FakeServer, FAKE_DOCUMENT};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -25,9 +25,10 @@ use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
     first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, AuthError, AuthFailure,
-    ClientError, HistoryRequest, Host, ManagedServerView, RunStatusRequest, SessionManager,
-    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest,
-    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    ClientError, HistoryRequest, Host, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
+    KnowledgeEntitiesRequest, ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot,
+    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1109,6 +1110,245 @@ async fn the_usage_reads_send_only_checked_queries_and_keep_the_servers_refusals
             Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
         );
     }
+}
+
+fn documents(
+    filter: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> KnowledgeDocumentsRequest {
+    KnowledgeDocumentsRequest {
+        workspace_id: "ws_acme".into(),
+        filter: filter.map(Into::into),
+        limit,
+        cursor: cursor.map(Into::into),
+    }
+}
+
+fn document(id: &str) -> KnowledgeDocumentRequest {
+    KnowledgeDocumentRequest {
+        workspace_id: "ws_acme".into(),
+        document_id: id.into(),
+    }
+}
+
+fn entities(query: Option<&str>, limit: Option<u32>) -> KnowledgeEntitiesRequest {
+    KnowledgeEntitiesRequest {
+        workspace_id: "ws_acme".into(),
+        query: query.map(Into::into),
+        limit,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_reads_send_only_checked_queries_and_one_document_id() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let list = h
+        .manager
+        .knowledge_documents(&documents(Some("team"), Some(25), Some("eyJwIjoyfQ")), None)
+        .await
+        .unwrap();
+    assert_eq!(list["documents"][0]["id"], json!(FAKE_DOCUMENT));
+    h.manager
+        .knowledge_documents(&documents(None, None, None), None)
+        .await
+        .unwrap();
+    // An empty filter is the server's "every document", passed on as such.
+    h.manager
+        .knowledge_documents(&documents(Some(""), Some(100), None), None)
+        .await
+        .unwrap();
+    let detail = h
+        .manager
+        .knowledge_document(&document(FAKE_DOCUMENT), None)
+        .await
+        .unwrap();
+    assert_eq!(detail["document"]["content"], json!(""));
+    // A UUID in any case is a valid id and goes out as given (this fake holds only the
+    // lower-case one, so it answers `not_found`).
+    let upper = FAKE_DOCUMENT.to_uppercase();
+    let other = h
+        .manager
+        .knowledge_document(&document(&upper), None)
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, "NOT_FOUND");
+    h.manager
+        .knowledge_entities(&entities(Some("Lan Bình"), Some(500)), None)
+        .await
+        .unwrap();
+    let base = "/api/client/v1/workspaces/ws_acme/knowledge";
+    assert_eq!(
+        h.server.with(|s| s.knowledge_reads.clone()),
+        vec![
+            format!("{base}/documents?filter=team&limit=25&cursor=eyJwIjoyfQ"),
+            format!("{base}/documents"),
+            format!("{base}/documents?filter=&limit=100"),
+            format!("{base}/documents/{FAKE_DOCUMENT}"),
+            format!("{base}/documents/{upper}"),
+            format!("{base}/entities?query=Lan+B%C3%ACnh&limit=500"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let long_cursor = "a".repeat(129);
+    for bad in [
+        documents(Some("private"), None, None),
+        documents(Some("Shared"), None, None),
+        documents(None, Some(0), None),
+        documents(None, Some(101), None),
+        documents(None, None, Some("")),
+        documents(None, None, Some("a=b")),
+        documents(None, None, Some(long_cursor.as_str())),
+        KnowledgeDocumentsRequest {
+            workspace_id: "../x".into(),
+            ..documents(None, None, None)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_documents(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let decoded_once = FAKE_DOCUMENT.replacen('-', "%2D", 1);
+    let with_slash = format!("{FAKE_DOCUMENT}/x");
+    for bad in [
+        "",
+        "not-a-uuid",
+        "../entities",
+        decoded_once.as_str(),
+        with_slash.as_str(),
+        "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4g",
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_document(&document(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad}"
+        );
+    }
+    let long_query = format!("  {}  ", "a".repeat(201));
+    for bad in [
+        entities(Some(long_query.as_str()), None),
+        entities(None, Some(0)),
+        entities(None, Some(501)),
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_entities(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn a_knowledge_request_with_an_unknown_field_is_refused_by_its_argument_check() {
+    let known =
+        json!({ "workspaceId": "ws_acme", "filter": "shared", "limit": 25, "cursor": "abc" });
+    assert!(serde_json::from_value::<KnowledgeDocumentsRequest>(known).is_ok());
+    for unknown in [
+        json!({ "workspaceId": "ws_acme", "scope": "shared" }),
+        json!({ "workspaceId": "ws_acme", "documentId": FAKE_DOCUMENT }),
+        json!({ "workspaceId": "ws_acme", "limit": -1 }),
+    ] {
+        assert!(
+            serde_json::from_value::<KnowledgeDocumentsRequest>(unknown.clone()).is_err(),
+            "{unknown}"
+        );
+    }
+    let path = json!({ "workspaceId": "ws_acme", "documentId": FAKE_DOCUMENT, "path": "x" });
+    assert!(serde_json::from_value::<KnowledgeDocumentRequest>(path).is_err());
+    let entity = json!({ "workspaceId": "ws_acme", "type": "person" });
+    assert!(serde_json::from_value::<KnowledgeEntitiesRequest>(entity).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_reads_keep_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A missing or invisible document: the server's `not_found`.
+    let missing = h
+        .manager
+        .knowledge_document(&document("00000000-0000-4000-8000-000000000000"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // A member the document read rule does not admit: a denial, on list and detail.
+    h.server.with(|s| s.knowledge_reader = false);
+    for denied in [
+        h.manager
+            .knowledge_documents(&documents(None, None, None), None)
+            .await,
+        h.manager
+            .knowledge_document(&document(FAKE_DOCUMENT), None)
+            .await,
+    ] {
+        let denied = denied.unwrap_err();
+        assert_eq!(denied.code, "PERMISSION_DENIED");
+        assert_eq!(
+            denied.details,
+            Some(json!({ "relay_code": "forbidden", "status": 403 }))
+        );
+    }
+    // The group switched off answers `client_unavailable` on every read.
+    h.server.with(|s| s.gateway_on = false);
+    for off in [
+        h.manager
+            .knowledge_documents(&documents(None, None, None), None)
+            .await,
+        h.manager
+            .knowledge_document(&document(FAKE_DOCUMENT), None)
+            .await,
+        h.manager
+            .knowledge_entities(&entities(None, None), None)
+            .await,
+    ] {
+        let off = off.unwrap_err();
+        assert_eq!(off.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            off.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_knowledge_scope_keeps_everything_else_and_refuses_knowledge() {
+    // The knowledge group is off where the person signs in, so the server drops the scope;
+    // turning it on later does not add it to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.knowledge_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.knowledge_on = true);
+    for refused in [
+        h.manager
+            .knowledge_documents(&documents(None, None, None), None)
+            .await,
+        h.manager
+            .knowledge_document(&document(FAKE_DOCUMENT), None)
+            .await,
+        h.manager
+            .knowledge_entities(&entities(None, None), None)
+            .await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "scope_required", "status": 403 }))
+        );
+    }
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    let usage = h.manager.usage_quota("ws_acme", None).await.unwrap();
+    assert_eq!(usage["requests_today"], json!(3));
 }
 
 #[tokio::test(flavor = "multi_thread")]

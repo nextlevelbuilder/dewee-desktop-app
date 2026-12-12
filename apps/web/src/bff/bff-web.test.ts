@@ -893,6 +893,89 @@ describe("transport", () => {
     }
   });
 
+  const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+  const DOCUMENTS = "/bff/api/workspaces/ws_1/knowledge/documents";
+
+  it("reads the Knowledge documents and one document for the Knowledge screen, as GETs", async () => {
+    const row = {
+      id: DOC,
+      title: "Return policy",
+      path: "policies/returns.md",
+      doc_type: "markdown",
+      scope: "shared",
+      summary: "",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-10T08:00:00Z",
+    };
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, knowledge: { state: "on" } } }),
+      [`GET ${DOCUMENTS}?limit=25`]: () => Response.json({ documents: [row, { title: "no id" }], next_cursor: "eyJwIjoyfQ" }),
+      [`GET ${DOCUMENTS}?filter=team&limit=25&cursor=eyJwIjoyfQ`]: () => Response.json({ documents: [] }),
+      [`GET ${DOCUMENTS}/${DOC}`]: () => Response.json({ document: { ...row, content: "" } }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("knowledge")).toBe("live"));
+    const t = parts.parts.transport;
+    const doc = {
+      id: DOC,
+      title: "Return policy",
+      path: "policies/returns.md",
+      docType: "markdown",
+      scope: "shared",
+      summary: "",
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-10T08:00:00Z",
+    };
+    // A row without an id is dropped; the cursor is carried for the next page.
+    expect(await t.request("knowledge.documents.list")).toEqual({ documents: [doc], nextCursor: "eyJwIjoyfQ" });
+    // No `next_cursor`: the last page.
+    expect(await t.request("knowledge.documents.list", { filter: "team", cursor: "eyJwIjoyfQ" })).toEqual({ documents: [] });
+    // An empty text is carried as empty, not as missing.
+    expect(await t.request("knowledge.documents.get", { documentId: DOC })).toEqual({ document: { ...doc, content: "" } });
+    const sent = bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/knowledge"));
+    expect(sent.map((c) => [c.method, c.path])).toEqual([
+      ["GET", `${DOCUMENTS}?limit=25`],
+      ["GET", `${DOCUMENTS}?filter=team&limit=25&cursor=eyJwIjoyfQ`],
+      ["GET", `${DOCUMENTS}/${DOC}`],
+    ]);
+  });
+
+  it.each([
+    ["knowledge.documents.list", { filter: "private" }],
+    ["knowledge.documents.list", { filter: "" }],
+    ["knowledge.documents.list", { cursor: "a=b" }],
+    ["knowledge.documents.list", { cursor: "" }],
+    ["knowledge.documents.get", {}],
+    ["knowledge.documents.get", { documentId: "../entities" }],
+    ["knowledge.documents.get", { documentId: `${DOC}/x` }],
+    ["knowledge.documents.get", { documentId: encodeURIComponent(DOC).replace("-", "%2D") }],
+  ] as const)("refuses %s with %j before any request", async (method, params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+    [404, "not_found", "not-found"],
+  ])("hands a Knowledge read's %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    const { parts, bff } = await boot({
+      [`GET ${DOCUMENTS}?limit=25`]: () => Response.json({ error: { code, message: "No." } }, { status }),
+      [`GET ${DOCUMENTS}/${DOC}`]: () => Response.json({ error: { code, message: "No." } }, { status }),
+    });
+    for (const [method, params, path] of [
+      ["knowledge.documents.list", undefined, `${DOCUMENTS}?limit=25`],
+      ["knowledge.documents.get", { documentId: DOC }, `${DOCUMENTS}/${DOC}`],
+    ] as const) {
+      const err = await parts.parts.transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ details: { relayCode: code } });
+      expect(bff.calls.filter((c) => c.path === path)).toHaveLength(1);
+    }
+  });
+
   it("sends no CSRF header on reads and never a credential of its own", async () => {
     const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces });
     const client = new BffClient({ fetch: bff.fetch });

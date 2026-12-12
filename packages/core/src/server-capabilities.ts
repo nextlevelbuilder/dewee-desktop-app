@@ -37,6 +37,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   sessions: ["chat"],
   // The Usage & budget screen: the usage group (usage, quota and spend caps reads).
   usage: ["usage"],
+  // The Knowledge screen: the knowledge group (document list and detail reads). The server
+  // reports it by the document read rule, so a member it reports `on` may read documents.
+  knowledge: ["knowledge"],
   attachments: ["chat.attachments"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],

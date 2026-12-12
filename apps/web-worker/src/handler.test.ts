@@ -36,6 +36,8 @@ async function signIn(h: Harness, returnTo = "/chat"): Promise<{ session: string
 
 /** The account the fake issuer signs in by default. */
 const ACCOUNT = "u_1";
+/** A Knowledge Base document id (a UUID). */
+const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
 
 const postJson = (path: string, body: unknown, c: { session: string; csrf: string }, headers: Record<string, string> = {}) =>
   req(path, {
@@ -323,7 +325,7 @@ describe("sign-in", () => {
     expect(target.searchParams.get("client_id")).toBe("dewee-chat-web");
     expect(target.searchParams.get("redirect_uri")).toBe(`${APP}/bff/auth/callback`);
     expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(target.searchParams.get("scope")).toBe("workspaces chat usage");
+    expect(target.searchParams.get("scope")).toBe("workspaces chat usage knowledge");
     expect(target.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(target.searchParams.has("client_secret")).toBe(false);
     const login = setCookies(res).find((c) => c.startsWith(`${LOGIN_COOKIE}=`))!;
@@ -916,6 +918,8 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces/ws_1/sessions/k/status",
     "/bff/api/workspaces/ws_1/usage",
     "/bff/api/workspaces/ws_1/usage/caps",
+    "/bff/api/workspaces/ws_1/knowledge/documents",
+    `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`,
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -938,6 +942,8 @@ describe("the account a state-changing request acts for", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions/k/status", () => Response.json({ running: false, run_id: null }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage", () => Response.json({ total_cost: 0 }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage/caps", () => Response.json({ policies: [], utilization: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/knowledge/documents", () => Response.json({ documents: [] }));
+    h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/knowledge/documents/${DOC}`, () => Response.json({ document: { id: DOC } }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
@@ -1090,6 +1096,38 @@ describe("relay allowlist", () => {
     ["GET", "/bff/api/workspaces/ws_1/usage/series", 404],
     ["GET", "/bff/api/workspaces/ws_1/usage%2Fcaps", 404],
     ["GET", "/bff/api/workspaces/ws_1/usage/", 404],
+    // The knowledge group: GET reads only, each query key once and in the upstream's shape.
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/documents", 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
+    ["PUT", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/entities", 405],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search", 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/search", 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge", 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/", 404],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}/content`, 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?scope=shared", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?filter=private", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?filter=Shared", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?filter=shared&filter=team", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=0", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=101", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=-1", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=1e2", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?cursor=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?cursor=abc%3D", 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents?cursor=${"a".repeat(129)}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}?fresh=1`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/not-a-uuid", 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}x`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/..%2Fentities", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/%E0%A4%A", 400],
+    // Decoded once: a doubly encoded id is not a UUID.
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${encodeURIComponent(encodeURIComponent(`${DOC}/`))}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?query=a&query=b", 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/entities?query=${"a".repeat(201)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?limit=501", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?type=person", 400],
   ])("refuses %s %s with %i before any upstream call", async (method, path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -1185,6 +1223,98 @@ describe("relay allowlist", () => {
       );
     const c = await signIn(h);
     for (const tail of ["usage", "usage/quota", "usage/caps"]) {
+      const res = await handle(req(`/bff/api/workspaces/ws_1/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status, tail).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+    }
+  });
+
+  it("reads the document list with only the allowed query keys, built again, as a GET", async () => {
+    const h = createHarness();
+    const documents = "/api/client/v1/workspaces/ws_1/knowledge/documents";
+    h.upstream.routes.set(`GET ${documents}`, () => Response.json({ documents: [], next_cursor: "eyJwIjoyfQ" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get("/bff/api/workspaces/ws_1/knowledge/documents?filter=team&limit=25&cursor=eyJwIjoyLCJsIjoyNX0");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ documents: [], next_cursor: "eyJwIjoyfQ" });
+    expect((await get("/bff/api/workspaces/ws_1/knowledge/documents")).status).toBe(200);
+    // An empty filter is the upstream's "every document", and is passed on as such.
+    expect((await get("/bff/api/workspaces/ws_1/knowledge/documents?filter=&limit=100")).status).toBe(200);
+    const calls = h.upstream.callsTo(documents);
+    expect(calls.map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${documents}?filter=team&limit=25&cursor=eyJwIjoyLCJsIjoyNX0`],
+      ["GET", documents],
+      ["GET", `${documents}?filter=&limit=100`],
+    ]);
+  });
+
+  it("reads one document under its id, decoded once and encoded again as one path segment", async () => {
+    const h = createHarness();
+    const upstream = `/api/client/v1/workspaces/ws_1/knowledge/documents/${DOC}`;
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ document: { id: DOC, content: "" } }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(`/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ document: { id: DOC, content: "" } });
+    // The same id with a percent-encoded hyphen names the same document.
+    expect((await get(`/bff/api/workspaces/ws_1/knowledge/documents/${DOC.replace("-", "%2D")}`)).status).toBe(200);
+    expect(h.upstream.callsTo(upstream).map((call) => [call.method, call.path])).toEqual([
+      ["GET", upstream],
+      ["GET", upstream],
+    ]);
+  });
+
+  it("reads knowledge graph entities with only the allowed query keys, as a GET", async () => {
+    const h = createHarness();
+    const entities = "/api/client/v1/workspaces/ws_1/knowledge/entities";
+    h.upstream.routes.set(`GET ${entities}`, () => Response.json({ entities: [] }));
+    const c = await signIn(h);
+    const res = await handle(
+      req("/bff/api/workspaces/ws_1/knowledge/entities?query=Lan%20B%C3%ACnh&limit=500", { cookies: { [SESSION_COOKIE]: c.session } }),
+      h.deps,
+    );
+    expect(res.status).toBe(200);
+    expect(h.upstream.callsTo(entities).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${entities}?query=Lan+B%C3%ACnh&limit=500`],
+    ]);
+  });
+
+  it("signs in when the knowledge scope is withheld, and relays the knowledge routes' scope_required as sent", async () => {
+    const h = createHarness();
+    // The upstream leaves `knowledge` out while its group is off: fewer scopes, never an error.
+    const issue = h.upstream.routes.get("POST /api/client/v1/auth/exchange")!;
+    h.upstream.routes.set("POST /api/client/v1/auth/exchange", async (call) => {
+      const body = (await (await issue(call)).json()) as Record<string, unknown>;
+      return Response.json({ ...body, scope: "workspaces chat usage" });
+    });
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/knowledge/documents", () =>
+      Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
+    );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const documents = await get("/bff/api/workspaces/ws_1/knowledge/documents");
+    expect(documents.status).toBe(403);
+    expect(((await documents.json()) as { error: { code: string } }).error.code).toBe("scope_required");
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(200);
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [403, "scope_required"],
+    [404, "client_unavailable"],
+    [404, "not_found"],
+  ])("relays a knowledge route's %i %s as the server's own answer", async (status, relay) => {
+    const h = createHarness();
+    const tails = ["knowledge/documents", `knowledge/documents/${DOC}`, "knowledge/entities"];
+    for (const tail of tails)
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: relay, message: "No." } }, { status }),
+      );
+    const c = await signIn(h);
+    for (const tail of tails) {
       const res = await handle(req(`/bff/api/workspaces/ws_1/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
       expect(res.status, tail).toBe(status);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);

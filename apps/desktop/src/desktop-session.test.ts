@@ -427,6 +427,18 @@ describe("desktop session", () => {
     ["usage", "client_usage", (relay, signal) => relay.usage({ workspaceId: "ws_acme" }, { signal })],
     ["usage quota", "client_usage_quota", (relay, signal) => relay.usageQuota("ws_acme", { signal })],
     ["usage caps", "client_usage_caps", (relay, signal) => relay.usageCaps("ws_acme", { signal })],
+    [
+      "knowledge documents",
+      "client_knowledge_documents",
+      (relay, signal) => relay.knowledgeDocuments({ workspaceId: "ws_acme" }, { signal }),
+    ],
+    [
+      "knowledge document",
+      "client_knowledge_document",
+      (relay, signal) =>
+        relay.knowledgeDocument({ workspaceId: "ws_acme", documentId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    ["knowledge entities", "client_knowledge_entities", (relay, signal) => relay.knowledgeEntities({ workspaceId: "ws_acme" }, { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -719,6 +731,90 @@ describe("desktop chat over the relay", () => {
     const refused = await transport.request("usage.summary").catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "scope_required" } });
     // Everything else the sign-in was granted keeps working.
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
+  });
+
+  const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+
+  it("reads the Knowledge documents and one document for the Knowledge screen through the host", async () => {
+    const row = { id: DOC, title: "Return policy", doc_type: "markdown", scope: "personal", updated_at: "2026-12-10T08:00:00Z" };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, knowledge: { state: "on" } } }),
+      client_knowledge_documents: (args) =>
+        (args?.request as { cursor?: string } | undefined)?.cursor ? { documents: [] } : { documents: [row], next_cursor: "eyJwIjoyfQ" },
+      client_knowledge_document: () => ({ document: { ...row, content: "Masked ***" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("knowledge")).toBe("live"));
+    const doc = { id: DOC, title: "Return policy", docType: "markdown", scope: "personal", updatedAt: "2026-12-10T08:00:00Z" };
+    expect(await transport.request("knowledge.documents.list")).toEqual({ documents: [doc], nextCursor: "eyJwIjoyfQ" });
+    expect(await transport.request("knowledge.documents.list", { filter: "personal", cursor: "eyJwIjoyfQ" })).toEqual({ documents: [] });
+    expect(await transport.request("knowledge.documents.get", { documentId: DOC })).toEqual({
+      document: { ...doc, content: "Masked ***" },
+    });
+    const sent = host.calls.filter((c) => c.command.startsWith("client_knowledge")).map((c) => [c.command, c.args?.request]);
+    expect(sent).toEqual([
+      ["client_knowledge_documents", { workspaceId: "ws_acme", limit: 25 }],
+      ["client_knowledge_documents", { workspaceId: "ws_acme", filter: "personal", limit: 25, cursor: "eyJwIjoyfQ" }],
+      ["client_knowledge_document", { workspaceId: "ws_acme", documentId: DOC }],
+    ]);
+  });
+
+  it("refuses a Knowledge read with a malformed filter, cursor or document id before asking the host", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_knowledge_documents: () => ({ documents: [] }),
+      client_knowledge_document: () => ({}),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params] of [
+      ["knowledge.documents.list", { filter: "private" }],
+      ["knowledge.documents.list", { cursor: "a/b" }],
+      ["knowledge.documents.get", { documentId: "../entities" }],
+      ["knowledge.documents.get", {}],
+    ] as const) {
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command.startsWith("client_knowledge"))).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required" } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable" } }, "unsupported"],
+    [{ code: "NOT_FOUND", message: "Not found.", details: { relay_code: "not_found" } }, "not-found"],
+  ])("hands a Knowledge refusal %j to the screen as %s, without a retry", async (error, kind) => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_knowledge_documents: reject(error),
+      client_knowledge_document: reject(error),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params, command] of [
+      ["knowledge.documents.list", undefined, "client_knowledge_documents"],
+      ["knowledge.documents.get", { documentId: DOC }, "client_knowledge_document"],
+    ] as const) {
+      const err = await transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+      // The refusal came from the host's own command, not from a method left unmapped.
+      expect(host.calls.filter((c) => c.command === command)).toHaveLength(1);
+    }
+  });
+
+  it("keeps the Knowledge screen gated when the sign-in was not granted the knowledge scope", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({
+        features: { chat: { state: "on" }, knowledge: { state: "scope_required", reason: "scope_required" } },
+      }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("knowledge")).toBe("gated");
+    expect(capabilities.reason("knowledge")).toBe("scope-required");
     expect(await transport.request("agents.list")).toEqual({ agents: [] });
   });
 

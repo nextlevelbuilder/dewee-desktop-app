@@ -23,6 +23,7 @@ struct CodeGrant {
     user: String,
     computer: bool,
     usage: bool,
+    knowledge: bool,
 }
 
 struct RefreshEntry {
@@ -30,12 +31,13 @@ struct RefreshEntry {
     used: bool,
 }
 
-/// A sign-in: its person, and whether it was granted the `computer` and `usage` scopes. A
-/// refresh keeps the scopes of the sign-in it continues.
+/// A sign-in: its person, and whether it was granted the `computer`, `usage` and `knowledge`
+/// scopes. A refresh keeps the scopes of the sign-in it continues.
 struct Family {
     user: String,
     computer: bool,
     usage: bool,
+    knowledge: bool,
 }
 
 /// Server state and the switches tests turn.
@@ -59,6 +61,12 @@ pub struct State {
     /// while it is off the scope is dropped without a word and the usage reads answer 403
     /// `scope_required`.
     pub usage_on: bool,
+    /// The knowledge group is on, so the consent grants the `knowledge` scope; while it is off
+    /// the scope is dropped without a word and the knowledge reads answer 403 `scope_required`.
+    pub knowledge_on: bool,
+    /// The person may read Knowledge Base documents (the owner, or an explicit grant);
+    /// otherwise the document reads answer 403 `forbidden`.
+    pub knowledge_reader: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -97,6 +105,8 @@ pub struct State {
     pub usage_queries: Vec<String>,
     /// The person may read spend caps (a workspace owner or admin); otherwise 403 `forbidden`.
     pub usage_caps_admin: bool,
+    /// The route and query of each knowledge read, as they arrived.
+    pub knowledge_reads: Vec<String>,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -130,6 +140,9 @@ impl State {
         }
         if granted.is_some_and(|f| f.usage) {
             scope.push_str(" usage");
+        }
+        if granted.is_some_and(|f| f.knowledge) {
+            scope.push_str(" knowledge");
         }
         json!({
             "access_token": access, "token_type": "Bearer", "expires_in": 900,
@@ -186,6 +199,8 @@ impl FakeServer {
                 ticket_ws_url: Some("wss://gateway.example/ws"),
                 computer_use_on: true,
                 usage_on: true,
+                knowledge_on: true,
+                knowledge_reader: true,
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -205,6 +220,7 @@ impl FakeServer {
                 uploads: Vec::new(),
                 usage_queries: Vec::new(),
                 usage_caps_admin: true,
+                knowledge_reads: Vec::new(),
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -253,7 +269,8 @@ impl FakeServer {
         let valid = q.get("response_type").map(String::as_str) == Some("code")
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
-            && q.get("scope").map(String::as_str) == Some("workspaces chat computer usage");
+            && q.get("scope").map(String::as_str)
+                == Some("workspaces chat computer usage knowledge");
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -271,6 +288,7 @@ impl FakeServer {
                     user: s.user.clone(),
                     computer: s.computer_use_on,
                     usage: s.usage_on,
+                    knowledge: s.knowledge_on,
                 },
             );
             code
@@ -349,6 +367,7 @@ impl FakeServer {
                     user: grant.user,
                     computer: grant.computer,
                     usage: grant.usage,
+                    knowledge: grant.knowledge,
                 },
             );
             Some(s.issue(&family))
@@ -435,9 +454,9 @@ impl FakeServer {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
             s.families
                 .get(family)
-                .map(|f| (f.user.clone(), f.computer, f.usage))
+                .map(|f| (f.user.clone(), f.computer, f.usage, f.knowledge))
         });
-        let Some((user, computer, usage)) = user else {
+        let Some((user, computer, usage, knowledge)) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
         let hold = self.with(|s| {
@@ -493,6 +512,24 @@ impl FakeServer {
                 stream,
                 403,
                 &error("scope_required", "Sign in again to see usage."),
+            )
+            .await;
+        }
+        if tail.is_some_and(|t| t.starts_with("knowledge/")) && !knowledge {
+            return respond(
+                stream,
+                403,
+                &error("scope_required", "Sign in again to see Knowledge."),
+            )
+            .await;
+        }
+        if tail.is_some_and(|t| t.starts_with("knowledge/documents"))
+            && !self.with(|s| s.knowledge_reader)
+        {
+            return respond(
+                stream,
+                403,
+                &error("forbidden", "Your workspace role does not allow this."),
             )
             .await;
         }
@@ -567,6 +604,25 @@ impl FakeServer {
                     .await;
                 }
                 respond(stream, 200, &json!({ "policies": [], "utilization": [] })).await
+            }
+            // The knowledge group, shaped as the server answers: one known document, and any
+            // other id is `not_found` (missing and invisible read the same).
+            ("GET", Some(t)) if t.starts_with("knowledge/") => {
+                self.with(|s| s.knowledge_reads.push(target.to_string()));
+                match t {
+                    "knowledge/documents" => {
+                        let doc = json!({ "id": FAKE_DOCUMENT, "title": "Return policy", "path": "policies/returns.md", "doc_type": "markdown", "scope": "shared", "summary": "", "created_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-10T00:00:00Z" });
+                        respond(stream, 200, &json!({ "documents": [doc] })).await
+                    }
+                    "knowledge/entities" => respond(stream, 200, &json!({ "entities": [] })).await,
+                    _ if t == format!("knowledge/documents/{FAKE_DOCUMENT}")
+                        && query.is_empty() =>
+                    {
+                        let doc = json!({ "id": FAKE_DOCUMENT, "title": "Return policy", "scope": "shared", "content": "" });
+                        respond(stream, 200, &json!({ "document": doc })).await
+                    }
+                    _ => respond(stream, 404, &error("not_found", "Not found.")).await,
+                }
             }
             // The run status of one conversation, under its encoded key: `old` stands for a
             // server whose Gateway cannot tell, and any other key for another member's session.
@@ -652,6 +708,9 @@ impl FakeServer {
 
 /// The device id the fake server enrols every installation as.
 pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+
+/// The one Knowledge Base document the fake server holds.
+pub const FAKE_DOCUMENT: &str = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
 
 fn error(code: &str, message: &str) -> Value {
     json!({ "error": { "code": code, "message": message } })

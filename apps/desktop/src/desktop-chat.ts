@@ -15,9 +15,13 @@ import {
   defineMessages,
   Emitter,
   type HistoryPage,
+  knowledgeDocumentIdOf,
+  knowledgeDocumentsQuery,
   type Locale,
   type MediaRef,
   mapAgents,
+  mapKnowledgeDocumentDetail,
+  mapKnowledgeDocumentsPage,
   mapSessionsPage,
   mapUsageCaps,
   mediaOfParams,
@@ -48,6 +52,8 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "chat.abort",
   "usage.summary",
   "quota.usage",
+  "knowledge.documents.list",
+  "knowledge.documents.get",
 ]);
 
 /** The largest conversation offset the host passes on unchanged. */
@@ -320,6 +326,19 @@ export function createDesktopChat(
         }
         case "quota.usage":
           return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;
+        // The Knowledge screen: one page of documents, and one document with its (masked) text.
+        // Params are checked here first, and the host checks them again.
+        case "knowledge.documents.list": {
+          const query = knowledgeDocumentsQuery(raw);
+          const answer = await relay.knowledgeDocuments({ workspaceId: await workspace(signal), ...query }, { signal });
+          return mapKnowledgeDocumentsPage(answer) as T;
+        }
+        case "knowledge.documents.get": {
+          const documentId = knowledgeDocumentIdOf(raw);
+          return mapKnowledgeDocumentDetail(
+            await relay.knowledgeDocument({ workspaceId: await workspace(signal), documentId }, { signal }),
+          ) as T;
+        }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;
         case "chat.abort": {

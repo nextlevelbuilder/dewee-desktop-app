@@ -96,6 +96,8 @@ describe("method classification", () => {
     expect(isReadMethod("chat.history")).toBe(true);
     expect(isReadMethod("agents.list")).toBe(true);
     expect(isReadMethod("devices.grants.list")).toBe(true);
+    expect(isReadMethod("knowledge.documents.list")).toBe(true);
+    expect(isReadMethod("knowledge.documents.get")).toBe(true);
     for (const m of [
       "chat.send",
       "chat.abort",
@@ -113,6 +115,7 @@ describe("method classification", () => {
     expect(areaForMethod("quota.usage")).toBe("usage");
     expect(areaForMethod("devices.grants.list")).toBe("devices");
     expect(areaForMethod("devices.grants.revoke")).toBe("devices");
+    expect(areaForMethod("knowledge.documents.get")).toBe("knowledge");
   });
 });
 

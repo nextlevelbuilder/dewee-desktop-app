@@ -20,6 +20,7 @@ use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
     ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
     SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, CALLBACK_TIMEOUT,
 };
@@ -411,6 +412,42 @@ pub async fn client_usage_caps(
     session
         .relay()?
         .usage_caps(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_knowledge_documents(
+    session: State<'_, Session>,
+    request: KnowledgeDocumentsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_documents(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_knowledge_document(
+    session: State<'_, Session>,
+    request: KnowledgeDocumentRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_document(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_knowledge_entities(
+    session: State<'_, Session>,
+    request: KnowledgeEntitiesRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_entities(&request, request_id.as_deref())
         .await
 }
 
