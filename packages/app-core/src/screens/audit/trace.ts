@@ -158,13 +158,19 @@ export function spanKeys(spans: readonly TraceSpan[]): string[] {
 
 const tag = (locale: Locale) => (locale === "vi" ? "vi-VN" : "en-GB");
 
-/** A duration in words a person reads: milliseconds under a second, then seconds, then minutes. */
+/**
+ * A duration in words a person reads: milliseconds under a second, then seconds to a tenth, then
+ * minutes and seconds. The unit is chosen after rounding, so 999.6 ms reads "1 s" and 59,950 ms
+ * reads "1 min 0 s", never "1,000 ms" or "60 s".
+ */
 export function formatDuration(ms: number, locale: Locale): string {
   const n = (value: number, digits: number) => new Intl.NumberFormat(tag(locale), { maximumFractionDigits: digits }).format(value);
-  if (ms < 1_000) return `${n(Math.max(0, ms), 0)} ms`;
-  if (ms < 60_000) return `${n(ms / 1_000, 1)} s`;
-  const minutes = Math.floor(ms / 60_000);
-  return `${n(minutes, 0)} min ${n(Math.floor((ms % 60_000) / 1_000), 0)} s`;
+  const whole = Math.round(Math.max(0, ms));
+  if (whole < 1_000) return `${n(whole, 0)} ms`;
+  const tenths = Math.round(whole / 100) / 10;
+  if (tenths < 60) return `${n(tenths, 1)} s`;
+  const seconds = Math.round(whole / 1_000);
+  return `${n(Math.floor(seconds / 60), 0)} min ${n(seconds % 60, 0)} s`;
 }
 
 const timeFmt = new Map<Locale, Intl.DateTimeFormat>();

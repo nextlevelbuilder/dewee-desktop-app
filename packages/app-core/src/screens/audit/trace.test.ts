@@ -74,8 +74,13 @@ describe("trace model", () => {
     expect(spanKeys(spans)).toEqual(["s1#0", "s1#1", "s2#0"]);
   });
 
-  it("formats a duration in milliseconds, seconds or minutes", () => {
+  it("formats a duration in milliseconds, seconds or minutes, choosing the unit after rounding", () => {
     expect(formatDuration(0, "en")).toBe("0 ms");
+    expect(formatDuration(999.4, "en")).toBe("999 ms");
+    expect(formatDuration(999.6, "en")).toBe("1 s");
+    expect(formatDuration(59_940, "en")).toBe("59.9 s");
+    expect(formatDuration(59_950, "en")).toBe("1 min 0 s");
+    expect(formatDuration(59_999, "en")).toBe("1 min 0 s");
     expect(formatDuration(1_500, "en")).toBe("1.5 s");
     expect(formatDuration(125_000, "en")).toBe("2 min 5 s");
   });

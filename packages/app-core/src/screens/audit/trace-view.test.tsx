@@ -37,7 +37,12 @@ const detail = (extra: Record<string, unknown> = {}) => ({
     spans: [
       span("run", { type: "agent", name: "quote-agent" }),
       span("tool", { parentId: "run", name: "<b>sheets.read</b>", toolName: "sheets.read", provider: "anthropic", model: "m-1" }),
-      span("hook", { parentId: "tool", type: "hook", name: "policy", hook: { event: "pre_tool_use", decision: "deny" } }),
+      span("hook", {
+        parentId: "tool",
+        type: "hook",
+        name: "policy",
+        hook: { event: "pre_tool_use", handlerType: "command", scope: "workspace", source: "plugin", decision: "deny" },
+      }),
     ],
     ...extra,
   },
@@ -78,10 +83,14 @@ describe("a row's trace on the Audit log", () => {
       "/audit?outcome=denied",
     );
     const table = await screen.findByRole("table");
-    const links = within(table).getAllByRole("link", { name: /Open the trace of/ });
+    const links = within(table).getAllByRole("link", { name: /^Open trace/ });
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe(`/audit/${TRACE}?outcome=denied`);
-    expect(links[0]?.getAttribute("aria-label")).toBe("Open the trace of email.send");
+    // The accessible name begins with the visible text, so a person who says what they see reaches it.
+    const visible = links[0]?.textContent ?? "";
+    expect(visible).toBe("Open trace");
+    expect(links[0]?.getAttribute("aria-label")).toBe("Open trace: email.send");
+    expect(links[0]?.getAttribute("aria-label")?.startsWith(visible)).toBe(true);
     // A reference that is not a trace id stays copyable only.
     expect(within(table).getAllByRole("button", { name: "Copy Trace" })).toHaveLength(2);
   });
@@ -105,7 +114,7 @@ describe("a row's trace on the Audit log", () => {
     expect(document.querySelector("td b")).toBeNull();
     expect(screen.getByText("Model: anthropic / m-1")).toBeTruthy();
     expect(screen.getByText("Tool: sheets.read")).toBeTruthy();
-    expect(screen.getByText("Policy hook: pre_tool_use")).toBeTruthy();
+    expect(screen.getByText("Policy hook: pre_tool_use · command · workspace · plugin")).toBeTruthy();
     expect(screen.getByText("Decision: deny")).toBeTruthy();
     const indent = steps.map((r) => (r.querySelector("td") as HTMLElement).style.paddingInlineStart);
     expect(indent).toEqual(["12px", "28px", "44px"]);
@@ -124,6 +133,38 @@ describe("a row's trace on the Audit log", () => {
     // What the server did not send reads as not reported.
     expect(within(screen.getByText("Channel").parentElement as HTMLElement).getByText("Not reported by your server")).toBeTruthy();
     expect(within(screen.getByText("Ended").parentElement as HTMLElement).getByText("Not reported by your server")).toBeTruthy();
+    // A stop reason not sent has no row at all.
+    cleanup();
+    show({ "activity.trace.get": () => detail({ stopReason: undefined, endedAt: "2026-12-12T09:16:05Z" }) });
+    await screen.findByRole("heading", { name: "Quote run" });
+    expect(screen.queryByText("Why it stopped")).toBeNull();
+    expect(screen.getByText("5 s")).toBeTruthy();
+  });
+
+  it("reads a run still going, with no end and a zero duration, as not finished rather than 0 ms", async () => {
+    show({
+      "activity.trace.get": () =>
+        detail({
+          status: "running",
+          stopReason: undefined,
+          durationMs: 0,
+          spans: [span("run", { durationMs: 0 }), span("done", { durationMs: 40 })],
+        }),
+    });
+    await screen.findByRole("heading", { name: "Quote run" });
+    expect(within(screen.getByText("Duration", { selector: "dt" }).parentElement as HTMLElement).getByText("Not finished")).toBeTruthy();
+    const steps = within(screen.getAllByRole("table")[0] as HTMLElement)
+      .getAllByRole("row")
+      .slice(1);
+    expect(steps.map((r) => r.querySelector("td:nth-child(5)")?.textContent)).toEqual(["Not finished", "40 ms"]);
+    expect(screen.queryByText("0 ms")).toBeNull();
+    // An ended run's zero is a measured zero.
+    cleanup();
+    show({
+      "activity.trace.get": () => detail({ durationMs: 0, endedAt: "2026-12-12T09:16:00Z", spans: [span("run", { durationMs: 0 })] }),
+    });
+    await screen.findByRole("heading", { name: "Quote run" });
+    expect(screen.getAllByText("0 ms")).toHaveLength(2);
   });
 
   it("says when a run recorded no steps, and counts one step as one", async () => {
@@ -144,11 +185,16 @@ describe("a row's trace on the Audit log", () => {
     expect(screen.queryByRole("heading", { name: "Quote run" })).toBeNull();
   });
 
-  it.each([` ${TRACE}`, `${TRACE}x`, "tr_8f2a", `%EF%BB%BF${TRACE}`])("asks nothing for a route id %j that is not a trace id", (raw) => {
-    const { request } = show({ "activity.trace.get": () => detail() }, `/audit/${encodeURIComponent(raw)}`);
-    expect(screen.getByText(GONE)).toBeTruthy();
-    expect(calls(request)).toHaveLength(0);
-  });
+  it.each([` ${TRACE}`, `${TRACE}x`, "tr_8f2a", `\uFEFF${TRACE}`, `\u3000${TRACE}`, `${TRACE}\n`])(
+    "asks nothing for a route id %j that is not a trace id",
+    (raw) => {
+      const { request } = show({ "activity.trace.get": () => detail() }, `/audit/${encodeURIComponent(raw)}`);
+      // The id reaches the route decoded once, with its stray character intact.
+      expect(encodeURIComponent(raw)).not.toContain("%25");
+      expect(screen.getByText(GONE)).toBeTruthy();
+      expect(calls(request)).toHaveLength(0);
+    },
+  );
 
   it.each([
     ["a server that does not report the activity group on", {}, false],
@@ -281,7 +327,7 @@ describe("trace rechecks and withdrawals", () => {
     act(() => screen.getByRole("link", { name: "Back to the audit log" }).click());
     await flush(50);
     trace.state.answer = hang;
-    act(() => screen.getByRole("link", { name: "Open the trace of email.send" }).click());
+    act(() => screen.getByRole("link", { name: "Open trace: email.send" }).click());
     await flush(50);
     expect(busy()).toBeTruthy();
     expect(title()).toBeNull();

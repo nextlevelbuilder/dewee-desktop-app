@@ -26,6 +26,14 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/**
+ * A run the server reports without an end time: upstream then sends a duration of 0 for it and for
+ * each of its steps still going, which is not a measured zero.
+ */
+function unfinished(trace: TraceDetail): boolean {
+  return trace.endedAt === undefined;
+}
+
 /** The run's own facts. A field the server did not send reads as not reported; a zero is shown. */
 function Facts({ trace }: { trace: TraceDetail }) {
   const t = useT(auditMessages);
@@ -38,7 +46,13 @@ function Facts({ trace }: { trace: TraceDetail }) {
       <Field label={t("trace.started")}>{time(trace.startedAt)}</Field>
       <Field label={t("trace.ended")}>{time(trace.endedAt)}</Field>
       <Field label={t("trace.duration")}>
-        {trace.durationMs !== undefined ? formatDuration(trace.durationMs, locale) : <NotReported />}
+        {trace.durationMs === undefined ? (
+          <NotReported />
+        ) : unfinished(trace) && trace.durationMs === 0 ? (
+          t("notFinished")
+        ) : (
+          formatDuration(trace.durationMs, locale)
+        )}
       </Field>
       <Field label={t("trace.agent")}>{trace.agentId ? <CopyId value={trace.agentId} label={t("agentId")} /> : <NotReported />}</Field>
       <Field label={t("trace.channel")}>{trace.channel ?? <NotReported />}</Field>
@@ -81,7 +95,7 @@ function StepDetails({ span }: { span: TraceSpan }) {
 }
 
 /** The run's steps in the server's order, each indented under the step it ran within. */
-function Steps({ spans }: { spans: TraceSpan[] }) {
+function Steps({ spans, running }: { spans: TraceSpan[]; running: boolean }) {
   const t = useT(auditMessages);
   const locale = useLocale();
   const keys = spanKeys(spans);
@@ -108,7 +122,7 @@ function Steps({ spans }: { spans: TraceSpan[] }) {
               <td className="mono small">{s.type || "—"}</td>
               <td>{s.status ? <Chip tone="neutral">{s.status}</Chip> : "—"}</td>
               <td className="mono small">{s.at ? formatTraceTime(s.at, locale) : s.time || "—"}</td>
-              <td className="small">{formatDuration(s.durationMs, locale)}</td>
+              <td className="small">{running && s.durationMs === 0 ? t("notFinished") : formatDuration(s.durationMs, locale)}</td>
               <td>
                 <StepDetails span={s} />
               </td>
@@ -196,7 +210,7 @@ export function TraceView({ traceId }: { traceId: string }) {
             {t("steps")}{" "}
             <span className="small muted">({d.spans.length === 1 ? t("stepsOne") : t("stepsCount", { count: d.spans.length })})</span>
           </b>
-          <Steps spans={d.spans} />
+          <Steps spans={d.spans} running={unfinished(d)} />
           <span className="small muted row" style={{ gap: 6 }}>
             <Icon name="lock" size={12} />
             {t("traceRedacted")}
