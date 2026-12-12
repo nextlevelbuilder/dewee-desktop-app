@@ -1,4 +1,5 @@
-import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { RpcError } from "@dewee/core";
+import { type InfiniteData, type Query, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { HELD_RECHECK_MS, recheckWhileHeld, useWithdrawal, withdraws } from "../../shared/held-read";
@@ -140,17 +141,30 @@ export function useKnowledgeDocument(documentId: string | undefined) {
 export const KNOWLEDGE_SEARCH_DEBOUNCE_MS = 400;
 
 /**
+ * Whether the page becoming visible again reads a search again: only while its results are on
+ * screen (to notice revocation), and not before a rate limit's requested wait has passed. With
+ * nothing held, a failed search is sent again only by a person's Try again.
+ */
+function refocusWhileHeld(query: Query<KnowledgeDocument[]>): boolean {
+  if (query.state.data === undefined) return false;
+  const error = query.state.error;
+  const wait = error instanceof RpcError ? (error.retryAfterMs ?? 0) : 0;
+  return Date.now() >= query.state.errorUpdatedAt + wait;
+}
+
+/**
  * The documents matching `text` (already trimmed, not empty, within the server's length), best
  * match first. The key carries the text, so what is shown is always the answer for the text in
  * the address: a newer search replaces the older one, whose request is cancelled through its
  * signal and whose late answer is never shown.
  *
- * Results obey revocation as the list does: rechecked every `KNOWLEDGE_RECHECK_MS` (longer when
- * the server asked for a longer wait) and when the page becomes visible again, not kept once
- * left (`gcTime: 0`), asked even while the browser reports no network, and removed from memory
- * by a failure that withdraws them. A search is a POST the server does not mark idempotent, so
- * it is never sent again automatically after a failure (`retry: false`); the timed recheck is a
- * new read of results still on screen, and a person's Try again sends exactly one.
+ * Results obey revocation as the list does while they are on screen: rechecked every
+ * `KNOWLEDGE_RECHECK_MS` (longer when the server asked for a longer wait) and when the page
+ * becomes visible again, not kept once left (`gcTime: 0`), asked even while the browser reports
+ * no network, and removed from memory by a failure that withdraws them. A search is a POST the
+ * server does not mark idempotent, so a failed one is never sent again automatically: no retry
+ * (`retry: false`), and no timed or on-focus read once nothing is held. A recheck is a new read of
+ * results still on screen; a person's Try again sends exactly one.
  */
 export function useKnowledgeSearch(text: string) {
   const { transport } = useRuntime();
@@ -161,7 +175,7 @@ export function useKnowledgeSearch(text: string) {
     gcTime: 0,
     retry: false,
     refetchInterval: recheckWhileHeld,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: refocusWhileHeld,
     networkMode: "always",
     queryFn: async (ctx) => parseSearchResults(await transport.request("knowledge.documents.search", { query: text }, readRequest(ctx))),
   });

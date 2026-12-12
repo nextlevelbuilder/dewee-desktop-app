@@ -33,6 +33,14 @@ const refuse =
     });
   };
 
+/** Hides the page and shows it again (what `visibilitychange` reports). */
+function refocus() {
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+}
+
 /** An answer the test releases later. */
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
@@ -100,6 +108,10 @@ describe("Knowledge search", () => {
     );
     await flush(30_000);
     expect(searches(request)).toHaveLength(1);
+    // Nor when the page becomes visible again: nothing is on screen to recheck.
+    refocus();
+    await flush(KNOWLEDGE_RECHECK_MS * 2);
+    expect(searches(request)).toHaveLength(1);
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await flush(50);
@@ -138,23 +150,35 @@ describe("Knowledge search", () => {
     const calls = searches(request).length;
     await flush(KNOWLEDGE_RECHECK_MS * 2);
     expect(searches(request)).toHaveLength(calls);
-    // The page shown again reads again; a passing failure then still shows nothing read before.
-    answer = () => {
-      throw new RpcError({ code: "UNAVAILABLE", message: "No answer.", retryable: true });
-    };
-    act(() => {
-      focusManager.setFocused(false);
-      focusManager.setFocused(true);
-    });
+    // Nor when the page becomes visible again: the withdrawn search is not sent unprompted.
+    refocus();
     await flush(50);
-    expect(searches(request)).toHaveLength(calls + 1);
+    expect(searches(request)).toHaveLength(calls);
     expect(screen.queryByRole("link", { name: "Return policy" })).toBeNull();
     expect(screen.queryByText("Couldn't refresh. This may be out of date.")).toBeNull();
-    // A successful read shows the results again: access was given back.
-    answer = () => hits(RETURNS);
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  });
+
+  it("reads the results again when the page becomes visible, but not inside a rate limit's wait", async () => {
+    let answer: () => unknown = () => hits(RETURNS);
+    const { request } = show({ "knowledge.documents.search": () => answer() }, "/knowledge?q=returns");
     await flush(50);
+    refocus();
+    await flush(50);
+    expect(searches(request)).toHaveLength(2);
+    answer = () => {
+      throw new RpcError({ code: "RATE_LIMITED", message: "Slow down.", retryable: true, retryAfterMs: 120_000 });
+    };
+    refocus();
+    await flush(50);
+    expect(searches(request)).toHaveLength(3);
     expect(screen.getByRole("link", { name: "Return policy" })).toBeTruthy();
+    // Inside the server's wait, becoming visible again sends nothing; the timed recheck then
+    // comes once the wait is over (see the next test).
+    answer = () => hits(RETURNS);
+    await flush(60_000);
+    refocus();
+    await flush(50);
+    expect(searches(request)).toHaveLength(3);
   });
 
   it("waits as long as a rate limit asks before the next recheck", async () => {
@@ -193,9 +217,10 @@ describe("Knowledge search", () => {
 });
 
 /**
- * Typing goes through the router (`?q=` is written in a transition), which fake timers hold back,
- * so these run on real timers and wait for the debounce. Typing itself is synchronous, so a
- * search sent before the pause would already be counted when the first assertion runs.
+ * These run on real timers and wait for the debounce. Under fake timers, a search started by
+ * typing (which writes `?q=` through the router) was sent but its answer never rendered, while
+ * the same steps render on real timers; the cause was not pinned down. Typing itself is
+ * synchronous, so a search sent before the pause would already be counted when checked.
  */
 describe("Knowledge search as the person types", () => {
   afterEach(cleanup);
