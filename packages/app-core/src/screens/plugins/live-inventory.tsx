@@ -14,7 +14,8 @@ import { RetryAction } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 import type { ConnectorStatus, InstalledItem, LiveConnector } from "./inventory";
 import { pluginsMessages } from "./messages";
-import { ReconnectFlow, reconnectAttempts } from "./reconnect";
+import { ReconnectFlow } from "./reconnect";
+import { type AttemptScope, reconnectAttempts } from "./reconnect-attempts";
 import { useConnectors, useInstalled } from "./use-inventory";
 
 const STATUS_TONE: Record<ConnectorStatus, "ok" | "warn" | "bad" | "neutral"> = {
@@ -98,36 +99,41 @@ function ConnectorCard({ connector, onReconnect }: { connector: LiveConnector; o
 /**
  * The workspace's MCP servers and channels, and the reconnect dialog. The dialog sits outside the
  * list's states, so a re-read that fails for a passing reason while it is open never closes it. It
- * belongs to the workspace it was opened in: a workspace switch drops it, and so does a re-read
- * that withdraws the list (a refusal, a sign-out, the group switched off). Closing it, by any
- * means, keeps an action in flight or not confirmed (`reconnectAttempts`), so opening it again
- * resumes that action and never sends a second write under a new key.
+ * belongs to the server, account and workspace it was opened under: a change of any drops it,
+ * and so does a re-read that withdraws the list (a refusal, a sign-out, the group switched off).
+ * Closing it, by any means, keeps an action in flight or not confirmed (`reconnectAttempts`), so
+ * opening it again resumes that action and never sends a second write under a new key.
  */
 function Connectors() {
   const t = useT(pluginsMessages);
   const qc = useQueryClient();
+  const server = useSession((s) => s.server ?? "");
+  const principal = useSession((s) => s.user?.id ?? "");
   const ws = useSession((s) => s.workspace?.id ?? "none");
   const list = useConnectors();
-  const [reconnecting, setReconnecting] = useState<{ ws: string; connector: LiveConnector } | null>(null);
+  const [reconnecting, setReconnecting] = useState<{ scope: AttemptScope; connector: LiveConnector } | null>(null);
   const current = useRef(reconnecting);
   current.current = reconnecting;
   // Stable, so the dialog keeps focus while it is open.
   const close = useRef(() => {
     const was = current.current;
-    if (was) reconnectAttempts(qc).closed(was.ws, was.connector.id);
+    if (was) reconnectAttempts(qc).closed(was.scope, was.connector.id);
     setReconnecting(null);
   }).current;
   const withdrawn = list.isError && withdraws(list.failure);
-  const open = reconnecting !== null && reconnecting.ws === ws && !withdrawn;
+  const opened = reconnecting?.scope;
+  const open = opened !== undefined && opened.server === server && opened.principal === principal && opened.ws === ws && !withdrawn;
   // Not shown again when the list comes back: the person opens it again from the list.
   useEffect(() => {
     if (withdrawn) close();
   }, [withdrawn, close]);
   return (
     <>
-      <ConnectorList onReconnect={(connector) => setReconnecting({ ws, connector })} />
+      <ConnectorList onReconnect={(connector) => setReconnecting({ scope: { server, principal, ws }, connector })} />
       <Dialog open={open} onClose={close} title={t("reconnectTitle", { name: reconnecting?.connector.name ?? "" })}>
-        {open && <ReconnectFlow key={`${ws}:${reconnecting.connector.id}`} connector={reconnecting.connector} onClose={close} />}
+        {open && reconnecting && (
+          <ReconnectFlow key={`${principal}:${ws}:${reconnecting.connector.id}`} connector={reconnecting.connector} onClose={close} />
+        )}
       </Dialog>
     </>
   );

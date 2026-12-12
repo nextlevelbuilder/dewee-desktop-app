@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { DEMO_CAPABILITIES, mapConnectorReconnect, RpcError } from "@dewee/core";
-import { focusManager, onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
+import { resetAccountState } from "../../features/start/session-observer";
+import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import { HELD_RECHECK_MS } from "../../shared/held-read";
 import { useSession } from "../../shell/session";
 import PluginsScreen from ".";
@@ -251,9 +253,17 @@ describe("Connectors rechecks and withdrawals", () => {
   });
 });
 
+/** The app root's query client, as the session observer resets it on an account or workspace change. */
+let client: QueryClient | undefined;
+function CaptureClient() {
+  client = useQueryClient();
+  return null;
+}
+
 describe("Reconnecting a connector", () => {
   const LINK = `https://dewee.example/workspaces/ws_1/mcp/${MCP.slice(4)}?tab=credentials`;
-  const ANSWER = { handoffUrl: LINK, expiresAt: "2026-12-13T05:10:00.000Z" };
+  // The server's handoff life, from when the test runs.
+  const ANSWER = { handoffUrl: LINK, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() };
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   afterEach(() => {
     cleanup();
@@ -262,13 +272,19 @@ describe("Reconnecting a connector", () => {
 
   function open(reconnect: () => unknown, list: () => unknown = () => ({ connectors: [SHEETS, ZALO] })) {
     const opened: string[] = [];
-    const shown = renderScreen(<PluginsScreen />, {
-      handlers: { "connectors.list": list, "connectors.reconnect": reconnect, "installed.list": () => ({ items: [] }) },
-      path: "/plugins",
-      route: "/plugins",
-      capabilities: LIVE,
-      openExternal: (url) => void opened.push(url),
-    });
+    const shown = renderScreen(
+      <>
+        <CaptureClient />
+        <PluginsScreen />
+      </>,
+      {
+        handlers: { "connectors.list": list, "connectors.reconnect": reconnect, "installed.list": () => ({ items: [] }) },
+        path: "/plugins",
+        route: "/plugins",
+        capabilities: LIVE,
+        openExternal: (url) => void opened.push(url),
+      },
+    );
     return { ...shown, opened };
   }
 
@@ -573,6 +589,109 @@ describe("Reconnecting a connector", () => {
       act(() => focusManager.setFocused(true));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    });
+  });
+
+  describe("the account and workspace an action belongs to", () => {
+    const initial = useSession.getState();
+    afterEach(() => act(() => useSession.setState({ user: initial.user, workspace: initial.workspace })));
+    const account = (user: string, ws: string): SignedInAccount => ({
+      id: user,
+      user: { id: user, name: user },
+      workspace: { id: ws, name: ws },
+      server: "cloud",
+      where: "Singapore",
+    });
+    const A1 = account("u_a", "ws_1");
+    /** What the session observer does when the signed-in account or its workspace changes. */
+    const become = (next: SignedInAccount | null, previous: SignedInAccount | null) =>
+      act(() => resetAccountState(client as QueryClient, next, previous));
+
+    it("never hands a not-confirmed action, or its key, to the next person who signs in to the same workspace", async () => {
+      act(() => useSession.setState({ user: A1.user, workspace: A1.workspace }));
+      const { request } = open(noAnswer);
+      let dialog = await confirm();
+      expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      // A signs out, then B signs in to the same workspace.
+      become(null, A1);
+      const B1 = account("u_b", "ws_1");
+      become(B1, null);
+      fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+      dialog = screen.getByRole("dialog");
+      // B starts from the confirmation; nothing of A's action is shown or sent.
+      expect(within(dialog).queryByText("Not confirmed")).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Open the Dewee console" }));
+      await within(dialog).findByText("Not confirmed");
+      const keys = keysOf(request);
+      expect(keys).toHaveLength(2);
+      expect(keys[1]).not.toBe(keys[0]);
+    });
+
+    it("drops every action on sign-out, even for the same person signing back in", async () => {
+      act(() => useSession.setState({ user: A1.user, workspace: A1.workspace }));
+      open(noAnswer);
+      const dialog = await confirm();
+      expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      become(null, A1);
+      become(A1, null);
+      fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+      expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Open the Dewee console" })).toBeTruthy();
+    });
+
+    it("settles an action in flight even when a workspace switch drops its callbacks", async () => {
+      act(() => useSession.setState({ user: A1.user, workspace: A1.workspace }));
+      let release: (value: unknown) => void = () => {};
+      const { request } = open(
+        () =>
+          new Promise((_resolve, reject) => {
+            release = reject;
+          }),
+      );
+      await confirm();
+      await screen.findByText("Getting the sign-in page…");
+      const A2 = account("u_a", "ws_2");
+      become(A2, A1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await act(async () => release(new Error("socket closed")));
+      become(A1, A2);
+      fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+      const dialog = screen.getByRole("dialog");
+      // Not stuck pending: the same action, with its outcome, and its Try again under its key.
+      expect(within(dialog).queryByText("Getting the sign-in page…")).toBeNull();
+      expect(within(dialog).getByText("Not confirmed")).toBeTruthy();
+      expect(await within(dialog).findByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    });
+
+    it("forgets a final outcome when the dialog goes away without being closed, so the next action starts fresh", async () => {
+      act(() => useSession.setState({ user: A1.user, workspace: A1.workspace }));
+      const { request } = open(refuse("INVALID_REQUEST", "invalid_request"));
+      const dialog = await confirm();
+      expect(await within(dialog).findByText(/can't be reconnected from here/)).toBeTruthy();
+      // A switch away and back unmounts the dialog without closing it.
+      const A2 = account("u_a", "ws_2");
+      become(A2, A1);
+      become(A1, A2);
+      fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+      expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Open the Dewee console" })).toBeTruthy();
+      expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    });
+
+    it("stops offering a console link once it expires", async () => {
+      const { request, opened } = open(() => ({ handoffUrl: LINK, expiresAt: new Date(Date.now() + 600).toISOString() }));
+      const dialog = await confirm();
+      expect(await within(dialog).findByRole("button", { name: "Open the Dewee console again" })).toBeTruthy();
+      await waitFor(() => expect(within(dialog).queryByRole("button", { name: "Open the Dewee console again" })).toBeNull(), {
+        timeout: 3000,
+      });
+      // A new action, with a new key.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Open the Dewee console" }));
+      await waitFor(() => expect(keysOf(request)).toHaveLength(2));
+      const keys = keysOf(request);
+      expect(keys[1]).not.toBe(keys[0]);
+      expect(opened).toHaveLength(2);
     });
   });
 });

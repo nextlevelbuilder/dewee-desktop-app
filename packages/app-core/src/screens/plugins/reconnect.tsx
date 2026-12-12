@@ -1,6 +1,6 @@
 import { type ConnectionState, isNoAnswer, RpcError, relayCodeOf } from "@dewee/core";
 import { Button, Chip } from "@dewee/ui";
-import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router";
 import { isRec } from "../../features/agents/payload";
@@ -11,7 +11,10 @@ import { UnreadableReplyError } from "../../shared/read-failure";
 import { useSession } from "../../shell/session";
 import type { LiveConnector } from "./inventory";
 import { pluginsMessages } from "./messages";
+import { type AttemptScope, expired, type ReconnectAttempt, type ReconnectResult, reconnectAttempts, SAME_KEY } from "./reconnect-attempts";
 import { useConnectors } from "./use-inventory";
+
+export type { ReconnectResult } from "./reconnect-attempts";
 
 type Key = keyof typeof pluginsMessages.en;
 
@@ -26,13 +29,20 @@ export class RefusedLinkError extends Error {
   }
 }
 
+/** A console link as the screen keeps it: the link, and when the server said it stops working. */
+export interface ReconnectLink {
+  link: string;
+  /** Milliseconds since the epoch. */
+  expiresAt: number;
+}
+
 /**
  * The link of a reconnect answer (`{handoffUrl, expiresAt}`), checked once more where it is
  * opened: an absolute https URL with no user info. Each host already checked that it is on the
  * signed-in server. A link the mapping refused (`linkRefused`) is refused here too; a reply
  * without a link is unreadable.
  */
-export function reconnectLink(raw: unknown): string {
+export function reconnectLink(raw: unknown): ReconnectLink {
   if (isRec(raw) && raw.linkRefused === true) throw new RefusedLinkError();
   if (!isRec(raw) || typeof raw.handoffUrl !== "string" || typeof raw.expiresAt !== "string") {
     throw new UnreadableReplyError("connectors.reconnect: no link");
@@ -44,88 +54,35 @@ export function reconnectLink(raw: unknown): string {
     throw new RefusedLinkError();
   }
   if (link.protocol !== "https:" || link.username || link.password) throw new RefusedLinkError();
-  return link.href;
+  const at = Date.parse(raw.expiresAt);
+  // A time this client cannot read is taken as the server's own handoff life from now.
+  return { link: link.href, expiresAt: Number.isNaN(at) ? Date.now() + HANDOFF_LIFE_MS : at };
 }
+
+/** The server's handoff life: a replay of the same key within it answers the same link. */
+const HANDOFF_LIFE_MS = 10 * 60 * 1000;
 
 /** A fresh idempotency key for one reconnect action. */
 export function newReconnectKey(): string {
   return globalThis.crypto.randomUUID();
 }
 
-export type ReconnectResult =
-  | { kind: "done"; link: string }
-  | { kind: "unknown" }
-  | { kind: "signed-out" }
-  | { kind: "owner-only" }
-  | { kind: "denied" }
-  | { kind: "gone" }
-  | { kind: "off" }
-  | { kind: "busy" }
-  | { kind: "final" }
-  | { kind: "link-refused" };
-
-/**
- * One person's reconnect action on one connector: its key, whether it is in flight, and its
- * outcome. It lives above the dialog (one store per query client, so per signed-in app), so
- * closing the dialog while it is in flight, or after an unknown outcome, never drops the key:
- * opening the dialog again resumes the same action, and its Try again sends the same key.
- */
-export interface ReconnectAttempt {
-  key: string;
-  pending: boolean;
-  result: ReconnectResult | null;
-  /** How many times the connector list had been answered when this attempt settled. */
-  listAnswers: number;
-  /** When Try again may be pressed: the server's requested wait after the answer. */
-  readyAt: number;
+/** The server, principal and workspace the screen acts under now. */
+function useAttemptScope(): AttemptScope {
+  const server = useSession((s) => s.server ?? "");
+  const principal = useSession((s) => s.user?.id ?? "");
+  const ws = useSession((s) => s.workspace?.id ?? "none");
+  return { server, principal, ws };
 }
 
-/** Outcomes kept when the dialog closes: the write may have happened, or may still be asked again with its key. */
-const KEPT: ReadonlySet<ReconnectResult["kind"]> = new Set(["unknown", "busy"]);
-
-class ReconnectAttempts {
-  private readonly attempts = new Map<string, ReconnectAttempt>();
-  private readonly listeners = new Set<() => void>();
-  readonly subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => void this.listeners.delete(listener);
-  };
-  get(ws: string, connectorId: string): ReconnectAttempt | undefined {
-    return this.attempts.get(slot(ws, connectorId));
-  }
-  set(ws: string, connectorId: string, attempt: ReconnectAttempt | undefined) {
-    if (attempt) this.attempts.set(slot(ws, connectorId), attempt);
-    else this.attempts.delete(slot(ws, connectorId));
-    for (const listener of this.listeners) listener();
-  }
-  /** The dialog closed: forget an action that is over, keep one in flight or not confirmed. */
-  closed(ws: string, connectorId: string) {
-    const attempt = this.get(ws, connectorId);
-    if (attempt && !attempt.pending && !(attempt.result && KEPT.has(attempt.result.kind))) this.set(ws, connectorId, undefined);
-  }
-}
-
-const slot = (ws: string, connectorId: string) => `${ws}\u0000${connectorId}`;
-const stores = new WeakMap<QueryClient, ReconnectAttempts>();
-
-/** The reconnect actions of this app's query client. */
-export function reconnectAttempts(qc: QueryClient): ReconnectAttempts {
-  let store = stores.get(qc);
-  if (!store) {
-    store = new ReconnectAttempts();
-    stores.set(qc, store);
-  }
-  return store;
-}
-
-function useAttempt(ws: string, connectorId: string): ReconnectAttempt | undefined {
+function useAttempt(scope: AttemptScope, connectorId: string): ReconnectAttempt | undefined {
   const store = reconnectAttempts(useQueryClient());
-  return useSyncExternalStore(store.subscribe, () => store.get(ws, connectorId));
+  return useSyncExternalStore(store.subscribe, () => store.get(scope, connectorId));
 }
 
 export interface ReconnectRequest {
-  /** The workspace the action was confirmed in; its outcome is kept under it. */
-  ws: string;
+  /** The server, principal and workspace the action was confirmed under; its outcome is kept there. */
+  scope: AttemptScope;
   connectorId: string;
   /** One per person's reconnect action; the same key is sent again on that action's Try again. */
   idempotencyKey: string;
@@ -134,9 +91,10 @@ export interface ReconnectRequest {
 /**
  * Reconnects one connector: asks the server for the Dewee console page where an owner or admin
  * authorizes it again. Never retried automatically and never paused for the network (a paused
- * request would be sent later without the person). The outcome is written to the action's
- * attempt whether or not the dialog is still open, and the connector list is read again every
- * time, without waiting for it, so the link opens at once.
+ * request would be sent later without the person). The request's own promise writes its outcome
+ * to the action's attempt, so the attempt settles even when an account or workspace change
+ * strips the mutation's callbacks; then the connector list is read again, every time, without
+ * waiting for it, so the link opens at once.
  */
 export function useReconnectConnector() {
   const { transport } = useRuntime();
@@ -146,22 +104,30 @@ export function useReconnectConnector() {
     mutationKey: [ws, "connectors.reconnect"],
     retry: false,
     networkMode: "always",
-    mutationFn: async ({ connectorId, idempotencyKey }: ReconnectRequest) =>
-      reconnectLink(await transport.request("connectors.reconnect", { connectorId, idempotencyKey })),
-    onSettled: (link, err, { ws: at, connectorId, idempotencyKey }) => {
-      const listKey = [at, "connectors.list"];
-      const result: ReconnectResult = link !== undefined && !err ? { kind: "done", link } : reconnectFailure(err, transport.state());
-      const wait = err instanceof RpcError ? (err.retryAfterMs ?? 0) : 0;
-      reconnectAttempts(qc).set(at, connectorId, {
+    mutationFn: async ({ scope, connectorId, idempotencyKey }: ReconnectRequest) => {
+      let result: ReconnectResult;
+      let wait = 0;
+      try {
+        const answer = reconnectLink(await transport.request("connectors.reconnect", { connectorId, idempotencyKey }));
+        result = { kind: "done", ...answer };
+      } catch (err) {
+        result = reconnectFailure(err, transport.state());
+        if (err instanceof RpcError) wait = err.retryAfterMs ?? 0;
+      }
+      const listKey = [scope.ws, "connectors.list"];
+      const now = Date.now();
+      reconnectAttempts(qc).set(scope, connectorId, {
         key: idempotencyKey,
         pending: false,
         result,
-        listAnswers: qc.getQueryState(listKey)?.dataUpdateCount ?? 0,
-        readyAt: Date.now() + wait,
+        settledAt: now,
+        listAnsweredAt: qc.getQueryState(listKey)?.dataUpdatedAt ?? 0,
+        readyAt: now + wait,
       });
       // The list is read as `networkMode: "always"`, so this is asked online or not; a read that
       // fails leaves Try again hidden.
       void qc.invalidateQueries({ queryKey: listKey });
+      return result;
     },
   });
 }
@@ -219,61 +185,79 @@ const RESULT_WORDS: Record<ReconnectResult["kind"], [Key, Key, "ok" | "warn" | "
   "link-refused": ["reconnectNotDoneTitle", "reconnectLinkRefusedBody", "bad"],
 };
 
-/** Whole seconds until `at`, ticking once a second while there are any. */
-function useSecondsUntil(at: number): number {
-  const [now, setNow] = useState(() => Date.now());
+/**
+ * Re-renders at `at` (once a second until then, and once when it passes); the caller reads
+ * `Date.now()` at render, so the time shown is never older than the render.
+ */
+function useRerenderUntil(at: number) {
+  const [, tick] = useState(0);
+  const left = at - Date.now();
   useEffect(() => {
-    if (now >= at) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(1000, at - now));
+    if (left <= 0) return;
+    const timer = setTimeout(() => tick((n) => n + 1), Math.min(1000, left % 1000 || 1000));
     return () => clearTimeout(timer);
-  }, [now, at]);
-  return Math.max(0, Math.ceil((at - now) / 1000));
+  });
 }
 
 /**
  * One reconnect action, from confirmation to answer, inside the screen's dialog. The idempotency
  * key is made when the person confirms and kept in the action's attempt (`ReconnectAttempt`),
- * which outlives the dialog while the action is in flight or not confirmed; an action that is over
- * is forgotten when the dialog closes, so a new action sends a new key. On success the console
- * link opens through the host's trusted path (`openExternal`: the system browser on desktop, a new
- * tab without an opener on web) if the dialog is still open, and stays offered as a button, since
- * a browser may block a window opened after a wait. One status region, always present, announces
- * the pending state and the outcome.
+ * which outlives the dialog while the action is in flight or not confirmed. An action that is
+ * over is forgotten when the person closes the dialog; when the dialog mounts or unmounts without
+ * being closed, a final outcome and an expired link are forgotten too, so a new action sends a new
+ * key. On success the console link opens through the host's trusted path (`openExternal`: the
+ * system browser on desktop, a new tab without an opener on web) if the dialog is still open, and
+ * stays offered as a button until it expires, since a browser may block a window opened after a
+ * wait. One status region, always present, announces the pending state and the outcome.
  */
 export function ReconnectFlow({ connector, onClose }: { connector: LiveConnector; onClose: () => void }) {
   const t = useT(pluginsMessages);
   const { openExternal } = useRuntime();
   const qc = useQueryClient();
   const location = useLocation();
-  const ws = useSession((s) => s.workspace?.id ?? "none");
+  const scope = useAttemptScope();
+  const { server, principal, ws } = scope;
   const reconnect = useReconnectConnector();
-  const attempt = useAttempt(ws, connector.id);
+  const attempt = useAttempt(scope, connector.id);
   // The list as read again after the answer: Try again waits for it, as any re-check does.
   const check = useConnectors();
   const waitId = useId();
   const name = connector.name;
+  useEffect(() => {
+    const store = reconnectAttempts(qc);
+    const at = { server, principal, ws };
+    store.tidy(at, connector.id);
+    return () => store.tidy(at, connector.id);
+  }, [qc, server, principal, ws, connector.id]);
   const pending = attempt?.pending === true;
-  const result = attempt?.result ?? null;
-  const waitS = useSecondsUntil(attempt?.readyAt ?? 0);
+  const result = attempt?.result && !expired(attempt.result) ? attempt.result : null;
+  useRerenderUntil(attempt?.readyAt ?? 0);
+  useRerenderUntil(result?.kind === "done" ? result.expiresAt : 0);
+  const waitS = Math.max(0, Math.ceil(((attempt?.readyAt ?? 0) - Date.now()) / 1000));
   const send = () => {
     const store = reconnectAttempts(qc);
-    const current = store.get(ws, connector.id);
+    const current = store.get(scope, connector.id);
     if (current?.pending) return;
-    const key = current?.key ?? newReconnectKey();
-    store.set(ws, connector.id, { key, pending: true, result: null, listAnswers: 0, readyAt: 0 });
-    reconnect.mutate({ ws, connectorId: connector.id, idempotencyKey: key }, { onSuccess: (link) => openExternal(link) });
+    // Only an action whose outcome is not known, or was not taken, is asked again under its key.
+    const key = current?.result && SAME_KEY.has(current.result.kind) ? current.key : newReconnectKey();
+    store.set(scope, connector.id, { key, pending: true, result: null, settledAt: 0, listAnsweredAt: 0, readyAt: 0 });
+    reconnect.mutate(
+      { scope, connectorId: connector.id, idempotencyKey: key },
+      { onSuccess: (outcome) => outcome.kind === "done" && openExternal(outcome.link) },
+    );
   };
   // Try again (with the same key) only where it can help, and only once the list was answered
   // again after this outcome, without error, and still says this connector needs reconnecting.
+  // An answer in the same millisecond as the outcome counts only if it is not the one already held.
   const reread = check.data?.connectors.find((c) => c.id === connector.id);
-  const answers = qc.getQueryState(check.queryKey)?.dataUpdateCount ?? 0;
   const reconciled =
     attempt !== undefined &&
-    answers > attempt.listAnswers &&
+    check.dataUpdatedAt >= attempt.settledAt &&
+    check.dataUpdatedAt > attempt.listAnsweredAt &&
     check.fetchStatus === "idle" &&
     !check.isError &&
     reread?.needsReconnect === true;
-  const again = !pending && (result?.kind === "busy" || result?.kind === "unknown") && reconciled;
+  const again = !pending && result !== null && SAME_KEY.has(result.kind) && reconciled;
   const from = safeReturnPath(`${location.pathname}${location.search}${location.hash}`);
   const words = result ? RESULT_WORDS[result.kind] : null;
   return (
