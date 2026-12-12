@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import { HELD_RECHECK_MS } from "../../shared/held-read";
 import AuditScreen from ".";
+import { formatTraceTime } from "./trace";
 
 afterEach(cleanup);
 
@@ -109,14 +110,28 @@ describe("a row's trace on the Audit log", () => {
     const indent = steps.map((r) => (r.querySelector("td") as HTMLElement).style.paddingInlineStart);
     expect(indent).toEqual(["12px", "28px", "44px"]);
     expect(screen.getByRole("link", { name: "Back to the audit log" }).getAttribute("href")).toBe("/audit?outcome=denied");
+    // A time names its date and seconds, whatever day the run was.
+    const started = formatTraceTime(new Date("2026-12-12T09:16:00Z"), "en");
+    expect(started).toMatch(/2026/);
+    expect(started).toMatch(/\d{2}:\d{2}:\d{2}/);
+    expect(within(screen.getByText("Started", { selector: "dt" }).parentElement as HTMLElement).getByText(started)).toBeTruthy();
+    const stepStart = formatTraceTime(new Date("2026-12-12T09:16:02Z"), "en");
+    expect(steps.map((r) => r.querySelector("td:nth-child(4)")?.textContent)).toEqual([stepStart, stepStart, stepStart]);
+    expect(screen.getByText("(3 steps)")).toBeTruthy();
+    // The Audit log stays the current settings page while one of its traces is open.
+    expect(screen.getByRole("link", { name: "Audit log" }).className).toBe("list-i on");
+    expect(screen.getByRole("link", { name: "Account & appearance" }).className).toBe("list-i");
     // What the server did not send reads as not reported.
     expect(within(screen.getByText("Channel").parentElement as HTMLElement).getByText("Not reported by your server")).toBeTruthy();
     expect(within(screen.getByText("Ended").parentElement as HTMLElement).getByText("Not reported by your server")).toBeTruthy();
   });
 
-  it("says when a run recorded no steps", async () => {
+  it("says when a run recorded no steps, and counts one step as one", async () => {
     show({ "activity.trace.get": () => detail({ spans: [] }) });
     expect(await screen.findByText("No steps were recorded for this run.")).toBeTruthy();
+    cleanup();
+    show({ "activity.trace.get": () => detail({ spans: [span("only")] }) });
+    expect(await screen.findByText("(1 step)")).toBeTruthy();
   });
 
   it.each([
@@ -158,6 +173,14 @@ describe("a row's trace on the Audit log", () => {
     ["the group switched off (web)", refuse("UNAVAILABLE", "client_unavailable"), /Not available on this server/],
     ["the group switched off (desktop)", refuseOnDesktop("NOT_IMPLEMENTED", "client_unavailable", 404), /Not available on this server/],
     ["a server without the route", rejectWith("NOT_IMPLEMENTED"), /Not available on this server/],
+    [
+      "an older server's page, as the web BFF turns it away",
+      () => {
+        throw new RpcError({ code: "UNAVAILABLE", message: "", retryable: false, details: { relayCode: "client_api_unavailable" } });
+      },
+      /Not available on this server/,
+    ],
+    ["an older server's 404 page, as the desktop host hands it over", refuseOnDesktop("NOT_FOUND", "", 404), GONE],
   ])("shows its state, not a retry, for %s", async (_name, handler, notice) => {
     const { request } = show({ "activity.trace.get": handler });
     expect(await screen.findByText(notice)).toBeTruthy();

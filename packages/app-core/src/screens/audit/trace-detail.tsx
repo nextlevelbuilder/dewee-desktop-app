@@ -11,9 +11,8 @@ import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { useDocumentTitle } from "../../shared/use-document-title";
-import { formatAuditTime } from "./activity";
 import { auditMessages } from "./messages";
-import { formatDuration, formatNumber, spanKeys, type TraceDetail, type TraceSpan } from "./trace";
+import { formatDuration, formatNumber, formatTraceTime, spanKeys, type TraceDetail, type TraceSpan } from "./trace";
 import { useTrace } from "./use-trace";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -31,8 +30,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 function Facts({ trace }: { trace: TraceDetail }) {
   const t = useT(auditMessages);
   const locale = useLocale();
-  const now = new Date();
-  const time = (d: Date | undefined) => (d ? formatAuditTime(d, locale, now) : <NotReported />);
+  const time = (d: Date | undefined) => (d ? formatTraceTime(d, locale) : <NotReported />);
   return (
     <dl className="col" style={{ gap: 8, margin: 0 }}>
       <Field label={t("trace.status")}>{trace.status ? <Chip tone="neutral">{trace.status}</Chip> : <NotReported />}</Field>
@@ -86,7 +84,6 @@ function StepDetails({ span }: { span: TraceSpan }) {
 function Steps({ spans }: { spans: TraceSpan[] }) {
   const t = useT(auditMessages);
   const locale = useLocale();
-  const now = new Date();
   const keys = spanKeys(spans);
   if (!spans.length) return <span className="small muted">{t("noSteps")}</span>;
   return (
@@ -110,7 +107,7 @@ function Steps({ spans }: { spans: TraceSpan[] }) {
               </td>
               <td className="mono small">{s.type || "—"}</td>
               <td>{s.status ? <Chip tone="neutral">{s.status}</Chip> : "—"}</td>
-              <td className="mono small">{s.at ? formatAuditTime(s.at, locale, now) : s.time || "—"}</td>
+              <td className="mono small">{s.at ? formatTraceTime(s.at, locale) : s.time || "—"}</td>
               <td className="small">{formatDuration(s.durationMs, locale)}</td>
               <td>
                 <StepDetails span={s} />
@@ -196,7 +193,8 @@ export function TraceView({ traceId }: { traceId: string }) {
         </section>
         <section className="card pad col" aria-labelledby="ak-trace-steps">
           <b id="ak-trace-steps">
-            {t("steps")} <span className="small muted">({t("stepsCount", { count: d.spans.length })})</span>
+            {t("steps")}{" "}
+            <span className="small muted">({d.spans.length === 1 ? t("stepsOne") : t("stepsCount", { count: d.spans.length })})</span>
           </b>
           <Steps spans={d.spans} />
           <span className="small muted row" style={{ gap: 6 }}>

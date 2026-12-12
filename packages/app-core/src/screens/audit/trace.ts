@@ -167,6 +167,21 @@ export function formatDuration(ms: number, locale: Locale): string {
   return `${n(minutes, 0)} min ${n(Math.floor((ms % 60_000) / 1_000), 0)} s`;
 }
 
+const timeFmt = new Map<Locale, Intl.DateTimeFormat>();
+
+/**
+ * A run's or step's time with its date and seconds, whatever day it was: a trace is opened from a
+ * log that reaches back past today, and steps seconds apart must read apart.
+ */
+export function formatTraceTime(at: Date, locale: Locale): string {
+  let f = timeFmt.get(locale);
+  if (!f) {
+    f = new Intl.DateTimeFormat(tag(locale), { dateStyle: "medium", timeStyle: "medium" });
+    timeFmt.set(locale, f);
+  }
+  return f.format(at);
+}
+
 /** A count or an amount as sent, grouped for reading; no currency is named because none is sent. */
 export function formatNumber(value: number, locale: Locale): string {
   return new Intl.NumberFormat(tag(locale), { maximumFractionDigits: 6 }).format(value);
