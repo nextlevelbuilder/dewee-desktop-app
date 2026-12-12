@@ -1,4 +1,5 @@
 import {
+  type CapabilityMap,
   type ClientMethod,
   type ConnectionState,
   createCapabilities,
@@ -38,8 +39,11 @@ export function renderScreen(
     path = "/",
     route = "*",
     wrap = (t) => t,
+    capabilities = DEMO_CAPABILITIES,
   }: {
     demo?: boolean;
+    /** The capability map the screen reads; the demo map unless a test needs an id `live`. */
+    capabilities?: CapabilityMap;
     handlers?: Handlers;
     path?: string;
     route?: string;
@@ -61,7 +65,7 @@ export function renderScreen(
     platform: "web",
     demo,
     transport: wrap(transport),
-    capabilities: createCapabilities(DEMO_CAPABILITIES),
+    capabilities: createCapabilities(capabilities),
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},
   };
