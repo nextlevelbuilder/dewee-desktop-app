@@ -185,6 +185,21 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("usage", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
   });
 
+  it("turns the Knowledge screen on only when the knowledge group is on, and explains why not", () => {
+    expect(resolveFeature("knowledge", features({ chat: "on", knowledge: "on" }))).toEqual({ availability: "live" });
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [state, reason] of cases)
+      expect(resolveFeature("knowledge", features({ chat: "on", knowledge: state }))).toEqual({ availability: "gated", reason });
+    expect(resolveFeature("knowledge", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    // The read group does not turn the writes on.
+    expect(resolveFeature("knowledge-write", features({ knowledge: "on" })).availability).toBe("gated");
+  });
+
   it("keeps every id without a wired client route gated whatever the server reports", () => {
     const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
     const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);

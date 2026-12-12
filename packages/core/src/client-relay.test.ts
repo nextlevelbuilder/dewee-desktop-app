@@ -5,8 +5,14 @@ import {
   chatErrorShape,
   currentMonthUsageQuery,
   HISTORY_PAST_END,
+  KNOWLEDGE_PAGE,
+  knowledgeDocumentIdOf,
+  knowledgeDocumentsQuery,
+  knowledgeDocumentsSearch,
   mapAgents,
   mapHistory,
+  mapKnowledgeDocumentDetail,
+  mapKnowledgeDocumentsPage,
   mapSessions,
   mapSessionsPage,
   mapUsageCaps,
@@ -580,5 +586,84 @@ describe("usage reads", () => {
     expect(mapUsageCaps({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
     expect(mapUsageCaps({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
     for (const raw of [null, {}, { policies: "x" }]) expect(mapUsageCaps(raw)).toEqual({});
+  });
+});
+
+describe("knowledge relay reads", () => {
+  const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+
+  it("builds the document list query with the fixed page size, refusing a filter or cursor outside the relay's shape", () => {
+    expect(knowledgeDocumentsQuery(undefined)).toEqual({ limit: KNOWLEDGE_PAGE });
+    const query = knowledgeDocumentsQuery({ filter: "team", cursor: "eyJwIjoyfQ", limit: 100 });
+    // The page size is never the caller's: a cursor belongs to one size.
+    expect(query).toEqual({ filter: "team", limit: 25, cursor: "eyJwIjoyfQ" });
+    expect(knowledgeDocumentsSearch(query)).toBe("filter=team&limit=25&cursor=eyJwIjoyfQ");
+    expect(knowledgeDocumentsSearch({ limit: 25 })).toBe("limit=25");
+    for (const bad of [
+      { filter: "private" },
+      { filter: "" },
+      { filter: 1 },
+      { cursor: "" },
+      { cursor: "a=b" },
+      { cursor: "a".repeat(129) },
+    ])
+      expect(() => knowledgeDocumentsQuery(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+  });
+
+  it("takes only a UUID as a document id", () => {
+    expect(knowledgeDocumentIdOf({ documentId: DOC })).toBe(DOC);
+    expect(knowledgeDocumentIdOf({ documentId: DOC.toUpperCase() })).toBe(DOC.toUpperCase());
+    for (const bad of [
+      undefined,
+      {},
+      { documentId: "" },
+      { documentId: `${DOC}/x` },
+      { documentId: "../x" },
+      { documentId: DOC.replace("-", "%2D") },
+    ])
+      expect(() => knowledgeDocumentIdOf(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+  });
+
+  it("maps a document page, carrying only string fields and the next cursor when there is one", () => {
+    const row = {
+      id: DOC,
+      title: "Return policy",
+      path: "policies/returns.md",
+      doc_type: "markdown",
+      scope: "shared",
+      summary: "",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-10T08:00:00Z",
+      owner: "u_1",
+    };
+    expect(
+      mapKnowledgeDocumentsPage({ documents: [row, { title: "no id" }, null, { id: "", title: "empty id" }], next_cursor: "eyJwIjoyfQ" }),
+    ).toEqual({
+      documents: [
+        {
+          id: DOC,
+          title: "Return policy",
+          path: "policies/returns.md",
+          docType: "markdown",
+          scope: "shared",
+          summary: "",
+          createdAt: "2026-12-01T00:00:00Z",
+          updatedAt: "2026-12-10T08:00:00Z",
+        },
+      ],
+      nextCursor: "eyJwIjoyfQ",
+    });
+    // A null or absent field stays absent; no cursor is the last page.
+    expect(mapKnowledgeDocumentsPage({ documents: [{ id: DOC, title: null, summary: 3 }], next_cursor: null })).toEqual({
+      documents: [{ id: DOC }],
+    });
+    expect(mapKnowledgeDocumentsPage({ documents: [] })).toEqual({ documents: [] });
+    for (const raw of [null, {}, { documents: "x" }]) expect(mapKnowledgeDocumentsPage(raw)).toEqual({});
+  });
+
+  it("maps a document detail, carrying an empty text as empty and a missing one as missing", () => {
+    expect(mapKnowledgeDocumentDetail({ document: { id: DOC, content: "" } })).toEqual({ document: { id: DOC, content: "" } });
+    expect(mapKnowledgeDocumentDetail({ document: { id: DOC, content: null } })).toEqual({ document: { id: DOC } });
+    for (const raw of [null, {}, { document: null }, { document: { title: "no id" } }]) expect(mapKnowledgeDocumentDetail(raw)).toEqual({});
   });
 });

@@ -167,13 +167,19 @@ const USAGE_AGENT_ID = /^[A-Za-z0-9-]{1,64}$/;
  * Usage query: only `from`, `to`, `group_by` and `agent_id`, each at most once, non-empty and
  * in the upstream's shape. The query is built again here, so nothing is forwarded as sent.
  */
-function usageQuery(search: URLSearchParams): string | null {
-  const rules: Record<string, (v: string) => boolean> = {
+const usageQuery = (search: URLSearchParams) =>
+  strictQuery(search, {
     from: (v) => USAGE_TIME.test(v),
     to: (v) => USAGE_TIME.test(v),
     group_by: (v) => USAGE_GROUP_BY.has(v),
     agent_id: (v) => USAGE_AGENT_ID.test(v),
-  };
+  });
+
+/**
+ * Rebuilds a query from the allowed keys only, each at most once and in its shape, so nothing
+ * is forwarded as sent; null refuses the request.
+ */
+function strictQuery(search: URLSearchParams, rules: Record<string, (v: string) => boolean>): string | null {
   const out = new URLSearchParams();
   for (const [key, value] of search) {
     const valid = Object.hasOwn(rules, key) ? rules[key] : undefined;
@@ -183,6 +189,30 @@ function usageQuery(search: URLSearchParams): string | null {
   const q = out.toString();
   return q ? `?${q}` : "";
 }
+
+/** A whole number in the upstream's shape (`^\d{1,6}$`) within `min`..`max`. */
+const wholeIn = (min: number, max: number) => (v: string) => /^\d{1,6}$/.test(v) && Number(v) >= min && Number(v) <= max;
+
+/** A Knowledge Base document id: a UUID, as the upstream takes it; anything else names no document. */
+const KNOWLEDGE_DOCUMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Document list query, as the upstream accepts it: `filter` (empty, `shared`, `team` or
+ * `personal`), `limit` 1 to 100 and the upstream's opaque `cursor` (never decoded here).
+ */
+const knowledgeDocumentsQuery = (search: URLSearchParams) =>
+  strictQuery(search, {
+    filter: (v) => v === "" || v === "shared" || v === "team" || v === "personal",
+    limit: wholeIn(1, 100),
+    cursor: (v) => /^[A-Za-z0-9_-]{1,128}$/.test(v),
+  });
+
+/** Knowledge graph entities query, as the upstream accepts it: `query` (at most 200 characters once trimmed) and `limit` 1 to 500. */
+const knowledgeEntitiesQuery = (search: URLSearchParams) =>
+  strictQuery(search, {
+    query: (v) => Array.from(v.trim()).length <= 200,
+    limit: wholeIn(1, 500),
+  });
 
 const notFound = () => errorResponse(404, "not_found", "This operation is not available.");
 const badRequest = () => errorResponse(400, "invalid_request", "The request is not valid.");
@@ -312,6 +342,34 @@ export async function resolveOperation(request: Request, path: string, search: U
     if (method !== "GET") return wrongMethod();
     if ([...search.keys()].length) return badRequest();
     return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
+  }
+
+  // The knowledge group: reads only (its search is a POST and is not carried). Every one
+  // re-checks its scope, permission, the document read rule and the flag upstream.
+  if (tail === "knowledge/documents" || tail === "knowledge/entities") {
+    if (method !== "GET") return wrongMethod();
+    const q = tail === "knowledge/documents" ? knowledgeDocumentsQuery(search) : knowledgeEntitiesQuery(search);
+    if (q === null) return badRequest();
+    return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}${q}`, stream: false };
+  }
+  // One document. Its id is the one segment that is not a fixed name: decoded once, checked as
+  // a UUID and encoded again, so it can only ever name one document.
+  if (parts.length === 5 && parts[2] === "knowledge" && parts[3] === "documents") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[4] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!KNOWLEDGE_DOCUMENT_ID.test(id)) return badRequest();
+    return {
+      name: "knowledge.document",
+      method: "GET",
+      upstreamPath: `${base}/knowledge/documents/${encodeURIComponent(id)}`,
+      stream: false,
+    };
   }
 
   // An upload is resolved from its headers only; its body is read once the session's checks pass.

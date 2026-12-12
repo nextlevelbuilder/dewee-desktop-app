@@ -126,6 +126,18 @@ export interface ClientRelay {
   usageQuota(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   usageCaps(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   /**
+   * The knowledge group's reads: one page of the Knowledge Base documents (`filter` shared,
+   * team or personal, `limit` 1 to 100, the server's opaque `cursor`), one document with its
+   * masked text (`documentId` a UUID), and the knowledge graph's entities (`query` at most 200
+   * characters, `limit` 1 to 500). The server's JSON, unchanged.
+   */
+  knowledgeDocuments(
+    request: { workspaceId: string; filter?: string; limit?: number; cursor?: string },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  knowledgeDocument(request: { workspaceId: string; documentId: string }, options?: ReadOptions): Promise<unknown>;
+  knowledgeEntities(request: { workspaceId: string; query?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /**
    * Send a chat turn; resolves when the turn's stream ends, after its last frame was
    * delivered. Never resent on failure.
    */
@@ -489,6 +501,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     usage: (request, options) => read("client_usage", { request }, options?.signal),
     usageQuota: (workspaceId, options) => read("client_usage_quota", { workspaceId }, options?.signal),
     usageCaps: (workspaceId, options) => read("client_usage_caps", { workspaceId }, options?.signal),
+    knowledgeDocuments: (request, options) => read("client_knowledge_documents", { request }, options?.signal),
+    knowledgeDocument: (request, options) => read("client_knowledge_document", { request }, options?.signal),
+    knowledgeEntities: (request, options) => read("client_knowledge_entities", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
   };

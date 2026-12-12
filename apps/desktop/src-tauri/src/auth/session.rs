@@ -1010,9 +1010,9 @@ impl SessionManager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             // `computer` is granted only while the workspace has Computer Use on, and `usage`
-            // only while the server's usage group is on; otherwise the server drops them
-            // without an error and every other feature works as before.
-            .append_pair("scope", "workspaces chat computer usage");
+            // and `knowledge` only while the server's group of that name is on; otherwise the
+            // server drops them without an error and every other feature works as before.
+            .append_pair("scope", "workspaces chat computer usage knowledge");
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -1658,6 +1658,46 @@ impl SessionManager {
         self.get_read(path, Vec::new(), id).await
     }
 
+    /// One page of the workspace's Knowledge Base documents (`GET …/knowledge/documents`).
+    /// Only the three keys the server takes are sent, each in its shape
+    /// (`knowledge_documents_query`); the server applies the document read rule.
+    pub async fn knowledge_documents(
+        &self,
+        request: &KnowledgeDocumentsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "knowledge/documents")?;
+        let query = knowledge_documents_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// One Knowledge Base document with its masked text (`GET …/knowledge/documents/{id}`).
+    /// The id is the one path segment the app supplies, so it must be a UUID. No query.
+    pub async fn knowledge_document(
+        &self,
+        request: &KnowledgeDocumentRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.document_id) {
+            return Err(ClientError::invalid("invalid document id"));
+        }
+        let tail = format!("knowledge/documents/{}", request.document_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's knowledge graph entities (`GET …/knowledge/entities`), with only the
+    /// two keys the server takes (`knowledge_entities_query`).
+    pub async fn knowledge_entities(
+        &self,
+        request: &KnowledgeEntitiesRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "knowledge/entities")?;
+        let query = knowledge_entities_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
     /// One `GET` read of an already checked path and query.
     async fn get_read(
         &self,
@@ -1860,6 +1900,102 @@ fn usage_query(request: &UsageRequest) -> Result<Vec<(&'static str, String)>, Cl
             return Err(ClientError::invalid("invalid agent id"));
         }
         query.push(("agent_id", agent_id.clone()));
+    }
+    Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeDocumentsRequest {
+    pub workspace_id: String,
+    pub filter: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeDocumentRequest {
+    pub workspace_id: String,
+    pub document_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeEntitiesRequest {
+    pub workspace_id: String,
+    pub query: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// A Knowledge Base document id in the server's shape: a UUID (any case), and nothing else,
+/// so it can only ever name one document as one path segment.
+fn valid_document_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// The server's opaque document list cursor, in its shape (`^[A-Za-z0-9_-]{1,128}$`); it is
+/// never decoded here.
+fn valid_knowledge_cursor(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A page size within the server's bounds, or the request is refused (never clamped).
+fn bounded_limit(limit: Option<u32>, max: u32) -> Result<Option<String>, ClientError> {
+    match limit {
+        None => Ok(None),
+        Some(n) if (1..=max).contains(&n) => Ok(Some(n.to_string())),
+        Some(_) => Err(ClientError::invalid("invalid limit")),
+    }
+}
+
+/// The document list query, as the server accepts it: `filter` empty (every document),
+/// `shared`, `team` or `personal`; `limit` 1 to 100; and the server's `cursor`.
+fn knowledge_documents_query(
+    request: &KnowledgeDocumentsRequest,
+) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    if let Some(filter) = &request.filter {
+        if !matches!(filter.as_str(), "" | "shared" | "team" | "personal") {
+            return Err(ClientError::invalid("invalid filter"));
+        }
+        query.push(("filter", filter.clone()));
+    }
+    if let Some(limit) = bounded_limit(request.limit, 100)? {
+        query.push(("limit", limit));
+    }
+    if let Some(cursor) = &request.cursor {
+        if !valid_knowledge_cursor(cursor) {
+            return Err(ClientError::invalid("invalid cursor"));
+        }
+        query.push(("cursor", cursor.clone()));
+    }
+    Ok(query)
+}
+
+/// The knowledge graph entities query, as the server accepts it: `query` at most 200
+/// characters once trimmed, and `limit` 1 to 500.
+fn knowledge_entities_query(
+    request: &KnowledgeEntitiesRequest,
+) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    if let Some(text) = &request.query {
+        if text.trim().chars().count() > 200 {
+            return Err(ClientError::invalid("invalid query"));
+        }
+        query.push(("query", text.clone()));
+    }
+    if let Some(limit) = bounded_limit(request.limit, 500)? {
+        query.push(("limit", limit));
     }
     Ok(query)
 }

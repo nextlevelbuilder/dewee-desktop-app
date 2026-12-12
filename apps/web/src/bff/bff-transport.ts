@@ -1,7 +1,8 @@
 /**
  * The web transport over the BFF relay. Only the client methods the first-party client
  * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
- * a chat file's upload, and the Usage screen's usage and spend cap reads);
+ * a chat file's upload, the Usage screen's usage and spend cap reads, and the Knowledge
+ * screen's document list and detail reads);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -15,8 +16,13 @@ import {
   currentMonthUsageQuery,
   Emitter,
   type HistoryPage,
+  knowledgeDocumentIdOf,
+  knowledgeDocumentsQuery,
+  knowledgeDocumentsSearch,
   type MediaRef,
   mapAgents,
+  mapKnowledgeDocumentDetail,
+  mapKnowledgeDocumentsPage,
   mapSessionsPage,
   mapUsageCaps,
   mediaOfParams,
@@ -260,6 +266,18 @@ export class BffTransport implements Transport {
       }
       case "quota.usage":
         return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;
+      // The Knowledge screen: one page of documents, and one document with its (masked) text.
+      // Params are checked before the workspace is read, as the relay would refuse them.
+      case "knowledge.documents.list": {
+        const query = knowledgeDocumentsSearch(knowledgeDocumentsQuery(raw));
+        const path = `${await this.workspacePath(fresh)}/knowledge/documents?${query}`;
+        return mapKnowledgeDocumentsPage(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "knowledge.documents.get": {
+        const id = encodeURIComponent(knowledgeDocumentIdOf(raw));
+        const path = `${await this.workspacePath(fresh)}/knowledge/documents/${id}`;
+        return mapKnowledgeDocumentDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {

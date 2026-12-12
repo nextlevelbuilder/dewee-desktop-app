@@ -199,6 +199,7 @@ const AREA_KEY: Record<StatusArea, ShellKey> = {
   approvals: "areaApprovals",
   usage: "areaUsage",
   devices: "areaDevices",
+  knowledge: "areaKnowledge",
   workspace: "areaWorkspace",
   other: "areaOther",
 };

@@ -28,7 +28,7 @@ export const RATE_LIMITED = "RATE_LIMITED";
  */
 export const UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION";
 
-export type StatusArea = "chat" | "agents" | "sessions" | "tasks" | "approvals" | "usage" | "devices" | "workspace" | "other";
+export type StatusArea = "chat" | "agents" | "sessions" | "tasks" | "approvals" | "usage" | "devices" | "knowledge" | "workspace" | "other";
 
 export interface AppStatus {
   boot: "pending" | "ready" | "timeout";
@@ -137,6 +137,8 @@ const READ_METHODS = new Set<ClientMethod>([
   "browser.device.list",
   "devices.grants.list",
   "run.timeline.get",
+  "knowledge.documents.list",
+  "knowledge.documents.get",
 ]);
 
 export function isReadMethod(method: ClientMethod): boolean {
@@ -157,6 +159,7 @@ const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["quota.", "usage"],
   ["browser.device.", "devices"],
   ["devices.", "devices"],
+  ["knowledge.", "knowledge"],
   ["tenants.", "workspace"],
 ];
 
