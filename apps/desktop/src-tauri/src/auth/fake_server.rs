@@ -67,6 +67,10 @@ pub struct State {
     /// The person may read Knowledge Base documents (the owner, or an explicit grant);
     /// otherwise the document reads answer 403 `forbidden`.
     pub knowledge_reader: bool,
+    /// The knowledge group is served for a sign-in that already holds the scope. While it is
+    /// switched off every knowledge read answers 404 `client_unavailable`; the other groups
+    /// keep answering.
+    pub knowledge_group_on: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -201,6 +205,7 @@ impl FakeServer {
                 usage_on: true,
                 knowledge_on: true,
                 knowledge_reader: true,
+                knowledge_group_on: true,
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -507,6 +512,10 @@ impl FakeServer {
             return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
         }
         let tail = route.strip_prefix("/api/client/v1/workspaces/ws_acme/");
+        if tail.is_some_and(|t| t.starts_with("knowledge/")) && !self.with(|s| s.knowledge_group_on)
+        {
+            return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
+        }
         if tail.is_some_and(|t| t == "usage" || t.starts_with("usage/")) && !usage {
             return respond(
                 stream,

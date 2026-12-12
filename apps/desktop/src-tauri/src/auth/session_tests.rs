@@ -1297,8 +1297,12 @@ async fn the_knowledge_reads_keep_the_servers_refusals() {
             Some(json!({ "relay_code": "forbidden", "status": 403 }))
         );
     }
-    // The group switched off answers `client_unavailable` on every read.
-    h.server.with(|s| s.gateway_on = false);
+    // The knowledge group switched off, with the rest of the client still served, answers
+    // `client_unavailable` on every knowledge read.
+    h.server.with(|s| {
+        s.knowledge_reader = true;
+        s.knowledge_group_on = false;
+    });
     for off in [
         h.manager
             .knowledge_documents(&documents(None, None, None), None)
@@ -1317,6 +1321,10 @@ async fn the_knowledge_reads_keep_the_servers_refusals() {
             Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
         );
     }
+    // Only the knowledge group is off: the other reads of the same sign-in keep answering.
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

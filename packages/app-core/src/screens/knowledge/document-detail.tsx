@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
 import { useLocale, useT } from "../../runtime";
-import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { useDocumentTitle } from "../../shared/use-document-title";
 import { documentTime, type KnowledgeDocument } from "./documents";
@@ -75,8 +74,9 @@ export function DocumentDetail({ documentId }: { documentId: string }) {
   const t = useT(knowledgeMessages);
   const { search } = useLocation();
   const doc = useKnowledgeDocument(documentId);
-  const failure = useReadFailure(doc.error);
-  const withdrawn = doc.isError && (withdraws(failure) || !doc.data);
+  // A withdrawing failure hides the text at once; the read then drops it, so it stays hidden
+  // through any later passing failure until the document is read again.
+  const withdrawn = doc.isError && (withdraws(doc.failure) || !doc.data);
   useDocumentTitle(doc.data && !withdrawn ? (doc.data.title ?? t("untitled")) : undefined);
   const back = (
     <Link className="btn-g row" style={{ gap: 6, alignSelf: "flex-start" }} to={`/knowledge${search}`}>
