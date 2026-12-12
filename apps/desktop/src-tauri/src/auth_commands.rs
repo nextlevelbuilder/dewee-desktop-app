@@ -19,10 +19,11 @@ use crate::auth::managed;
 use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
-    AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
-    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
-    SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, CALLBACK_TIMEOUT,
+    AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure, ClientError,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, ManagedServerView, RunStatusRequest,
+    ServerView, SessionManager, SessionSnapshot, SessionsRequest, SignedOutNotice, StreamRequest,
+    UsageRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -448,6 +449,54 @@ pub async fn client_knowledge_entities(
     session
         .relay()?
         .knowledge_entities(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_activity(
+    session: State<'_, Session>,
+    request: ActivityRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .activity(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_connectors(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .connectors(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_connector(
+    session: State<'_, Session>,
+    request: ConnectorRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .connector(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_installed(
+    session: State<'_, Session>,
+    request: InstalledRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .installed(&request, request_id.as_deref())
         .await
 }
 

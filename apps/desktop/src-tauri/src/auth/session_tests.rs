@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::{FakeServer, FAKE_DOCUMENT};
+use super::fake_server::{FakeServer, FAKE_CONNECTOR, FAKE_DOCUMENT};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -24,11 +24,12 @@ use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, AuthError, AuthFailure,
-    ClientError, HistoryRequest, Host, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
-    KnowledgeEntitiesRequest, ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot,
-    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, NO_ANSWER,
-    SECURE_STORE, UNEXPECTED_ANSWER,
+    first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, ActivityRequest,
+    AuthError, AuthFailure, ClientError, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot, SessionView,
+    SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, NO_ANSWER, SECURE_STORE,
+    UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1357,6 +1358,387 @@ async fn a_sign_in_without_the_knowledge_scope_keeps_everything_else_and_refuses
     assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
     let usage = h.manager.usage_quota("ws_acme", None).await.unwrap();
     assert_eq!(usage["requests_today"], json!(3));
+}
+
+fn activity() -> ActivityRequest {
+    ActivityRequest {
+        workspace_id: "ws_acme".into(),
+        from: None,
+        to: None,
+        outcome: None,
+        actor: None,
+        action: None,
+        cursor: None,
+        limit: None,
+    }
+}
+
+fn connector(id: &str) -> ConnectorRequest {
+    ConnectorRequest {
+        workspace_id: "ws_acme".into(),
+        connector_id: id.into(),
+    }
+}
+
+fn installed(kind: &str) -> InstalledRequest {
+    InstalledRequest {
+        workspace_id: "ws_acme".into(),
+        kind: kind.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_activity_read_sends_only_checked_queries() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let page = h.manager.activity(&activity(), None).await.unwrap();
+    assert_eq!(page["rows"][0]["outcome"], json!("unknown"));
+    let long_cursor = "a".repeat(200);
+    let every = ActivityRequest {
+        from: Some("2026-12-01".into()),
+        to: Some("2026-12-01".into()),
+        outcome: Some("denied".into()),
+        actor: Some("Lan Bình".into()),
+        action: Some("client.connector.reconnect".into()),
+        cursor: Some(long_cursor.clone()),
+        limit: Some(100),
+        ..activity()
+    };
+    h.manager.activity(&every, None).await.unwrap();
+    // An offset and a fraction are taken; within one second the bounds are equal.
+    let instants = ActivityRequest {
+        from: Some("2026-12-01T16:00:00.900+07:00".into()),
+        to: Some("2026-12-01T09:00:00.1Z".into()),
+        limit: Some(1),
+        ..activity()
+    };
+    h.manager.activity(&instants, None).await.unwrap();
+    // A day past its month's end rolls over, as the server's date parser reads it.
+    let rolled = ActivityRequest {
+        from: Some("2026-02-31".into()),
+        to: Some("2026-03-03".into()),
+        ..activity()
+    };
+    h.manager.activity(&rolled, None).await.unwrap();
+    let base = "/api/client/v1/workspaces/ws_acme/activity";
+    assert_eq!(
+        h.server.with(|s| s.inventory_reads.clone()),
+        vec![
+            base.to_string(),
+            format!("{base}?from=2026-12-01&to=2026-12-01&outcome=denied&actor=Lan+B%C3%ACnh&action=client.connector.reconnect&cursor={long_cursor}&limit=100"),
+            format!("{base}?from=2026-12-01T16%3A00%3A00.900%2B07%3A00&to=2026-12-01T09%3A00%3A00.1Z&limit=1"),
+            format!("{base}?from=2026-02-31&to=2026-03-03"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let over = |field: &str, value: &str| {
+        let value = Some(value.to_string());
+        match field {
+            "from" => ActivityRequest {
+                from: value,
+                ..activity()
+            },
+            "to" => ActivityRequest {
+                to: value,
+                ..activity()
+            },
+            "outcome" => ActivityRequest {
+                outcome: value,
+                ..activity()
+            },
+            "actor" => ActivityRequest {
+                actor: value,
+                ..activity()
+            },
+            "action" => ActivityRequest {
+                action: value,
+                ..activity()
+            },
+            _ => ActivityRequest {
+                cursor: value,
+                ..activity()
+            },
+        }
+    };
+    let long_actor = "a".repeat(129);
+    let long_action = "a".repeat(129);
+    let too_long_cursor = "a".repeat(201);
+    let mut bad = vec![
+        over("from", ""),
+        over("from", "yesterday"),
+        over("from", "2026-12-01T09:00:00"),
+        over("from", "2026-13-01"),
+        over("from", "2026-12-00"),
+        over("to", "2026-12-01T24:00:00Z"),
+        over("to", "2026-12-01T09:60:00Z"),
+        over("to", "2026-12-01T09:00:00.Z"),
+        over("to", "2026-12-01T09:00:00.1234567890Z"),
+        over("to", "2026-12-01T09:00:00+0700"),
+        over("outcome", ""),
+        over("outcome", "allowed"),
+        over("outcome", "Denied"),
+        over("actor", ""),
+        over("actor", long_actor.as_str()),
+        over("actor", "a\nb"),
+        over("action", ""),
+        over("action", "email send"),
+        over("action", long_action.as_str()),
+        over("cursor", ""),
+        over("cursor", "a=b"),
+        over("cursor", too_long_cursor.as_str()),
+        ActivityRequest {
+            from: Some("2026-12-02".into()),
+            to: Some("2026-12-01".into()),
+            ..activity()
+        },
+        ActivityRequest {
+            from: Some("2026-12-01T10:00:00Z".into()),
+            to: Some("2026-12-01T09:59:59Z".into()),
+            ..activity()
+        },
+        ActivityRequest {
+            limit: Some(0),
+            ..activity()
+        },
+        ActivityRequest {
+            limit: Some(101),
+            ..activity()
+        },
+    ];
+    bad.push(ActivityRequest {
+        workspace_id: "../x".into(),
+        ..activity()
+    });
+    for bad in bad {
+        assert_eq!(
+            code(h.manager.activity(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connectors_reads_name_one_connector_and_one_installed_kind() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let list = h.manager.connectors("ws_acme", None).await.unwrap();
+    assert_eq!(list["connectors"][0]["id"], json!(FAKE_CONNECTOR));
+    let detail = h
+        .manager
+        .connector(&connector(FAKE_CONNECTOR), None)
+        .await
+        .unwrap();
+    assert_eq!(detail["tools_reported"], json!(false));
+    // Any case is a valid id and goes out as given (this fake holds only the lower-case one).
+    let upper = FAKE_CONNECTOR.to_uppercase();
+    let other = h
+        .manager
+        .connector(&connector(&upper), None)
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, "NOT_FOUND");
+    let skills = h
+        .manager
+        .installed(&installed("skill"), None)
+        .await
+        .unwrap();
+    assert_eq!(skills["items"][0]["name"], json!("pdf"));
+    let packages = h
+        .manager
+        .installed(&installed("package"), None)
+        .await
+        .unwrap();
+    assert_eq!(packages["unavailable_sources"], json!(["pip"]));
+    let base = "/api/client/v1/workspaces/ws_acme";
+    assert_eq!(
+        h.server.with(|s| s.inventory_reads.clone()),
+        vec![
+            format!("{base}/connectors"),
+            format!("{base}/connectors/{FAKE_CONNECTOR}"),
+            format!("{base}/connectors/{upper}"),
+            format!("{base}/installed?kind=skill"),
+            format!("{base}/installed?kind=package"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let uuid = &FAKE_CONNECTOR["mcp_".len()..];
+    let skill_id = format!("skill_{uuid}");
+    let reconnect = format!("{FAKE_CONNECTOR}/reconnect");
+    let encoded = FAKE_CONNECTOR.replacen('-', "%2D", 1);
+    for bad in [
+        "",
+        "mcp_",
+        uuid,
+        skill_id.as_str(),
+        reconnect.as_str(),
+        encoded.as_str(),
+        "../agents",
+    ] {
+        assert_eq!(
+            code(h.manager.connector(&connector(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad}"
+        );
+    }
+    for bad in ["", "skills", "Skill", "plugin", "skill&kind=package"] {
+        assert_eq!(
+            code(h.manager.installed(&installed(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        code(h.manager.connectors("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn an_activity_or_connectors_request_with_an_unknown_field_is_refused_by_its_argument_check() {
+    let known = json!({ "workspaceId": "ws_acme", "from": "2026-12-01", "to": "2026-12-02", "outcome": "unknown", "actor": "u_1", "action": "a", "cursor": "abc", "limit": 50 });
+    assert!(serde_json::from_value::<ActivityRequest>(known).is_ok());
+    for unknown in [
+        json!({ "workspaceId": "ws_acme", "view": "breakdown" }),
+        json!({ "workspaceId": "ws_acme", "traceId": FAKE_DOCUMENT }),
+        json!({ "workspaceId": "ws_acme", "limit": -1 }),
+    ] {
+        assert!(
+            serde_json::from_value::<ActivityRequest>(unknown.clone()).is_err(),
+            "{unknown}"
+        );
+    }
+    let action =
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "action": "reconnect" });
+    assert!(serde_json::from_value::<ConnectorRequest>(action).is_err());
+    let missing = json!({ "workspaceId": "ws_acme" });
+    assert!(serde_json::from_value::<InstalledRequest>(missing).is_err());
+    let limit = json!({ "workspaceId": "ws_acme", "kind": "skill", "limit": 10 });
+    assert!(serde_json::from_value::<InstalledRequest>(limit).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_activity_and_connectors_reads_keep_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let missing = h
+        .manager
+        .connector(
+            &connector("channel_00000000-0000-4000-8000-000000000000"),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    let forbidden = || Some(json!({ "relay_code": "forbidden", "status": 403 }));
+    // One installed kind refused by its own permission; the other still answers.
+    h.server.with(|s| s.package_installer = false);
+    let packages = h
+        .manager
+        .installed(&installed("package"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(packages.code, "PERMISSION_DENIED");
+    assert_eq!(packages.details, forbidden());
+    assert!(h.manager.installed(&installed("skill"), None).await.is_ok());
+    // A member without `observability.read`: the activity read is denied, connectors answer.
+    h.server.with(|s| s.activity_reader = false);
+    let denied = h.manager.activity(&activity(), None).await.unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(denied.details, forbidden());
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+    // A member without `integrations.manage`: every connectors read is denied.
+    h.server.with(|s| {
+        s.activity_reader = true;
+        s.connectors_manager = false;
+    });
+    for refused in [
+        h.manager.connectors("ws_acme", None).await,
+        h.manager.connector(&connector(FAKE_CONNECTOR), None).await,
+        h.manager.installed(&installed("skill"), None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(refused.details, forbidden());
+    }
+    assert!(h.manager.activity(&activity(), None).await.is_ok());
+
+    // Only the connectors group switched off: its reads answer `client_unavailable`, while
+    // the activity read and the other groups of the same sign-in keep answering.
+    let off = || Some(json!({ "relay_code": "client_unavailable", "status": 404 }));
+    h.server.with(|s| {
+        s.connectors_manager = true;
+        s.connectors_group_on = false;
+    });
+    for refused in [
+        h.manager.connectors("ws_acme", None).await,
+        h.manager.connector(&connector(FAKE_CONNECTOR), None).await,
+        h.manager.installed(&installed("skill"), None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "NOT_IMPLEMENTED");
+        assert_eq!(refused.details, off());
+    }
+    assert!(h.manager.activity(&activity(), None).await.is_ok());
+    // Only the activity group switched off.
+    h.server.with(|s| {
+        s.connectors_group_on = true;
+        s.activity_group_on = false;
+    });
+    let refused = h.manager.activity(&activity(), None).await.unwrap_err();
+    assert_eq!(refused.code, "NOT_IMPLEMENTED");
+    assert_eq!(refused.details, off());
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_activity_and_connectors_scopes_keeps_everything_else() {
+    // Both groups are off where the person signs in, so the server drops both scopes;
+    // turning them on later does not add them to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| {
+        s.activity_on = false;
+        s.connectors_on = false;
+    });
+    h.sign_in().await;
+    h.server.with(|s| {
+        s.activity_on = true;
+        s.connectors_on = true;
+    });
+    for refused in [
+        h.manager.activity(&activity(), None).await,
+        h.manager.connectors("ws_acme", None).await,
+        h.manager.connector(&connector(FAKE_CONNECTOR), None).await,
+        h.manager.installed(&installed("package"), None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "scope_required", "status": 403 }))
+        );
+    }
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    let documents = h
+        .manager
+        .knowledge_documents(&documents(None, None, None), None)
+        .await
+        .unwrap();
+    assert_eq!(documents["documents"][0]["id"], json!(FAKE_DOCUMENT));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1009,10 +1009,14 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            // `computer` is granted only while the workspace has Computer Use on, and `usage`
-            // and `knowledge` only while the server's group of that name is on; otherwise the
-            // server drops them without an error and every other feature works as before.
-            .append_pair("scope", "workspaces chat computer usage knowledge");
+            // `computer` is granted only while the workspace has Computer Use on, and `usage`,
+            // `knowledge`, `activity` and `connectors` only while the server's group of that
+            // name is on; otherwise the server drops them without an error and every other
+            // feature works as before.
+            .append_pair(
+                "scope",
+                "workspaces chat computer usage knowledge activity connectors",
+            );
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -1698,6 +1702,60 @@ impl SessionManager {
         self.get_read(path, query, id).await
     }
 
+    /// One page of the workspace activity feed (`GET …/activity`). Only the seven keys the
+    /// server takes are sent, each in its shape (`activity_query`); the server applies the
+    /// Activity surface rule and its per-viewer visibility. Its trace detail is not carried.
+    pub async fn activity(
+        &self,
+        request: &ActivityRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "activity")?;
+        let query = activity_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// The workspace's MCP servers and channels (`GET …/connectors`). No query.
+    pub async fn connectors(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "connectors")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One MCP server or channel (`GET …/connectors/{id}`). The id is the one path segment the
+    /// app supplies, so it must be `mcp_<uuid>` or `channel_<uuid>`. No query. Reconnecting is
+    /// a write and is not carried.
+    pub async fn connector(
+        &self,
+        request: &ConnectorRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_connector_id(&request.connector_id) {
+            return Err(ClientError::invalid("invalid connector id"));
+        }
+        let tail = format!("connectors/{}", request.connector_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's skills or its runtime's packages (`GET …/installed?kind=`). `kind` is
+    /// `skill` or `package`; the server also checks that kind's own permission.
+    pub async fn installed(
+        &self,
+        request: &InstalledRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !matches!(request.kind.as_str(), "skill" | "package") {
+            return Err(ClientError::invalid("invalid kind"));
+        }
+        let path = workspace_path(&request.workspace_id, "installed")?;
+        self.get_read(path, vec![("kind", request.kind.clone())], id)
+            .await
+    }
+
     /// One `GET` read of an already checked path and query.
     async fn get_read(
         &self,
@@ -1995,6 +2053,188 @@ fn knowledge_entities_query(
         query.push(("query", text.clone()));
     }
     if let Some(limit) = bounded_limit(request.limit, 500)? {
+        query.push(("limit", limit));
+    }
+    Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityRequest {
+    pub workspace_id: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub outcome: Option<String>,
+    pub actor: Option<String>,
+    pub action: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorRequest {
+    pub workspace_id: String,
+    pub connector_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstalledRequest {
+    pub workspace_id: String,
+    pub kind: String,
+}
+
+/// A connector id in the server's shape: `mcp_` or `channel_` (any case) and a UUID, so it can
+/// only ever name one connector as one path segment.
+fn valid_connector_id(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let uuid = lower
+        .strip_prefix("mcp_")
+        .or_else(|| lower.strip_prefix("channel_"));
+    uuid.is_some_and(valid_document_id)
+}
+
+/// The days from 1970-01-01 to a civil date (proleptic Gregorian). A day past its month's end
+/// rolls into the next month, as the server's date parser reads it.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The number written by `bytes`, all ASCII digits, or None.
+fn digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// The whole second (since 1970) an activity time bound stands for, as the server reads it: a
+/// UTC date (`YYYY-MM-DD`, covering its whole day: its start for `from`, its last second for
+/// `to`) or an RFC 3339 time with seconds, an optional fraction of 1 to 9 digits and `Z` or an
+/// offset; at most 40 characters. None: not a bound the server takes.
+fn activity_bound(value: &str, end: bool) -> Option<i64> {
+    let b = value.as_bytes();
+    if b.len() < 10 || b.len() > 40 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let (year, month, day) = (digits(&b[0..4])?, digits(&b[5..7])?, digits(&b[8..10])?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if b.len() == 10 {
+        return Some(days * 86_400 + if end { 86_399 } else { 0 });
+    }
+    if b.len() < 20 || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (hour, minute, second) = (
+        digits(&b[11..13])?,
+        digits(&b[14..16])?,
+        digits(&b[17..19])?,
+    );
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let mut rest = &b[19..];
+    if rest.first() == Some(&b'.') {
+        let fraction = rest[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=9).contains(&fraction) {
+            return None;
+        }
+        rest = &rest[1 + fraction..];
+    }
+    let offset = match rest {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let (oh, om) = (digits(&[*h1, *h2])?, digits(&[*m1, *m2])?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let span = oh * 3_600 + om * 60;
+            if *sign == b'+' {
+                span
+            } else {
+                -span
+            }
+        }
+        _ => return None,
+    };
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second - offset)
+}
+
+/// The server's opaque activity cursor, in its shape (`^[A-Za-z0-9_-]{1,200}$`); it is never
+/// decoded here.
+fn valid_activity_cursor(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The activity query, as the server accepts it: `from`/`to` (`activity_bound`, `from` not
+/// after `to`), `outcome` one of `succeeded`, `failed`, `denied`, `unknown`, `actor` 1 to 128
+/// characters without a control character, `action` `^[A-Za-z0-9_.:-]{1,128}$`, the server's
+/// `cursor` and `limit` 1 to 100. Each is non-empty: the server reads an empty value as absent.
+fn activity_query(request: &ActivityRequest) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    let mut bounds = [None, None];
+    for (i, (key, value)) in [("from", &request.from), ("to", &request.to)]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(value) = value {
+            let bound = activity_bound(value, key == "to")
+                .ok_or_else(|| ClientError::invalid(&format!("invalid {key}")))?;
+            bounds[i] = Some(bound);
+            query.push((key, value.clone()));
+        }
+    }
+    if let [Some(from), Some(to)] = bounds {
+        if from > to {
+            return Err(ClientError::invalid("from is after to"));
+        }
+    }
+    if let Some(outcome) = &request.outcome {
+        if !matches!(
+            outcome.as_str(),
+            "succeeded" | "failed" | "denied" | "unknown"
+        ) {
+            return Err(ClientError::invalid("invalid outcome"));
+        }
+        query.push(("outcome", outcome.clone()));
+    }
+    if let Some(actor) = &request.actor {
+        let count = actor.chars().count();
+        if !(1..=128).contains(&count) || actor.chars().any(char::is_control) {
+            return Err(ClientError::invalid("invalid actor"));
+        }
+        query.push(("actor", actor.clone()));
+    }
+    if let Some(action) = &request.action {
+        let shaped = action
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'));
+        if action.is_empty() || action.len() > 128 || !shaped {
+            return Err(ClientError::invalid("invalid action"));
+        }
+        query.push(("action", action.clone()));
+    }
+    if let Some(cursor) = &request.cursor {
+        if !valid_activity_cursor(cursor) {
+            return Err(ClientError::invalid("invalid cursor"));
+        }
+        query.push(("cursor", cursor.clone()));
+    }
+    if let Some(limit) = bounded_limit(request.limit, 100)? {
         query.push(("limit", limit));
     }
     Ok(query)

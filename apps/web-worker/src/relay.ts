@@ -219,11 +219,18 @@ const ACTIVITY_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ACTIVITY_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const ACTIVITY_OUTCOMES: ReadonlySet<string> = new Set(["succeeded", "failed", "denied", "unknown"]);
 
-/** The instant an activity bound stands for, as the upstream widens it: a date covers its whole UTC day. */
+/**
+ * The whole second an activity bound stands for, as the upstream reads it: a date covers its
+ * whole UTC day, and both bounds are compared at whole-second precision. NaN: not a bound.
+ */
 function activityBound(v: string, edge: "start" | "end"): number {
   if (v.length > 40) return Number.NaN;
-  if (ACTIVITY_DATE.test(v)) return Date.parse(`${v}T${edge === "start" ? "00:00:00" : "23:59:59"}Z`);
-  return ACTIVITY_INSTANT.test(v) ? Date.parse(v) : Number.NaN;
+  const ms = ACTIVITY_DATE.test(v)
+    ? Date.parse(`${v}T${edge === "start" ? "00:00:00" : "23:59:59"}Z`)
+    : ACTIVITY_INSTANT.test(v)
+      ? Date.parse(v)
+      : Number.NaN;
+  return Math.floor(ms / 1000);
 }
 
 /**

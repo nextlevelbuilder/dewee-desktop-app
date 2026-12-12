@@ -8,6 +8,7 @@
 import type { SignInSession } from "@dewee/app-core";
 import {
   AGENT_KEY,
+  activityQuery,
   ClientError,
   type ClientMethod,
   chatErrorShape,
@@ -15,11 +16,15 @@ import {
   defineMessages,
   Emitter,
   type HistoryPage,
+  installedKindOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   type Locale,
   type MediaRef,
+  mapActivityPage,
   mapAgents,
+  mapConnectors,
+  mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapSessionsPage,
@@ -54,6 +59,9 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "quota.usage",
   "knowledge.documents.list",
   "knowledge.documents.get",
+  "activity.list",
+  "connectors.list",
+  "installed.list",
 ]);
 
 /** The largest conversation offset the host passes on unchanged. */
@@ -338,6 +346,18 @@ export function createDesktopChat(
           return mapKnowledgeDocumentDetail(
             await relay.knowledgeDocument({ workspaceId: await workspace(signal), documentId }, { signal }),
           ) as T;
+        }
+        // The Audit log and the Connectors screen. Params are checked here first, and the host
+        // checks them again.
+        case "activity.list": {
+          const query = activityQuery(raw);
+          return mapActivityPage(await relay.activity({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        case "connectors.list":
+          return mapConnectors(await relay.connectors(await workspace(signal), { signal })) as T;
+        case "installed.list": {
+          const kind = installedKindOf(raw);
+          return mapInstalled(await relay.installed({ workspaceId: await workspace(signal), kind }, { signal })) as T;
         }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;

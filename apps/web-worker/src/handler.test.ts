@@ -1150,6 +1150,7 @@ describe("relay allowlist", () => {
     ["GET", "/bff/api/workspaces/ws_1/activity?outcome=", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?outcome=failed&outcome=denied", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=yesterday", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:61:00Z", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T00:00:00", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-02&to=2026-12-01", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T10:00:00Z&to=2026-12-01T09:59:59Z", 400],
@@ -1397,6 +1398,8 @@ describe("relay allowlist", () => {
       `&limit=100&cursor=${"a".repeat(200)}&outcome=denied`;
     expect((await get(`/bff/api/workspaces/ws_1/activity?${full}`)).status).toBe(200);
     expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.123%2B07:00&limit=1")).status).toBe(200);
+    // Within one second the bounds are equal, as the upstream compares them.
+    expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.900Z&to=2026-12-01T09:00:00.100Z")).status).toBe(200);
     expect(h.upstream.callsTo(activity).map((call) => [call.method, call.path])).toEqual([
       ["GET", `${activity}?outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9`],
       ["GET", activity],
@@ -1405,6 +1408,7 @@ describe("relay allowlist", () => {
         `${activity}?from=2026-12-01&to=2026-12-01&actor=u_1+Lan&action=client.connector.reconnect&limit=100&cursor=${"a".repeat(200)}&outcome=denied`,
       ],
       ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.123%2B07%3A00&limit=1`],
+      ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.900Z&to=2026-12-01T09%3A00%3A00.100Z`],
     ]);
   });
 
