@@ -19,6 +19,7 @@ import {
   installedKindOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
+  knowledgeSearchOf,
   type Locale,
   type MediaRef,
   mapActivityPage,
@@ -27,6 +28,7 @@ import {
   mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
+  mapKnowledgeSearch,
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
@@ -61,6 +63,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "quota.usage",
   "knowledge.documents.list",
   "knowledge.documents.get",
+  "knowledge.documents.search",
   "activity.list",
   "connectors.list",
   "installed.list",
@@ -349,6 +352,12 @@ export function createDesktopChat(
           return mapKnowledgeDocumentDetail(
             await relay.knowledgeDocument({ workspaceId: await workspace(signal), documentId }, { signal }),
           ) as T;
+        }
+        // The Knowledge search: the trimmed body is checked here first, and the host checks
+        // it again. Sent once; a failed search is never sent again from here.
+        case "knowledge.documents.search": {
+          const body = knowledgeSearchOf(raw);
+          return mapKnowledgeSearch(await relay.knowledgeSearch({ workspaceId: await workspace(signal), ...body }, { signal })) as T;
         }
         // The Audit log and the Connectors screen. Params are checked here first, and the host
         // checks them again.

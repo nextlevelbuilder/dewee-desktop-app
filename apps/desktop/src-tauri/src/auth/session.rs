@@ -1702,6 +1702,21 @@ impl SessionManager {
         self.get_read(path, query, id).await
     }
 
+    /// The Knowledge Base search (`POST …/knowledge/search`): a read the server takes as a POST,
+    /// so the query stays out of URLs and logs. The body is built here under the rule every host
+    /// applies (`knowledge_search_body`) and sent once; like every call, it is sent again only
+    /// after a 401, with a fresh token, as the same account. Cancellable under `id` like a read.
+    pub async fn knowledge_search(
+        &self,
+        request: &KnowledgeSearchRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "knowledge/search")?;
+        let body = knowledge_search_body(request)?;
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
+    }
+
     /// One page of the workspace activity feed (`GET …/activity`). Only the seven keys the
     /// server takes are sent, each in its shape (`activity_query`); the server applies the
     /// Activity surface rule and its per-viewer visibility.
@@ -2056,6 +2071,82 @@ fn knowledge_documents_query(
         query.push(("cursor", cursor.clone()));
     }
     Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeSearchRequest {
+    pub workspace_id: String,
+    pub query: String,
+    /// Absent (`None`) is the server's default; an explicit `null` (`Some(None)`) is refused,
+    /// as the server refuses it.
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<Option<u64>>,
+}
+
+/// A field that was sent, `null` included: `Some(None)` for `null`, so it is told apart from
+/// a field that is absent (`None`, through `#[serde(default)]`).
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// The server's longest search query, in characters once trimmed.
+const KNOWLEDGE_SEARCH_QUERY_MAX: usize = 500;
+/// The server's most search results per request.
+const KNOWLEDGE_SEARCH_LIMIT_MAX: u64 = 50;
+/// The server's largest search request body, in bytes.
+const KNOWLEDGE_SEARCH_BODY_MAX: usize = 8 * 1024;
+
+/// ECMAScript's whitespace and line terminators, which its `String.prototype.trim` strips (the
+/// web Worker and the server trim with it). Rust's `char::is_whitespace` differs both ways: it
+/// leaves U+FEFF and strips U+0085, so it is not used here.
+fn ecma_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}'..='\u{D}'
+            | ' '
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
+}
+
+/// The search body, as the server takes it and the web Worker forwards it: `query` trimmed as
+/// ECMAScript trims, not empty and at most 500 characters after trimming; `limit` 1 to 50 when
+/// sent. The body as a client sends it (`{query, limit?}`, untrimmed) must fit the server's
+/// 8 KiB, as the Worker requires. Nothing else is sent.
+fn knowledge_search_body(request: &KnowledgeSearchRequest) -> Result<Value, ClientError> {
+    let limit = match request.limit {
+        None => None,
+        Some(Some(n)) if (1..=KNOWLEDGE_SEARCH_LIMIT_MAX).contains(&n) => Some(n),
+        Some(_) => return Err(ClientError::invalid("invalid limit")),
+    };
+    let sent = match limit {
+        Some(n) => json!({ "query": request.query, "limit": n }),
+        None => json!({ "query": request.query }),
+    };
+    let size = serde_json::to_vec(&sent).map_or(usize::MAX, |bytes| bytes.len());
+    let query = request.query.trim_matches(ecma_space);
+    if query.is_empty()
+        || query.chars().count() > KNOWLEDGE_SEARCH_QUERY_MAX
+        || size > KNOWLEDGE_SEARCH_BODY_MAX
+    {
+        return Err(ClientError::invalid("invalid query"));
+    }
+    Ok(match limit {
+        Some(n) => json!({ "query": query, "limit": n }),
+        None => json!({ "query": query }),
+    })
 }
 
 /// The knowledge graph entities query, as the server accepts it: `query` at most 200

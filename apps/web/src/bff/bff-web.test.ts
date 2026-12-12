@@ -976,6 +976,69 @@ describe("transport", () => {
     }
   });
 
+  const SEARCH = "/bff/api/workspaces/ws_1/knowledge/search";
+
+  it("searches the Knowledge Base as one POST with the CSRF header, the trimmed query and the caller's signal", async () => {
+    const hit = { document: { id: DOC, title: "Return policy", scope: "shared", summary: "Refunds" }, score: 0.82 };
+    const { parts, bff } = await boot({
+      [`POST ${SEARCH}`]: () => Response.json({ results: [hit, { document: { title: "no id" } }, { document: { id: DOC } }] }),
+    });
+    const t = parts.parts.transport;
+    const controller = new AbortController();
+    const answer = await t.request("knowledge.documents.search", { query: "  return policy　", limit: 10 }, { signal: controller.signal });
+    // A malformed hit stays in its place as null; a missing score stays missing.
+    expect(answer).toEqual({
+      results: [
+        { document: { id: DOC, title: "Return policy", scope: "shared", summary: "Refunds" }, score: 0.82 },
+        null,
+        { document: { id: DOC } },
+      ],
+    });
+    await t.request("knowledge.documents.search", { query: "Lan Bình" });
+    const sent = bff.calls.filter((c) => c.path.startsWith(SEARCH));
+    expect(sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("content-type")])).toEqual([
+      ["POST", SEARCH, { query: "return policy", limit: 10 }, CSRF, "application/json"],
+      ["POST", SEARCH, { query: "Lan Bình" }, CSRF, "application/json"],
+    ]);
+    expect(sent[0]?.signal).toBe(controller.signal);
+  });
+
+  it.each([
+    [undefined],
+    [{}],
+    [{ query: "" }],
+    [{ query: " ﻿ " }],
+    [{ query: null }],
+    [{ query: "😀".repeat(501) }],
+    [{ query: "a", limit: null }],
+    [{ query: "a", limit: 0 }],
+    [{ query: "a", limit: 51 }],
+    [{ query: "a", filter: "team" }],
+  ])("refuses knowledge.documents.search with %j before any request", async (params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("knowledge.documents.search", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+    [429, "rate_limited", "rate-limited"],
+    [503, "upstream_unavailable", "unavailable"],
+  ])("hands the search's %i %s to the screen as %s, sent once", async (status, code, kind) => {
+    const { parts, bff } = await boot({
+      [`POST ${SEARCH}`]: () =>
+        Response.json({ error: { code, message: "No." } }, { status, headers: status === 429 ? { "retry-after": "42" } : {} }),
+    });
+    const err = await parts.parts.transport.request("knowledge.documents.search", { query: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ details: { relayCode: code } });
+    if (status === 429) expect(err).toMatchObject({ retryAfterMs: 42_000 });
+    expect(bff.calls.filter((c) => c.path === SEARCH)).toHaveLength(1);
+  });
+
   const ACTIVITY = "/bff/api/workspaces/ws_1/activity";
   const CONNECTORS = "/bff/api/workspaces/ws_1/connectors";
   const INSTALLED = "/bff/api/workspaces/ws_1/installed";

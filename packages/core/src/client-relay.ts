@@ -5,6 +5,13 @@
  * the screens the same shapes.
  */
 
+import {
+  KNOWLEDGE_SEARCH_BODY_MAX,
+  KNOWLEDGE_SEARCH_QUERY_MAX,
+  type KnowledgeSearchBody,
+  knowledgeSearchBody,
+  knowledgeSearchBodySize,
+} from "./knowledge-search";
 import { sessionKeySegment } from "./session-key";
 import { ClientError } from "./transport";
 
@@ -527,6 +534,38 @@ export function mapKnowledgeDocumentsPage(raw: unknown): Record<string, unknown>
 export function mapKnowledgeDocumentDetail(raw: unknown): Record<string, unknown> {
   const document = isRec(raw) ? mapKnowledgeDocument(raw.document) : undefined;
   return document ? { document } : {};
+}
+
+/**
+ * `knowledge.documents.search` params (`{query, limit?}`) as the relay's search body, under the
+ * one rule every host applies (`knowledgeSearchBody`): the query trimmed, `limit` only when given.
+ * Anything else, including a body larger than the relay takes, is refused before any request.
+ */
+export function knowledgeSearchOf(raw: unknown): KnowledgeSearchBody {
+  const body = knowledgeSearchBody(raw);
+  const sent = isRec(raw) && typeof raw.query === "string" ? raw.query : "";
+  if (!body || knowledgeSearchBodySize(sent, body.limit) > KNOWLEDGE_SEARCH_BODY_MAX) {
+    throw invalidKnowledge(`Search for 1 to ${KNOWLEDGE_SEARCH_QUERY_MAX} characters.`);
+  }
+  return body;
+}
+
+/** One search hit: its document and, when the relay sent a finite one, its score. Null: not a hit. */
+function mapKnowledgeHit(raw: unknown): Record<string, unknown> | undefined {
+  const document = isRec(raw) ? mapKnowledgeDocument(raw.document) : undefined;
+  if (!document || !isRec(raw)) return undefined;
+  return typeof raw.score === "number" && Number.isFinite(raw.score) ? { document, score: raw.score } : { document };
+}
+
+/**
+ * The relay's search answer (`POST …/knowledge/search`) as `knowledge.documents.search` reads it:
+ * `{results: [{document, score?}]}`, in the relay's order. A malformed hit stays in its place as
+ * `null`, so an answer made only of malformed hits reads as unreadable rather than as no match.
+ * An answer without a result list maps to an empty record (unreadable).
+ */
+export function mapKnowledgeSearch(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.results)) return {};
+  return { results: raw.results.map(keepPlace(mapKnowledgeHit)) };
 }
 
 /**

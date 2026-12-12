@@ -143,6 +143,8 @@ pub struct State {
     pub usage_caps_admin: bool,
     /// The route and query of each knowledge read, as they arrived.
     pub knowledge_reads: Vec<String>,
+    /// The route, query and body of each knowledge search, as they arrived.
+    pub knowledge_searches: Vec<(String, Value)>,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -273,6 +275,7 @@ impl FakeServer {
                 usage_queries: Vec::new(),
                 usage_caps_admin: true,
                 knowledge_reads: Vec::new(),
+                knowledge_searches: Vec::new(),
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -584,7 +587,7 @@ impl FakeServer {
             )
             .await;
         }
-        if tail.is_some_and(|t| t.starts_with("knowledge/documents"))
+        if tail.is_some_and(|t| t.starts_with("knowledge/documents") || t == "knowledge/search")
             && !self.with(|s| s.knowledge_reader)
         {
             return respond(
@@ -705,6 +708,31 @@ impl FakeServer {
                     .await;
                 }
                 respond(stream, 200, &json!({ "policies": [], "utilization": [] })).await
+            }
+            // The knowledge search, shaped as the server answers: a JSON body of `query` and,
+            // optionally, `limit`, and nothing else (400 otherwise); one hit, the known document.
+            ("POST", Some("knowledge/search")) => {
+                let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                self.with(|s| {
+                    s.knowledge_searches
+                        .push((target.to_string(), asked.clone()))
+                });
+                let known = asked
+                    .as_object()
+                    .is_some_and(|o| o.keys().all(|k| k == "query" || k == "limit"));
+                if !content_type.starts_with("application/json")
+                    || !known
+                    || !asked["query"].is_string()
+                {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                let doc = json!({ "id": FAKE_DOCUMENT, "title": "Return policy", "doc_type": "markdown", "scope": "shared", "summary": "Refunds within 30 days" });
+                respond(
+                    stream,
+                    200,
+                    &json!({ "results": [{ "document": doc, "score": 0.82 }] }),
+                )
+                .await
             }
             // The knowledge group, shaped as the server answers: one known document, and any
             // other id is `not_found` (missing and invisible read the same).

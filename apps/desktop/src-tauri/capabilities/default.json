@@ -28,6 +28,7 @@
     "allow-client-knowledge-documents",
     "allow-client-knowledge-document",
     "allow-client-knowledge-entities",
+    "allow-client-knowledge-search",
     "allow-client-activity",
     "allow-client-connectors",
     "allow-client-connector",

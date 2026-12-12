@@ -7,6 +7,7 @@ export * from "./core-catalog";
 export * from "./core-catalog-signature";
 export * from "./fixture-transport";
 export * from "./i18n";
+export * from "./knowledge-search";
 export * from "./preferences";
 export * from "./protocol";
 export * from "./server-capabilities";

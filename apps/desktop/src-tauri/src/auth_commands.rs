@@ -21,9 +21,9 @@ use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure, ClientError,
     ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, ManagedServerView, RunStatusRequest,
-    ServerView, SessionManager, SessionSnapshot, SessionsRequest, SignedOutNotice, StreamRequest,
-    TraceRequest, UsageRequest, CALLBACK_TIMEOUT,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
+    RunStatusRequest, ServerView, SessionManager, SessionSnapshot, SessionsRequest,
+    SignedOutNotice, StreamRequest, TraceRequest, UsageRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -449,6 +449,20 @@ pub async fn client_knowledge_entities(
     session
         .relay()?
         .knowledge_entities(&request, request_id.as_deref())
+        .await
+}
+
+/// The Knowledge Base search, a read the server takes as a POST; cancellable under
+/// `request_id` like the other reads.
+#[tauri::command]
+pub async fn client_knowledge_search(
+    session: State<'_, Session>,
+    request: KnowledgeSearchRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_search(&request, request_id.as_deref())
         .await
 }
 

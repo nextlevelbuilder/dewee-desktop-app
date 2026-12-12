@@ -151,6 +151,7 @@ const READ_METHODS = new Set<ClientMethod>([
   "run.timeline.get",
   "knowledge.documents.list",
   "knowledge.documents.get",
+  "knowledge.documents.search",
   "activity.list",
   "connectors.list",
   "installed.list",
@@ -158,6 +159,18 @@ const READ_METHODS = new Set<ClientMethod>([
 
 export function isReadMethod(method: ClientMethod): boolean {
   return READ_METHODS.has(method);
+}
+
+/**
+ * Reads that are never sent again automatically, whatever the failure says: the Knowledge
+ * search is a POST the server does not mark idempotent, and each one spends the workspace's
+ * search budget. A person's Try again sends it again.
+ */
+const NEVER_AUTO_RETRIED = new Set<ClientMethod>(["knowledge.documents.search"]);
+
+/** Whether a failed `method` may be sent again without a person asking. */
+export function isAutoRetried(method: ClientMethod): boolean {
+  return !NEVER_AUTO_RETRIED.has(method);
 }
 
 const AREA_BY_PREFIX: [string, StatusArea][] = [
@@ -383,7 +396,7 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
             // Started for a previous workspace or principal: nothing to report or retry.
           } else if (info?.code === RATE_LIMITED) {
             // The banner promises a retry only when one will actually follow.
-            const willRetry = (isReadMethod(method) || info.retryable) && attempt < MAX_AUTO_RETRIES;
+            const willRetry = (isReadMethod(method) || info.retryable) && isAutoRetried(method) && attempt < MAX_AUTO_RETRIES;
             const wait = clampRetryAfter(info.retryAfterMs);
             dispatch({ type: "rate-limited", now: now(), retryAfterMs: wait, autoRetry: willRetry });
             if (willRetry) {

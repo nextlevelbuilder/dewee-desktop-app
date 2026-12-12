@@ -14,6 +14,7 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
+import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import { errorResponse } from "./http";
 
@@ -273,14 +274,14 @@ const notFound = () => errorResponse(404, "not_found", "This operation is not av
 const badRequest = () => errorResponse(400, "invalid_request", "The request is not valid.");
 const wrongMethod = () => errorResponse(405, "method_not_allowed", "This method is not allowed here.");
 
-/** Reads a JSON body of at most `MAX_BODY_BYTES`, or answers why it cannot. */
-async function readBody(request: Request): Promise<unknown | Response> {
+/** Reads a JSON body of at most `max` bytes (`MAX_BODY_BYTES` unless the route takes less), or answers why it cannot. */
+async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<unknown | Response> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^application\/json(\s*;|$)/i.test(type)) return errorResponse(415, "unsupported_media_type", "Send JSON.");
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) return errorResponse(413, "request_too_large", "The request is too large.");
+  if (declared > max) return errorResponse(413, "request_too_large", "The request is too large.");
   const buf = await request.arrayBuffer();
-  if (buf.byteLength > MAX_BODY_BYTES) return errorResponse(413, "request_too_large", "The request is too large.");
+  if (buf.byteLength > max) return errorResponse(413, "request_too_large", "The request is too large.");
   try {
     return JSON.parse(new TextDecoder().decode(buf)) as unknown;
   } catch {
@@ -399,8 +400,8 @@ export async function resolveOperation(request: Request, path: string, search: U
     return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
   }
 
-  // The knowledge group: reads only (its search is a POST and is not carried). Every one
-  // re-checks its scope, permission, the document read rule and the flag upstream.
+  // The knowledge group: reads only. Every one re-checks its scope, permission, the document
+  // read rule and the flag upstream.
   if (tail === "knowledge/documents" || tail === "knowledge/entities") {
     if (method !== "GET") return wrongMethod();
     const q = tail === "knowledge/documents" ? knowledgeDocumentsQuery(search) : knowledgeEntitiesQuery(search);
@@ -425,6 +426,21 @@ export async function resolveOperation(request: Request, path: string, search: U
       upstreamPath: `${base}/knowledge/documents/${encodeURIComponent(id)}`,
       stream: false,
     };
+  }
+
+  // The knowledge search: a read the upstream serves as a POST, so the query stays out of URLs
+  // and logs. It is the group's only POST. Its body is read up to `KNOWLEDGE_SEARCH_BODY_MAX`
+  // bytes (the upstream's own cap), checked under the one rule every host applies
+  // (`knowledgeSearchBody`: `{query, limit?}` and nothing else) and built again, so nothing is
+  // forwarded as sent. The session, origin and CSRF checks of every POST apply to it as well.
+  if (tail === "knowledge/search") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, KNOWLEDGE_SEARCH_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = knowledgeSearchBody(raw);
+    if (!body) return badRequest();
+    return { name: "knowledge.search", method: "POST", upstreamPath: `${base}/knowledge/search`, body: { ...body }, stream: false };
   }
 
   // The activity group: the workspace activity feed and the trace behind one of its rows, both

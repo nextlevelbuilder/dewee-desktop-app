@@ -93,6 +93,10 @@ export const CLIENT_METHODS = [
   // `knowledgeDocumentsQuery`), `knowledge.documents.get` takes `{documentId}`.
   "knowledge.documents.list",
   "knowledge.documents.get",
+  // PROPOSAL (client method name): the Knowledge Base search of the open workspace, served by
+  // the client relay as a POST read. Takes `{query, limit?}` (see `knowledgeSearchOf`) and
+  // answers `{results: [{document, score?}]}`.
+  "knowledge.documents.search",
   // PROPOSAL (client method names): the activity and connectors reads of the open workspace,
   // served by the client relay. `activity.list` takes `{outcome?, cursor?}` (see
   // `activityQuery`), `connectors.list` takes nothing, `installed.list` takes `{kind}`

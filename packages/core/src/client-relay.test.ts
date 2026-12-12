@@ -14,6 +14,7 @@ import {
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
+  knowledgeSearchOf,
   mapActivityPage,
   mapAgents,
   mapConnectors,
@@ -21,6 +22,7 @@ import {
   mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
+  mapKnowledgeSearch,
   mapSessions,
   mapSessionsPage,
   mapTraceDetail,
@@ -676,6 +678,57 @@ describe("knowledge relay reads", () => {
     expect(mapKnowledgeDocumentDetail({ document: { id: DOC, content: "" } })).toEqual({ document: { id: DOC, content: "" } });
     expect(mapKnowledgeDocumentDetail({ document: { id: DOC, content: null } })).toEqual({ document: { id: DOC } });
     for (const raw of [null, {}, { document: null }, { document: { title: "no id" } }]) expect(mapKnowledgeDocumentDetail(raw)).toEqual({});
+  });
+
+  it("takes search params as the relay's body: the query trimmed, limit only when given, anything else refused", () => {
+    expect(knowledgeSearchOf({ query: "  return policy\u3000" })).toEqual({ query: "return policy" });
+    expect(knowledgeSearchOf({ query: "a", limit: 50 })).toEqual({ query: "a", limit: 50 });
+    expect(knowledgeSearchOf({ query: "\u0085" })).toEqual({ query: "\u0085" });
+    expect(knowledgeSearchOf({ query: "😀".repeat(500) })).toEqual({ query: "😀".repeat(500) });
+    for (const bad of [
+      undefined,
+      null,
+      "a",
+      {},
+      { query: null },
+      { query: "" },
+      { query: " \ufeff\u2028 " },
+      { query: "😀".repeat(501) },
+      { query: "a\ud800" },
+      { query: "a", limit: null },
+      { query: "a", limit: 0 },
+      { query: "a", limit: 51 },
+      { query: "a", limit: 1.5 },
+      { query: "a", filter: "team" },
+      // Fits once trimmed, but the body as sent is over the relay's 8 KiB.
+      { query: `${" ".repeat(8192)}a` },
+    ])
+      expect(() => knowledgeSearchOf(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+  });
+
+  it("maps search hits in the relay's order, keeping a malformed hit in its place and a missing score missing", () => {
+    const doc = { id: DOC, title: "Return policy", scope: "shared", doc_type: "markdown", updated_at: "2026-12-10T08:00:00Z" };
+    expect(
+      mapKnowledgeSearch({
+        results: [
+          { document: doc, score: 0.9 },
+          { document: { title: "no id" }, score: 0.5 },
+          null,
+          { document: { id: DOC }, score: "high" },
+          { document: { id: DOC }, score: Number.NaN },
+        ],
+      }),
+    ).toEqual({
+      results: [
+        { document: { id: DOC, title: "Return policy", scope: "shared", docType: "markdown", updatedAt: "2026-12-10T08:00:00Z" }, score: 0.9 },
+        null,
+        null,
+        { document: { id: DOC } },
+        { document: { id: DOC } },
+      ],
+    });
+    expect(mapKnowledgeSearch({ results: [] })).toEqual({ results: [] });
+    for (const raw of [null, {}, { results: "x" }, { documents: [] }]) expect(mapKnowledgeSearch(raw)).toEqual({});
   });
 });
 
