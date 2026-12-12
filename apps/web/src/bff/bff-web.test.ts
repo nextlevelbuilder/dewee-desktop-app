@@ -750,8 +750,12 @@ describe("transport", () => {
             currency: "USD",
             breakdown_group_by: "agent",
             total_cost: 3.25,
-            breakdown: [{ key: "a1", total_cost: 3.25 }],
+            breakdown: [
+              { key: "a1", total_cost: 3 },
+              { key: "a2", total_cost: 0.25 },
+            ],
           }),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [{ key: "lan-bot", id: "a1", name: "Lan Bot" }] }),
         "GET /bff/api/workspaces/ws_1/usage/caps": () =>
           Response.json({
             policies: [
@@ -774,7 +778,10 @@ describe("transport", () => {
         spent: 3.25,
         currency: "USD",
         periodStart: "2026-12-01T00:00:00Z",
-        breakdown: [{ id: "a1", kind: "agent", amount: 3.25 }],
+        breakdown: [
+          { id: "a1", kind: "agent", amount: 3, label: "Lan Bot" },
+          { id: "a2", kind: "agent", amount: 0.25 },
+        ],
       });
       expect(await t.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: 20 });
       const sent = bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage"));
@@ -782,6 +789,35 @@ describe("transport", () => {
         ["GET", usage],
         ["GET", "/bff/api/workspaces/ws_1/usage/caps"],
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      const { parts, bff } = await boot({
+        "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        [`GET ${usage}`]: () => Response.json({ breakdown_group_by: "agent", total_cost: 1, breakdown: [{ key: "a1", total_cost: 1 }] }),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ error: { code: "forbidden", message: "No." } }, { status: 403 }),
+        "GET /bff/api/workspaces/ws_1/usage/caps": () => Response.json({ error: { code: "forbidden", message: "No." } }, { status: 403 }),
+      });
+      const caps = parts.parts.capabilities;
+      await vi.waitFor(() => expect(caps.get("usage")).toBe("live"));
+      const reads = () => bff.calls.filter((c) => c.path.endsWith("/capabilities")).length;
+      const before = reads();
+      for (let i = 0; i < 3; i++)
+        await expect(parts.parts.transport.request("quota.usage")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      expect(caps.get("usage")).toBe("live");
+      // The usage read itself still answers, unlabelled when the agent list cannot be read.
+      expect(await parts.parts.transport.request("usage.summary")).toEqual({
+        spent: 1,
+        breakdown: [{ id: "a1", kind: "agent", amount: 1 }],
+      });
     } finally {
       vi.useRealTimers();
     }

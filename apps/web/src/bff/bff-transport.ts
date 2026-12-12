@@ -8,6 +8,7 @@
  */
 import {
   AGENT_KEY,
+  agentNamesById,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -249,8 +250,14 @@ export class BffTransport implements Transport {
       // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
       // admin read; anyone else gets the server's refusal, which the screen explains).
       case "usage.summary": {
+        const ws = await this.workspacePath(fresh);
         const query = new URLSearchParams({ ...currentMonthUsageQuery() }).toString();
-        return mapUsageSummary(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage?${query}`, undefined, signal)) as T;
+        // Agent names label the breakdown when the agent list can be read; usage never waits on it failing.
+        const [usage, names] = await Promise.all([
+          this.client.json("GET", `${ws}/usage?${query}`, undefined, signal),
+          this.client.json("GET", `${ws}/agents`, undefined, signal).then(agentNamesById, () => undefined),
+        ]);
+        return mapUsageSummary(usage, names) as T;
       }
       case "quota.usage":
         return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;

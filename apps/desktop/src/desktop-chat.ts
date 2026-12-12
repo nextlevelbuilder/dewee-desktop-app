@@ -8,6 +8,7 @@
 import type { SignInSession } from "@dewee/app-core";
 import {
   AGENT_KEY,
+  agentNamesById,
   ClientError,
   type ClientMethod,
   chatErrorShape,
@@ -309,8 +310,14 @@ export function createDesktopChat(
         // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
         // admin read; anyone else gets the server's refusal, which the screen explains).
         case "usage.summary": {
+          const workspaceId = await workspace(signal);
           const { from, to, group_by: groupBy } = currentMonthUsageQuery();
-          return mapUsageSummary(await relay.usage({ workspaceId: await workspace(signal), from, to, groupBy }, { signal })) as T;
+          // Agent names label the breakdown when the agent list can be read; usage never waits on it failing.
+          const [usage, names] = await Promise.all([
+            relay.usage({ workspaceId, from, to, groupBy }, { signal }),
+            relay.agents(workspaceId, { signal }).then(agentNamesById, () => undefined),
+          ]);
+          return mapUsageSummary(usage, names) as T;
         }
         case "quota.usage":
           return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;

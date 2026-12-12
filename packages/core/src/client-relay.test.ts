@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { classifyError } from "./classify-error";
 import {
+  agentNamesById,
   chatErrorShape,
   currentMonthUsageQuery,
   HISTORY_PAST_END,
@@ -450,6 +451,23 @@ describe("usage reads", () => {
         { id: UNATTRIBUTED_USAGE, kind: "other", amount: 2.5 },
       ],
     });
+  });
+
+  it("labels an agent's row from the agent list by its id, and only a listed agent's", () => {
+    const names = agentNamesById({
+      agents: [
+        { key: "lan-bot", id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", name: "Lan Bot" },
+        { key: "no-id", name: "No id" },
+        { key: "blank", id: "x1", name: "  " },
+        "agent",
+      ],
+    });
+    expect([...names]).toEqual([["0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", "Lan Bot"]]);
+    expect(mapUsageSummary(usage, names).breakdown).toEqual([
+      { id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", kind: "agent", amount: 10, label: "Lan Bot" },
+      { id: UNATTRIBUTED_USAGE, kind: "other", amount: 2.5 },
+    ]);
+    expect(agentNamesById(null).size).toBe(0);
   });
 
   it("reports no breakdown for another grouping or a breakdown that is not a list", () => {

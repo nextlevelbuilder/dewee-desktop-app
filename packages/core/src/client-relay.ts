@@ -318,14 +318,28 @@ export const UNATTRIBUTED_USAGE = "unattributed";
 const amount = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
 
 /**
+ * Agent names by the agent's id, from the relay's agent list (`GET …/agents`, which carries
+ * each agent's `id` beside its `key`). Usage breakdowns name agents by that id only.
+ */
+export function agentNamesById(raw: unknown): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const a of list(raw, "agents")) {
+    const id = isRec(a) ? str(a.id) : undefined;
+    const name = isRec(a) ? str(a.name)?.trim() : undefined;
+    if (id && name) names.set(id, name);
+  }
+  return names;
+}
+
+/**
  * The relay's usage answer (`GET …/usage`) in the shape the Usage screen reads
  * (`usage.summary`). Only what the answer says is carried: the period start, the currency, the
- * total cost and, for a breakdown by agent, each agent's cost under its id (the relay names no
- * agent, so no label is invented). Requests and errors are not tasks, so accepted and failed
- * tasks stay unreported. An answer without a total cost maps to an empty record, which the
- * screen reports as unreadable.
+ * total cost and, for a breakdown by agent, each agent's cost under its id, labelled from
+ * `names` (see `agentNamesById`) when the agent is listed there; nothing else is invented.
+ * Requests and errors are not tasks, so accepted and failed tasks stay unreported. An answer
+ * without a total cost maps to an empty record, which the screen reports as unreadable.
  */
-export function mapUsageSummary(raw: unknown): Record<string, unknown> {
+export function mapUsageSummary(raw: unknown, names: ReadonlyMap<string, string> = new Map()): Record<string, unknown> {
   if (!isRec(raw)) return {};
   const spent = amount(raw.total_cost);
   if (spent === undefined) return {};
@@ -339,7 +353,9 @@ export function mapUsageSummary(raw: unknown): Record<string, unknown> {
       if (!isRec(row) || typeof row.key !== "string") return [];
       const cost = amount(row.total_cost);
       if (cost === undefined) return [];
-      return [row.key === "" ? { id: UNATTRIBUTED_USAGE, kind: "other", amount: cost } : { id: row.key, kind: "agent", amount: cost }];
+      if (row.key === "") return [{ id: UNATTRIBUTED_USAGE, kind: "other", amount: cost }];
+      const label = names.get(row.key);
+      return [{ id: row.key, kind: "agent", amount: cost, ...(label ? { label } : {}) }];
     });
   }
   return out;

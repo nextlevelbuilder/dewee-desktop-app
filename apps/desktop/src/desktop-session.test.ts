@@ -617,7 +617,14 @@ describe("desktop chat over the relay", () => {
       const host = fakeHost({
         auth_session: ready(),
         client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
-        client_usage: () => ({ from: "2026-12-01T00:00:00Z", currency: "USD", breakdown_group_by: "agent", total_cost: 4, breakdown: [] }),
+        client_usage: () => ({
+          from: "2026-12-01T00:00:00Z",
+          currency: "USD",
+          breakdown_group_by: "agent",
+          total_cost: 4,
+          breakdown: [{ key: "a1", total_cost: 4 }],
+        }),
+        client_agents: () => ({ agents: [{ key: "lan-bot", id: "a1", name: "Lan Bot" }] }),
         client_usage_caps: () => ({ policies: [], utilization: [] }),
       });
       const { transport, capabilities } = await createDesktopSession(host.bridge);
@@ -626,7 +633,7 @@ describe("desktop chat over the relay", () => {
         spent: 4,
         currency: "USD",
         periodStart: "2026-12-01T00:00:00Z",
-        breakdown: [],
+        breakdown: [{ id: "a1", kind: "agent", amount: 4, label: "Lan Bot" }],
       });
       expect(await transport.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: null });
       expect(host.calls.find((c) => c.command === "client_usage")?.args).toEqual({
@@ -636,6 +643,23 @@ describe("desktop chat over the relay", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: () => ({ currency: "USD", breakdown_group_by: "agent", total_cost: 1, breakdown: [] }),
+      client_usage_caps: reject({ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    for (let i = 0; i < 3; i++) {
+      await expect(transport.request("quota.usage")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(await transport.request("usage.summary")).toMatchObject({ spent: 1 });
+    }
+    await vi.waitFor(() => expect(host.capabilityReads.length).toBe(2));
+    expect(capabilities.get("usage")).toBe("live");
   });
 
   it("hands a usage refusal or the group switched off to the screen as the host reports it", async () => {
