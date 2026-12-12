@@ -1420,6 +1420,13 @@ async fn the_activity_read_sends_only_checked_queries() {
         ..activity()
     };
     h.manager.activity(&rolled, None).await.unwrap();
+    // The end of a day written as `24:00:00` is taken, as the server's date parser reads it.
+    let midnight = ActivityRequest {
+        from: Some("2026-12-02T00:00:00Z".into()),
+        to: Some("2026-12-01T24:00:00.000Z".into()),
+        ..activity()
+    };
+    h.manager.activity(&midnight, None).await.unwrap();
     let base = "/api/client/v1/workspaces/ws_acme/activity";
     assert_eq!(
         h.server.with(|s| s.inventory_reads.clone()),
@@ -1428,6 +1435,7 @@ async fn the_activity_read_sends_only_checked_queries() {
             format!("{base}?from=2026-12-01&to=2026-12-01&outcome=denied&actor=Lan+B%C3%ACnh&action=client.connector.reconnect&cursor={long_cursor}&limit=100"),
             format!("{base}?from=2026-12-01T16%3A00%3A00.900%2B07%3A00&to=2026-12-01T09%3A00%3A00.1Z&limit=1"),
             format!("{base}?from=2026-02-31&to=2026-03-03"),
+            format!("{base}?from=2026-12-02T00%3A00%3A00Z&to=2026-12-01T24%3A00%3A00.000Z"),
         ]
     );
 
@@ -1471,7 +1479,10 @@ async fn the_activity_read_sends_only_checked_queries() {
         over("from", "2026-12-01T09:00:00"),
         over("from", "2026-13-01"),
         over("from", "2026-12-00"),
-        over("to", "2026-12-01T24:00:00Z"),
+        over("to", "2026-12-01T24:00:01Z"),
+        over("to", "2026-12-01T24:01:00Z"),
+        over("to", "2026-12-01T24:00:00.5Z"),
+        over("to", "2026-12-01T25:00:00Z"),
         over("to", "2026-12-01T09:60:00Z"),
         over("to", "2026-12-01T09:00:00.Z"),
         over("to", "2026-12-01T09:00:00.1234567890Z"),
@@ -1480,6 +1491,8 @@ async fn the_activity_read_sends_only_checked_queries() {
         over("outcome", "allowed"),
         over("outcome", "Denied"),
         over("actor", ""),
+        over("actor", "   "),
+        over("actor", "\u{3000} "),
         over("actor", long_actor.as_str()),
         over("actor", "a\nb"),
         over("action", ""),

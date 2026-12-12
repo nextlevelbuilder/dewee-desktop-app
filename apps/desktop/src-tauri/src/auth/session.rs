@@ -2140,16 +2140,22 @@ fn activity_bound(value: &str, end: bool) -> Option<i64> {
         digits(&b[14..16])?,
         digits(&b[17..19])?,
     );
-    if hour > 23 || minute > 59 || second > 59 {
+    if hour > 24 || minute > 59 || second > 59 {
         return None;
     }
     let mut rest = &b[19..];
+    let mut whole = true;
     if rest.first() == Some(&b'.') {
         let fraction = rest[1..].iter().take_while(|c| c.is_ascii_digit()).count();
         if !(1..=9).contains(&fraction) {
             return None;
         }
+        whole = rest[1..=fraction].iter().all(|&c| c == b'0');
         rest = &rest[1 + fraction..];
+    }
+    // `24:00:00` is the end of the day, as the server's date parser reads it; nothing later.
+    if hour == 24 && (minute != 0 || second != 0 || !whole) {
+        return None;
     }
     let offset = match rest {
         [b'Z'] => 0,
@@ -2214,7 +2220,11 @@ fn activity_query(request: &ActivityRequest) -> Result<Vec<(&'static str, String
     }
     if let Some(actor) = &request.actor {
         let count = actor.chars().count();
-        if !(1..=128).contains(&count) || actor.chars().any(char::is_control) {
+        // The server reads a value that is only whitespace as absent: refused here instead.
+        if !(1..=128).contains(&count)
+            || actor.trim().is_empty()
+            || actor.chars().any(char::is_control)
+        {
             return Err(ClientError::invalid("invalid actor"));
         }
         query.push(("actor", actor.clone()));

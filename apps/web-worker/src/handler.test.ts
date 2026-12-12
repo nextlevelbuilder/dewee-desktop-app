@@ -1151,10 +1151,14 @@ describe("relay allowlist", () => {
     ["GET", "/bff/api/workspaces/ws_1/activity?outcome=failed&outcome=denied", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=yesterday", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:61:00Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:00:01Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:00:00.5Z", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T00:00:00", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-02&to=2026-12-01", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T10:00:00Z&to=2026-12-01T09:59:59Z", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?actor=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=%20%20%20", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=%E3%80%80%20", 400],
     ["GET", `/bff/api/workspaces/ws_1/activity?actor=${"a".repeat(129)}`, 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?actor=a%0Ab", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?action=email%20send", 400],
@@ -1400,6 +1404,8 @@ describe("relay allowlist", () => {
     expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.123%2B07:00&limit=1")).status).toBe(200);
     // Within one second the bounds are equal, as the upstream compares them.
     expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.900Z&to=2026-12-01T09:00:00.100Z")).status).toBe(200);
+    // The end of a day written as `24:00:00` is taken, as the upstream's date parser reads it.
+    expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-02T00:00:00Z&to=2026-12-01T24:00:00.000Z")).status).toBe(200);
     expect(h.upstream.callsTo(activity).map((call) => [call.method, call.path])).toEqual([
       ["GET", `${activity}?outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9`],
       ["GET", activity],
@@ -1409,6 +1415,7 @@ describe("relay allowlist", () => {
       ],
       ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.123%2B07%3A00&limit=1`],
       ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.900Z&to=2026-12-01T09%3A00%3A00.100Z`],
+      ["GET", `${activity}?from=2026-12-02T00%3A00%3A00Z&to=2026-12-01T24%3A00%3A00.000Z`],
     ]);
   });
 

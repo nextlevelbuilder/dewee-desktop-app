@@ -245,7 +245,8 @@ function activityQuery(search: URLSearchParams): string | null {
     from: (v) => Number.isFinite(activityBound(v, "start")),
     to: (v) => Number.isFinite(activityBound(v, "end")),
     outcome: (v) => ACTIVITY_OUTCOMES.has(v),
-    actor: (v) => /^[^\p{Cc}]{1,128}$/u.test(v),
+    // The upstream reads a value that is only whitespace as absent: refused here instead.
+    actor: (v) => /^[^\p{Cc}]{1,128}$/u.test(v) && v.trim() !== "",
     action: (v) => /^[A-Za-z0-9_.:-]{1,128}$/.test(v),
     cursor: (v) => /^[A-Za-z0-9_-]{1,200}$/.test(v),
     limit: (v) => /^\d{1,3}$/.test(v) && Number(v) >= 1 && Number(v) <= 100,
