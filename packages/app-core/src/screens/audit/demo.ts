@@ -1,79 +1,65 @@
-import type { AuditRow } from "./filter";
+import type { ActivityRow } from "./activity";
 
 /**
- * DEMO DATA: no client RPC method reads the audit log yet, so these sample
- * records render only in a demo runtime. They are created on demand so the
- * "today" times stay current.
+ * DEMO DATA: sample activity rows in the shape the server's activity read takes, rendered only in
+ * a demo runtime and loaded only by demo builds. They are created on demand so the "today" times
+ * stay current. A real server's rows come from `activity.list`.
  */
-export function demoAuditRows(now: Date = new Date()): AuditRow[] {
-  const at = (h: number, m: number, s: number, daysAgo = 0) =>
-    new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, h, m, s);
+export function demoActivityRows(now: Date = new Date()): ActivityRow[] {
+  const at = (h: number, m: number, s: number, daysAgo = 0) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, h, m, s);
+    return { time: d.toISOString(), at: d };
+  };
   return [
     {
-      id: "e1",
-      at: at(9, 16, 2),
-      actor: "Quote Agent",
-      onBehalfOf: "you",
+      ...at(9, 16, 2),
+      actor: { kind: "agent", name: "Quote Agent" },
       action: "email.send",
-      target: "Sách Bình Minh (supplier)",
-      result: "allowed",
-      detail: "approvedByYou",
-      trace: "tr_8f2a41c0",
+      target: { type: "supplier", id: "sach-binh-minh" },
+      outcome: "succeeded",
+      traceRef: "8f2a41c0-5d3e-4b7a-9c21-0e6f4a8b2d13",
     },
     {
-      id: "e2",
-      at: at(9, 12, 40),
-      actor: "Kho hàng mini-app",
-      onBehalfOf: "Quote Agent",
+      ...at(9, 12, 40),
+      actor: { kind: "app", name: "Kho hàng" },
       action: "stock.read",
-      target: "Kho HCM",
-      result: "allowed",
-      trace: "tr_8f2a41c0",
+      target: { type: "warehouse", id: "kho-hcm" },
+      outcome: "succeeded",
+      traceRef: "8f2a41c0-5d3e-4b7a-9c21-0e6f4a8b2d13",
     },
     {
-      id: "e3",
-      at: at(8, 44, 10),
-      actor: "AgentWiki (community)",
-      action: "room.read",
-      target: "# kho-hcm",
-      result: "blocked",
-      detail: "outsideGrant",
-      trace: "tr_7d31a2f9",
+      ...at(8, 44, 10),
+      actor: { kind: "agent", name: "AgentWiki" },
+      action: "room.read.denied",
+      target: { type: "room", id: "kho-hcm" },
+      outcome: "denied",
+      traceRef: "7d31a2f9-0c4b-4e8d-a1f2-3b5c6d7e8f90",
     },
     {
-      id: "e4",
-      at: at(8, 3, 11),
-      actor: "Super Agent",
-      onBehalfOf: "you",
-      action: "facebook.post",
-      target: "Nhà Sách Mây page",
-      result: "blocked",
-      detail: "deniedByYou",
-      trace: "tr_77c0b5e4",
+      ...at(8, 3, 11),
+      actor: { kind: "user", name: "Lan" },
+      action: "member.invite",
+      target: { type: "member" },
+      outcome: "succeeded",
     },
     {
-      id: "e5",
-      at: at(16, 20, 5, 1),
-      actor: "Code Agent",
-      onBehalfOf: "you",
-      action: "git.push",
-      target: "web-nhasach",
-      result: "cancelled",
-      detail: "stoppedByYou",
-      trace: "tr_5b10c7aa",
+      ...at(16, 20, 5, 1),
+      actor: { kind: "agent", name: "Code Agent" },
+      action: "git.push.failed",
+      target: { type: "repository", id: "web-nhasach" },
+      outcome: "failed",
+      traceRef: "5b10c7aa-2e3f-4a5b-8c6d-7e8f9a0b1c2d",
     },
     {
-      id: "e6",
-      at: at(15, 2, 47, 1),
-      actor: "Super Agent · office laptop",
+      ...at(15, 2, 47, 1),
+      actor: { kind: "agent", name: "Super Agent" },
       action: "desktop.click",
-      target: "Excel",
-      result: "unknown",
-      detail: "rechecked",
-      trace: "tr_6aa9d113",
+      target: { type: "app", id: "excel" },
+      outcome: "unknown",
+      traceRef: "6aa9d113-4b5c-4d6e-9f70-8a9b0c1d2e3f",
     },
   ];
 }
 
-/** Sample retention note; the server does not report audit retention to this client yet. */
+/** Sample retention note; the server does not report audit retention to this client. */
 export const DEMO_RETENTION = { en: "Sample retention: kept 1 year.", vi: "Thời hạn lưu mẫu: 1 năm." };

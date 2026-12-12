@@ -138,6 +138,32 @@ export interface ClientRelay {
   knowledgeDocument(request: { workspaceId: string; documentId: string }, options?: ReadOptions): Promise<unknown>;
   knowledgeEntities(request: { workspaceId: string; query?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   /**
+   * The activity group's read: one page of the workspace activity feed (`from`/`to` a date or
+   * RFC 3339 time, `outcome` succeeded, failed, denied or unknown, `actor`, `action`, the
+   * server's opaque `cursor`, `limit` 1 to 100). The server's JSON, unchanged.
+   */
+  activity(
+    request: {
+      workspaceId: string;
+      from?: string;
+      to?: string;
+      outcome?: string;
+      actor?: string;
+      action?: string;
+      cursor?: string;
+      limit?: number;
+    },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  /**
+   * The connectors group's reads: the workspace's MCP servers and channels, one of them
+   * (`connectorId` `mcp_<uuid>` or `channel_<uuid>`), and the installed skills or packages
+   * (`kind`). The server's JSON, unchanged. Reconnecting is not carried.
+   */
+  connectors(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  connector(request: { workspaceId: string; connectorId: string }, options?: ReadOptions): Promise<unknown>;
+  installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
+  /**
    * Send a chat turn; resolves when the turn's stream ends, after its last frame was
    * delivered. Never resent on failure.
    */
@@ -504,6 +530,10 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     knowledgeDocuments: (request, options) => read("client_knowledge_documents", { request }, options?.signal),
     knowledgeDocument: (request, options) => read("client_knowledge_document", { request }, options?.signal),
     knowledgeEntities: (request, options) => read("client_knowledge_entities", { request }, options?.signal),
+    activity: (request, options) => read("client_activity", { request }, options?.signal),
+    connectors: (workspaceId, options) => read("client_connectors", { workspaceId }, options?.signal),
+    connector: (request, options) => read("client_connector", { request }, options?.signal),
+    installed: (request, options) => read("client_installed", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
   };

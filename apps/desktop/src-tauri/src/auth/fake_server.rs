@@ -24,6 +24,8 @@ struct CodeGrant {
     computer: bool,
     usage: bool,
     knowledge: bool,
+    activity: bool,
+    connectors: bool,
 }
 
 struct RefreshEntry {
@@ -31,13 +33,15 @@ struct RefreshEntry {
     used: bool,
 }
 
-/// A sign-in: its person, and whether it was granted the `computer`, `usage` and `knowledge`
-/// scopes. A refresh keeps the scopes of the sign-in it continues.
+/// A sign-in: its person, and whether it was granted the `computer`, `usage`, `knowledge`,
+/// `activity` and `connectors` scopes. A refresh keeps the scopes of the sign-in it continues.
 struct Family {
     user: String,
     computer: bool,
     usage: bool,
     knowledge: bool,
+    activity: bool,
+    connectors: bool,
 }
 
 /// Server state and the switches tests turn.
@@ -71,6 +75,31 @@ pub struct State {
     /// switched off every knowledge read answers 404 `client_unavailable`; the other groups
     /// keep answering.
     pub knowledge_group_on: bool,
+    /// The activity group is on, so the consent grants the `activity` scope; while it is off
+    /// the scope is dropped without a word and the activity read answers 403 `scope_required`.
+    pub activity_on: bool,
+    /// The activity group is served for a sign-in that already holds the scope; while it is
+    /// switched off the activity read answers 404 `client_unavailable` and the other groups
+    /// keep answering.
+    pub activity_group_on: bool,
+    /// The person may read the Activity feed (`observability.read`); otherwise 403 `forbidden`.
+    pub activity_reader: bool,
+    /// The connectors group is on, so the consent grants the `connectors` scope; while it is
+    /// off the scope is dropped without a word and the connectors reads answer 403
+    /// `scope_required`.
+    pub connectors_on: bool,
+    /// The connectors group is served for a sign-in that already holds the scope; while it is
+    /// switched off every connectors read answers 404 `client_unavailable` and the other
+    /// groups keep answering.
+    pub connectors_group_on: bool,
+    /// The person may manage integrations (`integrations.manage`); otherwise every connectors
+    /// read answers 403 `forbidden`.
+    pub connectors_manager: bool,
+    /// The person may install packages (`packages.install`); otherwise the package inventory
+    /// answers 403 `forbidden` while the skill inventory still answers.
+    pub package_installer: bool,
+    /// The route and query of each activity and connectors read, as they arrived.
+    pub inventory_reads: Vec<String>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -148,6 +177,12 @@ impl State {
         if granted.is_some_and(|f| f.knowledge) {
             scope.push_str(" knowledge");
         }
+        if granted.is_some_and(|f| f.activity) {
+            scope.push_str(" activity");
+        }
+        if granted.is_some_and(|f| f.connectors) {
+            scope.push_str(" connectors");
+        }
         json!({
             "access_token": access, "token_type": "Bearer", "expires_in": 900,
             "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": scope,
@@ -206,6 +241,14 @@ impl FakeServer {
                 knowledge_on: true,
                 knowledge_reader: true,
                 knowledge_group_on: true,
+                activity_on: true,
+                activity_group_on: true,
+                activity_reader: true,
+                connectors_on: true,
+                connectors_group_on: true,
+                connectors_manager: true,
+                package_installer: true,
+                inventory_reads: Vec::new(),
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -275,7 +318,7 @@ impl FakeServer {
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").map(String::as_str)
-                == Some("workspaces chat computer usage knowledge");
+                == Some("workspaces chat computer usage knowledge activity connectors");
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -294,6 +337,8 @@ impl FakeServer {
                     computer: s.computer_use_on,
                     usage: s.usage_on,
                     knowledge: s.knowledge_on,
+                    activity: s.activity_on,
+                    connectors: s.connectors_on,
                 },
             );
             code
@@ -373,6 +418,8 @@ impl FakeServer {
                     computer: grant.computer,
                     usage: grant.usage,
                     knowledge: grant.knowledge,
+                    activity: grant.activity,
+                    connectors: grant.connectors,
                 },
             );
             Some(s.issue(&family))
@@ -457,11 +504,12 @@ impl FakeServer {
         let (route, query) = target.split_once('?').unwrap_or((target, ""));
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
-            s.families
-                .get(family)
-                .map(|f| (f.user.clone(), f.computer, f.usage, f.knowledge))
+            s.families.get(family).map(|f| {
+                let groups = (f.usage, f.knowledge, f.activity, f.connectors);
+                (f.user.clone(), f.computer, groups)
+            })
         });
-        let Some((user, computer, usage, knowledge)) = user else {
+        let Some((user, computer, (usage, knowledge, activity, connectors))) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
         let hold = self.with(|s| {
@@ -541,6 +589,36 @@ impl FakeServer {
                 &error("forbidden", "Your workspace role does not allow this."),
             )
             .await;
+        }
+        // The activity and connectors groups: the group switch, then the scope, then the role.
+        let group = tail.and_then(|t| match t {
+            "activity" => Some("activity"),
+            "connectors" | "installed" => Some("connectors"),
+            _ if t.starts_with("connectors/") => Some("connectors"),
+            _ => None,
+        });
+        if let Some(group) = group {
+            let (served, granted, allowed) = if group == "activity" {
+                let s = self.with(|s| (s.activity_group_on, s.activity_reader));
+                (s.0, activity, s.1)
+            } else {
+                let s = self.with(|s| (s.connectors_group_on, s.connectors_manager));
+                (s.0, connectors, s.1)
+            };
+            if !served {
+                return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
+            }
+            if !granted {
+                return respond(stream, 403, &error("scope_required", "Sign in again.")).await;
+            }
+            if !allowed {
+                return respond(
+                    stream,
+                    403,
+                    &error("forbidden", "Your workspace role does not allow this."),
+                )
+                .await;
+            }
         }
         if tail.is_some_and(|t| t.starts_with("computer/")) && !computer {
             return respond(
@@ -633,6 +711,51 @@ impl FakeServer {
                     _ => respond(stream, 404, &error("not_found", "Not found.")).await,
                 }
             }
+            // The activity and connectors groups, shaped as the server answers: one activity row
+            // with a further page, one MCP server needing reconnecting, and per-kind inventories.
+            ("GET", Some(t)) if group.is_some() => {
+                self.with(|s| s.inventory_reads.push(target.to_string()));
+                let connector = json!({ "id": FAKE_CONNECTOR, "kind": "mcp", "name": "Sheets", "transport": "streamable-http", "enabled": true, "status": "authorization_required", "needs_reconnect": true });
+                match t {
+                    "activity" => {
+                        let row = json!({ "at": "2026-12-12T09:16:02Z", "actor_chain": [{ "kind": "user", "id": "u_1", "name": "Lan" }], "action": "email.send", "target": { "type": "chat" }, "outcome": "unknown" });
+                        respond(
+                            stream,
+                            200,
+                            &json!({ "rows": [row], "next_cursor": "eyJwIjoyfQ" }),
+                        )
+                        .await
+                    }
+                    "connectors" => {
+                        respond(stream, 200, &json!({ "connectors": [connector] })).await
+                    }
+                    "installed" if query == "kind=skill" => {
+                        let skill = json!({ "name": "pdf", "version": "3", "source": "workspace", "status": "active" });
+                        respond(stream, 200, &json!({ "items": [skill] })).await
+                    }
+                    "installed" if query == "kind=package" => {
+                        if !self.with(|s| s.package_installer) {
+                            return respond(
+                                stream,
+                                403,
+                                &error("forbidden", "Your workspace role does not allow this."),
+                            )
+                            .await;
+                        }
+                        respond(
+                            stream,
+                            200,
+                            &json!({ "items": [], "unavailable_sources": ["pip"] }),
+                        )
+                        .await
+                    }
+                    _ if t == format!("connectors/{FAKE_CONNECTOR}") && query.is_empty() => {
+                        let detail = json!({ "connector": connector, "tools_reported": false });
+                        respond(stream, 200, &detail).await
+                    }
+                    _ => respond(stream, 404, &error("not_found", "Not found.")).await,
+                }
+            }
             // The run status of one conversation, under its encoded key: `old` stands for a
             // server whose Gateway cannot tell, and any other key for another member's session.
             ("GET", Some(t)) if t.starts_with("sessions/") && t.ends_with("/status") => {
@@ -720,6 +843,9 @@ pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
 
 /// The one Knowledge Base document the fake server holds.
 pub const FAKE_DOCUMENT: &str = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+
+/// The one connector the fake server holds: an MCP server.
+pub const FAKE_CONNECTOR: &str = "mcp_0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
 
 fn error(code: &str, message: &str) -> Value {
     json!({ "error": { "code": code, "message": message } })

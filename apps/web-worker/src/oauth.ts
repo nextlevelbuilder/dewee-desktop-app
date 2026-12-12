@@ -7,10 +7,11 @@ import { base64url } from "./http";
 
 export const CLIENT_ID = "dewee-chat-web";
 /**
- * `usage` and `knowledge` are route group scopes: the server grants each only while its group
- * is on and otherwise leaves it out without an error, so the sign-in works either way.
+ * `usage`, `knowledge`, `activity` and `connectors` are route group scopes: the server grants
+ * each only while its group is on and otherwise leaves it out without an error, so the sign-in
+ * works either way.
  */
-export const SCOPE = "workspaces chat usage knowledge";
+export const SCOPE = "workspaces chat usage knowledge activity connectors";
 export const CALLBACK_PATH = "/bff/auth/callback";
 export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */

@@ -439,6 +439,14 @@ describe("desktop session", () => {
         relay.knowledgeDocument({ workspaceId: "ws_acme", documentId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
     ],
     ["knowledge entities", "client_knowledge_entities", (relay, signal) => relay.knowledgeEntities({ workspaceId: "ws_acme" }, { signal })],
+    ["activity", "client_activity", (relay, signal) => relay.activity({ workspaceId: "ws_acme" }, { signal })],
+    ["connectors", "client_connectors", (relay, signal) => relay.connectors("ws_acme", { signal })],
+    [
+      "connector",
+      "client_connector",
+      (relay, signal) => relay.connector({ workspaceId: "ws_acme", connectorId: "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    ["installed", "client_installed", (relay, signal) => relay.installed({ workspaceId: "ws_acme", kind: "skill" }, { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -815,6 +823,136 @@ describe("desktop chat over the relay", () => {
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
     expect(capabilities.get("knowledge")).toBe("gated");
     expect(capabilities.reason("knowledge")).toBe("scope-required");
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
+  });
+
+  const MCP = `mcp_${DOC}`;
+
+  it("reads the activity feed and the connector inventory for the Audit log and Connectors screens through the host", async () => {
+    const row = {
+      at: "2026-12-12T09:16:02Z",
+      actor_chain: [{ kind: "agent", id: "a_1" }],
+      action: "tool.call",
+      target: { type: "chat" },
+      outcome: "failed",
+    };
+    const connector = {
+      id: MCP,
+      kind: "mcp",
+      name: "Sheets",
+      transport: "stdio",
+      enabled: true,
+      status: "enabled",
+      needs_reconnect: false,
+    };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, activity: { state: "on" }, connectors: { state: "on" } } }),
+      client_activity: (args) =>
+        (args?.request as { cursor?: string } | undefined)?.cursor ? { rows: [] } : { rows: [row], next_cursor: "eyJwIjoyfQ" },
+      client_connectors: () => ({ connectors: [connector] }),
+      client_installed: (args) =>
+        (args?.request as { kind?: string } | undefined)?.kind === "package"
+          ? { items: [], unavailable_sources: ["npm"] }
+          : { items: [{ name: "pdf", version: "3", source: "workspace", status: "disabled" }], truncated: true },
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("audit")).toBe("live"));
+    expect(capabilities.get("plugins")).toBe("live");
+    expect(await transport.request("activity.list")).toEqual({
+      rows: [
+        {
+          at: "2026-12-12T09:16:02Z",
+          actors: [{ kind: "agent", id: "a_1" }],
+          action: "tool.call",
+          target: { type: "chat" },
+          outcome: "failed",
+        },
+      ],
+      nextCursor: "eyJwIjoyfQ",
+    });
+    expect(await transport.request("activity.list", { outcome: "failed", cursor: "eyJwIjoyfQ" })).toEqual({ rows: [] });
+    expect(await transport.request("connectors.list")).toEqual({
+      connectors: [{ id: MCP, kind: "mcp", name: "Sheets", transport: "stdio", enabled: true, status: "enabled", needsReconnect: false }],
+    });
+    expect(await transport.request("installed.list", { kind: "skill" })).toEqual({
+      items: [{ name: "pdf", version: "3", source: "workspace", status: "disabled" }],
+      truncated: true,
+    });
+    expect(await transport.request("installed.list", { kind: "package" })).toEqual({ items: [], unavailableSources: ["npm"] });
+    const sent = host.calls
+      .filter((c) => ["client_activity", "client_connectors", "client_installed"].includes(c.command))
+      .map((c) => [c.command, c.args?.request ?? c.args?.workspaceId]);
+    expect(sent).toEqual([
+      ["client_activity", { workspaceId: "ws_acme", limit: 50 }],
+      ["client_activity", { workspaceId: "ws_acme", outcome: "failed", limit: 50, cursor: "eyJwIjoyfQ" }],
+      ["client_connectors", "ws_acme"],
+      ["client_installed", { workspaceId: "ws_acme", kind: "skill" }],
+      ["client_installed", { workspaceId: "ws_acme", kind: "package" }],
+    ]);
+  });
+
+  it("refuses an activity or installed read with a malformed outcome, cursor or kind before asking the host", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_activity: () => ({ rows: [] }),
+      client_installed: () => ({ items: [] }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params] of [
+      ["activity.list", { outcome: "allowed" }],
+      ["activity.list", { cursor: "a/b" }],
+      ["installed.list", {}],
+      ["installed.list", { kind: "plugin" }],
+    ] as const) {
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command === "client_activity" || c.command === "client_installed")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden", status: 403 } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+  ])("hands an activity or connectors refusal %j to the screen as %s, without a retry", async (error, kind) => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_activity: reject(error),
+      client_connectors: reject(error),
+      client_installed: reject(error),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params, command] of [
+      ["activity.list", undefined, "client_activity"],
+      ["connectors.list", undefined, "client_connectors"],
+      ["installed.list", { kind: "package" }, "client_installed"],
+    ] as const) {
+      const err = await transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+      // The refusal came from the host's own command, not from a method left unmapped.
+      expect(host.calls.filter((c) => c.command === command)).toHaveLength(1);
+    }
+  });
+
+  it("keeps the Audit log and Connectors screens gated when the sign-in was not granted their scopes", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({
+        features: {
+          chat: { state: "on" },
+          activity: { state: "scope_required", reason: "scope_required" },
+          connectors: { state: "scope_required", reason: "scope_required" },
+        },
+      }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    for (const id of ["audit", "plugins"] as const) {
+      expect(capabilities.get(id)).toBe("gated");
+      expect(capabilities.reason(id)).toBe("scope-required");
+    }
     expect(await transport.request("agents.list")).toEqual({ agents: [] });
   });
 

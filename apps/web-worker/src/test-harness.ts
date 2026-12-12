@@ -96,7 +96,7 @@ export class FakeUpstream {
       expires_in: this.expiresIn,
       refresh_token: `dfr_refresh_${this.counter}`,
       refresh_expires_in: 2_592_000,
-      scope: "workspaces chat usage knowledge",
+      scope: "workspaces chat usage knowledge activity connectors",
     });
   }
 

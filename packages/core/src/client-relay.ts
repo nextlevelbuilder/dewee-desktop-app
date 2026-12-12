@@ -528,3 +528,176 @@ export function mapKnowledgeDocumentDetail(raw: unknown): Record<string, unknown
   const document = isRec(raw) ? mapKnowledgeDocument(raw.document) : undefined;
   return document ? { document } : {};
 }
+
+/**
+ * An activity row's outcome as the server derives it from the row's action. `unknown` is a real
+ * answer (the action names no result), not a failed read.
+ */
+export const ACTIVITY_OUTCOMES = ["succeeded", "failed", "denied", "unknown"] as const;
+export type ActivityOutcome = (typeof ACTIVITY_OUTCOMES)[number];
+
+/** Activity rows per page of the Audit log. The relay's cursor carries its own page number. */
+export const ACTIVITY_PAGE = 50;
+
+/** The relay's opaque activity cursor, in its shape; it is never decoded here. */
+export const ACTIVITY_CURSOR = /^[A-Za-z0-9_-]{1,200}$/;
+
+const invalidRead = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
+
+/** The query of one activity read (`GET …/activity`), under the relay's key names. */
+export interface ActivityQuery {
+  outcome?: ActivityOutcome;
+  limit: number;
+  cursor?: string;
+}
+
+/**
+ * `activity.list` params (`{outcome?, cursor?}`) as a relay query. An outcome outside
+ * `ACTIVITY_OUTCOMES` or a cursor outside the relay's shape is refused before any request. The
+ * page size is always `ACTIVITY_PAGE`; the screen keys each list by its outcome, so a cursor
+ * goes out with the filter it was made for.
+ */
+export function activityQuery(raw: unknown): ActivityQuery {
+  const p = isRec(raw) ? raw : {};
+  const query: ActivityQuery = { limit: ACTIVITY_PAGE };
+  if (p.outcome !== undefined) {
+    const outcome = ACTIVITY_OUTCOMES.find((o) => o === p.outcome);
+    if (!outcome) throw invalidRead("This result filter is not valid.");
+    query.outcome = outcome;
+  }
+  if (p.cursor !== undefined) {
+    if (typeof p.cursor !== "string" || !ACTIVITY_CURSOR.test(p.cursor)) throw invalidRead("The position to read from is not valid.");
+    query.cursor = p.cursor;
+  }
+  return query;
+}
+
+/** The query string of an activity read, in a fixed key order. */
+export function activitySearch(query: ActivityQuery): string {
+  const out = new URLSearchParams();
+  if (query.outcome) out.set("outcome", query.outcome);
+  out.set("limit", String(query.limit));
+  if (query.cursor) out.set("cursor", query.cursor);
+  return out.toString();
+}
+
+/** One actor of a row: its kind, and its id and display name when the server sent them. */
+function mapActivityActor(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw) || typeof raw.kind !== "string") return undefined;
+  const out: Record<string, unknown> = { kind: raw.kind };
+  if (typeof raw.id === "string") out.id = raw.id;
+  if (typeof raw.name === "string") out.name = raw.name;
+  return out;
+}
+
+/**
+ * One relay activity row in the shape the Audit log reads. A field is carried only when the
+ * relay sent it in its type, so a missing trace or target id stays missing. An empty action or
+ * target type is carried (a system event may name no target type); a row whose time, action,
+ * target type or outcome is not a string is malformed.
+ */
+function mapActivityRow(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw) || typeof raw.at !== "string" || typeof raw.action !== "string" || typeof raw.outcome !== "string") return undefined;
+  const target = isRec(raw.target) && typeof raw.target.type === "string" ? raw.target : undefined;
+  if (!target) return undefined;
+  const actors = Array.isArray(raw.actor_chain) ? raw.actor_chain.flatMap((a) => mapActivityActor(a) ?? []) : [];
+  const out: Record<string, unknown> = {
+    at: raw.at,
+    actors,
+    action: raw.action,
+    target: typeof target.id === "string" ? { type: target.type, id: target.id } : { type: target.type },
+    outcome: raw.outcome,
+  };
+  if (typeof raw.trace_ref === "string") out.traceRef = raw.trace_ref;
+  return out;
+}
+
+/**
+ * Maps each entry of a relay list in place. An entry the mapper cannot read stays as `null`, so
+ * the screen still sees it and a list made only of such entries reads as an unreadable reply,
+ * never as an empty one.
+ */
+function keepPlace(map: (raw: unknown) => Record<string, unknown> | undefined) {
+  return (raw: unknown): Record<string, unknown> | null => map(raw) ?? null;
+}
+
+/**
+ * The relay's activity page (`GET …/activity`) as `activity.list` reads it:
+ * `{rows, nextCursor?, unavailableSources?}`. No `next_cursor` means the last page;
+ * `unavailable_sources` names a log the server could not read, so the page holds only the
+ * other one. An answer without a row list maps to an empty record (unreadable).
+ */
+export function mapActivityPage(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.rows)) return {};
+  const out: Record<string, unknown> = { rows: raw.rows.map(keepPlace(mapActivityRow)) };
+  const next = str(raw.next_cursor);
+  if (next !== undefined && ACTIVITY_CURSOR.test(next)) out.nextCursor = next;
+  if (Array.isArray(raw.unavailable_sources)) {
+    out.unavailableSources = raw.unavailable_sources.filter((s): s is string => typeof s === "string");
+  }
+  return out;
+}
+
+/** A connector id as the relay takes it: an MCP server or a channel, by its UUID. */
+export const CONNECTOR_ID = /^(mcp|channel)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The two inventories `GET …/installed` reads: the workspace's skills, or its runtime's packages. */
+export const INSTALLED_KINDS = ["skill", "package"] as const;
+export type InstalledKind = (typeof INSTALLED_KINDS)[number];
+
+/** `installed.list` params (`{kind}`): the kind, checked, or a refusal before any request. */
+export function installedKindOf(raw: unknown): InstalledKind {
+  const kind = INSTALLED_KINDS.find((k) => isRec(raw) && k === raw.kind);
+  if (!kind) throw invalidRead("Choose skills or packages.");
+  return kind;
+}
+
+/**
+ * One relay connector in the shape the Connectors screen reads. The server's status word is
+ * carried as sent (the screen reads one it does not know as unknown); a row without an id, kind,
+ * name, transport, `enabled` or status is malformed. `needs_reconnect` is true only when sent true.
+ */
+function mapConnector(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw)) return undefined;
+  const { id, kind, name, transport, enabled, status } = raw;
+  if (typeof id !== "string" || !CONNECTOR_ID.test(id) || typeof kind !== "string" || typeof name !== "string") return undefined;
+  if (typeof transport !== "string" || typeof enabled !== "boolean" || typeof status !== "string") return undefined;
+  const out: Record<string, unknown> = { id, kind, name, transport, enabled, status, needsReconnect: raw.needs_reconnect === true };
+  if (typeof raw.last_error_code === "string") out.lastErrorCode = raw.last_error_code;
+  return out;
+}
+
+/**
+ * The relay's connector list (`GET …/connectors`) as `connectors.list` reads it:
+ * `{connectors, truncated?}`. `truncated` says the server listed only part of a source. An
+ * answer without a connector list maps to an empty record (unreadable).
+ */
+export function mapConnectors(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.connectors)) return {};
+  const connectors = raw.connectors.map(keepPlace(mapConnector));
+  return raw.truncated === true ? { connectors, truncated: true } : { connectors };
+}
+
+/** One installed skill or package; a row without its four strings is malformed. */
+function mapInstalledItem(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw)) return undefined;
+  const { name, version, source, status } = raw;
+  if (typeof name !== "string" || typeof version !== "string" || typeof source !== "string" || typeof status !== "string") return undefined;
+  return { name, version, source, status };
+}
+
+/**
+ * The relay's installed inventory (`GET …/installed?kind=`) as `installed.list` reads it:
+ * `{items, truncated?, unavailableSources?}`. `unavailable_sources` (packages only) names the
+ * package managers whose listing failed, so their packages are unknown rather than absent. An
+ * answer without an item list maps to an empty record (unreadable).
+ */
+export function mapInstalled(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.items)) return {};
+  const out: Record<string, unknown> = { items: raw.items.map(keepPlace(mapInstalledItem)) };
+  if (raw.truncated === true) out.truncated = true;
+  if (Array.isArray(raw.unavailable_sources)) {
+    out.unavailableSources = raw.unavailable_sources.filter((s): s is string => typeof s === "string");
+  }
+  return out;
+}

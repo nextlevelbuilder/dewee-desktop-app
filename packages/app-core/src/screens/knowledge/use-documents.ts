@@ -1,8 +1,7 @@
-import { RpcError } from "@dewee/core";
-import { type InfiniteData, type QueryKey, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type InfiniteData, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
-import { type ReadFailure, useReadFailure } from "../../shared/read-failure";
+import { HELD_RECHECK_MS, recheckWhileHeld, useWithdrawal, withdraws } from "../../shared/held-read";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { type DocumentFilter, type DocumentPage, type KnowledgeDocument, parseDocumentDetail, parseDocumentPage } from "./documents";
@@ -23,41 +22,10 @@ function useScope(): string {
 }
 
 /** How often an open list or document is read again, so a revoked one leaves the screen. */
-export const KNOWLEDGE_RECHECK_MS = 60_000;
+export const KNOWLEDGE_RECHECK_MS = HELD_RECHECK_MS;
 
-/**
- * Re-read on a timer while something read is held, including after a passing failure that left
- * it on screen marked as possibly out of date. Once nothing is held (never read, or withdrawn),
- * nothing is asked again on a timer: the next read is a person's Try again or the page becoming
- * visible again. After a failure whose server asked for a longer wait (a rate limit's
- * `retryAfterMs`), the next timed read waits that long.
- */
-function recheckWhileHeld(query: { state: { data: unknown; error: unknown } }): number | false {
-  if (query.state.data === undefined) return false;
-  const wait = query.state.error instanceof RpcError ? (query.state.error.retryAfterMs ?? 0) : 0;
-  return Math.max(KNOWLEDGE_RECHECK_MS, wait);
-}
-
-/**
- * Removes what a query read once a failure withdraws it, so the notice holds until the next
- * successful read: a later passing failure (offline, 5xx, rate limit) finds nothing to show.
- * The screen hides the data from the failing render on; this drops it from memory after it.
- */
-function useWithdrawal(query: { isError: boolean; error: unknown; errorUpdatedAt: number }, queryKey: QueryKey): ReadFailure {
-  const queryClient = useQueryClient();
-  const failure = useReadFailure(query.error);
-  const withdrawn = query.isError && withdraws(failure);
-  const keyNow = useRef(queryKey);
-  keyNow.current = queryKey;
-  // Run for every withdrawing failure, not only the first: each one may follow a new answer.
-  const failedAt = withdrawn ? query.errorUpdatedAt : 0;
-  useEffect(() => {
-    if (!failedAt) return;
-    const held = queryClient.getQueryCache().find({ queryKey: keyNow.current, exact: true });
-    if (held && held.state.data !== undefined) held.setState({ data: undefined, dataUpdatedAt: 0 });
-  }, [failedAt, queryClient]);
-  return failure;
-}
+/** A failure that withdraws what was read (see `shared/held-read`). */
+export { withdraws };
 
 /** Each document once, where it was first listed: the list may move between page reads. */
 function distinctDocuments(data: InfiniteData<DocumentPage>): KnowledgeDocument[] {
@@ -159,28 +127,4 @@ export function useKnowledgeDocument(documentId: string | undefined) {
   });
   const failure = useWithdrawal(query, queryKey);
   return { ...query, queryKey, failure };
-}
-
-/**
- * A failure that withdraws what was read: the person may no longer see it (denied, not a member,
- * signed out), it is gone or hidden (not found), or the feature was switched off. Data read
- * earlier is then never shown beside the notice. Anything else is a transient failure, after
- * which the last answer stays on screen, marked as possibly out of date.
- */
-export function withdraws(failure: ReadFailure): boolean {
-  if (failure.noAnswer) return false;
-  switch (failure.kind) {
-    case "denied":
-    case "not-member":
-    case "not-found":
-    case "signed-out":
-    case "unsupported":
-    case "invalid":
-    case "unreadable":
-      return true;
-    case "unavailable":
-      return !failure.retryable;
-    default:
-      return false;
-  }
 }
