@@ -12,6 +12,7 @@ import {
   parseDocumentDetail,
   parseDocumentPage,
   parseSearchResults,
+  type SearchFound,
 } from "./documents";
 
 /**
@@ -148,7 +149,7 @@ export const KNOWLEDGE_SEARCH_LIMIT = KNOWLEDGE_SEARCH_LIMIT_MAX;
  * screen (to notice revocation), and not before a rate limit's requested wait has passed. With
  * nothing held, a failed search is sent again only by a person's Try again.
  */
-function refocusWhileHeld(query: Query<KnowledgeDocument[]>): boolean {
+function refocusWhileHeld(query: Query<SearchFound>): boolean {
   if (query.state.data === undefined) return false;
   const error = query.state.error;
   const wait = error instanceof RpcError ? (error.retryAfterMs ?? 0) : 0;
@@ -178,7 +179,7 @@ export function useKnowledgeSearch(text: string, enabled = true) {
   const { transport } = useRuntime();
   const ws = useScope();
   const queryKey = [ws, "knowledge.documents.search", text];
-  const query = useQuery<KnowledgeDocument[]>({
+  const query = useQuery<SearchFound>({
     queryKey,
     gcTime: 0,
     retry: false,
@@ -190,6 +191,7 @@ export function useKnowledgeSearch(text: string, enabled = true) {
     queryFn: async (ctx) =>
       parseSearchResults(
         await transport.request("knowledge.documents.search", { query: text, limit: KNOWLEDGE_SEARCH_LIMIT }, readRequest(ctx)),
+        KNOWLEDGE_SEARCH_LIMIT,
       ),
   });
   const failure = useWithdrawal(query, queryKey);

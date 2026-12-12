@@ -1,14 +1,14 @@
 import { KNOWLEDGE_SEARCH_QUERY_MAX } from "@dewee/core";
 import { Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
 import { refetchPressed } from "../../shared/read-retry";
 import { DocumentTable } from "./document-list";
 import { searchTextOf, searchTooLong } from "./documents";
 import { knowledgeMessages } from "./messages";
 import { KnowledgeLoadError, StaleNote } from "./read-states";
-import { KNOWLEDGE_SEARCH_DEBOUNCE_MS, KNOWLEDGE_SEARCH_LIMIT, useKnowledgeSearch, withdraws } from "./use-documents";
+import { KNOWLEDGE_SEARCH_DEBOUNCE_MS, useKnowledgeSearch, withdraws } from "./use-documents";
 
 /**
  * The Knowledge search box. What the person types goes to the address as `?q=` (trimmed, in
@@ -22,16 +22,17 @@ export function DocumentSearchBox() {
   const t = useT(knowledgeMessages);
   const [params, setParams] = useSearchParams();
   const inAddress = params.get("q") ?? "";
-  const address = params.toString();
+  // Changes on every navigation, even a link to the address already shown.
+  const { key: visit } = useLocation();
   const [text, setText] = useState(inAddress);
 
-  // Keyed on the whole address, not only `q`: a filter link changes `filter` alone, and the
-  // pending search must give way to it. The box's own write leaves `q` equal to what was typed
-  // (trimmed), so the text stays as typed.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `address` is the trigger; its value is read through `inAddress`.
+  // Keyed on each navigation, not only `q`: a filter link, even one to the filter already shown,
+  // must win over a search still waiting for typing to pause. The box's own write leaves `q`
+  // equal to what was typed (trimmed), so the text stays as typed.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `visit` is the trigger; the value is read through `inAddress`.
   useEffect(() => {
     setText((current) => (searchTextOf(current) === searchTextOf(inAddress) ? current : inAddress));
-  }, [address, inAddress]);
+  }, [visit, inAddress]);
 
   useEffect(() => {
     const wanted = searchTextOf(text);
@@ -92,12 +93,14 @@ export function SearchResults({ text }: { text: string }) {
   const tooLong = searchTooLong(text);
   const found = useKnowledgeSearch(text, !tooLong);
   const failed = found.isError && (withdraws(found.failure) || !found.data);
-  const documents = found.data ?? [];
+  const documents = found.data?.documents ?? [];
+  // Cut at the limit by the server, judged on its hits before repeats are dropped.
+  const capped = found.data?.capped === true;
   const status = tooLong
     ? t("searchTooLongStatus")
     : found.isPending || failed
       ? ""
-      : documents.length >= KNOWLEDGE_SEARCH_LIMIT
+      : capped
         ? t("searchCountTop", { count: documents.length })
         : t("searchCount", { count: documents.length });
   return (
@@ -114,7 +117,7 @@ export function SearchResults({ text }: { text: string }) {
       ) : (
         <>
           {found.stale && <StaleNote error={found.error} onRetry={() => void refetchPressed(found)} />}
-          {documents.length >= KNOWLEDGE_SEARCH_LIMIT && <p className="muted">{t("searchCountTop", { count: documents.length })}</p>}
+          {capped && <p className="muted">{t("searchCountTop", { count: documents.length })}</p>}
           {documents.length === 0 ? (
             <StateNotice title={t("searchEmptyTitle")} body={t("searchEmptyBody")} />
           ) : (

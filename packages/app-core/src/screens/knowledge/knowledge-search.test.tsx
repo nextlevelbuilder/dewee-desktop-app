@@ -264,6 +264,12 @@ describe("Knowledge search", () => {
     show({ "knowledge.documents.search": () => hits(...many.slice(0, 49)) }, "/knowledge?q=doc");
     await flush(50);
     expect(screen.getByRole("status").textContent).toBe("Documents found: 49");
+    // 50 hits with a repeat and an unusable one show 48 documents, but the answer was still cut.
+    cleanup();
+    show({ "knowledge.documents.search": () => hits(...many.slice(0, 48), many[0], null) }, "/knowledge?q=doc");
+    await flush(50);
+    expect(screen.getAllByRole("row")).toHaveLength(49);
+    expect(screen.getByRole("status").textContent).toBe("Showing the 48 best matches. Add words to narrow the search.");
   });
 
   it.each([
@@ -470,4 +476,29 @@ describe("Knowledge search as the person types", () => {
     expect(screen.getByRole("link", { name: "Personal" }).getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("link", { name: "Listed only" })).toBeTruthy();
   });
+
+  it.each([
+    ["Personal", "/knowledge?filter=personal", { filter: "personal" }],
+    ["All documents", "/knowledge", {}],
+  ] as const)(
+    "lets a link to the filter already shown (%s) cancel a search still waiting for typing to pause",
+    async (name, path, listed) => {
+      const { request } = show(
+        {
+          "knowledge.documents.list": () => ({ documents: [LISTED] }),
+          "knowledge.documents.search": () => hits(RETURNS),
+        },
+        path,
+      );
+      await screen.findByRole("link", { name: "Listed only" });
+      type("returns");
+      fireEvent.click(screen.getByRole("link", { name }));
+      await act(() => new Promise((resolve) => setTimeout(resolve, KNOWLEDGE_SEARCH_DEBOUNCE_MS * 2)));
+      expect(searches(request)).toEqual([]);
+      expect(box().value).toBe("");
+      expect(screen.getByRole("link", { name }).getAttribute("aria-current")).toBe("page");
+      expect(screen.getByRole("link", { name: "Listed only" })).toBeTruthy();
+      expect(methodCalls(request, "knowledge.documents.list")[0]?.[1]).toEqual(listed);
+    },
+  );
 });

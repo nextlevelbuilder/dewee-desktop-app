@@ -113,8 +113,11 @@ export function searchTooLong(text: string): boolean {
  * The documents a search found, best match first, each once (where it ranks highest). A missing
  * result list is unreadable, an empty one is "no match", and a hit without a usable document is
  * dropped (a non-empty answer with none usable is unreadable). The server's score is not shown.
+ *
+ * `capped` says the server sent as many hits as were asked for (`limit`), counted before repeats
+ * and unusable hits are dropped, so the answer may leave matches out even when fewer show.
  */
-export function parseSearchResults(raw: unknown): KnowledgeDocument[] {
+export function parseSearchResults(raw: unknown, limit: number): SearchFound {
   const items = requireList("knowledge.documents.search", raw, "results");
   const hits = readEntries("knowledge.documents.search", items, (item) => (isRec(item) ? toDocument(item.document) : undefined));
   const seen = new Set<string>();
@@ -124,7 +127,13 @@ export function parseSearchResults(raw: unknown): KnowledgeDocument[] {
     seen.add(d.id);
     out.push(d);
   }
-  return out;
+  return { documents: out, capped: items.length >= limit };
+}
+
+/** What a search found: the documents to show, and whether the server's answer was cut at the limit. */
+export interface SearchFound {
+  documents: KnowledgeDocument[];
+  capped: boolean;
 }
 
 /** A server time as a date, or undefined when it is not one. */
