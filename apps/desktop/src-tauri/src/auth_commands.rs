@@ -21,7 +21,7 @@ use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
     ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
-    SessionsRequest, SignedOutNotice, StreamRequest, CALLBACK_TIMEOUT,
+    SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -375,6 +375,42 @@ pub async fn client_run_status(
     session
         .relay()?
         .run_status(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_usage(
+    session: State<'_, Session>,
+    request: UsageRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .usage(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_usage_quota(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .usage_quota(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_usage_caps(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .usage_caps(&workspace_id, request_id.as_deref())
         .await
 }
 

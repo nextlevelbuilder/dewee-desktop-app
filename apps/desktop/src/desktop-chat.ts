@@ -11,6 +11,7 @@ import {
   ClientError,
   type ClientMethod,
   chatErrorShape,
+  currentMonthUsageQuery,
   defineMessages,
   Emitter,
   type HistoryPage,
@@ -18,6 +19,7 @@ import {
   type MediaRef,
   mapAgents,
   mapSessionsPage,
+  mapUsageCaps,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -25,6 +27,7 @@ import {
   type RequestOptions,
   RpcError,
   readHistory,
+  readUsageSummary,
   relayFrame,
   relayPosition,
   SESSIONS_PAGE,
@@ -43,6 +46,8 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "chat.send",
   "chat.media.upload",
   "chat.abort",
+  "usage.summary",
+  "quota.usage",
 ]);
 
 /** The largest conversation offset the host passes on unchanged. */
@@ -301,6 +306,20 @@ export function createDesktopChat(
           if (!sessionKey || sessionKeySegment(sessionKey) === null) throw invalid("A conversation is required.");
           return (await relay.runStatus({ workspaceId: await workspace(signal), sessionKey }, { signal })) as T;
         }
+        // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
+        // admin read; anyone else gets the server's refusal, which the screen explains).
+        case "usage.summary": {
+          const workspaceId = await workspace(signal);
+          const { from, to, group_by: groupBy } = currentMonthUsageQuery();
+          // The agent list only labels rows, under its own bound (`readUsageSummary`).
+          return (await readUsageSummary(
+            () => relay.usage({ workspaceId, from, to, groupBy }, { signal }),
+            (labels) => relay.agents(workspaceId, { signal: labels }),
+            signal,
+          )) as T;
+        }
+        case "quota.usage":
+          return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;
         case "chat.media.upload":
           return (await upload(raw, options)) as T;
         case "chat.abort": {

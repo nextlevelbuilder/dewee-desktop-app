@@ -33,6 +33,11 @@ export interface UsageSummary {
   failedOrRetried?: number;
   /** Undefined when the server reports no breakdown; an empty list means no spend. */
   breakdown?: SpendLine[];
+  /**
+   * How far the period's numbers are complete (an RFC 3339 time, exclusive). Undefined when the
+   * server did not say or does not know (its `null`): the screen then shows no freshness line.
+   */
+  dataThrough?: string;
 }
 
 function toKind(v: string | undefined): ConsumerKind {
@@ -91,12 +96,14 @@ export function parseUsageSummary(raw: unknown): UsageSummary {
     failedOrRetried: num(r, ...FAILED),
     // An empty breakdown beside a non-zero total does not mean "no spend": treat it as not reported.
     breakdown: breakdown && breakdown.length === 0 && spent !== undefined && spent > 0 ? undefined : breakdown,
+    ...(str(r, "dataThrough") ? { dataThrough: str(r, "dataThrough") } : {}),
   };
 }
 
 export interface QuotaLimits {
   currency?: string;
-  monthlyCap?: number;
+  /** `null`: the server says no monthly cap is set; undefined: it did not report one. */
+  monthlyCap?: number | null;
   perAgentDaily?: number;
   /** What the server does at 100% of the monthly cap. */
   atLimit?: "pause-agents" | "notify";
@@ -107,7 +114,7 @@ export function parseQuota(raw: unknown): QuotaLimits {
   const at = str(r, "atLimit", "onLimit");
   return {
     currency: str(r, "currency"),
-    monthlyCap: num(r, "monthlyCap", "monthly"),
+    monthlyCap: r.monthlyCap === null ? null : num(r, "monthlyCap", "monthly"),
     perAgentDaily: num(r, "perAgentDaily", "agentDaily"),
     atLimit: at === "pause-agents" || at === "notify" ? at : undefined,
   };

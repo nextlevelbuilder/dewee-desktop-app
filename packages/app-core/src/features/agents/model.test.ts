@@ -1,3 +1,4 @@
+import { mapUsageCaps, mapUsageSummary } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { demoHandlers } from "./demo";
 import { formatMoney, parseAgentList, parseAgentProfile, parseSkills, relativeTime } from "./model";
@@ -176,6 +177,61 @@ describe("usage and quota", () => {
     expect(formatMoney(512000, "VND", "en")).toBe("512.000 ₫");
     expect(formatMoney(5, "USD", "en")).toBe("$5.00");
     expect(formatMoney(512000, undefined, "en")).not.toMatch(/₫|\$/);
+  });
+});
+
+describe("relay usage answers", () => {
+  it("map through the same parsers as every other source", () => {
+    const usage = parseUsageSummary(
+      mapUsageSummary({
+        from: "2026-12-01T00:00:00Z",
+        currency: "USD",
+        breakdown_group_by: "agent",
+        total_cost: 12.5,
+        breakdown: [
+          { key: "0b6f6a4e", total_cost: 10 },
+          { key: "", total_cost: 2.5 },
+        ],
+      }),
+    );
+    expect(usage).toEqual({
+      currency: "USD",
+      period: { year: 2026, month: 12 },
+      spent: 12.5,
+      cap: undefined,
+      acceptedTasks: undefined,
+      costPerAccepted: undefined,
+      failedOrRetried: undefined,
+      breakdown: [
+        { id: "0b6f6a4e", label: undefined, kind: "agent", amount: 10 },
+        { id: "unattributed", label: undefined, kind: "other", amount: 2.5 },
+      ],
+    });
+    expect(() => parseUsageSummary(mapUsageSummary({ total_requests: 3 }))).toThrow(PayloadShapeError);
+  });
+
+  it("carry a freshness time, and nothing when the server does not know it", () => {
+    const base = { breakdown_group_by: "agent", total_cost: 0, breakdown: [] };
+    expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: null }))).not.toHaveProperty("dataThrough");
+    expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: "2026-12-12T14:00:00Z" })).dataThrough).toBe("2026-12-12T14:00:00Z");
+    expect(parseUsageSummary(mapUsageSummary(base))).not.toHaveProperty("dataThrough");
+  });
+
+  it("show a monthly cap, none set as null (not as unreported), and an unreadable caps answer as unreadable", () => {
+    const cap = { agent_id: null, provider_id: null, provider_type: null, model_id: null, window: "month", enabled: true };
+    expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, max_cost_micros: 25_000_000 }], utilization: [] }))).toEqual({
+      currency: "USD",
+      monthlyCap: 25,
+      perAgentDaily: undefined,
+      atLimit: undefined,
+    });
+    expect(parseQuota(mapUsageCaps({ policies: [], utilization: [] }))).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      perAgentDaily: undefined,
+      atLimit: undefined,
+    });
+    expect(() => parseQuota(mapUsageCaps({ caps: [] }))).toThrow(PayloadShapeError);
   });
 });
 

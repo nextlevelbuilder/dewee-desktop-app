@@ -35,6 +35,8 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   chat: ["chat"],
   agents: ["chat"],
   sessions: ["chat"],
+  // The Usage & budget screen: the usage group (usage, quota and spend caps reads).
+  usage: ["usage"],
   attachments: ["chat.attachments"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],

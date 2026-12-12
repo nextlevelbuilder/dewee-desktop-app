@@ -22,6 +22,7 @@ struct CodeGrant {
     redirect_uri: String,
     user: String,
     computer: bool,
+    usage: bool,
 }
 
 struct RefreshEntry {
@@ -29,11 +30,12 @@ struct RefreshEntry {
     used: bool,
 }
 
-/// A sign-in: its person, and whether it was granted the `computer` scope. A refresh keeps
-/// the scope of the sign-in it continues.
+/// A sign-in: its person, and whether it was granted the `computer` and `usage` scopes. A
+/// refresh keeps the scopes of the sign-in it continues.
 struct Family {
     user: String,
     computer: bool,
+    usage: bool,
 }
 
 /// Server state and the switches tests turn.
@@ -53,6 +55,10 @@ pub struct State {
     /// Computer Use is on where the person signs in, so the consent grants the `computer`
     /// scope the client asks for; while it is off the scope is dropped without a word.
     pub computer_use_on: bool,
+    /// The usage group is on, so the consent grants the `usage` scope the client asks for;
+    /// while it is off the scope is dropped without a word and the usage reads answer 403
+    /// `scope_required`.
+    pub usage_on: bool,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -87,6 +93,10 @@ pub struct State {
     pub stream_bodies: Vec<Value>,
     /// Each chat media upload: its content type and its body.
     pub uploads: Vec<(String, String)>,
+    /// The query of each usage read, as it arrived.
+    pub usage_queries: Vec<String>,
+    /// The person may read spend caps (a workspace owner or admin); otherwise 403 `forbidden`.
+    pub usage_caps_admin: bool,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -113,12 +123,14 @@ impl State {
                 used: false,
             },
         );
-        let computer = self.families.get(family).is_some_and(|f| f.computer);
-        let scope = if computer {
-            "workspaces chat computer"
-        } else {
-            "workspaces chat"
-        };
+        let granted = self.families.get(family);
+        let mut scope = String::from("workspaces chat");
+        if granted.is_some_and(|f| f.computer) {
+            scope.push_str(" computer");
+        }
+        if granted.is_some_and(|f| f.usage) {
+            scope.push_str(" usage");
+        }
         json!({
             "access_token": access, "token_type": "Bearer", "expires_in": 900,
             "refresh_token": refresh, "refresh_expires_in": 2_592_000, "scope": scope,
@@ -173,6 +185,7 @@ impl FakeServer {
                 capabilities_page: None,
                 ticket_ws_url: Some("wss://gateway.example/ws"),
                 computer_use_on: true,
+                usage_on: true,
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -190,6 +203,8 @@ impl FakeServer {
                 revoked: Vec::new(),
                 stream_bodies: Vec::new(),
                 uploads: Vec::new(),
+                usage_queries: Vec::new(),
+                usage_caps_admin: true,
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -238,7 +253,7 @@ impl FakeServer {
         let valid = q.get("response_type").map(String::as_str) == Some("code")
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
-            && q.get("scope").map(String::as_str) == Some("workspaces chat computer");
+            && q.get("scope").map(String::as_str) == Some("workspaces chat computer usage");
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -255,6 +270,7 @@ impl FakeServer {
                     redirect_uri: redirect.clone(),
                     user: s.user.clone(),
                     computer: s.computer_use_on,
+                    usage: s.usage_on,
                 },
             );
             code
@@ -266,7 +282,7 @@ impl FakeServer {
         let Some((method, path, headers, body)) = read_request(&mut stream).await else {
             return;
         };
-        let (route, _) = path.split_once('?').unwrap_or((path.as_str(), ""));
+        let (route, query) = path.split_once('?').unwrap_or((path.as_str(), ""));
         if !self.with(|s| s.enabled)
             && (route.starts_with("/api/client/v1") || route.starts_with("/oauth/client"))
         {
@@ -286,7 +302,13 @@ impl FakeServer {
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             (_, r) if r.starts_with("/api/client/v1/") => {
                 let content_type = headers.get("content-type").cloned().unwrap_or_default();
-                self.member(&mut stream, &method, r, bearer, &body, &content_type)
+                // The query goes along with the route, for the reads that take one.
+                let target = if query.is_empty() {
+                    r.to_string()
+                } else {
+                    format!("{r}?{query}")
+                };
+                self.member(&mut stream, &method, &target, bearer, &body, &content_type)
                     .await
             }
             _ => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
@@ -326,6 +348,7 @@ impl FakeServer {
                 Family {
                     user: grant.user,
                     computer: grant.computer,
+                    usage: grant.usage,
                 },
             );
             Some(s.issue(&family))
@@ -402,16 +425,19 @@ impl FakeServer {
         &self,
         stream: &mut TcpStream,
         method: &str,
-        route: &str,
+        target: &str,
         bearer: Option<String>,
         body: &str,
         content_type: &str,
     ) {
+        let (route, query) = target.split_once('?').unwrap_or((target, ""));
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
-            s.families.get(family).map(|f| (f.user.clone(), f.computer))
+            s.families
+                .get(family)
+                .map(|f| (f.user.clone(), f.computer, f.usage))
         });
-        let Some((user, computer)) = user else {
+        let Some((user, computer, usage)) = user else {
             return respond(stream, 401, &error("unauthenticated", "Sign in again.")).await;
         };
         let hold = self.with(|s| {
@@ -462,6 +488,14 @@ impl FakeServer {
             return respond(stream, 404, &error("client_unavailable", "Not available.")).await;
         }
         let tail = route.strip_prefix("/api/client/v1/workspaces/ws_acme/");
+        if tail.is_some_and(|t| t == "usage" || t.starts_with("usage/")) && !usage {
+            return respond(
+                stream,
+                403,
+                &error("scope_required", "Sign in again to see usage."),
+            )
+            .await;
+        }
         if tail.is_some_and(|t| t.starts_with("computer/")) && !computer {
             return respond(
                 stream,
@@ -510,6 +544,30 @@ impl FakeServer {
                 respond(stream, 200, &ticket).await
             }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
+            // The usage group, shaped as the server answers; caps only for an owner or admin.
+            ("GET", Some("usage")) => {
+                self.with(|s| s.usage_queries.push(query.to_string()));
+                let usage = json!({ "from": "2026-12-01T00:00:00Z", "to": "2026-12-12T00:00:00Z", "currency": "USD", "breakdown_group_by": "agent", "total_cost": 4.5, "breakdown": [{ "key": "", "total_cost": 4.5 }] });
+                respond(stream, 200, &usage).await
+            }
+            ("GET", Some("usage/quota")) if query.is_empty() => {
+                let quota = json!({ "enabled": false, "requests_today": 3, "input_tokens_today": 10, "output_tokens_today": 20, "cost_today": 0.5, "unique_users_today": 1, "entries": [] });
+                respond(stream, 200, &quota).await
+            }
+            ("GET", Some("usage/caps")) if query.is_empty() => {
+                if !self.with(|s| s.usage_caps_admin) {
+                    return respond(
+                        stream,
+                        403,
+                        &error(
+                            "forbidden",
+                            "Only the workspace owner or an admin can see spend caps.",
+                        ),
+                    )
+                    .await;
+                }
+                respond(stream, 200, &json!({ "policies": [], "utilization": [] })).await
+            }
             // The run status of one conversation, under its encoded key: `old` stands for a
             // server whose Gateway cannot tell, and any other key for another member's session.
             ("GET", Some(t)) if t.starts_with("sessions/") && t.ends_with("/status") => {

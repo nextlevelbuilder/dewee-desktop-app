@@ -1,10 +1,10 @@
 import { formatNumber } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
 import { type ReactNode, useId, useState } from "react";
-import { type UsagePeriod, useUsageSummary } from "../../features/agents/hooks";
+import { type UsagePeriod, useQuotaUsage, useUsageSummary } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { LaneDemoBadge, LoadError, NotReported, StatCard } from "../../features/agents/ui";
-import { capStatus, monthName, type UsageSummary } from "../../features/agents/usage-model";
+import { capStatus, monthName, type QuotaLimits, type UsageSummary } from "../../features/agents/usage-model";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { refetchPressed } from "../../shared/read-retry";
 import { LimitsCard } from "./limits-card";
@@ -14,9 +14,22 @@ import { SpendChart } from "./spend-chart";
 
 const capTone = { under: "ok", near: "warn", reached: "bad" } as const;
 
-function Stats({ s }: { s: UsageSummary }) {
+/**
+ * The cap to read spend against: the summary's own, else the monthly cap from the limits read
+ * when it is in the same currency (a cap in another currency is never compared with spend).
+ */
+function capFor(s: UsageSummary, limits: QuotaLimits | undefined): number | undefined {
+  if (s.cap !== undefined) return s.cap;
+  const cap = limits?.monthlyCap;
+  if (typeof cap !== "number") return undefined;
+  return limits?.currency && s.currency && limits.currency.toUpperCase() === s.currency.toUpperCase() ? cap : undefined;
+}
+
+function Stats({ s: summary }: { s: UsageSummary }) {
   const t = useT(usageMessages);
   const locale = useLocale();
+  const limits = useQuotaUsage();
+  const s = { ...summary, cap: capFor(summary, limits.data) };
   const n = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatNumber(v, locale));
   const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
@@ -111,7 +124,7 @@ export default function UsageScreen() {
         ) : (
           <>
             <Stats s={summary.data} />
-            <SpendChart lines={summary.data.breakdown} currency={summary.data.currency} />
+            <SpendChart lines={summary.data.breakdown} currency={summary.data.currency} dataThrough={summary.data.dataThrough} />
             <LimitsCard />
           </>
         )}

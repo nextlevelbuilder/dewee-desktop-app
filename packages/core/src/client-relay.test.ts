@@ -1,19 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { classifyError } from "./classify-error";
 import {
+  agentNamesById,
   chatErrorShape,
+  currentMonthUsageQuery,
   HISTORY_PAST_END,
   mapAgents,
   mapHistory,
   mapSessions,
   mapSessionsPage,
+  mapUsageCaps,
+  mapUsageSummary,
   type RelayTurn,
   readHistory,
+  readUsageSummary,
   relayFrame,
   relayPosition,
   TERMINAL_FRAMES,
   takeFrame,
   toAgentEvent,
+  UNATTRIBUTED_USAGE,
 } from "./client-relay";
 import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
@@ -400,5 +406,179 @@ describe("a session key in a path", () => {
     for (const key of ["a\u0085b", "a\ud800b", "a\udc00"]) expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
     expect(isSessionKey("agent:a1:app:direct:u_1-1")).toBe(true);
     expect(isSessionKey("a%")).toBe(false);
+  });
+});
+
+describe("usage reads", () => {
+  it("asks for the current UTC calendar month by agent, in whole seconds", () => {
+    expect(currentMonthUsageQuery(new Date("2026-12-12T15:04:05.678Z"))).toEqual({
+      from: "2026-12-01T00:00:00Z",
+      to: "2026-12-12T15:04:05Z",
+      group_by: "agent",
+    });
+    // The month is the UTC one, whatever the viewer's zone, and the range is never empty.
+    expect(currentMonthUsageQuery(new Date("2027-01-01T00:00:00.400Z"))).toEqual({
+      from: "2027-01-01T00:00:00Z",
+      to: "2027-01-01T00:00:01Z",
+      group_by: "agent",
+    });
+  });
+
+  const usage = {
+    from: "2026-12-01T00:00:00Z",
+    to: "2026-12-12T15:04:05Z",
+    currency: "USD",
+    cost_provenance: { status: "estimated", currency: "USD" },
+    breakdown_group_by: "agent",
+    total_cost: 12.5,
+    total_requests: 40,
+    total_errors: 3,
+    breakdown: [
+      { key: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", total_cost: 10 },
+      { key: "", total_cost: 2.5 },
+      { key: "bad", total_cost: -1 },
+      { total_cost: 1 },
+      "row",
+    ],
+  };
+
+  it("carries the total cost, currency, period start and each agent's cost, nothing derived", () => {
+    expect(mapUsageSummary(usage)).toEqual({
+      spent: 12.5,
+      currency: "USD",
+      periodStart: "2026-12-01T00:00:00Z",
+      breakdown: [
+        { id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", kind: "agent", amount: 10 },
+        { id: UNATTRIBUTED_USAGE, kind: "other", amount: 2.5 },
+      ],
+    });
+  });
+
+  it("labels an agent's row from the agent list by its id, and only a listed agent's", () => {
+    const names = agentNamesById({
+      agents: [
+        { key: "lan-bot", id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", name: "Lan Bot" },
+        { key: "no-id", name: "No id" },
+        { key: "blank", id: "x1", name: "  " },
+        "agent",
+      ],
+    });
+    expect([...names]).toEqual([["0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", "Lan Bot"]]);
+    expect(mapUsageSummary(usage, names).breakdown).toEqual([
+      { id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", kind: "agent", amount: 10, label: "Lan Bot" },
+      { id: UNATTRIBUTED_USAGE, kind: "other", amount: 2.5 },
+    ]);
+    expect(agentNamesById(null).size).toBe(0);
+  });
+
+  it("carries how fresh the numbers are, and nothing when the server does not know", () => {
+    expect(mapUsageSummary({ ...usage, data_through: "2026-12-12T14:00:00Z" }).dataThrough).toBe("2026-12-12T14:00:00Z");
+    // `null` is the server not knowing: nothing is carried, so no freshness line is shown.
+    expect(mapUsageSummary({ ...usage, data_through: null })).not.toHaveProperty("dataThrough");
+    expect(mapUsageSummary(usage)).not.toHaveProperty("dataThrough");
+    expect(mapUsageSummary({ ...usage, data_through: 5 })).not.toHaveProperty("dataThrough");
+  });
+
+  describe("readUsageSummary", () => {
+    const agents = { agents: [{ key: "lan-bot", id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", name: "Lan Bot" }] };
+    const labelOf = (out: Record<string, unknown>) => (out.breakdown as { label?: string }[])[0]?.label;
+
+    it("labels rows when the agent list answers in time", async () => {
+      expect(
+        labelOf(
+          await readUsageSummary(
+            async () => usage,
+            async () => agents,
+          ),
+        ),
+      ).toBe("Lan Bot");
+    });
+
+    it("waits for an agent list that answers after usage but inside the grace", async () => {
+      const late = () => new Promise<unknown>((resolve) => setTimeout(() => resolve(agents), 20));
+      expect(labelOf(await readUsageSummary(async () => usage, late, undefined, 200))).toBe("Lan Bot");
+    });
+
+    it("never fails or waits past its grace on the agent list", async () => {
+      expect(
+        labelOf(
+          await readUsageSummary(
+            async () => usage,
+            () => Promise.reject(new Error("no")),
+          ),
+        ),
+      ).toBeUndefined();
+      let stopped: AbortSignal | undefined;
+      const hanging = (signal: AbortSignal) => {
+        stopped = signal;
+        return new Promise<unknown>(() => {});
+      };
+      const out = await readUsageSummary(async () => usage, hanging, undefined, 5);
+      expect(out.spent).toBe(12.5);
+      expect(labelOf(out)).toBeUndefined();
+      expect(stopped?.aborted).toBe(true);
+    });
+
+    it("fails with the usage read, and stops the agent read with it or with the caller", async () => {
+      let stopped: AbortSignal | undefined;
+      const watch = (signal: AbortSignal) => {
+        stopped = signal;
+        return new Promise<unknown>(() => {});
+      };
+      await expect(readUsageSummary(() => Promise.reject(new Error("usage")), watch)).rejects.toThrow("usage");
+      expect(stopped?.aborted).toBe(true);
+      const caller = new AbortController();
+      const pending = readUsageSummary(() => new Promise(() => {}), watch, caller.signal);
+      caller.abort();
+      expect(stopped?.aborted).toBe(true);
+      void pending;
+    });
+  });
+
+  it("reports no breakdown for another grouping or a breakdown that is not a list", () => {
+    expect(mapUsageSummary({ ...usage, breakdown_group_by: "provider" })).not.toHaveProperty("breakdown");
+    expect(mapUsageSummary({ ...usage, breakdown: null })).not.toHaveProperty("breakdown");
+  });
+
+  it("maps an answer without a readable total cost to an empty record", () => {
+    for (const raw of [null, [], "x", {}, { ...usage, total_cost: "12" }, { ...usage, total_cost: -1 }])
+      expect(mapUsageSummary(raw), JSON.stringify(raw)).toEqual({});
+  });
+
+  const policy = (extra: Record<string, unknown>) => ({
+    id: "p1",
+    agent_id: null,
+    provider_id: null,
+    provider_type: null,
+    model_id: null,
+    window: "month",
+    max_tokens: null,
+    max_cost_micros: 50_000_000,
+    source: "manual",
+    enabled: true,
+    priority: 0,
+    ...extra,
+  });
+
+  it("reads the tightest enabled workspace-wide monthly cost cap, in USD", () => {
+    const caps = {
+      policies: [
+        policy({ id: "a", max_cost_micros: 80_000_000 }),
+        policy({ id: "b", max_cost_micros: 50_000_000 }),
+        policy({ id: "off", max_cost_micros: 1_000_000, enabled: false }),
+        policy({ id: "agent", max_cost_micros: 1_000_000, agent_id: "0b6f" }),
+        policy({ id: "model", max_cost_micros: 1_000_000, model_id: "m1" }),
+        policy({ id: "day", max_cost_micros: 1_000_000, window: "day" }),
+        policy({ id: "tokens", max_cost_micros: null, max_tokens: 10 }),
+      ],
+      utilization: [],
+    };
+    expect(mapUsageCaps(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
+  });
+
+  it("says no monthly cap is set as null, and maps an unreadable answer to an empty record", () => {
+    expect(mapUsageCaps({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(mapUsageCaps({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
+    for (const raw of [null, {}, { policies: "x" }]) expect(mapUsageCaps(raw)).toEqual({});
   });
 });

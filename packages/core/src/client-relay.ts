@@ -290,3 +290,137 @@ export function chatErrorShape(data: Record<string, unknown>): {
     retryAfterMs: retryAfter !== undefined ? retryAfter * 1000 : undefined,
   };
 }
+
+/** The query keys a usage read takes, as the relay accepts them. */
+export interface UsageQuery {
+  from: string;
+  to: string;
+  group_by: "agent";
+}
+
+/**
+ * The query of a usage read for the current UTC calendar month: from its first instant up to
+ * now (`to` is exclusive), broken down by agent. The relay answers the last 30 days when no
+ * range is sent, which a screen labelled by month would misname, so the range is always sent.
+ */
+export function currentMonthUsageQuery(now: Date = new Date()): UsageQuery {
+  const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  // Whole seconds, and always after `from`: the relay refuses an empty range.
+  const end = Math.max(Math.floor(now.getTime() / 1000) * 1000, start + 1000);
+  const rfc3339 = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return { from: rfc3339(start), to: rfc3339(end), group_by: "agent" };
+}
+
+/** The breakdown id of usage recorded outside any agent (a workflow run, say): the relay's empty key. */
+export const UNATTRIBUTED_USAGE = "unattributed";
+
+/** A finite, non-negative amount, or undefined. */
+const amount = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+/**
+ * Agent names by the agent's id, from the relay's agent list (`GET …/agents`, which carries
+ * each agent's `id` beside its `key`). Usage breakdowns name agents by that id only.
+ */
+export function agentNamesById(raw: unknown): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const a of list(raw, "agents")) {
+    const id = isRec(a) ? str(a.id) : undefined;
+    const name = isRec(a) ? str(a.name)?.trim() : undefined;
+    if (id && name) names.set(id, name);
+  }
+  return names;
+}
+
+/**
+ * The relay's usage answer (`GET …/usage`) in the shape the Usage screen reads
+ * (`usage.summary`). Only what the answer says is carried: the period start, the currency, the
+ * total cost and, for a breakdown by agent, each agent's cost under its id, labelled from
+ * `names` (see `agentNamesById`) when the agent is listed there; nothing else is invented.
+ * Requests and errors are not tasks, so accepted and failed tasks stay unreported. An answer
+ * without a total cost maps to an empty record, which the screen reports as unreadable.
+ */
+export function mapUsageSummary(raw: unknown, names: ReadonlyMap<string, string> = new Map()): Record<string, unknown> {
+  if (!isRec(raw)) return {};
+  const spent = amount(raw.total_cost);
+  if (spent === undefined) return {};
+  const out: Record<string, unknown> = { spent };
+  const currency = str(raw.currency);
+  if (currency) out.currency = currency;
+  const from = str(raw.from);
+  if (from) out.periodStart = from;
+  // How far the numbers are complete. The server sends `null` when it does not know (its
+  // watermark lookup failed, say), which carries nothing: the screen then omits the line.
+  if (str(raw.data_through)) out.dataThrough = raw.data_through;
+  if (raw.breakdown_group_by === "agent" && Array.isArray(raw.breakdown)) {
+    out.breakdown = raw.breakdown.flatMap((row) => {
+      if (!isRec(row) || typeof row.key !== "string") return [];
+      const cost = amount(row.total_cost);
+      if (cost === undefined) return [];
+      if (row.key === "") return [{ id: UNATTRIBUTED_USAGE, kind: "other", amount: cost }];
+      const label = names.get(row.key);
+      return [{ id: row.key, kind: "agent", amount: cost, ...(label ? { label } : {}) }];
+    });
+  }
+  return out;
+}
+
+/** Spend cap costs are micro-units of USD (1,000,000 = 1 USD). */
+const CAP_MICROS = 1_000_000;
+
+/**
+ * The relay's spend caps (`GET …/usage/caps`) in the shape the Usage screen's limits read
+ * (`quota.usage`). The monthly cap is the tightest enabled workspace-wide policy (no agent,
+ * provider or model) with a monthly cost limit; with none set it is `null`, which the screen
+ * shows as "no monthly cap set" (distinct from a cap not reported at all). Agent-scoped and
+ * daily caps differ per agent, provider or model, so no single "per agent per day" figure is
+ * derived, and nothing is said about what happens at the limit (the Gateway enforces it). An
+ * answer without a policy list maps to an empty record, which the screen reports as unreadable.
+ *
+ * Known gap: a cap can be scoped to one run origin (proactive, cron, …), but the client contract
+ * does not project the run origin yet, so such a monthly cap reads as workspace-wide here. Once
+ * the server sends it (nextlevelbuilder/dewee#4097), only caps without a run origin count.
+ */
+export function mapUsageCaps(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
+  const unscoped = (p: Record<string, unknown>) => !p.agent_id && !p.provider_id && !p.provider_type && !p.model_id;
+  const limits = raw.policies.flatMap((p) => {
+    if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) return [];
+    const micros = amount(p.max_cost_micros);
+    return micros !== undefined && micros > 0 ? [micros] : [];
+  });
+  return { currency: "USD", monthlyCap: limits.length ? Math.min(...limits) / CAP_MICROS : null };
+}
+
+/** How long the agent list may take, once the usage answer is in, to label its rows. */
+export const USAGE_LABEL_GRACE_MS = 1_000;
+
+/**
+ * `usage.summary` over a relay: `readUsage` is the usage read (the caller's signal on it), and
+ * `readAgents` reads the agent list under its own signal, only to label rows. The agent read
+ * never decides the result: its failure leaves the rows unlabelled, and once the usage answer
+ * is in it gets at most `graceMs` before it is stopped and the rows go out unlabelled. A usage
+ * read that fails stops the agent read too.
+ */
+export async function readUsageSummary(
+  readUsage: () => Promise<unknown>,
+  readAgents: (signal: AbortSignal) => Promise<unknown>,
+  signal?: AbortSignal,
+  graceMs = USAGE_LABEL_GRACE_MS,
+): Promise<Record<string, unknown>> {
+  const labels = new AbortController();
+  const stop = () => labels.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  const names = readAgents(labels.signal).then(agentNamesById, () => undefined);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const usage = await readUsage();
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), graceMs);
+    });
+    return mapUsageSummary(usage, await Promise.race([names, late]));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+    labels.abort();
+  }
+}

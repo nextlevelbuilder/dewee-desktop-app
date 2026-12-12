@@ -12,7 +12,8 @@ import { usageMessages } from "./messages";
 /**
  * Budget caps from `quota.usage`. Editing is a policy write and stays off in
  * this build. A failure here is a quiet inline line: the page-level notice
- * stays the screen's only primary action.
+ * stays the screen's only primary action. A monthly cap of `null` is the
+ * server saying none is set, which is not the same as not reporting one.
  */
 export function LimitsCard() {
   const t = useT(usageMessages);
@@ -26,6 +27,9 @@ export function LimitsCard() {
       <b id="ak-limits">{t("limits")}</b>
       {quota.isPending ? (
         <Skeleton lines={3} />
+      ) : quota.isError && failure.kind === "denied" ? (
+        // Spend caps are an owner-or-admin read: a refusal is an answer, not a failure to retry.
+        <span className="small muted">{t("limitsAdminOnly")}</span>
       ) : quota.isError ? (
         <div className="row wrap small muted">
           <span className="grow">{t("limitsError")}</span>
@@ -42,7 +46,7 @@ export function LimitsCard() {
               )}
               <div className="row s13">
                 <span className="grow">{t("monthlyCap")}</span>
-                <span className="mono">{money(q?.monthlyCap)}</span>
+                <span className="mono">{q?.monthlyCap === null ? t("noMonthlyCap") : money(q?.monthlyCap)}</span>
                 <OffButton className="btn btn-sm" describedBy={describedBy} label={`${t("edit")}: ${t("monthlyCap")}`}>
                   {t("edit")}
                 </OffButton>

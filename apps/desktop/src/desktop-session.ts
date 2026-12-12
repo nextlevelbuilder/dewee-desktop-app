@@ -115,6 +115,17 @@ export interface ClientRelay {
   runStatus(request: { workspaceId: string; sessionKey: string }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
   /**
+   * The usage group's reads: the workspace's usage for a period (`from`/`to` UTC dates or
+   * RFC 3339 times, `groupBy` agent, provider, model or channel, `agentId` one agent), today's
+   * quota, and the spend caps (owner or admin only). The server's JSON, unchanged.
+   */
+  usage(
+    request: { workspaceId: string; from?: string; to?: string; groupBy?: string; agentId?: string },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  usageQuota(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  usageCaps(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  /**
    * Send a chat turn; resolves when the turn's stream ends, after its last frame was
    * delivered. Never resent on failure.
    */
@@ -475,6 +486,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     history: (request, options) => read("client_history", { request }, options?.signal),
     runStatus: (request, options) => read("client_run_status", { request }, options?.signal),
     abort: (request) => relay("client_abort", { request }),
+    usage: (request, options) => read("client_usage", { request }, options?.signal),
+    usageQuota: (workspaceId, options) => read("client_usage_quota", { workspaceId }, options?.signal),
+    usageCaps: (workspaceId, options) => read("client_usage_caps", { workspaceId }, options?.signal),
     stream: streamed,
     upload: uploaded,
   };

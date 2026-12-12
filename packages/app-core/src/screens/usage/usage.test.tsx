@@ -133,6 +133,40 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText("No spend recorded for this period.")).toBeNull();
   });
 
+  it("says no monthly cap is set when the server reports none, apart from a cap it does not report", async () => {
+    show({ "usage.summary": () => ({ spent: 10, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: null }) });
+    expect(await screen.findByText("No monthly cap set")).toBeTruthy();
+    expect(screen.queryByText("Budget limits aren't reported by your server yet.")).toBeNull();
+  });
+
+  it("tells a member whose caps read is refused that only an owner or admin sees them, without a retry", async () => {
+    show({ "usage.summary": () => ({ spent: 10, currency: "USD" }), "quota.usage": rejectWith("PERMISSION_DENIED") });
+    expect(await screen.findByText("Only a workspace owner or admin can see spend caps.")).toBeTruthy();
+    expect(screen.queryByText("Limits aren't available right now.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    // The rest of the page still shows the member's usage.
+    expect(screen.getByText("$10.00")).toBeTruthy();
+  });
+
+  it("reads spend against the monthly cap from the limits, only in the same currency", async () => {
+    show({ "usage.summary": () => ({ spent: 9, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 10 }) });
+    expect(await screen.findByText("Near cap")).toBeTruthy();
+    cleanup();
+    show({ "usage.summary": () => ({ spent: 9, currency: "VND" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 10 }) });
+    await screen.findByText("Monthly cap");
+    expect(screen.queryByText("Near cap")).toBeNull();
+  });
+
+  it("says how fresh the numbers are, and nothing about freshness when the server does not know", async () => {
+    show({ "usage.summary": () => ({ spent: 0, breakdown: [], dataThrough: "2026-12-12T14:00:00Z" }), "quota.usage": quota });
+    expect(await screen.findByText("Data through 12 Dec, 14:00 UTC.")).toBeTruthy();
+    expect(screen.getByText("No spend recorded for this period.")).toBeTruthy();
+    cleanup();
+    show({ "usage.summary": () => ({ spent: 0, breakdown: [], dataThrough: null }), "quota.usage": quota });
+    expect(await screen.findByText("No spend recorded for this period.")).toBeTruthy();
+    expect(screen.queryByText(/^Data through/)).toBeNull();
+  });
+
   it("keeps budget edits switched off", async () => {
     const { request } = show({ "usage.summary": () => ({ spent: 10, currency: "VND" }), "quota.usage": quota });
     const edit = await screen.findByRole("button", { name: "Edit: Monthly cap" });

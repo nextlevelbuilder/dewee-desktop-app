@@ -424,6 +424,9 @@ describe("desktop session", () => {
     ["sessions", "client_sessions", (relay, signal) => relay.sessions({ workspaceId: "ws_acme" }, { signal })],
     ["history", "client_history", (relay, signal) => relay.history({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
     ["run status", "client_run_status", (relay, signal) => relay.runStatus({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
+    ["usage", "client_usage", (relay, signal) => relay.usage({ workspaceId: "ws_acme" }, { signal })],
+    ["usage quota", "client_usage_quota", (relay, signal) => relay.usageQuota("ws_acme", { signal })],
+    ["usage caps", "client_usage_caps", (relay, signal) => relay.usageCaps("ws_acme", { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -557,7 +560,7 @@ describe("desktop session", () => {
   it("keeps Gateway requests the relay does not serve unavailable while signed in", async () => {
     const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
-    const error = await transport.request("usage.summary").catch((e: unknown) => e);
+    const error = await transport.request("skills.list").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
     expect(capabilities.get("approvals")).toBe("gated");
@@ -606,6 +609,118 @@ describe("desktop chat over the relay", () => {
   }
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
+
+  it("reads this month's usage and the spend caps for the Usage screen through the host", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05.678Z"));
+    try {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        client_usage: () => ({
+          from: "2026-12-01T00:00:00Z",
+          currency: "USD",
+          breakdown_group_by: "agent",
+          total_cost: 4,
+          breakdown: [{ key: "a1", total_cost: 4 }],
+        }),
+        client_agents: () => ({ agents: [{ key: "lan-bot", id: "a1", name: "Lan Bot" }] }),
+        client_usage_caps: () => ({ policies: [], utilization: [] }),
+      });
+      const { transport, capabilities } = await createDesktopSession(host.bridge);
+      await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+      expect(await transport.request("usage.summary")).toEqual({
+        spent: 4,
+        currency: "USD",
+        periodStart: "2026-12-01T00:00:00Z",
+        breakdown: [{ id: "a1", kind: "agent", amount: 4, label: "Lan Bot" }],
+      });
+      expect(await transport.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: null });
+      expect(host.calls.find((c) => c.command === "client_usage")?.args).toEqual({
+        request: { workspaceId: "ws_acme", from: "2026-12-01T00:00:00Z", to: "2026-12-12T15:04:05Z", groupBy: "agent" },
+      });
+      expect(host.calls.find((c) => c.command === "client_usage_caps")?.args).toEqual({ workspaceId: "ws_acme" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: () => ({ currency: "USD", breakdown_group_by: "agent", total_cost: 1, breakdown: [] }),
+      client_usage_caps: reject({ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    for (let i = 0; i < 3; i++) {
+      await expect(transport.request("quota.usage")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(await transport.request("usage.summary")).toMatchObject({ spent: 1 });
+    }
+    await vi.waitFor(() => expect(host.capabilityReads.length).toBe(2));
+    expect(capabilities.get("usage")).toBe("live");
+  });
+
+  it("hands a usage refusal or the group switched off to the screen as the host reports it", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "off", reason: "client_unavailable" } } }),
+      client_usage_caps: reject({ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }),
+      client_usage: reject({ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("usage")).toBe("gated");
+    const denied = await transport.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(denied, { operation: "read" })).toMatchObject({ kind: "denied", retryable: false });
+    expect(denied).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "forbidden" } });
+    const off = await transport.request("usage.summary").catch((e: unknown) => e);
+    expect(classifyError(off, { operation: "read" })).toMatchObject({ kind: "unsupported", retryable: false });
+    expect(off).toMatchObject({ code: "NOT_IMPLEMENTED", details: { relay_code: "client_unavailable" } });
+    // Each refusal came from the host's own command, not from a method left unmapped.
+    expect(host.calls.filter((c) => c.command === "client_usage_caps")).toHaveLength(1);
+    expect(host.calls.filter((c) => c.command === "client_usage")).toHaveLength(1);
+  });
+
+  it("answers usage without waiting on a slow agent list, and cancels that read", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_usage: () => ({ breakdown_group_by: "agent", total_cost: 2, breakdown: [{ key: "a1", total_cost: 2 }] }),
+      client_agents: () => new Promise(() => {}),
+      client_cancel: () => undefined,
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    // Fake only the grace timer from here, so the test does not spend the second for real.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answer: Promise<unknown>;
+    try {
+      answer = transport.request("usage.summary");
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await answer).toEqual({ spent: 2, breakdown: [{ id: "a1", kind: "agent", amount: 2 }] });
+    const agentsRead = host.calls.find((c) => c.command === "client_agents")?.args?.requestId;
+    expect(host.calls).toContainEqual({ command: "client_cancel", args: { requestId: agentsRead } });
+  });
+
+  it("keeps the Usage screen gated when the sign-in was not granted the usage scope", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "scope_required", reason: "scope_required" } } }),
+      client_usage: reject({ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required" } }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("usage")).toBe("gated");
+    expect(capabilities.reason("usage")).toBe("scope-required");
+    const refused = await transport.request("usage.summary").catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "scope_required" } });
+    // Everything else the sign-in was granted keeps working.
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
+  });
 
   const STORED = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mime_type: "text/plain" };
 
