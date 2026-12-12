@@ -740,8 +740,10 @@ export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
 /**
  * The relay's reconnect answer (`POST …/connectors/{id}/reconnect`) as `connectors.reconnect`
  * reads it: `{handoffUrl, expiresAt}`. Each host already checked that the link is https on the
- * server it signed in to; here it must still parse as https with no user info. Anything else
- * maps to an empty record (unreadable), so no link that was not checked is ever opened.
+ * server it signed in to; here it must still parse as https with no user info. A link that does
+ * not is never passed on: it maps to `{linkRefused: true}`, which the screen reports as a refused
+ * link (final), not as an unknown outcome. An answer without both strings maps to an empty record
+ * (unreadable).
  */
 export function mapConnectorReconnect(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || typeof raw.handoff_url !== "string" || typeof raw.expires_at !== "string") return {};
@@ -749,9 +751,9 @@ export function mapConnectorReconnect(raw: unknown): Record<string, unknown> {
   try {
     link = new URL(raw.handoff_url);
   } catch {
-    return {};
+    return { linkRefused: true };
   }
-  if (link.protocol !== "https:" || link.username || link.password) return {};
+  if (link.protocol !== "https:" || link.username || link.password) return { linkRefused: true };
   return { handoffUrl: link.href, expiresAt: raw.expires_at };
 }
 

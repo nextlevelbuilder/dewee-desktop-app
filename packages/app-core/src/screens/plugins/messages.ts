@@ -63,6 +63,7 @@ export const pluginsMessages = defineMessages({
     reconnectClose: "Close",
     reconnectOpenAgain: "Open the Dewee console again",
     reconnectTryAgain: "Try again",
+    reconnectTryAgainIn: "You can try again in {s} s.",
     reconnectSignIn: "Sign in",
     reconnectDoneTitle: "Continue in the Dewee console",
     reconnectDoneBody:
@@ -164,6 +165,7 @@ export const pluginsMessages = defineMessages({
     reconnectClose: "Đóng",
     reconnectOpenAgain: "Mở lại Dewee console",
     reconnectTryAgain: "Thử lại",
+    reconnectTryAgainIn: "Có thể thử lại sau {s} giây.",
     reconnectSignIn: "Đăng nhập",
     reconnectDoneTitle: "Tiếp tục trong Dewee console",
     reconnectDoneBody:

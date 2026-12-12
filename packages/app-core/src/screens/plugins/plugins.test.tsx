@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { DEMO_CAPABILITIES, RpcError } from "@dewee/core";
+import { DEMO_CAPABILITIES, mapConnectorReconnect, RpcError } from "@dewee/core";
 import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
 import { HELD_RECHECK_MS } from "../../shared/held-read";
+import { useSession } from "../../shell/session";
 import PluginsScreen from ".";
 
 afterEach(cleanup);
@@ -353,7 +354,22 @@ describe("Reconnecting a connector", () => {
     ["the group switched off", refuseOnDesktop("NOT_IMPLEMENTED", "client_unavailable", 404), /isn't available in this workspace/],
     ["a link the web host refused", refuse("UNAVAILABLE", "handoff_refused"), /not on the server you signed in to/],
     ["a link the desktop host refused", refuseOnDesktop("UNAVAILABLE", "handoff_refused", 502), /not on the server you signed in to/],
-    ["a link that is not https", () => ({ handoffUrl: "http://dewee.example/x", expiresAt: "t" }), /not on the server you signed in to/],
+    [
+      "the group switched off, as the web relay answers it",
+      refuse("UNAVAILABLE", "client_unavailable"),
+      /isn't available in this workspace/,
+    ],
+    // Through the mapping both transports apply to the host's answer.
+    [
+      "a link that is not https",
+      () => mapConnectorReconnect({ handoff_url: "http://dewee.example/x", expires_at: "t" }),
+      /not on the server you signed in to/,
+    ],
+    [
+      "a link with user info",
+      () => mapConnectorReconnect({ handoff_url: "https://a:b@dewee.example/x", expires_at: "t" }),
+      /not on the server you signed in to/,
+    ],
   ])("explains %s as final: nothing opens and nothing is sent again", async (_name, answer, words) => {
     const { request, opened } = open(answer);
     const dialog = await confirm();
@@ -368,6 +384,12 @@ describe("Reconnecting a connector", () => {
     ["the desktop host's unknown outcome", refuseOnDesktop("INTERNAL", "no_answer", 0)],
     ["a server failure on web", refuse("UNAVAILABLE", "upstream_unavailable")],
     ["an answer that could not be read", () => ({})],
+    [
+      "a rate limit the server did not mark retryable",
+      () => {
+        throw new RpcError({ code: "RATE_LIMITED", message: "slow" });
+      },
+    ],
   ])("says %s is not confirmed, never sends it again by itself, and retries only when asked, with the same key", async (_name, failure) => {
     let answer: () => unknown = failure;
     const { request, opened } = open(() => answer());
@@ -404,5 +426,153 @@ describe("Reconnecting a connector", () => {
     await waitFor(() => expect(calls(request, "connectors.list").length).toBeGreaterThan(1));
     await new Promise((r) => setTimeout(r, 50));
     expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  const pressEscape = () => fireEvent.keyDown(window, { key: "Escape" });
+
+  it("keeps an action in flight when the dialog closes, resumes it when it opens again, and opens nothing by itself", async () => {
+    let release: (value: unknown) => void = () => {};
+    const { request, opened } = open(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const dialog = await confirm();
+    await within(dialog).findByText("Getting the sign-in page…");
+    pressEscape();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect Sheets" }));
+    let again = screen.getByRole("dialog");
+    // The same action, still in flight: nothing to confirm, nothing sent twice.
+    expect(within(again).getByText("Getting the sign-in page…")).toBeTruthy();
+    expect(within(again).queryByRole("button", { name: "Open the Dewee console" })).toBeNull();
+    pressEscape();
+    await act(async () => release(ANSWER));
+    // The answer came with the dialog closed: the link is not opened by itself, and is offered.
+    expect(opened).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect Sheets" }));
+    again = screen.getByRole("dialog");
+    expect(within(again).getByText("Continue in the Dewee console")).toBeTruthy();
+    fireEvent.click(within(again).getByRole("button", { name: "Open the Dewee console again" }));
+    expect(opened).toEqual([LINK]);
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+  });
+
+  it.each([
+    ["Escape", () => pressEscape()],
+    ["Close", () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }))],
+  ])("keeps a not-confirmed action when the dialog closes (%s), so its Try again sends the same key", async (_how, close) => {
+    let answer: () => unknown = noAnswer;
+    const { request } = open(() => answer());
+    let dialog = await confirm();
+    expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+    close();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect Sheets" }));
+    dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Not confirmed")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Open the Dewee console" })).toBeNull();
+    answer = () => ANSWER;
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByText("Continue in the Dewee console")).toBeTruthy();
+    const keys = keysOf(request);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it("reads the list again when the answer comes offline, and offers no Try again while that read fails or is still running", async () => {
+    let list: () => unknown = () => ({ connectors: [SHEETS] });
+    const { request } = open(noAnswer, () => list());
+    await screen.findByRole("button", { name: "Reconnect Sheets" });
+    const before = calls(request, "connectors.list").length;
+    act(() => onlineManager.setOnline(false));
+    list = noAnswer;
+    const dialog = await confirm();
+    expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+    // Asked even though the browser reports no network: the read is `networkMode: "always"`.
+    await waitFor(() => expect(calls(request, "connectors.list").length).toBeGreaterThan(before));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    // A read still in flight is not a read again either.
+    list = hang;
+    act(() => onlineManager.setOnline(true));
+    act(() => focusManager.setFocused(false));
+    act(() => focusManager.setFocused(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+  });
+
+  it.each([
+    ["the server's retryable refusal", "UNAVAILABLE"],
+    ["a rate limit the server marked retryable", "RATE_LIMITED"],
+  ])("says %s was not taken, and keeps Try again inert until the server's wait is over", async (_name, code) => {
+    let answer: () => unknown = () => {
+      throw new RpcError({ code, message: code, retryable: true, retryAfterMs: 1200 });
+    };
+    const { request } = open(() => answer());
+    const dialog = await confirm();
+    expect(await within(dialog).findByText(/Dewee didn't take this yet/)).toBeTruthy();
+    const again = await within(dialog).findByRole("button", { name: "Try again" });
+    expect(again.getAttribute("aria-disabled")).toBe("true");
+    expect(document.getElementById(again.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(/You can try again in [12] s\./);
+    fireEvent.click(again);
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    await waitFor(() => expect(again.getAttribute("aria-disabled")).toBeNull(), { timeout: 3000 });
+    answer = () => ANSWER;
+    fireEvent.click(again);
+    expect(await within(dialog).findByText("Continue in the Dewee console")).toBeTruthy();
+    const keys = keysOf(request);
+    expect(keys).toEqual([keys[0], keys[0]]);
+  });
+
+  it("says an action held before sending was not taken", async () => {
+    const { request } = open(() => {
+      throw new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "held" });
+    });
+    const dialog = await confirm();
+    expect(await within(dialog).findByText(/Dewee didn't take this yet/)).toBeTruthy();
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+  });
+
+  it("sends a signed-out person to sign in, without a retry", async () => {
+    const { request } = open(() => {
+      throw new RpcError({ code: "UNAUTHENTICATED", message: "expired" });
+    });
+    const dialog = await confirm();
+    expect(await within(dialog).findByRole("link", { name: "Sign in" })).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+  });
+
+  describe("the workspace the dialog was opened in", () => {
+    const before = useSession.getState().workspace;
+    afterEach(() => act(() => useSession.setState({ workspace: before })));
+
+    it("drops the dialog on a workspace switch, so nothing is sent to the other workspace", async () => {
+      act(() => useSession.setState({ workspace: { id: "ws_1", name: "One" } }));
+      const { request } = open(() => ANSWER);
+      fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+      expect(screen.getByRole("dialog")).toBeTruthy();
+      act(() => useSession.setState({ workspace: { id: "ws_2", name: "Two" } }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await screen.findByRole("button", { name: "Reconnect Sheets" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(calls(request, "connectors.reconnect")).toHaveLength(0);
+    });
+
+    it("closes the dialog when a re-read withdraws the list", async () => {
+      let list: () => unknown = () => ({ connectors: [SHEETS] });
+      const { request } = open(noAnswer, () => list());
+      const dialog = await confirm();
+      expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+      list = refuse("PERMISSION_DENIED", "forbidden");
+      act(() => focusManager.setFocused(false));
+      act(() => focusManager.setFocused(true));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    });
   });
 });

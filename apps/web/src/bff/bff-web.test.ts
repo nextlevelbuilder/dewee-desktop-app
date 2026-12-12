@@ -1148,14 +1148,14 @@ describe("transport", () => {
     expect(bff.calls.length).toBe(before);
   });
 
-  it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to an unreadable answer", async () => {
+  it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to a refused link", async () => {
     let answer = () => Response.json({ error: { code: "handoff_refused", message: "No." } }, { status: 502 });
     const { parts } = await boot({ [`POST ${RECONNECT}`]: () => answer() });
     const t = parts.parts.transport;
     const params = { connectorId: MCP, idempotencyKey: RECONNECT_KEY };
     await expect(t.request("connectors.reconnect", params)).rejects.toMatchObject({ details: { relayCode: "handoff_refused" } });
     answer = () => Response.json({ handoff_url: "http://dewee.example/x", expires_at: "t" });
-    expect(await t.request("connectors.reconnect", params)).toEqual({});
+    expect(await t.request("connectors.reconnect", params)).toEqual({ linkRefused: true });
   });
 
   it.each([

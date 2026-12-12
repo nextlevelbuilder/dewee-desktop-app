@@ -68,16 +68,15 @@ describe("connectors.reconnect in the client", () => {
       expect(() => connectorReconnectOf(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
   });
 
-  it("maps the answer to {handoffUrl, expiresAt}, and anything without an https link to an unreadable record", () => {
+  it("maps the answer to {handoffUrl, expiresAt}, a link it will not pass on to a refusal, and anything else to an unreadable record", () => {
     expect(mapConnectorReconnect({ handoff_url: LINK, expires_at: AT })).toEqual({ handoffUrl: LINK, expiresAt: AT });
     for (const raw of [
-      null,
-      {},
-      { handoff_url: LINK },
       { handoff_url: "http://dewee.acme.example/x", expires_at: AT },
       { handoff_url: "https://a@dewee.acme.example/x", expires_at: AT },
       { handoff_url: "nope", expires_at: AT },
     ])
+      expect(mapConnectorReconnect(raw), JSON.stringify(raw)).toEqual({ linkRefused: true });
+    for (const raw of [null, {}, { handoff_url: LINK }, { expires_at: AT }, { handoff_url: 5, expires_at: AT }])
       expect(mapConnectorReconnect(raw), JSON.stringify(raw)).toEqual({});
   });
 });
