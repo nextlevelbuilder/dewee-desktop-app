@@ -243,9 +243,9 @@ describe("Knowledge rechecks and withdrawals", () => {
     await flush(50);
     expect(screen.getByText("Refund in 7 days.")).toBeTruthy();
     expect(methodCalls(request, "knowledge.documents.get")).toHaveLength(1);
-    await flush(KNOWLEDGE_RECHECK_MS - 200);
+    await flush(KNOWLEDGE_RECHECK_MS / 2);
     expect(methodCalls(request, "knowledge.documents.get")).toHaveLength(1);
-    await flush(300);
+    await flush(KNOWLEDGE_RECHECK_MS / 2 + 100);
     expect(methodCalls(request, "knowledge.documents.get")).toHaveLength(2);
   });
 

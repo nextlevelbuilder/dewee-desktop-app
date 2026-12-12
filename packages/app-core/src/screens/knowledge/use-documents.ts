@@ -38,17 +38,19 @@ function recheckWhileHeld(query: { state: { data: unknown } }): number | false {
  * successful read: a later passing failure (offline, 5xx, rate limit) finds nothing to show.
  * The screen hides the data from the failing render on; this drops it from memory after it.
  */
-function useWithdrawal(query: { isError: boolean; error: unknown }, queryKey: QueryKey): ReadFailure {
+function useWithdrawal(query: { isError: boolean; error: unknown; errorUpdatedAt: number }, queryKey: QueryKey): ReadFailure {
   const queryClient = useQueryClient();
   const failure = useReadFailure(query.error);
   const withdrawn = query.isError && withdraws(failure);
   const keyNow = useRef(queryKey);
   keyNow.current = queryKey;
+  // Run for every withdrawing failure, not only the first: each one may follow a new answer.
+  const failedAt = withdrawn ? query.errorUpdatedAt : 0;
   useEffect(() => {
-    if (!withdrawn) return;
+    if (!failedAt) return;
     const held = queryClient.getQueryCache().find({ queryKey: keyNow.current, exact: true });
     if (held && held.state.data !== undefined) held.setState({ data: undefined, dataUpdatedAt: 0 });
-  }, [withdrawn, queryClient]);
+  }, [failedAt, queryClient]);
   return failure;
 }
 
