@@ -93,8 +93,10 @@ export interface ReconnectRequest {
  * authorizes it again. Never retried automatically and never paused for the network (a paused
  * request would be sent later without the person). The request's own promise writes its outcome
  * to the action's attempt, so the attempt settles even when an account or workspace change
- * strips the mutation's callbacks; then the connector list is read again, every time, without
- * waiting for it, so the link opens at once.
+ * strips the mutation's callbacks, but only while that attempt is still this action, pending
+ * under this key: an outcome for a slot that was cleared or given to a newer action is dropped
+ * (and resolves to null). Then the connector list is read again, without waiting for it, so the
+ * link opens at once.
  */
 export function useReconnectConnector() {
   const { transport } = useRuntime();
@@ -104,7 +106,7 @@ export function useReconnectConnector() {
     mutationKey: [ws, "connectors.reconnect"],
     retry: false,
     networkMode: "always",
-    mutationFn: async ({ scope, connectorId, idempotencyKey }: ReconnectRequest) => {
+    mutationFn: async ({ scope, connectorId, idempotencyKey }: ReconnectRequest): Promise<ReconnectResult | null> => {
       let result: ReconnectResult;
       let wait = 0;
       try {
@@ -116,7 +118,13 @@ export function useReconnectConnector() {
       }
       const listKey = [scope.ws, "connectors.list"];
       const now = Date.now();
-      reconnectAttempts(qc).set(scope, connectorId, {
+      const store = reconnectAttempts(qc);
+      const current = store.get(scope, connectorId);
+      // Only the action still waiting under this key takes the outcome. A slot cleared by an
+      // account change, or since given to a newer action, is left alone, so a late answer never
+      // replaces a write still in flight or hands its key to a Try again; nor is its link opened.
+      if (current?.key !== idempotencyKey || !current.pending) return null;
+      store.set(scope, connectorId, {
         key: idempotencyKey,
         pending: false,
         result,
@@ -243,7 +251,7 @@ export function ReconnectFlow({ connector, onClose }: { connector: LiveConnector
     store.set(scope, connector.id, { key, pending: true, result: null, settledAt: 0, listAnsweredAt: 0, readyAt: 0 });
     reconnect.mutate(
       { scope, connectorId: connector.id, idempotencyKey: key },
-      { onSuccess: (outcome) => outcome.kind === "done" && openExternal(outcome.link) },
+      { onSuccess: (outcome) => outcome?.kind === "done" && openExternal(outcome.link) },
     );
   };
   // Try again (with the same key) only where it can help, and only once the list was answered

@@ -640,6 +640,37 @@ describe("Reconnecting a connector", () => {
       expect(within(screen.getByRole("dialog")).getByRole("button", { name: "Open the Dewee console" })).toBeTruthy();
     });
 
+    it("drops a late answer for an action the store no longer holds, so a newer action in flight keeps its key", async () => {
+      act(() => useSession.setState({ user: A1.user, workspace: A1.workspace }));
+      const releases: Array<(value: unknown) => void> = [];
+      const { request, opened } = open(
+        () =>
+          new Promise((resolve) => {
+            releases.push(resolve);
+          }),
+      );
+      await confirm();
+      await screen.findByText("Getting the sign-in page…");
+      // The same person signs out and back in while the first write is in flight, then confirms again.
+      become(null, A1);
+      become(A1, null);
+      let dialog = await confirm();
+      await within(dialog).findByText("Getting the sign-in page…");
+      const [first, second] = keysOf(request);
+      expect(second).not.toBe(first);
+      // The first write's answer arrives: it is not this action's, so nothing changes and nothing opens.
+      await act(async () => releases[0]?.(ANSWER));
+      dialog = screen.getByRole("dialog");
+      expect(within(dialog).getByText("Getting the sign-in page…")).toBeTruthy();
+      expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(opened).toEqual([]);
+      // The second write's answer is this action's.
+      await act(async () => releases[1]?.(ANSWER));
+      expect(await within(dialog).findByText("Continue in the Dewee console")).toBeTruthy();
+      expect(opened).toEqual([LINK]);
+      expect(keysOf(request)).toEqual([first, second]);
+    });
+
     it("settles an action in flight even when a workspace switch drops its callbacks", async () => {
       act(() => useSession.setState({ user: A1.user, workspace: A1.workspace }));
       let release: (value: unknown) => void = () => {};
