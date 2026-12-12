@@ -424,6 +424,9 @@ describe("desktop session", () => {
     ["sessions", "client_sessions", (relay, signal) => relay.sessions({ workspaceId: "ws_acme" }, { signal })],
     ["history", "client_history", (relay, signal) => relay.history({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
     ["run status", "client_run_status", (relay, signal) => relay.runStatus({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
+    ["usage", "client_usage", (relay, signal) => relay.usage({ workspaceId: "ws_acme" }, { signal })],
+    ["usage quota", "client_usage_quota", (relay, signal) => relay.usageQuota("ws_acme", { signal })],
+    ["usage caps", "client_usage_caps", (relay, signal) => relay.usageCaps("ws_acme", { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -557,7 +560,7 @@ describe("desktop session", () => {
   it("keeps Gateway requests the relay does not serve unavailable while signed in", async () => {
     const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
-    const error = await transport.request("usage.summary").catch((e: unknown) => e);
+    const error = await transport.request("skills.list").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
     expect(capabilities.get("approvals")).toBe("gated");
@@ -606,6 +609,50 @@ describe("desktop chat over the relay", () => {
   }
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
+
+  it("reads this month's usage and the spend caps for the Usage screen through the host", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05.678Z"));
+    try {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        client_usage: () => ({ from: "2026-12-01T00:00:00Z", currency: "USD", breakdown_group_by: "agent", total_cost: 4, breakdown: [] }),
+        client_usage_caps: () => ({ policies: [], utilization: [] }),
+      });
+      const { transport, capabilities } = await createDesktopSession(host.bridge);
+      await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+      expect(await transport.request("usage.summary")).toEqual({
+        spent: 4,
+        currency: "USD",
+        periodStart: "2026-12-01T00:00:00Z",
+        breakdown: [],
+      });
+      expect(await transport.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: null });
+      expect(host.calls.find((c) => c.command === "client_usage")?.args).toEqual({
+        request: { workspaceId: "ws_acme", from: "2026-12-01T00:00:00Z", to: "2026-12-12T15:04:05Z", groupBy: "agent" },
+      });
+      expect(host.calls.find((c) => c.command === "client_usage_caps")?.args).toEqual({ workspaceId: "ws_acme" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands a usage refusal or the group switched off to the screen as the host reports it", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "off", reason: "client_unavailable" } } }),
+      client_usage_caps: reject({ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }),
+      client_usage: reject({ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("usage")).toBe("gated");
+    const denied = await transport.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(denied, { operation: "read" })).toMatchObject({ kind: "denied", retryable: false });
+    const off = await transport.request("usage.summary").catch((e: unknown) => e);
+    expect(classifyError(off, { operation: "read" })).toMatchObject({ kind: "unsupported", retryable: false });
+  });
 
   const STORED = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mime_type: "text/plain" };
 

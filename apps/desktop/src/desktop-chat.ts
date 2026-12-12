@@ -11,6 +11,7 @@ import {
   ClientError,
   type ClientMethod,
   chatErrorShape,
+  currentMonthUsageQuery,
   defineMessages,
   Emitter,
   type HistoryPage,
@@ -18,6 +19,8 @@ import {
   type MediaRef,
   mapAgents,
   mapSessionsPage,
+  mapUsageCaps,
+  mapUsageSummary,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -43,6 +46,8 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "chat.send",
   "chat.media.upload",
   "chat.abort",
+  "usage.summary",
+  "quota.usage",
 ]);
 
 /** The largest conversation offset the host passes on unchanged. */
@@ -301,6 +306,14 @@ export function createDesktopChat(
           if (!sessionKey || sessionKeySegment(sessionKey) === null) throw invalid("A conversation is required.");
           return (await relay.runStatus({ workspaceId: await workspace(signal), sessionKey }, { signal })) as T;
         }
+        // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
+        // admin read; anyone else gets the server's refusal, which the screen explains).
+        case "usage.summary": {
+          const { from, to, group_by: groupBy } = currentMonthUsageQuery();
+          return mapUsageSummary(await relay.usage({ workspaceId: await workspace(signal), from, to, groupBy }, { signal })) as T;
+        }
+        case "quota.usage":
+          return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;
         case "chat.media.upload":
           return (await upload(raw, options)) as T;
         case "chat.abort": {

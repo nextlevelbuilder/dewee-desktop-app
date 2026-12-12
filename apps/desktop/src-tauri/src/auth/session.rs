@@ -1009,9 +1009,10 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            // `computer` is granted only while the workspace has Computer Use on; otherwise
-            // the server drops it and every other feature works as before.
-            .append_pair("scope", "workspaces chat computer");
+            // `computer` is granted only while the workspace has Computer Use on, and `usage`
+            // only while the server's usage group is on; otherwise the server drops them
+            // without an error and every other feature works as before.
+            .append_pair("scope", "workspaces chat computer usage");
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -1623,6 +1624,56 @@ impl SessionManager {
         .await
     }
 
+    /// The workspace's usage for a period, read as `GET …/usage`. Only the four keys the
+    /// server takes are sent, each in its shape (see `usage_query`); the range itself is the
+    /// Gateway's to judge.
+    pub async fn usage(
+        &self,
+        request: &UsageRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "usage")?;
+        let query = usage_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// Today's quota of the workspace (`GET …/usage/quota`). No query.
+    pub async fn usage_quota(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "usage/quota")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's spend caps (`GET …/usage/caps`): an owner or admin read, which the
+    /// server refuses for anyone else. No query.
+    pub async fn usage_caps(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "usage/caps")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One `GET` read of an already checked path and query.
+    async fn get_read(
+        &self,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, query) = (path.clone(), query.clone());
+            async move { api.get_json(&issuer, &path, &query, &token).await }
+        })
+        .await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
         check_session_key(&request.session_key)?;
@@ -1750,6 +1801,67 @@ pub struct HistoryRequest {
 pub struct RunStatusRequest {
     pub workspace_id: String,
     pub session_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageRequest {
+    pub workspace_id: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub group_by: Option<String>,
+    pub agent_id: Option<String>,
+}
+
+/// A UTC date or an RFC 3339 time in the server's shape (`^[0-9][0-9T:.+\-Z]{0,39}$`); whether
+/// it is a valid one is the Gateway's rule.
+fn valid_usage_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 40
+        && bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b':' | b'.' | b'+' | b'-' | b'Z'))
+}
+
+/// An agent id for the usage filter, in the server's shape (`^[A-Za-z0-9-]{1,64}$`).
+fn valid_usage_agent_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The usage query: each key the app gave, checked in its shape, or the request is refused
+/// before it leaves the host.
+fn usage_query(request: &UsageRequest) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    for (key, value) in [("from", &request.from), ("to", &request.to)] {
+        if let Some(value) = value {
+            if !valid_usage_time(value) {
+                return Err(ClientError::invalid(&format!("invalid {key}")));
+            }
+            query.push((key, value.clone()));
+        }
+    }
+    if let Some(group_by) = &request.group_by {
+        if !matches!(
+            group_by.as_str(),
+            "agent" | "provider" | "model" | "channel"
+        ) {
+            return Err(ClientError::invalid("invalid group_by"));
+        }
+        query.push(("group_by", group_by.clone()));
+    }
+    if let Some(agent_id) = &request.agent_id {
+        if !valid_usage_agent_id(agent_id) {
+            return Err(ClientError::invalid("invalid agent id"));
+        }
+        query.push(("agent_id", agent_id.clone()));
+    }
+    Ok(query)
 }
 
 #[derive(Debug, Deserialize)]

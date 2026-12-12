@@ -323,7 +323,7 @@ describe("sign-in", () => {
     expect(target.searchParams.get("client_id")).toBe("dewee-chat-web");
     expect(target.searchParams.get("redirect_uri")).toBe(`${APP}/bff/auth/callback`);
     expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(target.searchParams.get("scope")).toBe("workspaces chat");
+    expect(target.searchParams.get("scope")).toBe("workspaces chat usage");
     expect(target.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(target.searchParams.has("client_secret")).toBe(false);
     const login = setCookies(res).find((c) => c.startsWith(`${LOGIN_COOKIE}=`))!;
@@ -914,6 +914,8 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces/ws_1/sessions",
     "/bff/api/workspaces/ws_1/capabilities",
     "/bff/api/workspaces/ws_1/sessions/k/status",
+    "/bff/api/workspaces/ws_1/usage",
+    "/bff/api/workspaces/ws_1/usage/caps",
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -934,6 +936,8 @@ describe("the account a state-changing request acts for", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () => Response.json({ sessions: [] }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", () => Response.json({ features: {} }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions/k/status", () => Response.json({ running: false, run_id: null }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage", () => Response.json({ total_cost: 0 }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage/caps", () => Response.json({ policies: [], utilization: [] }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
@@ -1067,6 +1071,25 @@ describe("relay allowlist", () => {
     ["POST", "/bff/api/workspaces/ws_1/capabilities", 405],
     ["GET", "/bff/api/workspaces/ws_1/capabilities?group=chat", 400],
     ["GET", "/bff/api/workspaces/ws_1/capabilities/chat", 404],
+    ["POST", "/bff/api/workspaces/ws_1/usage", 405],
+    ["PUT", "/bff/api/workspaces/ws_1/usage/caps", 405],
+    ["POST", "/bff/api/workspaces/ws_1/usage/quota", 405],
+    ["GET", "/bff/api/workspaces/ws_1/usage?period=this-month", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=2026-12-01&from=2026-11-01", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=yesterday", 400],
+    ["GET", `/bff/api/workspaces/ws_1/usage?to=2${"0".repeat(40)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00:00:00+07:00", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?group_by=tenant", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?group_by=Agent", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?agent_id=a_b", 400],
+    ["GET", `/bff/api/workspaces/ws_1/usage?agent_id=${"a".repeat(65)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage/quota?fresh=1", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage/caps?agent_id=a", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage/caps/p1", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage/series", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage%2Fcaps", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage/", 404],
   ])("refuses %s %s with %i before any upstream call", async (method, path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -1098,6 +1121,54 @@ describe("relay allowlist", () => {
     expect((await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).status).toBe(200);
     expect(h.upstream.callsTo(upstream)).toHaveLength(2);
     for (const call of h.upstream.callsTo(upstream)) expect(call.method).toBe("GET");
+  });
+
+  it("reads usage with only the allowed query keys, built again, as a GET", async () => {
+    const h = createHarness();
+    const usage = "/api/client/v1/workspaces/ws_1/usage";
+    h.upstream.routes.set(`GET ${usage}`, () => Response.json({ total_cost: 1.5, currency: "USD" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(
+      "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00:00:00%2B07:00&to=2026-12-12&group_by=agent&agent_id=0b6f6a4e-1c1f",
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ total_cost: 1.5, currency: "USD" });
+    expect((await get("/bff/api/workspaces/ws_1/usage")).status).toBe(200);
+    const calls = h.upstream.callsTo(usage);
+    expect(calls.map((call) => call.path)).toEqual([
+      `${usage}?from=2026-12-01T00%3A00%3A00%2B07%3A00&to=2026-12-12&group_by=agent&agent_id=0b6f6a4e-1c1f`,
+      usage,
+    ]);
+    for (const call of calls) expect(call.method).toBe("GET");
+  });
+
+  it.each(["quota", "caps"])("reads usage/%s as a GET without a query", async (tail) => {
+    const h = createHarness();
+    const upstream = `/api/client/v1/workspaces/ws_1/usage/${tail}`;
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ policies: [], utilization: [] }));
+    const c = await signIn(h);
+    const res = await handle(req(`/bff/api/workspaces/ws_1/usage/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.callsTo(upstream).map((call) => [call.method, call.path])).toEqual([["GET", upstream]]);
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [403, "scope_required"],
+    [404, "client_unavailable"],
+  ])("relays a usage route's %i %s as the server's own answer", async (status, relay) => {
+    const h = createHarness();
+    for (const tail of ["usage", "usage/quota", "usage/caps"])
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: relay, message: "No." } }, { status }),
+      );
+    const c = await signIn(h);
+    for (const tail of ["usage", "usage/quota", "usage/caps"]) {
+      const res = await handle(req(`/bff/api/workspaces/ws_1/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status, tail).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+    }
   });
 
   it.each(["unsupported", "not_found"])("relays a status route's 404 %s as the server's own answer", async (relay) => {

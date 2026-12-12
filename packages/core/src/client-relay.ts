@@ -290,3 +290,80 @@ export function chatErrorShape(data: Record<string, unknown>): {
     retryAfterMs: retryAfter !== undefined ? retryAfter * 1000 : undefined,
   };
 }
+
+/** The query keys a usage read takes, as the relay accepts them. */
+export interface UsageQuery {
+  from: string;
+  to: string;
+  group_by: "agent";
+}
+
+/**
+ * The query of a usage read for the current UTC calendar month: from its first instant up to
+ * now (`to` is exclusive), broken down by agent. The relay answers the last 30 days when no
+ * range is sent, which a screen labelled by month would misname, so the range is always sent.
+ */
+export function currentMonthUsageQuery(now: Date = new Date()): UsageQuery {
+  const start = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  // Whole seconds, and always after `from`: the relay refuses an empty range.
+  const end = Math.max(Math.floor(now.getTime() / 1000) * 1000, start + 1000);
+  const rfc3339 = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return { from: rfc3339(start), to: rfc3339(end), group_by: "agent" };
+}
+
+/** The breakdown id of usage recorded outside any agent (a workflow run, say): the relay's empty key. */
+export const UNATTRIBUTED_USAGE = "unattributed";
+
+/** A finite, non-negative amount, or undefined. */
+const amount = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+
+/**
+ * The relay's usage answer (`GET …/usage`) in the shape the Usage screen reads
+ * (`usage.summary`). Only what the answer says is carried: the period start, the currency, the
+ * total cost and, for a breakdown by agent, each agent's cost under its id (the relay names no
+ * agent, so no label is invented). Requests and errors are not tasks, so accepted and failed
+ * tasks stay unreported. An answer without a total cost maps to an empty record, which the
+ * screen reports as unreadable.
+ */
+export function mapUsageSummary(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw)) return {};
+  const spent = amount(raw.total_cost);
+  if (spent === undefined) return {};
+  const out: Record<string, unknown> = { spent };
+  const currency = str(raw.currency);
+  if (currency) out.currency = currency;
+  const from = str(raw.from);
+  if (from) out.periodStart = from;
+  if (raw.breakdown_group_by === "agent" && Array.isArray(raw.breakdown)) {
+    out.breakdown = raw.breakdown.flatMap((row) => {
+      if (!isRec(row) || typeof row.key !== "string") return [];
+      const cost = amount(row.total_cost);
+      if (cost === undefined) return [];
+      return [row.key === "" ? { id: UNATTRIBUTED_USAGE, kind: "other", amount: cost } : { id: row.key, kind: "agent", amount: cost }];
+    });
+  }
+  return out;
+}
+
+/** Spend cap costs are micro-units of USD (1,000,000 = 1 USD). */
+const CAP_MICROS = 1_000_000;
+
+/**
+ * The relay's spend caps (`GET …/usage/caps`) in the shape the Usage screen's limits read
+ * (`quota.usage`). The monthly cap is the tightest enabled workspace-wide policy (no agent,
+ * provider or model) with a monthly cost limit; with none set it is `null`, which the screen
+ * shows as not reported. Agent-scoped and daily caps differ per agent, provider or model, so
+ * no single "per agent per day" figure is derived, and nothing is said about what happens at
+ * the limit (the Gateway enforces it). An answer without a policy list maps to an empty
+ * record, which the screen reports as unreadable.
+ */
+export function mapUsageCaps(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
+  const unscoped = (p: Record<string, unknown>) => !p.agent_id && !p.provider_id && !p.provider_type && !p.model_id;
+  const limits = raw.policies.flatMap((p) => {
+    if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) return [];
+    const micros = amount(p.max_cost_micros);
+    return micros !== undefined && micros > 0 ? [micros] : [];
+  });
+  return { currency: "USD", monthlyCap: limits.length ? Math.min(...limits) / CAP_MICROS : null };
+}

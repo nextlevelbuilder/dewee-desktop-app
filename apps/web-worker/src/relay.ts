@@ -157,6 +157,33 @@ function sessionsQuery(search: URLSearchParams): string | null {
   return q ? `?${q}` : "";
 }
 
+/** A UTC date or an RFC 3339 time, in the upstream's shape; whether it is a valid one is the Gateway's rule. */
+const USAGE_TIME = /^[0-9][0-9T:.+\-Z]{0,39}$/;
+const USAGE_GROUP_BY: ReadonlySet<string> = new Set(["agent", "provider", "model", "channel"]);
+/** The upstream's agent id shape for a usage filter (an id, not an agent key). */
+const USAGE_AGENT_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+/**
+ * Usage query: only `from`, `to`, `group_by` and `agent_id`, each at most once, non-empty and
+ * in the upstream's shape. The query is built again here, so nothing is forwarded as sent.
+ */
+function usageQuery(search: URLSearchParams): string | null {
+  const rules: Record<string, (v: string) => boolean> = {
+    from: (v) => USAGE_TIME.test(v),
+    to: (v) => USAGE_TIME.test(v),
+    group_by: (v) => USAGE_GROUP_BY.has(v),
+    agent_id: (v) => USAGE_AGENT_ID.test(v),
+  };
+  const out = new URLSearchParams();
+  for (const [key, value] of search) {
+    const valid = Object.hasOwn(rules, key) ? rules[key] : undefined;
+    if (!valid || out.has(key) || !valid(value)) return null;
+    out.set(key, value);
+  }
+  const q = out.toString();
+  return q ? `?${q}` : "";
+}
+
 const notFound = () => errorResponse(404, "not_found", "This operation is not available.");
 const badRequest = () => errorResponse(400, "invalid_request", "The request is not valid.");
 const wrongMethod = () => errorResponse(405, "method_not_allowed", "This method is not allowed here.");
@@ -271,6 +298,20 @@ export async function resolveOperation(request: Request, path: string, search: U
     const segment = sessionKeySegment(key);
     if (!segment) return badRequest();
     return { name: "sessions.status", method: "GET", upstreamPath: `${base}/sessions/${segment}/status`, stream: false };
+  }
+
+  // The usage group: reads only. Spend caps are an owner-or-admin read; the upstream refuses
+  // everyone else, and every one of the three re-checks its scope, permission and flag.
+  if (tail === "usage") {
+    if (method !== "GET") return wrongMethod();
+    const q = usageQuery(search);
+    if (q === null) return badRequest();
+    return { name: "usage", method: "GET", upstreamPath: `${base}/usage${q}`, stream: false };
+  }
+  if (tail === "usage/quota" || tail === "usage/caps") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
   }
 
   // An upload is resolved from its headers only; its body is read once the session's checks pass.

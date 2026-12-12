@@ -171,6 +171,20 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("chat", features({ work: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
   });
 
+  it("turns the Usage screen on only when the usage group is on, and explains why not", () => {
+    expect(resolveFeature("usage", features({ chat: "on", usage: "on" }))).toEqual({ availability: "live" });
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [state, reason] of cases)
+      expect(resolveFeature("usage", features({ chat: "on", usage: state }))).toEqual({ availability: "gated", reason });
+    // The chat group alone, or an older server that reports no usage group.
+    expect(resolveFeature("usage", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+  });
+
   it("keeps every id without a wired client route gated whatever the server reports", () => {
     const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
     const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);

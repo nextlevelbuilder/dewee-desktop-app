@@ -26,8 +26,8 @@ use super::secret::Secret;
 use super::session::{
     first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, AuthError, AuthFailure,
     ClientError, HistoryRequest, Host, ManagedServerView, RunStatusRequest, SessionManager,
-    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER,
-    SECURE_STORE, UNEXPECTED_ANSWER,
+    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, UsageRequest,
+    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -960,6 +960,106 @@ async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_accoun
         off.details,
         Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_usage_reads_send_only_checked_queries_and_keep_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let ask = |from: Option<&str>, group_by: Option<&str>, agent_id: Option<&str>| UsageRequest {
+        workspace_id: "ws_acme".into(),
+        from: from.map(Into::into),
+        to: from.map(|_| "2026-12-12T15:04:05Z".into()),
+        group_by: group_by.map(Into::into),
+        agent_id: agent_id.map(Into::into),
+    };
+    let usage = h
+        .manager
+        .usage(
+            &ask(
+                Some("2026-12-01T00:00:00+07:00"),
+                Some("agent"),
+                Some("0b6f-1c1f"),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage["total_cost"], json!(4.5));
+    h.manager.usage(&ask(None, None, None), None).await.unwrap();
+    assert_eq!(
+        h.server.with(|s| s.usage_queries.clone()),
+        vec![
+            "from=2026-12-01T00%3A00%3A00%2B07%3A00&to=2026-12-12T15%3A04%3A05Z&group_by=agent&agent_id=0b6f-1c1f".to_string(),
+            String::new(),
+        ]
+    );
+    let quota = h.manager.usage_quota("ws_acme", None).await.unwrap();
+    assert_eq!(quota["requests_today"], json!(3));
+    let caps = h.manager.usage_caps("ws_acme", None).await.unwrap();
+    assert_eq!(caps, json!({ "policies": [], "utilization": [] }));
+
+    // A value outside the server's shape, or a bad workspace, never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let long_time = format!("2{}", "0".repeat(40));
+    let long_agent = "a".repeat(65);
+    for bad in [
+        ask(Some(""), None, None),
+        ask(Some("yesterday"), None, None),
+        ask(Some("2026-12-01 00:00"), None, None),
+        ask(Some(long_time.as_str()), None, None),
+        ask(None, Some("tenant"), None),
+        ask(None, Some("Agent"), None),
+        ask(None, None, Some("")),
+        ask(None, None, Some("a_b")),
+        ask(None, None, Some(long_agent.as_str())),
+    ] {
+        assert_eq!(
+            code(h.manager.usage(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let bad_workspace = UsageRequest {
+        workspace_id: "../x".into(),
+        ..ask(None, None, None)
+    };
+    assert_eq!(
+        code(h.manager.usage(&bad_workspace, None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(
+        code(h.manager.usage_quota("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(
+        code(h.manager.usage_caps("ws acme", None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+
+    // Caps for someone who is not an owner or admin: the server's own refusal, as a denial.
+    h.server.with(|s| s.usage_caps_admin = false);
+    let denied = h.manager.usage_caps("ws_acme", None).await.unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    // The group switched off answers `client_unavailable` on every read.
+    h.server.with(|s| s.gateway_on = false);
+    for off in [
+        h.manager.usage(&ask(None, None, None), None).await,
+        h.manager.usage_quota("ws_acme", None).await,
+        h.manager.usage_caps("ws_acme", None).await,
+    ] {
+        let off = off.unwrap_err();
+        assert_eq!(off.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            off.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

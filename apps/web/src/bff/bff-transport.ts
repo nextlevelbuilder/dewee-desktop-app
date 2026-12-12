@@ -1,7 +1,7 @@
 /**
  * The web transport over the BFF relay. Only the client methods the first-party client
  * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
- * and a chat file's upload);
+ * a chat file's upload, and the Usage screen's usage and spend cap reads);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -12,11 +12,14 @@ import {
   type ClientMethod,
   type ConnectionState,
   chatErrorShape,
+  currentMonthUsageQuery,
   Emitter,
   type HistoryPage,
   type MediaRef,
   mapAgents,
   mapSessionsPage,
+  mapUsageCaps,
+  mapUsageSummary,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -243,6 +246,14 @@ export class BffTransport implements Transport {
         if (!segment) throw invalid("A conversation is required.");
         return (await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions/${segment}/status`, undefined, signal)) as T;
       }
+      // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
+      // admin read; anyone else gets the server's refusal, which the screen explains).
+      case "usage.summary": {
+        const query = new URLSearchParams({ ...currentMonthUsageQuery() }).toString();
+        return mapUsageSummary(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage?${query}`, undefined, signal)) as T;
+      }
+      case "quota.usage":
+        return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {

@@ -686,7 +686,7 @@ describe("transport", () => {
   it("refuses every method outside the relay allowlist without a request", async () => {
     const { parts, bff } = await boot({});
     const before = bff.calls.length;
-    for (const method of ["exec.approval.approve", "native_task.stop", "teams.list", "usage.summary"] as const) {
+    for (const method of ["exec.approval.approve", "native_task.stop", "teams.list", "skills.list"] as const) {
       const err = await parts.parts.transport.request(method, {}).catch((e: unknown) => e);
       expect(classifyError(err).kind).toBe("unsupported");
     }
@@ -735,6 +735,77 @@ describe("transport", () => {
     const noWait = toRpcError(500, { error: { code: "upstream_unavailable", message: "" } }, null);
     expect(noWait.retryAfterMs).toBeUndefined();
     expect(classifyError(noWait)).toMatchObject({ kind: "unavailable", retryable: true });
+  });
+
+  it("reads this month's usage and the spend caps for the Usage screen, as GETs", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05.678Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      const { parts, bff } = await boot({
+        "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        [`GET ${usage}`]: () =>
+          Response.json({
+            from: "2026-12-01T00:00:00Z",
+            currency: "USD",
+            breakdown_group_by: "agent",
+            total_cost: 3.25,
+            breakdown: [{ key: "a1", total_cost: 3.25 }],
+          }),
+        "GET /bff/api/workspaces/ws_1/usage/caps": () =>
+          Response.json({
+            policies: [
+              {
+                agent_id: null,
+                provider_id: null,
+                provider_type: null,
+                model_id: null,
+                window: "month",
+                enabled: true,
+                max_cost_micros: 20_000_000,
+              },
+            ],
+            utilization: [],
+          }),
+      });
+      await vi.waitFor(() => expect(parts.parts.capabilities.get("usage")).toBe("live"));
+      const t = parts.parts.transport;
+      expect(await t.request("usage.summary")).toEqual({
+        spent: 3.25,
+        currency: "USD",
+        periodStart: "2026-12-01T00:00:00Z",
+        breakdown: [{ id: "a1", kind: "agent", amount: 3.25 }],
+      });
+      expect(await t.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: 20 });
+      const sent = bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage"));
+      expect(sent.map((c) => [c.method, c.path])).toEqual([
+        ["GET", usage],
+        ["GET", "/bff/api/workspaces/ws_1/usage/caps"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands a usage refusal or the group switched off to the screen as the server's own answer", async () => {
+    const refuse = (status: number, code: string) => () => Response.json({ error: { code, message: "No." } }, { status });
+    const { parts } = await boot({
+      "GET /bff/api/workspaces/ws_1/usage/caps": refuse(403, "forbidden"),
+    });
+    const t = parts.parts.transport;
+    const denied = await t.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(denied, { operation: "read" })).toMatchObject({ kind: "denied", retryable: false });
+    // The usage group switched off: 404 `client_unavailable`, which retrying does not change.
+    const off = await boot({ "GET /bff/api/workspaces/ws_1/usage/caps": refuse(404, "client_unavailable") });
+    const offErr = await off.parts.parts.transport.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(offErr, { operation: "read" })).toMatchObject({ kind: "unavailable", retryable: false });
+    // While the capability read reports the group off, the Usage screen stays gated with its reason.
+    const gated = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on" }, usage: { state: "off", reason: "client_unavailable" } } }),
+    });
+    await vi.waitFor(() => expect(gated.parts.parts.capabilities.get("chat")).toBe("live"));
+    expect(gated.parts.parts.capabilities.get("usage")).toBe("gated");
   });
 
   it("sends no CSRF header on reads and never a credential of its own", async () => {
@@ -1031,7 +1102,7 @@ describe("failures this client writes", () => {
     const unreadable = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
     expect(unreadable).toMatchObject({ code: "UNAVAILABLE" });
     expect(clientReasonOf(unreadable)).toBe("unexpected-answer");
-    const unknownMethod = await parts.parts.transport.request("usage.summary").catch((e: unknown) => e);
+    const unknownMethod = await parts.parts.transport.request("skills.list").catch((e: unknown) => e);
     expect(clientReasonOf(unknownMethod)).toBe("not-on-web");
     const incomplete = await parts.parts.transport.request("chat.history", {}).catch((e: unknown) => e);
     expect(clientReasonOf(incomplete)).toBe("incomplete-request");

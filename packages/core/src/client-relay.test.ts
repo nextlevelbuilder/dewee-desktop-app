@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import { classifyError } from "./classify-error";
 import {
   chatErrorShape,
+  currentMonthUsageQuery,
   HISTORY_PAST_END,
   mapAgents,
   mapHistory,
   mapSessions,
   mapSessionsPage,
+  mapUsageCaps,
+  mapUsageSummary,
   type RelayTurn,
   readHistory,
   relayFrame,
@@ -14,6 +17,7 @@ import {
   TERMINAL_FRAMES,
   takeFrame,
   toAgentEvent,
+  UNATTRIBUTED_USAGE,
 } from "./client-relay";
 import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
@@ -400,5 +404,98 @@ describe("a session key in a path", () => {
     for (const key of ["a\u0085b", "a\ud800b", "a\udc00"]) expect(sessionKeySegment(key), JSON.stringify(key)).toBeNull();
     expect(isSessionKey("agent:a1:app:direct:u_1-1")).toBe(true);
     expect(isSessionKey("a%")).toBe(false);
+  });
+});
+
+describe("usage reads", () => {
+  it("asks for the current UTC calendar month by agent, in whole seconds", () => {
+    expect(currentMonthUsageQuery(new Date("2026-12-12T15:04:05.678Z"))).toEqual({
+      from: "2026-12-01T00:00:00Z",
+      to: "2026-12-12T15:04:05Z",
+      group_by: "agent",
+    });
+    // The month is the UTC one, whatever the viewer's zone, and the range is never empty.
+    expect(currentMonthUsageQuery(new Date("2027-01-01T00:00:00.400Z"))).toEqual({
+      from: "2027-01-01T00:00:00Z",
+      to: "2027-01-01T00:00:01Z",
+      group_by: "agent",
+    });
+  });
+
+  const usage = {
+    from: "2026-12-01T00:00:00Z",
+    to: "2026-12-12T15:04:05Z",
+    currency: "USD",
+    cost_provenance: { status: "estimated", currency: "USD" },
+    breakdown_group_by: "agent",
+    total_cost: 12.5,
+    total_requests: 40,
+    total_errors: 3,
+    breakdown: [
+      { key: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", total_cost: 10 },
+      { key: "", total_cost: 2.5 },
+      { key: "bad", total_cost: -1 },
+      { total_cost: 1 },
+      "row",
+    ],
+  };
+
+  it("carries the total cost, currency, period start and each agent's cost, nothing derived", () => {
+    expect(mapUsageSummary(usage)).toEqual({
+      spent: 12.5,
+      currency: "USD",
+      periodStart: "2026-12-01T00:00:00Z",
+      breakdown: [
+        { id: "0b6f6a4e-1c1f-4a55-9a43-2f6d1f0c9a11", kind: "agent", amount: 10 },
+        { id: UNATTRIBUTED_USAGE, kind: "other", amount: 2.5 },
+      ],
+    });
+  });
+
+  it("reports no breakdown for another grouping or a breakdown that is not a list", () => {
+    expect(mapUsageSummary({ ...usage, breakdown_group_by: "provider" })).not.toHaveProperty("breakdown");
+    expect(mapUsageSummary({ ...usage, breakdown: null })).not.toHaveProperty("breakdown");
+  });
+
+  it("maps an answer without a readable total cost to an empty record", () => {
+    for (const raw of [null, [], "x", {}, { ...usage, total_cost: "12" }, { ...usage, total_cost: -1 }])
+      expect(mapUsageSummary(raw), JSON.stringify(raw)).toEqual({});
+  });
+
+  const policy = (extra: Record<string, unknown>) => ({
+    id: "p1",
+    agent_id: null,
+    provider_id: null,
+    provider_type: null,
+    model_id: null,
+    window: "month",
+    max_tokens: null,
+    max_cost_micros: 50_000_000,
+    source: "manual",
+    enabled: true,
+    priority: 0,
+    ...extra,
+  });
+
+  it("reads the tightest enabled workspace-wide monthly cost cap, in USD", () => {
+    const caps = {
+      policies: [
+        policy({ id: "a", max_cost_micros: 80_000_000 }),
+        policy({ id: "b", max_cost_micros: 50_000_000 }),
+        policy({ id: "off", max_cost_micros: 1_000_000, enabled: false }),
+        policy({ id: "agent", max_cost_micros: 1_000_000, agent_id: "0b6f" }),
+        policy({ id: "model", max_cost_micros: 1_000_000, model_id: "m1" }),
+        policy({ id: "day", max_cost_micros: 1_000_000, window: "day" }),
+        policy({ id: "tokens", max_cost_micros: null, max_tokens: 10 }),
+      ],
+      utilization: [],
+    };
+    expect(mapUsageCaps(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
+  });
+
+  it("says no monthly cap is set as null, and maps an unreadable answer to an empty record", () => {
+    expect(mapUsageCaps({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(mapUsageCaps({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
+    for (const raw of [null, {}, { policies: "x" }]) expect(mapUsageCaps(raw)).toEqual({});
   });
 });
