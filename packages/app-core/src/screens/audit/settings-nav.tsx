@@ -26,7 +26,8 @@ export function SettingsNav() {
       <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0, gap: 2 }}>
         {ITEMS.map((i) => (
           <li key={i.to}>
-            <NavLink to={i.to} end className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
+            {/* A page's own detail views (a trace under the Audit log) keep its item current. */}
+            <NavLink to={i.to} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
               {t(i.key)}
             </NavLink>
           </li>

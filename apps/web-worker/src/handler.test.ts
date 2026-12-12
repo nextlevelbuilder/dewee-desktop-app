@@ -926,6 +926,7 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces/ws_1/connectors",
     `/bff/api/workspaces/ws_1/connectors/${MCP}`,
     "/bff/api/workspaces/ws_1/installed?kind=skill",
+    `/bff/api/workspaces/ws_1/traces/${DOC}`,
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -954,6 +955,7 @@ describe("the account a state-changing request acts for", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/connectors", () => Response.json({ connectors: [] }));
     h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/connectors/${MCP}`, () => Response.json({ connector: {} }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/installed", () => Response.json({ items: [] }));
+    h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/traces/${DOC}`, () => Response.json({ trace: { id: DOC, spans: [] } }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
@@ -1143,7 +1145,26 @@ describe("relay allowlist", () => {
     ["DELETE", "/bff/api/workspaces/ws_1/activity", 405],
     ["GET", "/bff/api/workspaces/ws_1/activity/export", 404],
     ["GET", `/bff/api/workspaces/ws_1/activity/traces/${DOC}`, 404],
-    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}`, 404],
+    // One trace: a GET read of a UUID with no query; nothing under it and no list is carried.
+    ["POST", `/bff/api/workspaces/ws_1/traces/${DOC}`, 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/traces/${DOC}`, 405],
+    ["GET", "/bff/api/workspaces/ws_1/traces", 404],
+    ["GET", "/bff/api/workspaces/ws_1/traces/", 404],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}/spans`, 404],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}?fresh=1`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/traces/not-a-uuid", 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}x`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/tr_${DOC}`, 400],
+    // Never trimmed: an id with a space, an ideographic space, a byte-order mark or a newline around it.
+    ["GET", `/bff/api/workspaces/ws_1/traces/%20${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}%20`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/%E3%80%80${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/%EF%BB%BF${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}%0A`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/traces/..%2Factivity", 400],
+    ["GET", "/bff/api/workspaces/ws_1/traces/%E0%A4%A", 400],
+    // Decoded once: a doubly encoded id is not a trace id.
+    ["GET", `/bff/api/workspaces/ws_1/traces/${encodeURIComponent(encodeURIComponent(`${DOC}/`))}`, 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?view=breakdown", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?outcome=allowed", 400],
     ["GET", "/bff/api/workspaces/ws_1/activity?outcome=Denied", 400],
@@ -1333,6 +1354,27 @@ describe("relay allowlist", () => {
     ]);
   });
 
+  it("reads one trace under its id, decoded once and encoded again as one path segment, in any case", async () => {
+    const h = createHarness();
+    const base = "/api/client/v1/workspaces/ws_1/traces";
+    const trace = { trace: { id: DOC, name: "Run", status: "completed", spans: [] } };
+    h.upstream.routes.set(`GET ${base}/${DOC}`, () => Response.json(trace));
+    h.upstream.routes.set(`GET ${base}/${DOC.toUpperCase()}`, () => Response.json(trace));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(`/bff/api/workspaces/ws_1/traces/${DOC}`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(trace);
+    // The same id with a percent-encoded hyphen names the same trace; an upper-case id goes out as given.
+    expect((await get(`/bff/api/workspaces/ws_1/traces/${DOC.replace("-", "%2D")}`)).status).toBe(200);
+    expect((await get(`/bff/api/workspaces/ws_1/traces/${DOC.toUpperCase()}`)).status).toBe(200);
+    expect(h.upstream.calls.filter((call) => call.path.startsWith(base)).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${base}/${DOC}`],
+      ["GET", `${base}/${DOC}`],
+      ["GET", `${base}/${DOC.toUpperCase()}`],
+    ]);
+  });
+
   it("reads knowledge graph entities with only the allowed query keys, as a GET", async () => {
     const h = createHarness();
     const entities = "/api/client/v1/workspaces/ws_1/knowledge/entities";
@@ -1455,14 +1497,14 @@ describe("relay allowlist", () => {
       const body = (await (await issue(call)).json()) as Record<string, unknown>;
       return Response.json({ ...body, scope: "workspaces chat usage knowledge" });
     });
-    for (const tail of ["activity", "connectors", "installed"])
+    for (const tail of ["activity", "connectors", "installed", `traces/${DOC}`])
       h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
         Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
       );
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
     const c = await signIn(h);
     const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
-    for (const path of ["activity", "connectors", "installed?kind=skill"]) {
+    for (const path of ["activity", "connectors", "installed?kind=skill", `traces/${DOC}`]) {
       const res = await get(`/bff/api/workspaces/ws_1/${path}`);
       expect(res.status, path).toBe(403);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe("scope_required");
@@ -1478,7 +1520,7 @@ describe("relay allowlist", () => {
     [429, "rate_limited"],
   ])("relays an activity or connectors route's %i %s as the server's own answer", async (status, relay) => {
     const h = createHarness();
-    const tails = ["activity", "connectors", `connectors/${MCP}`, "installed"];
+    const tails = ["activity", "connectors", `connectors/${MCP}`, "installed", `traces/${DOC}`];
     for (const tail of tails)
       h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
         Response.json({ error: { code: relay, message: "No." } }, { status }),

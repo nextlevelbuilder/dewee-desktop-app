@@ -84,6 +84,9 @@ pub struct State {
     pub activity_group_on: bool,
     /// The person may read the Activity feed (`observability.read`); otherwise 403 `forbidden`.
     pub activity_reader: bool,
+    /// The person may open traces (the Traces surface, checked apart from the Activity feed);
+    /// otherwise the trace read answers 403 `forbidden` while the feed still answers.
+    pub trace_reader: bool,
     /// The connectors group is on, so the consent grants the `connectors` scope; while it is
     /// off the scope is dropped without a word and the connectors reads answer 403
     /// `scope_required`.
@@ -244,6 +247,7 @@ impl FakeServer {
                 activity_on: true,
                 activity_group_on: true,
                 activity_reader: true,
+                trace_reader: true,
                 connectors_on: true,
                 connectors_group_on: true,
                 connectors_manager: true,
@@ -591,15 +595,25 @@ impl FakeServer {
             .await;
         }
         // The activity and connectors groups: the group switch, then the scope, then the role.
+        // A trace is read under the activity group, with the Traces surface as its role check.
         let group = tail.and_then(|t| match t {
             "activity" => Some("activity"),
+            _ if t.starts_with("traces/") => Some("activity"),
             "connectors" | "installed" => Some("connectors"),
             _ if t.starts_with("connectors/") => Some("connectors"),
             _ => None,
         });
         if let Some(group) = group {
+            let trace = tail.is_some_and(|t| t.starts_with("traces/"));
             let (served, granted, allowed) = if group == "activity" {
-                let s = self.with(|s| (s.activity_group_on, s.activity_reader));
+                let s = self.with(|s| {
+                    let reader = if trace {
+                        s.trace_reader
+                    } else {
+                        s.activity_reader
+                    };
+                    (s.activity_group_on, reader)
+                });
                 (s.0, activity, s.1)
             } else {
                 let s = self.with(|s| (s.connectors_group_on, s.connectors_manager));
@@ -749,6 +763,15 @@ impl FakeServer {
                         )
                         .await
                     }
+                    // One trace, by its id in any case, as the server lowercases it; any other
+                    // id is a trace this person cannot see (`not_found`).
+                    _ if t.to_ascii_lowercase() == format!("traces/{FAKE_TRACE}")
+                        && query.is_empty() =>
+                    {
+                        let span = json!({ "id": "s1", "type": "tool", "name": "sheets.read", "status": "completed", "started_at": "2026-12-12T09:16:02Z", "duration_ms": 120, "tool_name": "sheets.read", "hook": { "decision": "allow" } });
+                        let trace = json!({ "id": FAKE_TRACE, "name": "Quote run", "status": "completed", "started_at": "2026-12-12T09:16:00Z", "ended_at": "2026-12-12T09:16:05Z", "duration_ms": 5000, "tokens": { "input": 10, "output": 20 }, "cost": 0, "span_count": 1, "spans": [span] });
+                        respond(stream, 200, &json!({ "trace": trace })).await
+                    }
                     _ if t == format!("connectors/{FAKE_CONNECTOR}") && query.is_empty() => {
                         let detail = json!({ "connector": connector, "tools_reported": false });
                         respond(stream, 200, &detail).await
@@ -843,6 +866,9 @@ pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
 
 /// The one Knowledge Base document the fake server holds.
 pub const FAKE_DOCUMENT: &str = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+
+/// The one trace the fake server holds.
+pub const FAKE_TRACE: &str = "3c2b1a0f-8e7d-4c6b-9a5f-4e3d2c1b0a9f";
 
 /// The one connector the fake server holds: an MCP server.
 pub const FAKE_CONNECTOR: &str = "mcp_0f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";

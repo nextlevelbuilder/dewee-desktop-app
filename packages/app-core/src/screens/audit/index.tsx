@@ -1,7 +1,7 @@
 import { relayCodeOf } from "@dewee/core";
 import { Chip, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useMemo } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import { LoadError } from "../../features/agents/ui";
 import { CopyId, DisabledAction, WorkDemoBadge } from "../../features/work/parts";
@@ -22,6 +22,8 @@ import {
 } from "./activity";
 import { auditMessages } from "./messages";
 import { SettingsNav } from "./settings-nav";
+import { traceIdOf } from "./trace";
+import { BackToLog, TraceView } from "./trace-detail";
 import { useActivity } from "./use-activity";
 
 const OUTCOME_TONE = { succeeded: "ok", failed: "bad", denied: "bad", unknown: "warn" } as const;
@@ -118,7 +120,28 @@ function Who({ actor }: { actor: ActivityActor | undefined }) {
   );
 }
 
-function ActivityTable({ rows }: { rows: ActivityRow[] }) {
+/**
+ * A row's trace: on a live log, a link to its trace view beside the copy control, when the
+ * reference is a trace id this client can ask for; otherwise the id behind its copy control only.
+ */
+function TraceCell({ row, linked }: { row: ActivityRow; linked: boolean }) {
+  const t = useT(auditMessages);
+  const { search } = useLocation();
+  if (!row.traceRef) return <span className="muted">{t("noTrace")}</span>;
+  const id = linked ? traceIdOf(row.traceRef) : undefined;
+  return (
+    <span className="col" style={{ gap: 4 }}>
+      {id && (
+        <Link to={`/audit/${id}${search}`} aria-label={t("openTraceFor", { action: row.action || t("noAction") })}>
+          {t("openTrace")}
+        </Link>
+      )}
+      <CopyId value={row.traceRef} label={t("thTrace")} />
+    </span>
+  );
+}
+
+function ActivityTable({ rows, linkTraces = false }: { rows: ActivityRow[]; linkTraces?: boolean }) {
   const t = useT(auditMessages);
   const locale = useLocale();
   const now = new Date();
@@ -154,7 +177,9 @@ function ActivityTable({ rows }: { rows: ActivityRow[] }) {
               <td>
                 <Chip tone={OUTCOME_TONE[r.outcome]}>{t(`result.${r.outcome}`)}</Chip>
               </td>
-              <td>{r.traceRef ? <CopyId value={r.traceRef} label={t("thTrace")} /> : <span className="muted">{t("noTrace")}</span>}</td>
+              <td>
+                <TraceCell row={r} linked={linkTraces} />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -225,7 +250,7 @@ function LiveActivity() {
           </div>
         )}
         {rows.length > 0 ? (
-          <ActivityTable rows={rows} />
+          <ActivityTable rows={rows} linkTraces />
         ) : more ? (
           // The server filters each window it reads, so an empty page can still have older rows.
           <div className="row small muted" role="status">
@@ -305,17 +330,36 @@ function Unavailable() {
 }
 
 /**
+ * `/audit/{traceId}` on a live log. An id that is not a bare UUID names no trace: nothing is
+ * asked of the server.
+ */
+function LiveTrace({ raw }: { raw: string }) {
+  const t = useT(auditMessages);
+  const tl = useT(laneMessages);
+  const { search } = useLocation();
+  const traceId = traceIdOf(raw);
+  if (traceId) return <TraceView key={traceId} traceId={traceId} />;
+  return (
+    <>
+      <BackToLog search={search} />
+      <StateNotice title={tl("notFoundTitle")} body={t("traceNotFound")} />
+    </>
+  );
+}
+
+/**
  * Audit log: every attempt with its result and trace. While the server reports the activity group
- * on for this person, the rows are the server's activity feed; a demo build shows labelled sample
- * rows; anything else explains that the log is not available. Export is not served to this client
- * and stays switched off with its reason.
+ * on for this person, the rows are the server's activity feed and a row's trace opens at
+ * `/audit/{traceId}`; a demo build shows labelled sample rows, with no trace to open; anything
+ * else explains that the log is not available. Export is not served to this client and stays
+ * switched off with its reason.
  */
 export default function AuditScreen() {
   const { demo } = useRuntime();
   const live = useAvailability("audit") === "live";
-  return (
-    <Frame badge={demo && !live ? <WorkDemoBadge /> : undefined}>
-      {live ? <LiveActivity /> : demo ? <DemoActivity /> : <Unavailable />}
-    </Frame>
-  );
+  const { traceId } = useParams();
+  let body: ReactNode;
+  if (live) body = traceId === undefined ? <LiveActivity /> : <LiveTrace raw={traceId} />;
+  else body = demo && traceId === undefined ? <DemoActivity /> : <Unavailable />;
+  return <Frame badge={demo && !live ? <WorkDemoBadge /> : undefined}>{body}</Frame>;
 }

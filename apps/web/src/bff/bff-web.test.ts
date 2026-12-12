@@ -1088,6 +1088,76 @@ describe("transport", () => {
     }
   });
 
+  const TRACES = "/bff/api/workspaces/ws_1/traces";
+
+  it("reads the trace behind an activity row as one GET of its id, mapped for the trace view", async () => {
+    const span = { id: "s1", type: "tool", name: "<b>sheets</b>", status: "ok", started_at: "2026-12-12T09:16:02Z", duration_ms: 0 };
+    const { parts, bff } = await boot({
+      [`GET ${TRACES}/${DOC}`]: () =>
+        Response.json({
+          trace: {
+            id: DOC,
+            name: "Run",
+            status: "completed",
+            ended_at: null,
+            tokens: { input: 1, output: 2 },
+            cost: 0,
+            spans: [span, { id: 2 }],
+          },
+        }),
+      [`GET ${TRACES}/${DOC.toUpperCase()}`]: () => Response.json({ trace: { id: DOC, spans: [] } }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("activity.trace.get", { traceId: DOC })).toEqual({
+      trace: {
+        id: DOC,
+        name: "Run",
+        status: "completed",
+        tokens: { input: 1, output: 2 },
+        cost: 0,
+        spans: [{ id: "s1", type: "tool", name: "<b>sheets</b>", status: "ok", startedAt: "2026-12-12T09:16:02Z", durationMs: 0 }, null],
+      },
+    });
+    expect(await t.request("activity.trace.get", { traceId: DOC.toUpperCase() })).toEqual({ trace: { id: DOC, spans: [] } });
+    expect(bff.calls.filter((c) => c.path.startsWith(TRACES)).map((c) => [c.method, c.path])).toEqual([
+      ["GET", `${TRACES}/${DOC}`],
+      ["GET", `${TRACES}/${DOC.toUpperCase()}`],
+    ]);
+  });
+
+  it.each([
+    undefined,
+    {},
+    { traceId: "" },
+    { traceId: 5 },
+    { traceId: ` ${DOC}` },
+    { traceId: `${DOC} ` },
+    { traceId: `\u3000${DOC}` },
+    { traceId: `\uFEFF${DOC}` },
+    { traceId: `${DOC}\n` },
+    { traceId: `${DOC}/spans` },
+    { traceId: `../${DOC}` },
+    { traceId: DOC.replace("-", "%2D") },
+  ])("refuses a trace read of %j before any request", async (params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("activity.trace.get", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "not_found", "not-found"],
+    [404, "client_unavailable", "unavailable"],
+  ])("hands a trace read's %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    const { parts, bff } = await boot({ [`GET ${TRACES}/${DOC}`]: () => Response.json({ error: { code, message: "No." } }, { status }) });
+    const err = await parts.parts.transport.request("activity.trace.get", { traceId: DOC }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind, retryable: false });
+    expect(err).toMatchObject({ details: { relayCode: code } });
+    expect(bff.calls.filter((c) => c.path === `${TRACES}/${DOC}`)).toHaveLength(1);
+  });
+
   it("sends no CSRF header on reads and never a credential of its own", async () => {
     const bff = fakeBff({ "GET /bff/session": () => Response.json(SESSION), "GET /bff/api/workspaces": workspaces });
     const client = new BffClient({ fetch: bff.fetch });

@@ -2,8 +2,9 @@
  * The web transport over the BFF relay. Only the client methods the first-party client
  * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
  * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
- * screen's document list and detail reads, the Audit log's activity read, and the
- * Connectors screen's connector list and installed inventory reads);
+ * screen's document list and detail reads, the Audit log's activity read and the trace
+ * detail behind its rows, and the Connectors screen's connector list and installed
+ * inventory reads);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -31,6 +32,7 @@ import {
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapSessionsPage,
+  mapTraceDetail,
   mapUsageCaps,
   mediaOfParams,
   mediaWire,
@@ -46,6 +48,7 @@ import {
   sessionKeySegment,
   type Transport,
   takeFrame,
+  traceIdOf,
   uploadOfParams,
 } from "@dewee/core";
 import type { BffClient } from "./bff-client";
@@ -298,6 +301,12 @@ export class BffTransport implements Transport {
         const kind = installedKindOf(raw);
         const path = `${await this.workspacePath(fresh)}/installed?kind=${kind}`;
         return mapInstalled(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The trace behind an Audit log row; the id is checked before anything is sent.
+      case "activity.trace.get": {
+        const id = traceIdOf(raw);
+        const path = `${await this.workspacePath(fresh)}/traces/${id}`;
+        return mapTraceDetail(await this.client.json("GET", path, undefined, signal)) as T;
       }
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;

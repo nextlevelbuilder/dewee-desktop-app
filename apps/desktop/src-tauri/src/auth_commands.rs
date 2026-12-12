@@ -23,7 +23,7 @@ use crate::auth::session::{
     ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
     KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, ManagedServerView, RunStatusRequest,
     ServerView, SessionManager, SessionSnapshot, SessionsRequest, SignedOutNotice, StreamRequest,
-    UsageRequest, CALLBACK_TIMEOUT,
+    TraceRequest, UsageRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -497,6 +497,18 @@ pub async fn client_installed(
     session
         .relay()?
         .installed(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_trace(
+    session: State<'_, Session>,
+    request: TraceRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .trace(&request, request_id.as_deref())
         .await
 }
 

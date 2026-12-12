@@ -701,3 +701,114 @@ export function mapInstalled(raw: unknown): Record<string, unknown> {
   }
   return out;
 }
+
+/**
+ * A trace id as the relay takes it: a UUID in any case, and nothing else. It is never trimmed
+ * here or on either host, so a value with any surrounding space or a byte-order mark is refused
+ * the same way everywhere instead of being read differently by ECMAScript and Rust.
+ */
+export const TRACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `activity.trace.get` params (`{traceId}`): the id, checked, or a refusal before any request. */
+export function traceIdOf(raw: unknown): string {
+  const id = isRec(raw) ? raw.traceId : undefined;
+  if (typeof id !== "string" || !TRACE_ID.test(id)) throw invalidRead("A trace is required.");
+  return id;
+}
+
+/** A number the relay sent as a finite number; anything else is not carried. */
+const finite = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+type FieldPairs = readonly (readonly [string, string])[];
+
+/** The string fields `pairs` names, renamed, each carried only when the relay sent a string. */
+function textFields(raw: Record<string, unknown>, pairs: FieldPairs): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [from, to] of pairs) if (typeof raw[from] === "string") out[to] = raw[from];
+  return out;
+}
+
+/** The finite number fields `pairs` names, renamed, each carried only when the relay sent one. */
+function numberFields(raw: Record<string, unknown>, pairs: FieldPairs): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [from, to] of pairs) {
+    const n = finite(raw[from]);
+    if (n !== undefined) out[to] = n;
+  }
+  return out;
+}
+
+const TRACE_TEXT: FieldPairs = [
+  ["name", "name"],
+  ["status", "status"],
+  ["stop_reason", "stopReason"],
+  ["started_at", "startedAt"],
+  ["ended_at", "endedAt"],
+  ["agent_id", "agentId"],
+  ["channel", "channel"],
+];
+const TRACE_NUMBERS: FieldPairs = [
+  ["duration_ms", "durationMs"],
+  ["cost", "cost"],
+  ["span_count", "spanCount"],
+];
+const TRACE_TOKENS: FieldPairs = [
+  ["input", "input"],
+  ["output", "output"],
+];
+const TRACE_SPAN_TEXT: FieldPairs = [
+  ["parent_id", "parentId"],
+  ["provider", "provider"],
+  ["model", "model"],
+  ["tool_name", "toolName"],
+];
+const TRACE_HOOK_TEXT: FieldPairs = [
+  ["event", "event"],
+  ["handler_type", "handlerType"],
+  ["scope", "scope"],
+  ["source", "source"],
+  ["decision", "decision"],
+];
+
+/**
+ * One step of a trace in the shape the trace view reads. A step without its id, type, name,
+ * status, start or duration is malformed. Its parent, provider, model, tool and hook (the policy
+ * hook's event, handler, scope, source and decision) are carried only as the relay sent them.
+ */
+function mapTraceSpan(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw)) return undefined;
+  const { id, type, name, status, started_at: startedAt } = raw;
+  const durationMs = finite(raw.duration_ms);
+  if (typeof id !== "string" || typeof type !== "string" || typeof name !== "string" || typeof status !== "string") return undefined;
+  if (typeof startedAt !== "string" || durationMs === undefined) return undefined;
+  const out: Record<string, unknown> = { id, type, name, status, startedAt, durationMs, ...textFields(raw, TRACE_SPAN_TEXT) };
+  if (isRec(raw.hook)) {
+    const hook = textFields(raw.hook, TRACE_HOOK_TEXT);
+    if (Object.keys(hook).length) out.hook = hook;
+  }
+  return out;
+}
+
+/**
+ * The relay's trace detail (`GET …/traces/{id}`) as `activity.trace.get` reads it: `{trace}`, a
+ * redacted span summary. Every field is carried only when the relay sent it in its type, so a
+ * missing end time, stop reason, agent or channel stays missing (a `null` is not carried) and a
+ * zero stays a zero. A step the mapper cannot read stays in its place as `null`, so a list made
+ * only of such steps reads as an unreadable reply. An answer without a trace id or a step list
+ * maps to an empty record (unreadable).
+ */
+export function mapTraceDetail(raw: unknown): Record<string, unknown> {
+  const trace = isRec(raw) && isRec(raw.trace) ? raw.trace : undefined;
+  if (!trace || typeof trace.id !== "string" || !Array.isArray(trace.spans)) return {};
+  const out: Record<string, unknown> = {
+    id: trace.id,
+    ...textFields(trace, TRACE_TEXT),
+    ...numberFields(trace, TRACE_NUMBERS),
+    spans: trace.spans.map(keepPlace(mapTraceSpan)),
+  };
+  if (isRec(trace.tokens)) {
+    const tokens = numberFields(trace.tokens, TRACE_TOKENS);
+    if (tokens.input !== undefined && tokens.output !== undefined) out.tokens = tokens;
+  }
+  return { trace: out };
+}
