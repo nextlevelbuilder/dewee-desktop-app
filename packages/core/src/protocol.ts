@@ -104,6 +104,12 @@ export const CLIENT_METHODS = [
   "activity.list",
   "connectors.list",
   "installed.list",
+  // PROPOSAL (client method name): the reconnect of one connector, served by the client relay
+  // as a POST with an `Idempotency-Key` (a side effect: it writes an audit row). Takes
+  // `{connectorId, idempotencyKey}` (see `connectorReconnectOf`) and answers
+  // `{handoffUrl, expiresAt}`, the Dewee console page where an owner or admin authorizes the
+  // MCP server again (see `mapConnectorReconnect`).
+  "connectors.reconnect",
   // PROPOSAL (client method name): the trace behind an Audit log row, served by the client
   // relay under the activity group. Takes `{traceId}`, a UUID (see `traceIdOf`).
   "activity.trace.get",

@@ -9,6 +9,7 @@
  * and its Durable Objects, and no log line ever contains one.
  */
 
+import { reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
@@ -432,6 +433,8 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
   };
   if (op.body) headers["content-type"] = "application/json";
   if (op.uploadBody) headers["content-type"] = op.uploadBody.type;
+  // Only the reconnect carries one; a resend after a 401 goes with the same key.
+  if (op.idempotencyKey) headers["idempotency-key"] = op.idempotencyKey;
   const deadline = op.uploadBody ? uploadDeadline(op.uploadBody) : null;
   // `duplex` is how a streamed request body is declared to fetch; the Workers runtime streams it either way.
   const init: RequestInit & { duplex?: "half" } = {
@@ -520,6 +523,38 @@ async function startsWithContent(res: Response): Promise<boolean> {
   } finally {
     void reader.cancel().catch(() => undefined);
   }
+}
+
+/** Largest reconnect answer read; the upstream's is two short fields. */
+const MAX_RECONNECT_BYTES = 16 * 1024;
+
+/**
+ * Relays a reconnect answer. A success is read (up to `MAX_RECONNECT_BYTES`) and passed on only
+ * as `{handoff_url, expires_at}` built again, and only when the link is https on the server this
+ * session signed in to (`reconnectHandoff`). A link anywhere else is never passed on: the answer
+ * is 502 `handoff_refused`, which the page explains without opening anything. A success that
+ * cannot be read is 502 `upstream_invalid`, an answer the page reads as an unknown outcome.
+ * Every other answer is relayed as any other.
+ */
+async function reconnectResponse(upstream: Response, issuer: string): Promise<Response> {
+  const type = upstream.headers.get("content-type") ?? "";
+  if (!upstream.ok || !/^application\/json\b/i.test(type)) return relayResponse(upstream);
+  const unreadable = () => errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+  if (Number(upstream.headers.get("content-length") ?? "0") > MAX_RECONNECT_BYTES) {
+    void upstream.body?.cancel();
+    return unreadable();
+  }
+  const text = await upstream.text().catch(() => null);
+  if (text === null || text.length > MAX_RECONNECT_BYTES) return unreadable();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return unreadable();
+  }
+  const handoff = reconnectHandoff(body, issuer);
+  if (!handoff) return errorResponse(502, "handoff_refused", "The server's reconnect link is not on this server, so it was not opened.");
+  return jsonResponse(handoff);
 }
 
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
@@ -619,7 +654,9 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
       ? await workspacesResponse(upstream, session)
       : op.name === "capabilities"
         ? await capabilitiesResponse(upstream)
-        : relayResponse(upstream),
+        : op.name === "connector.reconnect"
+          ? await reconnectResponse(upstream, config.signIn.issuer)
+          : relayResponse(upstream),
     account,
   );
 }

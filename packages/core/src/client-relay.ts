@@ -5,6 +5,7 @@
  * the screens the same shapes.
  */
 
+import { RECONNECT_KEY } from "./connector-reconnect";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
   KNOWLEDGE_SEARCH_QUERY_MAX,
@@ -715,6 +716,43 @@ export function mapConnectors(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.connectors)) return {};
   const connectors = raw.connectors.map(keepPlace(mapConnector));
   return raw.truncated === true ? { connectors, truncated: true } : { connectors };
+}
+
+/** `connectors.reconnect` params, checked: the connector and the key of the person's one action. */
+export interface ConnectorReconnectParams {
+  connectorId: string;
+  idempotencyKey: string;
+}
+
+/**
+ * `connectors.reconnect` params (`{connectorId, idempotencyKey}`): a connector id as the relay
+ * takes it (`CONNECTOR_ID`, never trimmed) and a UUID key (`RECONNECT_KEY`), or a refusal
+ * before any request.
+ */
+export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
+  const connectorId = isRec(raw) ? raw.connectorId : undefined;
+  const idempotencyKey = isRec(raw) ? raw.idempotencyKey : undefined;
+  if (typeof connectorId !== "string" || !CONNECTOR_ID.test(connectorId)) throw invalidRead("A connector is required.");
+  if (typeof idempotencyKey !== "string" || !RECONNECT_KEY.test(idempotencyKey)) throw invalidRead("A reconnect key is required.");
+  return { connectorId, idempotencyKey };
+}
+
+/**
+ * The relay's reconnect answer (`POST …/connectors/{id}/reconnect`) as `connectors.reconnect`
+ * reads it: `{handoffUrl, expiresAt}`. Each host already checked that the link is https on the
+ * server it signed in to; here it must still parse as https with no user info. Anything else
+ * maps to an empty record (unreadable), so no link that was not checked is ever opened.
+ */
+export function mapConnectorReconnect(raw: unknown): Record<string, unknown> {
+  if (!isRec(raw) || typeof raw.handoff_url !== "string" || typeof raw.expires_at !== "string") return {};
+  let link: URL;
+  try {
+    link = new URL(raw.handoff_url);
+  } catch {
+    return {};
+  }
+  if (link.protocol !== "https:" || link.username || link.password) return {};
+  return { handoffUrl: link.href, expiresAt: raw.expires_at };
 }
 
 /** One installed skill or package; a row without its four strings is malformed. */

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { DEMO_CAPABILITIES, RpcError } from "@dewee/core";
 import { focusManager, onlineManager } from "@tanstack/react-query";
-import { act, cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
 import { HELD_RECHECK_MS } from "../../shared/held-read";
@@ -57,7 +57,7 @@ const section = (name: string) => screen.getByRole("heading", { name }).closest(
 const STALE = "Couldn't refresh. This may be out of date.";
 
 describe("the Connectors screen on a server that serves the connectors group", () => {
-  it("shows each connector's status in words, keeps reconnecting off with its reason, and shows no sample data", async () => {
+  it("shows each connector's status in words, offers Reconnect only where the server says so, and shows no sample data", async () => {
     const { request } = show({
       "connectors.list": () => ({
         connectors: [SHEETS, ZALO, { ...ZALO, id: CHANNEL.replace("0f", "1f"), name: "Bot", status: "exploded" }],
@@ -71,13 +71,16 @@ describe("the Connectors screen on a server that serves the connectors group", (
     expect(within(sheets).getByText("MCP server · streamable-http")).toBeTruthy();
     expect(within(sheets).getByText("needs sign-in again")).toBeTruthy();
     expect(within(sheets).getByText("Last error: invalid_grant")).toBeTruthy();
-    const reconnect = within(sheets).getByRole("button", { name: "Reconnect" });
-    expect(reconnect.getAttribute("aria-disabled")).toBe("true");
-    expect(document.getElementById(reconnect.getAttribute("aria-describedby") ?? "")?.textContent).toContain("Dewee console");
+    // Live, and named for its connector; the accessible name starts with the visible text.
+    const reconnect = within(sheets).getByRole("button", { name: "Reconnect Sheets" });
+    expect(reconnect.getAttribute("aria-disabled")).toBeNull();
+    expect(reconnect.textContent).toBe("Reconnect");
+    expect(reconnect.getAttribute("aria-label")?.startsWith(reconnect.textContent ?? "-")).toBe(true);
     const zalo = screen.getByRole("article", { name: "Zalo OA" });
     expect(within(zalo).getByText("Channel · zalo_oa")).toBeTruthy();
     expect(within(zalo).getByText("waiting for consent")).toBeTruthy();
-    expect(within(zalo).queryByRole("button", { name: "Reconnect" })).toBeNull();
+    expect(within(zalo).queryByRole("button", { name: /Reconnect/ })).toBeNull();
+    expect(calls(request, "connectors.reconnect")).toHaveLength(0);
     // A status word this client does not know reads as unknown, never as on.
     expect(within(screen.getByRole("article", { name: "Bot" })).getByText("status unknown")).toBeTruthy();
     // No sample connector, no conformance table (the server reports none).
@@ -244,5 +247,162 @@ describe("Connectors rechecks and withdrawals", () => {
     await flush(5_000);
     expect(document.querySelector('[aria-busy="true"]')).toBeNull();
     expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(3);
+  });
+});
+
+describe("Reconnecting a connector", () => {
+  const LINK = `https://dewee.example/workspaces/ws_1/mcp/${MCP.slice(4)}?tab=credentials`;
+  const ANSWER = { handoffUrl: LINK, expiresAt: "2026-12-13T05:10:00.000Z" };
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  afterEach(() => {
+    cleanup();
+    act(() => onlineManager.setOnline(true));
+  });
+
+  function open(reconnect: () => unknown, list: () => unknown = () => ({ connectors: [SHEETS, ZALO] })) {
+    const opened: string[] = [];
+    const shown = renderScreen(<PluginsScreen />, {
+      handlers: { "connectors.list": list, "connectors.reconnect": reconnect, "installed.list": () => ({ items: [] }) },
+      path: "/plugins",
+      route: "/plugins",
+      capabilities: LIVE,
+      openExternal: (url) => void opened.push(url),
+    });
+    return { ...shown, opened };
+  }
+
+  async function confirm() {
+    fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open the Dewee console" }));
+    return dialog;
+  }
+
+  const keysOf = (request: { mock: { calls: unknown[][] } }) =>
+    calls(request, "connectors.reconnect").map((c) => (c[1] as { idempotencyKey: string }).idempotencyKey);
+
+  it("names the connector before anything is sent, and Cancel sends nothing", async () => {
+    const { request } = open(() => ANSWER);
+    fireEvent.click(await screen.findByRole("button", { name: "Reconnect Sheets" }));
+    const dialog = screen.getByRole("dialog", { name: "Reconnect Sheets?" });
+    expect(within(dialog).getByText(/a workspace owner or admin signs Sheets in again/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls(request, "connectors.reconnect")).toHaveLength(0);
+  });
+
+  it("shows one status region through pending and success, opens the console link once, offers it again, and reads the list again", async () => {
+    let release: (value: unknown) => void = () => {};
+    const { request, opened } = open(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const dialog = await confirm();
+    // The region is there before anything is pending, and stays the same element throughout.
+    const status = within(dialog).getByRole("status");
+    expect(await within(status).findByText("Getting the sign-in page…")).toBeTruthy();
+    expect(status.getAttribute("aria-busy")).toBe("true");
+    // Nothing to press twice while it is pending.
+    expect(within(dialog).queryByRole("button")).toBeNull();
+    const [sent] = calls(request, "connectors.reconnect");
+    expect(sent?.[1]).toEqual({ connectorId: MCP, idempotencyKey: expect.stringMatching(UUID) });
+    // A side effect: the screen passes no signal that could withdraw it.
+    expect((sent?.[2] as { signal?: unknown } | undefined)?.signal).toBeUndefined();
+    const before = calls(request, "connectors.list").length;
+    await act(async () => release(ANSWER));
+    expect(await within(dialog).findByText("Continue in the Dewee console")).toBeTruthy();
+    expect(within(dialog).getByRole("status")).toBe(status);
+    expect(status.getAttribute("aria-busy")).toBe("false");
+    expect(opened).toEqual([LINK]);
+    await waitFor(() => expect(calls(request, "connectors.list").length).toBeGreaterThan(before));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open the Dewee console again" }));
+    expect(opened).toEqual([LINK, LINK]);
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+  });
+
+  it("makes a new key for each confirmed action", async () => {
+    const { request } = open(() => ANSWER);
+    let dialog = await confirm();
+    await within(dialog).findByText("Continue in the Dewee console");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    dialog = await confirm();
+    await within(dialog).findByText("Continue in the Dewee console");
+    const keys = keysOf(request);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it.each([
+    ["web", refuse("PERMISSION_DENIED", "forbidden")],
+    ["desktop", refuseOnDesktop("PERMISSION_DENIED", "forbidden", 403)],
+  ])("tells a member who is not an owner or admin who can reconnect, without a retry (%s)", async (_host, refusal) => {
+    const { request, opened } = open(refusal);
+    const dialog = await confirm();
+    expect(await within(dialog).findByText(/Only a workspace owner or admin can reconnect a connector/)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    expect(opened).toEqual([]);
+  });
+
+  it.each([
+    ["a sign-in without the scope", refuseOnDesktop("PERMISSION_DENIED", "scope_required", 403), /don't have access to reconnect/],
+    ["a channel or a server without OAuth", refuse("INVALID_REQUEST", "invalid_request"), /can't be reconnected from here/],
+    ["a connector that is gone", refuseOnDesktop("NOT_FOUND", "not_found", 404), /isn't available any more/],
+    ["the group switched off", refuseOnDesktop("NOT_IMPLEMENTED", "client_unavailable", 404), /isn't available in this workspace/],
+    ["a link the web host refused", refuse("UNAVAILABLE", "handoff_refused"), /not on the server you signed in to/],
+    ["a link the desktop host refused", refuseOnDesktop("UNAVAILABLE", "handoff_refused", 502), /not on the server you signed in to/],
+    ["a link that is not https", () => ({ handoffUrl: "http://dewee.example/x", expiresAt: "t" }), /not on the server you signed in to/],
+  ])("explains %s as final: nothing opens and nothing is sent again", async (_name, answer, words) => {
+    const { request, opened } = open(answer);
+    const dialog = await confirm();
+    expect(await within(dialog).findByText(words)).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(opened).toEqual([]);
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+  });
+
+  it.each([
+    ["no answer at all", noAnswer],
+    ["the desktop host's unknown outcome", refuseOnDesktop("INTERNAL", "no_answer", 0)],
+    ["a server failure on web", refuse("UNAVAILABLE", "upstream_unavailable")],
+    ["an answer that could not be read", () => ({})],
+  ])("says %s is not confirmed, never sends it again by itself, and retries only when asked, with the same key", async (_name, failure) => {
+    let answer: () => unknown = failure;
+    const { request, opened } = open(() => answer());
+    const dialog = await confirm();
+    expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+    // Coming back online or to the window sends nothing.
+    act(() => {
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(calls(request, "connectors.reconnect")).toHaveLength(1);
+    expect(opened).toEqual([]);
+    // Offered once the list was read again and still says Sheets needs reconnecting.
+    const again = await within(dialog).findByRole("button", { name: "Try again" });
+    answer = () => ANSWER;
+    fireEvent.click(again);
+    expect(await within(dialog).findByText("Continue in the Dewee console")).toBeTruthy();
+    const keys = keysOf(request);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(opened).toEqual([LINK]);
+  });
+
+  it("offers no Try again once the list read again no longer needs reconnecting", async () => {
+    let list = () => ({ connectors: [SHEETS] });
+    const { request } = open(noAnswer, () => list());
+    await screen.findByRole("button", { name: "Reconnect Sheets" });
+    list = () => ({ connectors: [{ ...SHEETS, status: "connected", needsReconnect: false }] });
+    const dialog = await confirm();
+    expect(await within(dialog).findByText("Not confirmed")).toBeTruthy();
+    await waitFor(() => expect(calls(request, "connectors.list").length).toBeGreaterThan(1));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 });

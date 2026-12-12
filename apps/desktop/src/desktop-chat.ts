@@ -12,6 +12,7 @@ import {
   ClientError,
   type ClientMethod,
   chatErrorShape,
+  connectorReconnectOf,
   currentMonthUsageQuery,
   defineMessages,
   Emitter,
@@ -24,6 +25,7 @@ import {
   type MediaRef,
   mapActivityPage,
   mapAgents,
+  mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
   mapKnowledgeDocumentDetail,
@@ -66,6 +68,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "knowledge.documents.search",
   "activity.list",
   "connectors.list",
+  "connectors.reconnect",
   "installed.list",
   "activity.trace.get",
 ]);
@@ -367,6 +370,13 @@ export function createDesktopChat(
         }
         case "connectors.list":
           return mapConnectors(await relay.connectors(await workspace(signal), { signal })) as T;
+        // Reconnecting one connector: a side effect, sent once to the workspace the person acted
+        // in. The params are checked here first, and the host checks them and the answer's link.
+        case "connectors.reconnect": {
+          const params = connectorReconnectOf(raw);
+          const workspaceId = await sideEffectWorkspace();
+          return mapConnectorReconnect(await relay.connectorReconnect({ workspaceId, ...params })) as T;
+        }
         case "installed.list": {
           const kind = installedKindOf(raw);
           return mapInstalled(await relay.installed({ workspaceId: await workspace(signal), kind }, { signal })) as T;

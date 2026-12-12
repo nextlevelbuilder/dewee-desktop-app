@@ -40,7 +40,10 @@ export function renderScreen(
     route = "*",
     wrap = (t) => t,
     capabilities = DEMO_CAPABILITIES,
+    openExternal = () => {},
   }: {
+    /** What opening a link outside the app does; nothing unless a test records it. */
+    openExternal?: (url: string) => void;
     demo?: boolean;
     /** The capability map the screen reads; the demo map unless a test needs an id `live`. */
     capabilities?: CapabilityMap;
@@ -67,7 +70,7 @@ export function renderScreen(
     transport: wrap(transport),
     capabilities: createCapabilities(capabilities),
     preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: () => {},
+    openExternal,
   };
   const view = render(
     <RuntimeProvider runtime={runtime}>

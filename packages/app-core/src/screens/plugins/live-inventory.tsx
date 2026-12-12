@@ -1,17 +1,19 @@
 import { type InstalledKind, relayCodeOf } from "@dewee/core";
-import { Chip, Skeleton, StateNotice } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { Button, Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import { LoadError } from "../../features/agents/ui";
-import { AppIcon, OffButton, OffNotice } from "../../features/apps/components";
+import { AppIcon } from "../../features/apps/components";
 import { useT } from "../../runtime";
 import { withdraws } from "../../shared/held-read";
 import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
+import { useSession } from "../../shell/session";
 import type { ConnectorStatus, InstalledItem, LiveConnector } from "./inventory";
 import { pluginsMessages } from "./messages";
+import { ReconnectFlow } from "./reconnect";
 import { useConnectors, useInstalled } from "./use-inventory";
 
 const STATUS_TONE: Record<ConnectorStatus, "ok" | "warn" | "bad" | "neutral"> = {
@@ -26,7 +28,6 @@ const STATUS_TONE: Record<ConnectorStatus, "ok" | "warn" | "bad" | "neutral"> = 
   unknown: "warn",
 };
 const ITEM_STATUSES = new Set(["active", "disabled", "missing_dependencies", "installed"]);
-const RECONNECT_OFF_ID = "connectors-reconnect-off";
 
 /**
  * A failed inventory read. A member the server refuses is told who can give access, without a
@@ -62,7 +63,7 @@ function StaleNote({ error, onRetry }: { error: unknown; onRetry: () => void }) 
   );
 }
 
-function ConnectorCard({ connector }: { connector: LiveConnector }) {
+function ConnectorCard({ connector, onReconnect }: { connector: LiveConnector; onReconnect: (connector: LiveConnector) => void }) {
   const t = useT(pluginsMessages);
   const titleId = `connector-${connector.id}`;
   const mono = connector.name.slice(0, 2).toUpperCase();
@@ -81,17 +82,42 @@ function ConnectorCard({ connector }: { connector: LiveConnector }) {
           <span className="mono">{t("lastError", { code: connector.lastErrorCode })}</span>
         </div>
       )}
+      {/* The server sets this only when its reconnect can hand the person to the console. */}
       {connector.needsReconnect && (
         <div className="row">
-          <OffButton small label={t("reconnect")} reasonId={RECONNECT_OFF_ID} reason={t("reconnectOff")} />
+          <Button small aria-label={t("reconnectFor", { name: connector.name })} onClick={() => onReconnect(connector)}>
+            {t("reconnect")}
+          </Button>
         </div>
       )}
     </article>
   );
 }
 
-/** The workspace's MCP servers and channels, as the server reports them. */
+/**
+ * The workspace's MCP servers and channels, and the reconnect dialog. The dialog sits outside the
+ * list's states, so a re-read that fails while it is open never closes it, and it belongs to the
+ * workspace it was opened in: a workspace switch drops it.
+ */
 function Connectors() {
+  const t = useT(pluginsMessages);
+  const ws = useSession((s) => s.workspace?.id ?? "none");
+  const [reconnecting, setReconnecting] = useState<{ ws: string; connector: LiveConnector } | null>(null);
+  // Stable, so the dialog keeps focus while it is open.
+  const close = useRef(() => setReconnecting(null)).current;
+  const open = reconnecting !== null && reconnecting.ws === ws;
+  return (
+    <>
+      <ConnectorList onReconnect={(connector) => setReconnecting({ ws, connector })} />
+      <Dialog open={open} onClose={close} title={t("reconnectTitle", { name: reconnecting?.connector.name ?? "" })}>
+        {open && <ReconnectFlow key={`${ws}:${reconnecting.connector.id}`} connector={reconnecting.connector} onClose={close} />}
+      </Dialog>
+    </>
+  );
+}
+
+/** The workspace's MCP servers and channels, as the server reports them. */
+function ConnectorList({ onReconnect }: { onReconnect: (connector: LiveConnector) => void }) {
   const t = useT(pluginsMessages);
   const list = useConnectors();
   if (list.isPending) return <Skeleton lines={4} />;
@@ -111,11 +137,10 @@ function Connectors() {
           style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(280px, 100%), 1fr))", gap: 14 }}
         >
           {connectors.map((c) => (
-            <ConnectorCard key={c.id} connector={c} />
+            <ConnectorCard key={c.id} connector={c} onReconnect={onReconnect} />
           ))}
         </section>
       )}
-      {connectors.some((c) => c.needsReconnect) && <OffNotice id={RECONNECT_OFF_ID} reason={t("reconnectOff")} />}
       {truncated && (
         <div className="small muted" role="status">
           {t("truncated")}
@@ -213,7 +238,8 @@ function Installed({ kind }: { kind: InstalledKind }) {
 /**
  * The Connectors screen on a server that serves the connectors group: its MCP servers and channels,
  * then its installed skills and packages. Each read is checked on the server and refused on its
- * own; reconnecting stays switched off with its reason, as this client does not carry it.
+ * own. A connector the server says needs reconnecting offers Reconnect, which hands the person
+ * to the Dewee console after a confirmation (`ReconnectFlow`).
  */
 export function LiveInventory() {
   return (

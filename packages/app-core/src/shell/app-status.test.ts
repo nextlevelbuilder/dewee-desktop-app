@@ -108,6 +108,8 @@ describe("method classification", () => {
       "exec.approval.approve",
       "native_task.stop",
       "devices.grants.revoke",
+      // A side effect: held while the workspace is being confirmed.
+      "connectors.reconnect",
     ] as ClientMethod[]) {
       expect(isReadMethod(m)).toBe(false);
     }
@@ -140,6 +142,10 @@ function harness(handler: (method: ClientMethod) => unknown, unsupported = false
     "knowledge.documents.search": () => {
       calls.push("knowledge.documents.search");
       return handler("knowledge.documents.search");
+    },
+    "connectors.reconnect": () => {
+      calls.push("connectors.reconnect");
+      return handler("connectors.reconnect");
     },
   });
   const sleep = vi.fn(async () => {});
@@ -210,6 +216,19 @@ describe("withAppStatus", () => {
       expect(h.calls).toEqual(["knowledge.documents.search"]);
       expect(h.sleep).not.toHaveBeenCalled();
       // The banner does not promise a retry that will not come.
+      expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+    }
+  });
+
+  it("never sends a rate-limited connector reconnect again by itself, even when the desktop host marks it retryable", async () => {
+    for (const error of [rateLimited(), rateLimited({ retryable: true })]) {
+      const h = harness(() => {
+        throw error;
+      });
+      const params = { connectorId: "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", idempotencyKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7" };
+      await expect(h.transport.request("connectors.reconnect", params)).rejects.toBe(error);
+      expect(h.calls).toEqual(["connectors.reconnect"]);
+      expect(h.sleep).not.toHaveBeenCalled();
       expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
     }
   });

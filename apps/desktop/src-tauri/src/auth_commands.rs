@@ -20,10 +20,11 @@ use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure, ClientError,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
-    RunStatusRequest, ServerView, SessionManager, SessionSnapshot, SessionsRequest,
-    SignedOutNotice, StreamRequest, TraceRequest, UsageRequest, CALLBACK_TIMEOUT,
+    ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, ServerView, SessionManager,
+    SessionSnapshot, SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest,
+    CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -500,6 +501,16 @@ pub async fn client_connector(
         .relay()?
         .connector(&request, request_id.as_deref())
         .await
+}
+
+/// Reconnect one connector: a side effect, so it takes no `request_id` and cannot be cancelled
+/// once sent. The answer's link is checked against the signed-in server before it is returned.
+#[tauri::command]
+pub async fn client_connector_reconnect(
+    session: State<'_, Session>,
+    request: ConnectorReconnectRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.connector_reconnect(&request).await
 }
 
 #[tauri::command]

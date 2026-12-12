@@ -103,6 +103,13 @@ pub struct State {
     pub package_installer: bool,
     /// The route and query of each activity and connectors read, as they arrived.
     pub inventory_reads: Vec<String>,
+    /// The person is a workspace owner or admin, the reconnect's own rule; otherwise a reconnect
+    /// answers 403 `forbidden` while the connectors reads still answer.
+    pub reconnect_admin: bool,
+    /// The link a reconnect answers; None answers the console page on this server's own address.
+    pub reconnect_link: Option<String>,
+    /// Each reconnect as it arrived: its route, its `Idempotency-Key` and its body.
+    pub reconnects: Vec<(String, Option<String>, String)>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -220,6 +227,14 @@ impl State {
     }
 }
 
+/// What a client API request carried besides its route and token.
+struct Sent<'a> {
+    body: &'a str,
+    content_type: &'a str,
+    /// Its `Idempotency-Key` header, when it had one.
+    key: Option<&'a str>,
+}
+
 #[derive(Clone)]
 pub struct FakeServer {
     pub port: u16,
@@ -255,6 +270,9 @@ impl FakeServer {
                 connectors_manager: true,
                 package_installer: true,
                 inventory_reads: Vec::new(),
+                reconnect_admin: true,
+                reconnect_link: None,
+                reconnects: Vec::new(),
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -377,13 +395,19 @@ impl FakeServer {
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             (_, r) if r.starts_with("/api/client/v1/") => {
                 let content_type = headers.get("content-type").cloned().unwrap_or_default();
+                let key = headers.get("idempotency-key").cloned();
                 // The query goes along with the route, for the reads that take one.
                 let target = if query.is_empty() {
                     r.to_string()
                 } else {
                     format!("{r}?{query}")
                 };
-                self.member(&mut stream, &method, &target, bearer, &body, &content_type)
+                let sent = Sent {
+                    body: &body,
+                    content_type: &content_type,
+                    key: key.as_deref(),
+                };
+                self.member(&mut stream, &method, &target, bearer, sent)
                     .await
             }
             _ => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
@@ -505,9 +529,13 @@ impl FakeServer {
         method: &str,
         target: &str,
         bearer: Option<String>,
-        body: &str,
-        content_type: &str,
+        sent: Sent<'_>,
     ) {
+        let Sent {
+            body,
+            content_type,
+            key,
+        } = sent;
         let (route, query) = target.split_once('?').unwrap_or((target, ""));
         let user = self.with(|s| {
             let family = bearer.as_ref().and_then(|t| s.access.get(t))?;
@@ -752,6 +780,52 @@ impl FakeServer {
                     }
                     _ => respond(stream, 404, &error("not_found", "Not found.")).await,
                 }
+            }
+            // The reconnect, shaped as the server answers: a workspace owner or admin only (403
+            // `forbidden` otherwise), an `Idempotency-Key` of 1 to 128 printable characters and
+            // an empty body or `{}` (400 otherwise); a channel is 400, any other id `not_found`;
+            // the answer a link to the console page on this server's own address.
+            ("POST", Some(t)) if t.starts_with("connectors/") && t.ends_with("/reconnect") => {
+                self.with(|s| {
+                    s.reconnects.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                if !self.with(|s| s.reconnect_admin) {
+                    let only = "Only a workspace owner or admin can reconnect a connector.";
+                    return respond(stream, 403, &error("forbidden", only)).await;
+                }
+                let key_ok = key.is_some_and(|k| {
+                    (1..=128).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
+                });
+                let empty = body.trim().is_empty()
+                    || serde_json::from_str::<Value>(body)
+                        .ok()
+                        .and_then(|v| v.as_object().map(serde_json::Map::is_empty))
+                        == Some(true);
+                if !key_ok || !empty {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                let id = t["connectors/".len()..t.len() - "/reconnect".len()].to_ascii_lowercase();
+                if id.starts_with("channel_") {
+                    let channel = "Channels are reconnected in the Dewee console.";
+                    return respond(stream, 400, &error("invalid_request", channel)).await;
+                }
+                if id != FAKE_CONNECTOR {
+                    return respond(stream, 404, &error("not_found", "Not found.")).await;
+                }
+                let link = self.with(|s| s.reconnect_link.clone()).unwrap_or_else(|| {
+                    format!(
+                        "https://127.0.0.1:{}/workspaces/ws_acme/mcp/{}?tab=credentials",
+                        self.port,
+                        &FAKE_CONNECTOR["mcp_".len()..]
+                    )
+                });
+                let answer =
+                    json!({ "handoff_url": link, "expires_at": "2026-12-13T05:10:00.000Z" });
+                respond(stream, 200, &answer).await
             }
             // The activity and connectors groups, shaped as the server answers: one activity row
             // with a further page, one MCP server needing reconnecting, and per-kind inventories.
