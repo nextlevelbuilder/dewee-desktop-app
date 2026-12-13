@@ -113,6 +113,8 @@ pub struct State {
     /// The server check's answer (`GET /api/client/v1/meta`); None answers 404, as a server
     /// without it.
     pub meta: Option<Value>,
+    /// The server check answers a page with this status instead of `meta`.
+    pub meta_page: Option<u16>,
     /// Each server check read as it arrived: whether it carried a bearer token.
     pub meta_reads: Vec<bool>,
     /// The person who approves the next consent.
@@ -279,6 +281,7 @@ impl FakeServer {
                 reconnect_link: None,
                 reconnects: Vec::new(),
                 meta: None,
+                meta_page: None,
                 meta_reads: Vec::new(),
                 tls_server_trust: None,
                 user: "lan".into(),
@@ -402,13 +405,20 @@ impl FakeServer {
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
             // The server check, answered with no credential: `meta`, or 404 as an older server.
             ("GET", "/api/client/v1/meta") => {
-                let meta = self.with(|s| {
+                let (meta, page) = self.with(|s| {
                     s.meta_reads.push(bearer.is_some());
-                    s.meta.clone()
+                    (s.meta.clone(), s.meta_page)
                 });
-                match meta {
-                    Some(meta) => respond(&mut stream, 200, &meta).await,
-                    None => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
+                match (page, meta) {
+                    (Some(status), _) => {
+                        let page = format!("HTTP/1.1 {status} Page\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>");
+                        let _ = stream.write_all(page.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    (None, Some(meta)) => respond(&mut stream, 200, &meta).await,
+                    (None, None) => {
+                        respond(&mut stream, 404, &error("not_found", "Not found.")).await
+                    }
                 }
             }
             (_, r) if r.starts_with("/api/client/v1/") => {

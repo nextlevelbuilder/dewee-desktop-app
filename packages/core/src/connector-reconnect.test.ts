@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { connectorReconnectOf, mapConnectorReconnect } from "./client-relay";
-import { consoleOriginOf, RECONNECT_KEY, reconnectHandoff } from "./connector-reconnect";
+import { consoleOriginOf, needsConsoleOrigin, RECONNECT_KEY, reconnectHandoff } from "./connector-reconnect";
 
 const MCP = "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
 const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -72,6 +72,26 @@ describe("the reconnect answer with the server's advertised console origin", () 
     expect(reconnectHandoff({ handoff_url: "https://console.acme.example:443/x", expires_at: AT }, SERVER, META)).not.toBeNull();
     const ported = { console_origin: "https://console.acme.example:8443" };
     expect(reconnectHandoff({ handoff_url: "https://console.acme.example:8443/x", expires_at: AT }, SERVER, ported)).not.toBeNull();
+    // An internationalized host is advertised in its ASCII (punycode) form, as the URL standard writes an origin.
+    const idn = { console_origin: "https://xn--bcher-kva.example" };
+    expect(reconnectHandoff({ handoff_url: "https://bücher.example/x", expires_at: AT }, SERVER, idn)).not.toBeNull();
+    expect(consoleOriginOf({ console_origin: "https://bücher.example" })).toBeNull();
+  });
+
+  it("is decided by the server check only for a well-formed link off the sign-in origin", () => {
+    expect(needsConsoleOrigin({ handoff_url: ON_CONSOLE, expires_at: AT }, SERVER)).toBe(true);
+    expect(needsConsoleOrigin({ handoff_url: "https://evil.example/x", expires_at: AT }, SERVER)).toBe(true);
+    for (const body of [
+      { handoff_url: LINK, expires_at: AT },
+      { handoff_url: "http://console.acme.example/x", expires_at: AT },
+      { handoff_url: "https://a@console.acme.example/x", expires_at: AT },
+      { handoff_url: "javascript:alert(1)", expires_at: AT },
+      { handoff_url: "not a url", expires_at: AT },
+      { handoff_url: ON_CONSOLE, expires_at: "" },
+      { handoff_url: ON_CONSOLE },
+      null,
+    ])
+      expect(needsConsoleOrigin(body, SERVER), JSON.stringify(body)).toBe(false);
   });
 
   it("is refused on any other origin, with user info, or over http, even with a console origin", () => {

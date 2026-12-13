@@ -24,13 +24,13 @@ use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    console_origin_of, first_open, map_api_error, reconnect_handoff, unless_cancelled,
-    AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure, ClientError,
-    ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
-    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, SessionManager, SessionSnapshot,
-    SessionView, SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest,
-    NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
+    unless_cancelled, AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure,
+    ClientError, ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host,
+    InstalledRequest, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
+    KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView, RunStatusRequest,
+    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
+    TraceRequest, UsageRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -2131,6 +2131,33 @@ fn a_reconnect_answer_is_passed_on_with_a_link_on_the_console_origin_the_server_
         );
     }
     assert_eq!(console_origin_of(&meta).as_deref(), Some(console));
+    // An internationalized host is advertised in its ASCII (punycode) form, as the web Worker
+    // reads it.
+    let idn = json!({ "console_origin": "https://xn--bcher-kva.example" });
+    assert!(reconnect_handoff(&server, &answer("https://bücher.example/x"), Some(&idn)).is_some());
+    assert_eq!(
+        console_origin_of(&json!({ "console_origin": "https://bücher.example" })),
+        None
+    );
+
+    // The server check is read only for a well-formed link off the sign-in origin.
+    assert!(needs_console_origin(&server, &answer(on_console)));
+    assert!(needs_console_origin(
+        &server,
+        &answer("https://evil.example/x")
+    ));
+    for answer in [
+        answer(on_server),
+        answer("http://console.acme.example/x"),
+        answer("https://a@console.acme.example/x"),
+        answer("javascript:alert(1)"),
+        answer("not a url"),
+        json!({ "handoff_url": on_console, "expires_at": "" }),
+        json!({ "handoff_url": on_console }),
+        json!(null),
+    ] {
+        assert!(!needs_console_origin(&server, &answer), "{answer}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2141,26 +2168,65 @@ async fn a_reconnect_link_off_the_sign_in_origin_is_checked_against_the_servers_
     let link = format!("{console}/workspaces/ws_acme/mcp/x?tab=credentials");
     h.server.with(|s| s.reconnect_link = Some(link.clone()));
 
-    // An old server without a server check (404): refused, the write sent once.
-    let refused = h
+    // An old server: no server check (404), one without the field, or a page. Refused as a link
+    // off the server, after one write and one check.
+    for (meta, page) in [
+        (None, None),
+        (Some(json!({ "contract_version": "2026-12-03" })), None),
+        (Some(json!({ "console_origin": null })), None),
+        (Some(json!({ "console_origin": console })), Some(200)),
+    ] {
+        h.server.with(|s| {
+            s.meta = meta.clone();
+            s.meta_page = page;
+            s.meta_reads.clear();
+            s.reconnects.clear();
+        });
+        let refused = h
+            .manager
+            .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "UNAVAILABLE", "{meta:?} {page:?}");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "handoff_refused" })),
+            "{meta:?} {page:?}"
+        );
+        assert_eq!(h.server.with(|s| s.reconnects.len()), 1);
+        assert_eq!(h.server.with(|s| s.meta_reads.len()), 1);
+    }
+
+    // A server check without a usable answer (a server failure): nothing opened, the outcome
+    // unknown, after one write.
+    h.server.with(|s| {
+        s.meta = Some(json!({ "console_origin": console }));
+        s.meta_page = Some(502);
+        s.reconnects.clear();
+    });
+    let unknown = h
         .manager
         .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
         .await
         .unwrap_err();
-    assert_eq!(
-        refused.details,
-        Some(json!({ "relay_code": "handoff_refused" }))
-    );
-    // A server check without the field: refused too.
-    h.server
-        .with(|s| s.meta = Some(json!({ "contract_version": "2026-12-03" })));
+    assert_eq!(unknown.code, "INTERNAL");
+    assert_eq!(h.server.with(|s| s.reconnects.len()), 1);
+
+    // A link no console origin could pass (http) never reads the server check.
+    h.server.with(|s| {
+        s.meta_page = None;
+        s.meta_reads.clear();
+        s.reconnect_link = Some("http://console.acme.example/x".into());
+    });
     assert!(h
         .manager
         .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
         .await
         .is_err());
+    assert!(h.server.with(|s| s.meta_reads.is_empty()));
 
     // The advertised console origin: passed on, the server check read with no token.
+    h.server.with(|s| s.reconnect_link = Some(link.clone()));
     h.server.with(|s| {
         s.meta = Some(json!({ "console_origin": console }));
         s.meta_reads.clear();

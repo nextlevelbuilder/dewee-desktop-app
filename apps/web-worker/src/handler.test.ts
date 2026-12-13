@@ -1790,6 +1790,37 @@ describe("relay allowlist", () => {
         expect(((await res.json()) as { error: { code: string } }).error.code).toBe("handoff_refused");
         expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
       });
+
+      it.each([
+        ["over http", "http://console.example/x", AT],
+        ["with user info", "https://user@console.example/x", AT],
+        ["with a malformed expiry", ON_CONSOLE, ""],
+      ])("does not read the server check for a link no console origin could pass: %s", async (_what, link, expires_at) => {
+        const { h, c } = await reconnecting(() => Response.json({ handoff_url: link, expires_at }));
+        h.upstream.routes.set(`GET ${META}`, () => Response.json({ console_origin: CONSOLE }));
+        expect((await handle(post(c), h.deps)).status).toBe(502);
+        expect(h.upstream.callsTo(META)).toHaveLength(0);
+      });
+
+      it.each([
+        ["a server failure", () => new Response("Bad Gateway", { status: 502 })],
+        ["a rate limit", () => Response.json({ error: { code: "rate_limited" } }, { status: 429 })],
+        ["no answer", (): Promise<Response> => Promise.reject(new TypeError("network"))],
+        ["a JSON body cut off", () => new Response("{", { headers: { "content-type": "application/json" } })],
+        [
+          "a body too large",
+          () => Response.json({ console_origin: CONSOLE, pad: "x".repeat(17 * 1024) }, { headers: { "content-type": "application/json" } }),
+        ],
+      ])("answers a server check without a usable answer (%s) as upstream_invalid, an unknown outcome", async (_what, meta) => {
+        const { h, c } = await reconnecting(() => Response.json({ handoff_url: ON_CONSOLE, expires_at: AT }));
+        h.upstream.routes.set(`GET ${META}`, meta);
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(502);
+        const body = await res.text();
+        expect(JSON.parse(body).error.code).toBe("upstream_invalid");
+        expect(body).not.toContain(ON_CONSOLE);
+        expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+      });
     });
 
     it("answers a success it cannot read as upstream_invalid, never as a link", async () => {

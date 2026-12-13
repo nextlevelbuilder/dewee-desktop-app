@@ -15,10 +15,12 @@
  * from the request's host, and advertises that URL's origin as `console_origin` in its server check
  * (`GET /api/client/v1/meta`, read with no credential; `null` when unset or not https). Both hosts
  * accept a link on the origin this account signed in to (the sign-in issuer) or exactly on that
- * advertised console origin, and read the server check only when a link is not on the sign-in
- * origin. A `null`, absent, unreadable or malformed `console_origin` (an older server) leaves the
- * sign-in origin as the only one accepted, so a link anywhere else fails closed as
- * `handoff_refused` and is never opened.
+ * advertised console origin, and read the server check only for a well-formed link off the sign-in
+ * origin (`needsConsoleOrigin`). A `null`, absent or malformed `console_origin` (an older server,
+ * whose check is missing or a page) leaves the sign-in origin as the only one accepted, so a link
+ * anywhere else fails closed as `handoff_refused` and is never opened. A server check that got no
+ * usable answer (no answer, a timeout, a server failure, a body that cannot be read) opens nothing
+ * either, but is an unknown outcome, so the person may try again under the same key.
  */
 
 /**
@@ -98,4 +100,23 @@ export function reconnectHandoff(input: unknown, server: string, meta?: unknown)
   const onServer = link.hostname === origin.hostname && portOf(link) === portOf(origin);
   if (!onServer && link.origin !== consoleOriginOf(meta)) return null;
   return { handoff_url: link.href, expires_at: expires };
+}
+
+/**
+ * Whether the server check decides this reconnect answer: it is refused on `server` alone, and
+ * would be passed on if the server advertised its link's origin as the console origin. So a host
+ * reads the server check only for a well-formed answer whose link is off the sign-in origin, never
+ * for one any console origin would still refuse (http, user info, a malformed expiry).
+ */
+export function needsConsoleOrigin(input: unknown, server: string): boolean {
+  if (reconnectHandoff(input, server) !== null) return false;
+  const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).handoff_url : undefined;
+  if (typeof raw !== "string") return false;
+  let origin: string;
+  try {
+    origin = new URL(raw).origin;
+  } catch {
+    return false;
+  }
+  return reconnectHandoff(input, server, { console_origin: origin }) !== null;
 }

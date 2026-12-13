@@ -9,7 +9,7 @@
  * and its Durable Objects, and no log line ever contains one.
  */
 
-import { reconnectHandoff } from "@dewee/core/connector-reconnect";
+import { needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
@@ -542,11 +542,14 @@ const META_TIMEOUT_MS = 5_000;
 
 /**
  * The issuer's server check (`GET /api/client/v1/meta`), read with no credential (no token, client
- * secret or cookie) and no redirect followed, within `META_TIMEOUT_MS` and `MAX_TOKEN_BODY`. Null
- * when it cannot be read (no answer, not 200, not JSON, too large): the server then advertises no
- * console origin. It never throws.
+ * secret or cookie) and no redirect followed, within `META_TIMEOUT_MS` and `MAX_TOKEN_BODY`, under
+ * the rule the desktop host applies (`Api::meta`). `{meta}`: a 200 JSON answer. `{meta: null}`: a
+ * server without the check (a 200 that is not JSON, such as an older server's page, or any other
+ * answer below 500 but 408 and 429), so it advertises no console origin. `null`: no usable answer
+ * (no answer, a timeout, 408, 429, 5xx, or a JSON body that is empty, too large or cut off), an
+ * unknown outcome. It never throws.
  */
-async function readMeta(issuer: string, doFetch: typeof fetch): Promise<unknown> {
+async function readMeta(issuer: string, doFetch: typeof fetch): Promise<{ meta: unknown } | null> {
   const deadline = AbortSignal.timeout(META_TIMEOUT_MS);
   try {
     const res = await doFetch(new URL(`${CLIENT_API}/meta`, issuer).toString(), {
@@ -555,11 +558,13 @@ async function readMeta(issuer: string, doFetch: typeof fetch): Promise<unknown>
       redirect: "manual",
       signal: deadline,
     });
-    if (res.status !== 200 || !/^application\/json\b/i.test(res.headers.get("content-type") ?? "")) {
+    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
+    if (res.status !== 200 || !json) {
       void res.body?.cancel().catch(() => undefined);
-      return null;
+      return res.status >= 500 || res.status === 408 || res.status === 429 ? null : { meta: null };
     }
-    return await readJson(res);
+    const meta = await readJson(res);
+    return meta === null ? null : { meta };
   } catch {
     return null;
   }
@@ -569,12 +574,13 @@ async function readMeta(issuer: string, doFetch: typeof fetch): Promise<unknown>
  * Relays a reconnect answer. A success is read (up to `MAX_RECONNECT_BYTES`) and passed on only
  * as `{handoff_url, expires_at}` built again, and only when the link is https on the server this
  * session signed in to or on the console origin that server advertises (`reconnectHandoff`). The
- * server check is read (`readMeta`) only when the link is not on the sign-in origin, after the
- * reconnect was answered, so the write is never sent again. A link anywhere else, or anywhere but
- * the sign-in origin while the server advertises no console origin, is never passed on: the answer
- * is 502 `handoff_refused`, which the page explains without opening anything. A success that
- * cannot be read, including one that is not JSON, is 502 `upstream_invalid`, an answer the page
- * reads as an unknown outcome. Every answer that is not a success is relayed as any other.
+ * server check is read (`readMeta`) only for a well-formed link off the sign-in origin
+ * (`needsConsoleOrigin`), after the reconnect was answered, so the write is never sent again. A
+ * link anywhere else, or anywhere but the sign-in origin while the server advertises no console
+ * origin, is never passed on: the answer is 502 `handoff_refused`, which the page explains without
+ * opening anything. A success that cannot be read, including one that is not JSON, and a server
+ * check without a usable answer are 502 `upstream_invalid`, an answer the page reads as an unknown
+ * outcome. Every answer that is not a success is relayed as any other.
  */
 async function reconnectResponse(upstream: Response, issuer: string, doFetch: typeof fetch): Promise<Response> {
   if (!upstream.ok) return relayResponse(upstream);
@@ -593,7 +599,12 @@ async function reconnectResponse(upstream: Response, issuer: string, doFetch: ty
   } catch {
     return unreadable();
   }
-  const handoff = reconnectHandoff(body, issuer) ?? reconnectHandoff(body, issuer, await readMeta(issuer, doFetch));
+  let handoff = reconnectHandoff(body, issuer);
+  if (!handoff && needsConsoleOrigin(body, issuer)) {
+    const check = await readMeta(issuer, doFetch);
+    if (!check) return unreadable();
+    handoff = reconnectHandoff(body, issuer, check.meta);
+  }
   if (!handoff)
     return errorResponse(502, "handoff_refused", "The server's reconnect link is not on this server or its console, so it was not opened.");
   return jsonResponse(handoff);
