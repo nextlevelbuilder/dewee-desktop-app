@@ -41,14 +41,17 @@ failure recovery and the denied, pending and offline states.
 
 ### Default ON, owner self-serves
 
-- **Product features ship ON.** When the Gateway reports a capability, the client shows it
-  without extra setup. Flags are kill switches, not gates a customer asks to open.
+- **Every feature flag is ON by default.** The workspace owner or admin turns any flag on or
+  off for their own workspace in CCP, the API, MCP, the `dewee` CLI and in chat, with its
+  description and risk note shown; gateway-wide flags are toggled by the install's operator
+  (the self-hosted owner). The client displays and uses the Gateway's flag state and never
+  invents its own gate.
 - **Every setting ships with a working preset** in plain language, usable immediately and
   changeable later. A missing default is a product bug.
 - **The owner self-serves** everything inside their own workspace without operator help.
 - **Approval stays only where harm leaves the workspace:** actions that reach outside it,
   money, and sensitive data. Device control (Computer Use, folder access, DevBox) also needs
-  explicit on-device consent and a visible stop.
+  explicit on-device consent and a visible stop; that is a user consent step, not a flag gate.
 
 ## Parity: the client consumes Gateway contracts
 
@@ -80,6 +83,15 @@ failure recovery and the denied, pending and offline states.
 - **Derive identity from verified credentials**, never from email match, usernames,
   headers, client-provided IDs or prompts. Workspace isolation is a security boundary;
   cross-workspace sharing needs explicit, scoped grants.
+- **Authority is rechecked at the side effect,** including async work, retry, replay, attach
+  and revoke. Never fall back silently to the master or default tenant or another target;
+  reconcile an unknown outcome before retrying a side effect.
+- **The OIDC SSO credential is never a generic API token;** the desktop uses a separate,
+  audience-bound desktop session.
+- **DevBox work stays in the guest** (no host tools, keys or escape); Device Broker grants are
+  local and server-checked.
+- **Sign and review** distributions, dependencies and plugin packages. No auto-merge or deploy
+  unless explicitly authorized.
 - **Never force-push, never `--no-verify`.** Keep PRs focused.
 - **Production and release boundary.** Feature work goes to `dev`; `main` changes only
   through a reviewed `dev` → `main` PR. Signed public-beta and stable releases, production
