@@ -110,7 +110,8 @@ export const CLIENT_METHODS = [
   // the person confirms, both never trimmed (see `connectorReconnectOf`). Answers
   // `{handoffUrl, expiresAt}`, the Dewee console page where an owner or admin authorizes the MCP
   // server again, only once each host checked the link is https on the signed-in server's origin
-  // (`reconnectHandoff`, else relay code `handoff_refused`); a link the mapping will not pass on
+  // or on the console origin it advertises (`reconnectHandoff`, else relay code
+  // `handoff_refused`); a link the mapping will not pass on
   // is `{linkRefused: true}`, and an answer without both strings is `{}` (see
   // `mapConnectorReconnect`). Never retried automatically; a person's Try again reuses the key.
   "connectors.reconnect",

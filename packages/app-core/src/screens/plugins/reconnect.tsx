@@ -39,7 +39,7 @@ export interface ReconnectLink {
 /**
  * The link of a reconnect answer (`{handoffUrl, expiresAt}`), checked once more where it is
  * opened: an absolute https URL with no user info. Each host already checked that it is on the
- * signed-in server. A link the mapping refused (`linkRefused`) is refused here too; a reply
+ * signed-in server or on the console origin that server advertises. A link the mapping refused (`linkRefused`) is refused here too; a reply
  * without a link is unreadable.
  */
 export function reconnectLink(raw: unknown): ReconnectLink {

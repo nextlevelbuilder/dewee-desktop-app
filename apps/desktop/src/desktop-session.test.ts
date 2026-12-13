@@ -988,7 +988,7 @@ describe("desktop chat over the relay", () => {
       auth_session: ready(),
       client_connector_reconnect: reject({
         code: "UNAVAILABLE",
-        message: "The server's reconnect link is not on this server, so it was not opened.",
+        message: "The server's reconnect link is not on this server or its console, so it was not opened.",
         details: { relay_code: "handoff_refused" },
       }),
     });

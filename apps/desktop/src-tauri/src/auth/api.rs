@@ -22,6 +22,10 @@ use super::secret::Secret;
 pub const CLIENT_ID: &str = "dewee-desktop";
 /// Largest JSON answer accepted from the server.
 const MAX_JSON: usize = 4 * 1024 * 1024;
+/// Largest server check (`GET /api/client/v1/meta`) answer read, as the web Worker reads it.
+const MAX_META: usize = 16 * 1024;
+/// How long the server check may take, body included, as on the web Worker.
+const META_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest single server-sent event accepted during a chat stream.
 const MAX_EVENT: usize = 1024 * 1024;
 /// Bytes of a chat file handed to the connection at a time; progress moves by this much.
@@ -343,6 +347,51 @@ impl Api {
                 _ => Probe::Unreachable,
             },
         }
+    }
+
+    /// The server check (`GET /api/client/v1/meta`), read with no token through the origin's own
+    /// clients, so its pins apply and no redirect is followed, within `META_TIMEOUT` and
+    /// `MAX_META` bytes, under the rule the web Worker applies (`readMeta`). Its only use is the
+    /// console origin a reconnect link may be on. `Some`: a 200 JSON answer. `None`: a server
+    /// without the check (a 200 that is not JSON, such as an older server's page, or any other
+    /// answer below 500 but 408 and 429), which advertises no console origin. An error: no usable
+    /// answer (no answer, a timeout, 408, 429, 5xx, or a JSON body that is empty, too large or
+    /// cut off), an unknown outcome.
+    pub async fn meta(&self, issuer: &Issuer) -> Result<Option<Value>, ApiError> {
+        tokio::time::timeout(META_TIMEOUT, self.read_meta(issuer))
+            .await
+            .unwrap_or(Err(ApiError::Network))
+    }
+
+    async fn read_meta(&self, issuer: &Issuer) -> Result<Option<Value>, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .get(issuer.url("/api/client/v1/meta"))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(send_error)?;
+        let status = resp.status().as_u16();
+        let json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+            });
+        if status != 200 || !json {
+            return if status >= 500 || status == 408 || status == 429 {
+                Err(ApiError::Unreadable)
+            } else {
+                Ok(None)
+            };
+        }
+        let bytes = read_limited(resp, MAX_META).await?;
+        serde_json::from_slice::<Value>(&bytes)
+            .map(Some)
+            .map_err(|_| ApiError::Unreadable)
     }
 
     pub async fn exchange(
