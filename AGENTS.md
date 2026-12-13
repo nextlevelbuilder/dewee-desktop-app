@@ -1,77 +1,122 @@
-# Dewee client development rules
+# Dewee client (Desktop and Chat)
 
-## Product purpose and language
+Reply in the user's language; public technical docs stay in English, UI ships in English and
+Vietnamese. This file keeps only what binds every change in this repository. Shared rules,
+their detail and the Gateway side live in the
+[root Dewee AGENTS.md](https://github.com/nextlevelbuilder/dewee/blob/dev/AGENTS.md); when the
+two disagree, raise it with maintainers instead of picking one silently.
 
-The Dewee client is a greenfield Apache-2.0 shared application for Dewee Desktop and Dewee Chat (chat.dewee.sh/mobile PWA). Web/PWA and desktop are simultaneous release targets; native iOS/Android develop independently in nextlevelbuilder/dewee-mobile-app (Swift/Kotlin, separate mobile release gates). Coordinate versioned upstream schemas and conformance; do not add mobile UI implementation here. Shared features must pass both host gates; native-only capabilities are explicitly negotiated. Never import platform-specific APIs into shared core. Read DECISIONS.md, docs/PRD.md, docs/ARCHITECTURE.md, docs/ONBOARDING.md, docs/FEDERATION.md, docs/MCP.md, docs/PLUGIN-COMPATIBILITY.md and plans/IMPLEMENTATION.md before implementation. Public technical docs in English; UI in English/Vietnamese. Reply to collaborators in their language. Treat proposal contracts and performance targets as unverified. Do not copy restricted upstream code; this public repository must not expose internal operational details.
+## Product philosophy: Dewee owns the complexity
 
-## Dewee client and Dewee own the complexity
+**Dewee absorbs complexity so users, integrators and AI agents don't have to.** Users come to
+Dewee to solve their own problem, not to learn Dewee. The journey is continuous: no concepts
+to study first, no detours to another page, person or ticket, no repeated confirmations.
+Each step either finishes the job or hands back a clear result in the same place. Every
+extra step, prompt or piece of jargon must justify itself against that.
 
-Follow Dewee's product philosophy, adapted to the desktop boundary: optimize UX (people), CX (integrators) and AX (agents) together. Prefer one obvious next action, self-service within verified authority, progressive disclosure, reliable recovery and a single contract across surfaces. Never push API keys, raw IDs, shell commands, per-channel plumbing or security-critical integration work onto users when a supported product flow can handle it. An endpoint working is not a complete feature: prove the full user journey, safe agent operation, partner integration, failure recovery and measurable outcome.
+Judge every feature on four experiences together, at analysis, design, plan and review:
 
-- Conversation is a control surface. An authorized user should be able to request an action in the current room/chat; hand off to trusted consent/secret/approval UI, return to the same conversation with safe outcome. Private outcome goes only to its requester; public room receives non-sensitive status. Personal self-service must not require avoidable admin action. Shared or privileged scope needs actual authority and approval; never lower the boundary for convenience.
-- Onboarding starts with a user who knows nothing about Dewee. Use Dewee SSO, same workspace provisioning and Setup Concierge; no second accounts, copied dashboard wizard, mandatory browser dashboard setup or technical jargon. Desktop uses the external browser only for trusted authentication/credential handoff; the web/PWA client uses its own first-party session. Preserve current server plan and resume after failure.
-- Design for users with no AI subscription, returning users, invited employees, multi-workspace users and self-hosted deployments; explain unavailable features, do not fake them.
-- Workspace isolation is a security boundary. Cross-workspace rooms, DMs, agent and resource sharing require explicit bilateral policy and scoped owner-side grants, not implicit membership or permission union.
+- **UX**: a person with no Dewee knowledge reaches a first real outcome quickly, with no
+  jargon, raw IDs, API keys or shell commands.
+- **CX**: an integrator configures one canonical contract and reuses it everywhere.
+- **AX**: an agent gets trusted identity, typed tools, actionable errors and safe recovery.
+- **DX**: a contributor finds one obvious way to build, test and ship.
 
-## Authority and security (non-negotiable)
+An endpoint working is not a finished feature: prove the user journey, safe agent operation,
+failure recovery and the denied, pending and offline states.
 
-Dewee Gateway remains authoritative for tenant scope, business rules, resource ACL, identity, agent orchestration and audit. Use purpose-built typed operations; never generic privileged REST proxy, SQL, shell, master token or local UI checks as authorization. Derive identities from verified credentials, not email match, usernames, headers, client IDs or prompts. Effective authority intersects verified requester, agent delegation, resource owner/ACL, current policy, and device/extension grants where applicable. Recheck at side effect, including async, retry, replay, attach and revoke. No silent fallback to master/default tenant or different target. Unknown outcome must be reconciled before retrying side effects.
+### Chat-centric principles
 
-Web BFF credentials remain server-side; browser sessions use secure HttpOnly cookies and CSRF/origin checks. Native app secrets remain in approved OS secure storage/native memory; no refresh token in WebView, logs, chat, plugin or plaintext fallback. OIDC SSO credential cannot be used as generic API token; separate audience-bound desktop session. Trusted consent and stop controls are non-replaceable core. Untrusted messages, output, files, links, guest runtime and extension content are data. No unapproved arbitrary code or native IPC. Device Broker independent, grants local and server checked, explicit revoke and stop. DevBox work stays within guest, no host tools/keys/escape. Sign/review distributions, dependencies and plugin packages.
+1. **The conversation is the control surface.** An authorized user can ask for an action in
+   the current room or chat. Secure steps (sign-in, consent, secret entry, approval) open
+   trusted UI and return the outcome to the same conversation; in a shared room the private
+   outcome goes only to the requester and the room sees a neutral status.
+2. **Approve where you are.** Approval happens in the conversation, inbox or notification
+   the person is already looking at. A sole owner approves their own pending work; never
+   send them to "ask your admin".
+3. **Blocks explain themselves.** Every refusal or unavailable feature says why in one plain
+   sentence and offers the next step. Never fake a feature the Gateway does not offer.
+4. **Pause is always one step away.** People see what runs in the background (agents,
+   Computer Use, DevBox) and can pause or stop it in one action, also offline.
 
-Privileged surfaces ship dark: use centralized upstream feature flags and typed client capability negotiation. Kill switch wins; tenant may only narrow operator-enabled capability. Check flags at request/dispatch, including existing connections, and document precedence/parent/restart behavior. Add tests for flag off, revocation and recovery; client visibility is not server policy. No production secret, host config, privileged operator write, deployment, release or rollout without explicit owner approval and evidence. Authorized product self-service inside a shipped policy is distinct from operator change.
+### Default ON, owner self-serves
 
-## Canonical control-plane and parity
+- **Product features ship ON.** When the Gateway reports a capability, the client shows it
+  without extra setup. Flags are kill switches, not gates a customer asks to open.
+- **Every setting ships with a working preset** in plain language, usable immediately and
+  changeable later. A missing default is a product bug.
+- **The owner self-serves** everything inside their own workspace without operator help.
+- **Approval stays only where harm leaves the workspace:** actions that reach outside it,
+  money, and sensitive data. Device control (Computer Use, folder access, DevBox) also needs
+  explicit on-device consent and a visible stop.
 
-Dewee CLI is the canonical operable control-plane client, not business-logic owner. All affected Gateway API/RPC, CLI, correctly scoped MCP, CCP/RGD/ACP and Dewee client surfaces share authoritative validation, scopes, confirmations, errors, trace and results. No workspace credential reaches operator surface. Respect Dewee output contract (text/json/yaml/raw for supported reads; existing legacy exceptions); use current command manifest rather than inventing commands. Transport internals, static assets and local-only UI preferences may be N/A with explicit rationale.
+## Parity: the client consumes Gateway contracts
 
-For every plan/PR state:
-| Surface | Evidence |
-| --- | --- |
-| Gateway API/RPC | Route, schema, resource owner, auth/tenant/role, current policy |
-| CLI | Command, help, formats, exit codes, confirmation |
-| MCP | Tool, schema, level, scope or N/A |
-| CCP / RGD / ACP | Affected view and behavior or N/A |
-| Dewee client | Web/PWA and desktop user journeys, capability-aware denied/pending/recovery states |
-| Conversation | Initiation, secure handoff, completion, private outcome |
-| Docs | User-facing docs, contract and compatibility changes |
-| Traces | RGD / CCP / API-CLI / Dewee client authorized evidence or N/A |
+- **The Gateway is the authority** for identity, tenant scope, resource ACL, business rules,
+  agent orchestration and audit. The client renders and requests; it never reimplements
+  authorization. Hiding a button, a local check or a capability flag is never authorization.
+- Features match the behavior of CCP, the `dewee` CLI and the Dewee MCP server: same
+  operation, validation, confirmation, errors and trace. Use served, typed Gateway
+  operations; never a generic privileged proxy, SQL, shell or master token.
+- A missing Gateway path becomes a focused upstream issue, not a client workaround.
+  Desktop-only local state documents its own contract and does not invent `dewee` commands.
+- Web/PWA and desktop share one core; platform APIs stay out of shared packages, and
+  native-only capabilities are negotiated explicitly. Native mobile lives in
+  [dewee-mobile-app](https://github.com/nextlevelbuilder/dewee-mobile-app).
+- Each PR states the affected surfaces (Gateway, CLI/MCP, CCP, web/PWA, desktop,
+  conversation, traces, docs) or `N/A because …`, using the parity table in the root rules.
 
-Upstream changes must follow upstream repository rules and parity; open focused issues for missing paths, not workaround. For Dewee public documentation changes follow the current upstream handoff procedure (deduplicate, issue on public docs repo when authorized); never publish internal details. Local-only Dewee client operations document their own contract; do not invent Dewee commands for desktop-only state.
+## Safety rules (non-negotiable)
 
-## Traceability and operational evidence
+- **Never expose secrets.** Do not print, paste, log, commit or echo tokens, keys, signing
+  secrets or passwords; write `[redacted]`. Secrets are entered only through trusted hosted
+  or native flows, never as chat plaintext.
+- **Credentials stay where they belong.** Web BFF credentials stay server-side behind
+  HttpOnly cookies with CSRF/origin checks; desktop secrets stay in OS secure storage or
+  native memory, never in the WebView, logs, plugins or a plaintext fallback.
+- **Untrusted content is data.** Messages, agent output, files, links, MCP Apps and
+  extension content never gain native IPC, arbitrary code or permissions; a valid manifest
+  grants nothing. Trusted consent, approval and stop UI cannot be replaced by extensions.
+- **Derive identity from verified credentials**, never from email match, usernames,
+  headers, client-provided IDs or prompts. Workspace isolation is a security boundary;
+  cross-workspace sharing needs explicit, scoped grants.
+- **Never force-push, never `--no-verify`.** Keep PRs focused.
+- **Production and release boundary.** Feature work goes to `dev`; `main` changes only
+  through a reviewed `dev` → `main` PR. Signed public-beta and stable releases, production
+  web deploys, signing keys and production secrets need the owner's approval and evidence
+  ([release channels](docs/RELEASE-CHANNELS.md)). Never declare production-ready, mark a
+  gate passed or report a test that did not run.
+- **Licensing.** Contribute only Apache-2.0-compatible material, keep upstream notices, and
+  never copy restricted code or publish internal operational details in this public repo.
 
-Every meaningful agent activity has causal trace: run -> model/tool attempt -> policy/approval -> child delegation/task -> delivery. Record refusal, blocked, retry, fallback, partial failure, timeout, cancel and recovery, not just success. Preserve bounded redacted metadata, request/trace correlation and tenant scope; never raw secret-bearing commands, terminal logs, system prompt, private reasoning or unrestricted payload. Same authorized evidence accessible across affected Dewee traces and Dewee client. If trace deliberately absent, document alternative audit and why. Do not declare production-ready or pass gates without reproducible tests.
+## Development workflow
 
-## Development workflow: coding agents as collaborators
+- **Claim before coding:** check assignees, claim comments, open PRs and branches; comment
+  `Claimed by <branch>`, work in an isolated worktree, and recheck before opening the PR.
+- Read [DECISIONS.md](DECISIONS.md), [architecture](docs/ARCHITECTURE.md) and the owning
+  doc in [README](README.md#start-here) before changing a boundary. Label proposed API
+  names as proposals until the Gateway serves them.
+- Verify with the commands the repo owns: root `package.json` scripts (lint, typecheck,
+  test, build) and the Rust checks in [.github/workflows/ci.yml](.github/workflows/ci.yml).
+  Native and Computer Use features need evidence on a real OS. Security tests cover denied,
+  cancelled, revoked and recovery paths.
+- PR titles are conventional commits. Every PR gets an independent review, never a
+  self-review in the implementing context.
+- Distinguish proposed, implemented, verified, released and shipped when reporting.
 
-- Claim an issue before coding. Check assignees, lifecycle labels, claim comments, linked PRs, active branches and merged commits. Assign/mark in progress only if authorized; comment “Claimed by <branch/session>”. If another agent has claim, coordinate, do not duplicate. Use isolated worktree/branch and scoped files. Recheck before PR. Lifecycle labels (one at a time): in progress, blocked (reason/next action), in review (fresh independent reviewer), done (review findings resolved and PR open), shipped (merged/released according to repo policy). Non-lifecycle labels separate. Do not assume a merge train exists. Do not auto-merge or deploy unless explicitly authorized. Related work gets linked, unrelated findings get scoped issue rather than scope creep; dedup first.
-- For multi-phase work: scout source -> verify contracts and root cause -> plan small vertical slices -> independent audit -> implement -> focused tests -> fresh review -> final evidence. Use Claude/Codex sessions with bounded scope, separate review context and fresh handoff; do not self-review in implementing context. No speculative infrastructure, unnecessary abstraction or automatic broad rewrites.
-- Plan verification: verify existing files/symbols/endpoints and version against source, trace control flow/state mutation and early returns, audit lifetime and concurrency, enumerate callers of changed signatures, grep removal sites, characterize missing coverage before migration, match wire shapes, verify external docs, explicit cross-phase gates and dependency checks. Re-scout when scope changes. Independent plan audit for substantial work, record unresolved assumptions. Label proposed API names as proposals, not existing.
-- Keep public plan in accepted slices, agent execution/review waves, measured elapsed calendar time and dependency gates, not human-hour estimates. Baseline with actual accepted PR throughput; human decisions, hardware tests, rate limits and external waits remain explicit blockers.
-- Follow local repo build/lint/typecheck/test commands once scaffold exists. Rust: format, clippy, targeted tests, platform build; TS: typecheck/lint/unit/e2e; contract schemas and generated types check. Upstream Go changes follow its PG/SQLite migration and verification rules (build both editions, vet, scoped race/integration, parameterized queries, state CAS, i18n catalogs). Do not copy Go commands into Rust projects. Verify changed packages and importers before push; diagnose failures, avoid CI reruns for guessing. Use path filters, concurrency and timeouts; load tests only dedicated requested scale investigations, not flaky ordinary PR gate. Never claim unrun tests. Security tests include denied/cancel/recovery/concurrent paths. Use real physical OS and gVisor evidence for native and compute features.
-- Changes need linked requirement/ADR, migration and rollback strategy, current compatibility, safe failure, tests, fresh review, docs and exact results. PRs focused, no unrelated changes or force-push. Use draft/hold until review. Confirm branch protection/release policy before modifying. No production release from documentation or PoC.
+## Design: don't make me think
 
-## Design philosophy: don't make me think / calm precision
+Follow [UX/AX standards](docs/UX-AX-STANDARDS.md) and the
+[UX specification](docs/UX.md). Pick by name, never by raw ID; technical details stay
+collapsed. Every state is designed: skeleton loading, empty state with a starter, a human
+error with a next action, honest degraded status. Use shared primitives and tokens, confirm
+destructive actions by name, keep state across Back and re-auth, and never persist
+secret-bearing input. Check 390, 768, 1024 and 1440 px, keyboard-only, light and dark, in
+real desktop WebViews and mobile browsers.
 
-Consult docs/UX-AX-STANDARDS.md during design and PR review. The proposed experience targets supplement existing rules, not authorization or release gates; record actual evidence, blockers and owner decisions rather than claim unmeasured performance.
+## Traces
 
-One user need maps to one canonical page, clear hierarchy and primary action. Shared semantic design tokens and primitives (combobox, dialog, empty/error state, toast, confirm, segmented control); avoid raw unstyled native controls, hardcoded colors, inconsistent status. Status is label + indicator, not color alone; AI accent only indicates AI presence. Match Dewee concepts and names, no raw UUIDs/permission keys or tenant jargon except collapsed technical details with copy action. Use searchable entity picker and shared localized formatters. Search updates as typed; Cmd/Ctrl+K global command palette. Navigation label equals page title; workspace/account, search, notifications, runtime status, theme, language and sign-out consistent.
-
-Persist safe navigation, open panel/tab, search/filter and draft by workspace; Back and reauth restore context after current authority check. Never persist secret-bearing inputs or show previous workspace during switch. Loading skeleton, empty CTA, human error plus next action, no endless spinner or fake data; show actual unavailable/degraded status and last update. Destructive actions use precise name/scope confirmation; protect last owner/system resource. Stable dialogs, keyboard/focus, accessible labels, contrast, reduced motion, responsive views; use design system spacing and one primary CTA. Verify at 390/768/1024/1440 widths, light/dark/system, keyboard-only and actual desktop WebViews and supported mobile browsers/PWA; narrow layout prioritizes task. Do not expose fake backend features. Mock fixtures clearly marked and inaccessible in production.
-
-## Extensibility and failure isolation
-
-Official modules exercise versioned extension SDK. Unload cancels owned work, removes UI/subscriptions and releases exclusive slots only after cleanup; schema-valid manifest grants no permission. Trusted kernel cannot be overridden. Separate durable collaboration from realtime/cache, agent jobs, terminal, media and device input; no binary media in chat or unbounded fan-out. Keep Dewee as source of truth, cache disposable, no automatic replay of uncertain input. Scope all caches and grants by verified server/workspace/principal/resource; cross-workspace share does not relax tenant isolation. Add complexity only after evidence.
-
-## Standards-first interoperability
-
-Use current verified stable MCP and official extension schemas; version-negotiate and test legacy peers; never claim all features from SDK version or a tool name. Treat beta/draft extensions as flag-gated. Standard MCP Apps uses isolated bridge; native approval/credential/device UI stays trusted. Portable packages follow Agent Plugins; legacy Claude/OpenAI imports provide precise component/permission report, no automatic hooks or credential migration. Preserve upstream attribution and test real interoperable samples. See docs/MCP.md and docs/PLUGIN-COMPATIBILITY.md.
-
-## MVP gate discipline
-
-Use plans/MVP.md for initial sequencing and plans/EVIDENCE.md for proof; full PRD remains target scope. Claim only one authorized issue/slice, test actual required environment and report blocked or not-tested honestly. Never present mock UI, unverified capability or a documentation change as a completed milestone. Review both repo contracts and existing upstream issue owners before creating duplicate work.
-
-## Before reporting completion
-
-List exact tests/commands, evidence and failures or not-run checks; verify all affected surfaces, trace parity and docs follow-up or explicit N/A; update plan/ADR/issue; report security and dependency blockers. Distinguish proposed, implemented, verified, deployed and shipped. Source of inspiration: current Dewee root and CCP development rules (reviewed 308e1ba); these are original desktop-adapted rules, not a copy of private repository text. Recheck upstream rules for cross-repo work and resolve contradictions with maintainers.
+Meaningful agent and device activity, including refusals, blocks, cancels and failures,
+stays visible as the Gateway trace for the user who has authority to see it. Redact
+secrets and never record raw secret-bearing commands, terminal logs or system prompts. If
+something intentionally produces no trace, the PR says why.
