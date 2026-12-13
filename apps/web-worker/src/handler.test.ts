@@ -1741,6 +1741,57 @@ describe("relay allowlist", () => {
       expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
     });
 
+    describe("on the console origin the server advertises (`console_origin` in GET /meta)", () => {
+      const META = "/api/client/v1/meta";
+      const CONSOLE = "https://console.example";
+      const ON_CONSOLE = `${CONSOLE}/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
+
+      it("passes on a link on the console origin, reading the server check once with no credential", async () => {
+        const { h, c } = await reconnecting(() => Response.json({ handoff_url: ON_CONSOLE, expires_at: AT }));
+        h.upstream.routes.set(`GET ${META}`, () => Response.json({ contract_version: "2026-12-03", console_origin: CONSOLE }));
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ handoff_url: ON_CONSOLE, expires_at: AT });
+        const meta = h.upstream.callsTo(META);
+        expect(meta).toHaveLength(1);
+        expect(meta[0]?.headers.get("authorization")).toBeNull();
+        expect(meta[0]?.headers.get("cookie")).toBeNull();
+        // The write itself is never sent again.
+        expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+      });
+
+      it("does not read the server check for a link on the sign-in origin", async () => {
+        const { h, c } = await reconnecting();
+        h.upstream.routes.set(`GET ${META}`, () => Response.json({ console_origin: CONSOLE }));
+        expect((await handle(post(c), h.deps)).status).toBe(200);
+        expect(h.upstream.callsTo(META)).toHaveLength(0);
+      });
+
+      it.each([
+        ["another origin than the advertised one", `https://evil.example/x`, () => Response.json({ console_origin: CONSOLE })],
+        ["the console host over http", "http://console.example/x", () => Response.json({ console_origin: CONSOLE })],
+        ["the console host with user info", "https://user@console.example/x", () => Response.json({ console_origin: CONSOLE })],
+        ["an old server without the field", ON_CONSOLE, () => Response.json({ contract_version: "2026-12-03" })],
+        ["a server that advertises none (null)", ON_CONSOLE, () => Response.json({ console_origin: null })],
+        ["a malformed console origin", ON_CONSOLE, () => Response.json({ console_origin: `${CONSOLE}/app` })],
+        ["an http console origin", "http://console.example/x", () => Response.json({ console_origin: "http://console.example" })],
+        ["no server check (404)", ON_CONSOLE, () => new Response("Not Found", { status: 404 })],
+        [
+          "a server check that is a page",
+          ON_CONSOLE,
+          () => new Response(`{"console_origin":"${CONSOLE}"}`, { headers: { "content-type": "text/html" } }),
+        ],
+        ["a redirected server check", ON_CONSOLE, () => new Response(null, { status: 302, headers: { location: `${CONSOLE}/meta` } })],
+      ])("refuses %s: 502 handoff_refused", async (_what, link, meta) => {
+        const { h, c } = await reconnecting(() => Response.json({ handoff_url: link, expires_at: AT }));
+        h.upstream.routes.set(`GET ${META}`, meta);
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(502);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("handoff_refused");
+        expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+      });
+    });
+
     it("answers a success it cannot read as upstream_invalid, never as a link", async () => {
       for (const answer of [
         () => new Response("{", { headers: { "content-type": "application/json" } }),

@@ -111,8 +111,9 @@ export class FakeUpstream {
     const bytes = init?.body instanceof ReadableStream ? await readAll(init.body, init.signal ?? undefined) : undefined;
     const call = { method, path: `${url.pathname}${url.search}`, headers, body, bytes, redirect: init?.redirect };
     this.calls.push(call);
-    if (!headers.has("authorization") && url.pathname.startsWith("/api/client/v1/") && !url.pathname.startsWith("/api/client/v1/auth/"))
-      return this.anonymous(call);
+    // The token routes and the server check (`/meta`) are the client API's only public routes.
+    const open = url.pathname.startsWith("/api/client/v1/auth/") || url.pathname === "/api/client/v1/meta";
+    if (!headers.has("authorization") && url.pathname.startsWith("/api/client/v1/") && !open) return this.anonymous(call);
     const route = this.routes.get(`${method} ${url.pathname}`);
     return route ? route(call) : new Response("Not Found", { status: 404, headers: { "content-type": "text/plain" } });
   };

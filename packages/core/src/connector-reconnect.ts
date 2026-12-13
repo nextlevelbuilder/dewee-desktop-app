@@ -12,12 +12,13 @@
  * without a second audit row, so a person's Try again with the same key is safe.
  *
  * The upstream builds the link from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never
- * from the request's host, and this client has no way to learn that URL. Both hosts therefore
- * accept only a link on the origin this account signed in to (the sign-in issuer). On Dewee Cloud
- * and staging the two are the same origin, so the rule holds. On a self-hosted install whose
- * public app URL is another host than the one the client signs in to (an alias), every reconnect
- * fails closed as `handoff_refused`: the link is never opened, by design, until the server
- * advertises its canonical app origin.
+ * from the request's host, and advertises that URL's origin as `console_origin` in its server check
+ * (`GET /api/client/v1/meta`, read with no credential; `null` when unset or not https). Both hosts
+ * accept a link on the origin this account signed in to (the sign-in issuer) or exactly on that
+ * advertised console origin, and read the server check only when a link is not on the sign-in
+ * origin. A `null`, absent, unreadable or malformed `console_origin` (an older server) leaves the
+ * sign-in origin as the only one accepted, so a link anywhere else fails closed as
+ * `handoff_refused` and is never opened.
  */
 
 /**
@@ -49,13 +50,36 @@ function portOf(url: URL): string {
 }
 
 /**
+ * The console origin a server check (`GET /api/client/v1/meta`) advertises, or null. It must be a
+ * string that is exactly an https origin as the URL standard writes it: no user info, path, query
+ * or fragment (so a trailing slash, a default port written out or an upper-case host is refused
+ * too). Any other value, an answer without the field (an older server) and an answer that is not an
+ * object are null: the server advertises none.
+ */
+export function consoleOriginOf(meta: unknown): string | null {
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) return null;
+  const raw = (meta as Record<string, unknown>).console_origin;
+  if (typeof raw !== "string") return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return null;
+  return url.origin === raw ? raw : null;
+}
+
+/**
  * The reconnect answer to pass on, built again from its two fields, or null when it is not one
  * this client opens. `handoff_url` must be an absolute https URL with no user info whose host
  * and port are those of `server`, the server the client API was called on (outside tests that
- * server is always https, so this is its exact origin). `expires_at` must be a string of 1 to 64
- * characters with no control character. Any other field is dropped.
+ * server is always https, so this is its exact origin), or whose origin is exactly `meta`'s
+ * console origin (`consoleOriginOf`; the server check's answer, omitted when it was not read).
+ * `expires_at` must be a string of 1 to 64 characters with no control character. Any other field
+ * is dropped.
  */
-export function reconnectHandoff(input: unknown, server: string): ReconnectHandoff | null {
+export function reconnectHandoff(input: unknown, server: string, meta?: unknown): ReconnectHandoff | null {
   if (typeof input !== "object" || input === null || Array.isArray(input)) return null;
   const body = input as Record<string, unknown>;
   const raw = body.handoff_url;
@@ -71,6 +95,7 @@ export function reconnectHandoff(input: unknown, server: string): ReconnectHando
     return null;
   }
   if (link.protocol !== "https:" || link.username || link.password) return null;
-  if (link.hostname !== origin.hostname || portOf(link) !== portOf(origin)) return null;
+  const onServer = link.hostname === origin.hostname && portOf(link) === portOf(origin);
+  if (!onServer && link.origin !== consoleOriginOf(meta)) return null;
   return { handoff_url: link.href, expires_at: expires };
 }

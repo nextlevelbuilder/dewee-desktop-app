@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { connectorReconnectOf, mapConnectorReconnect } from "./client-relay";
-import { RECONNECT_KEY, reconnectHandoff } from "./connector-reconnect";
+import { consoleOriginOf, RECONNECT_KEY, reconnectHandoff } from "./connector-reconnect";
 
 const MCP = "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
 const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -48,6 +48,72 @@ describe("the reconnect answer a host passes on", () => {
     // 64 UTF-16 code units, as the desktop host counts them too: 32 astral characters fit, 33 do not.
     expect(reconnectHandoff({ handoff_url: LINK, expires_at: "😀".repeat(32) }, SERVER)).not.toBeNull();
     expect(reconnectHandoff({ handoff_url: LINK, expires_at: "😀".repeat(33) }, SERVER)).toBeNull();
+  });
+});
+
+describe("the reconnect answer with the server's advertised console origin", () => {
+  const CONSOLE = "https://console.acme.example";
+  const META = { contract_version: "2026-12-03", console_origin: CONSOLE };
+  const ON_CONSOLE = `${CONSOLE}/workspaces/ws_1/mcp/x?tab=credentials`;
+
+  it("is allowed on the signed-in server's origin, with or without a console origin", () => {
+    for (const meta of [undefined, META, { console_origin: null }])
+      expect(reconnectHandoff({ handoff_url: LINK, expires_at: AT }, SERVER, meta), JSON.stringify(meta)).toEqual({
+        handoff_url: LINK,
+        expires_at: AT,
+      });
+  });
+
+  it("is allowed exactly on the advertised console origin", () => {
+    expect(reconnectHandoff({ handoff_url: ON_CONSOLE, expires_at: AT }, SERVER, META)).toEqual({
+      handoff_url: ON_CONSOLE,
+      expires_at: AT,
+    });
+    expect(reconnectHandoff({ handoff_url: "https://console.acme.example:443/x", expires_at: AT }, SERVER, META)).not.toBeNull();
+    const ported = { console_origin: "https://console.acme.example:8443" };
+    expect(reconnectHandoff({ handoff_url: "https://console.acme.example:8443/x", expires_at: AT }, SERVER, ported)).not.toBeNull();
+  });
+
+  it("is refused on any other origin, with user info, or over http, even with a console origin", () => {
+    for (const handoff_url of [
+      "https://evil.example/x",
+      "https://console.acme.example.evil.example/x",
+      "https://acme.example/x",
+      "https://console.acme.example:8443/x",
+      "https://a:b@console.acme.example/x",
+      "https://a@console.acme.example/x",
+      "http://console.acme.example/x",
+      "http://dewee.acme.example/x",
+    ])
+      expect(reconnectHandoff({ handoff_url, expires_at: AT }, SERVER, META), handoff_url).toBeNull();
+  });
+
+  it("keeps the old rule for an old server that does not send the field, or sends it null or malformed", () => {
+    for (const meta of [
+      undefined,
+      null,
+      {},
+      { contract_version: "2026-12-03" },
+      { console_origin: null },
+      { console_origin: 5 },
+      { console_origin: "" },
+      { console_origin: "console.acme.example" },
+      { console_origin: "http://console.acme.example" },
+      { console_origin: "https://console.acme.example/" },
+      { console_origin: "https://console.acme.example/app" },
+      { console_origin: "https://console.acme.example?x=1" },
+      { console_origin: "https://console.acme.example#x" },
+      { console_origin: "https://a:b@console.acme.example" },
+      { console_origin: "https://console.acme.example:443" },
+      { console_origin: "https://Console.Acme.Example" },
+      [CONSOLE],
+      CONSOLE,
+    ]) {
+      expect(consoleOriginOf(meta), JSON.stringify(meta)).toBeNull();
+      expect(reconnectHandoff({ handoff_url: ON_CONSOLE, expires_at: AT }, SERVER, meta), JSON.stringify(meta)).toBeNull();
+      expect(reconnectHandoff({ handoff_url: LINK, expires_at: AT }, SERVER, meta), JSON.stringify(meta)).not.toBeNull();
+    }
+    expect(consoleOriginOf(META)).toBe(CONSOLE);
   });
 });
 

@@ -110,6 +110,11 @@ pub struct State {
     pub reconnect_link: Option<String>,
     /// Each reconnect as it arrived: its route, its `Idempotency-Key` and its body.
     pub reconnects: Vec<(String, Option<String>, String)>,
+    /// The server check's answer (`GET /api/client/v1/meta`); None answers 404, as a server
+    /// without it.
+    pub meta: Option<Value>,
+    /// Each server check read as it arrived: whether it carried a bearer token.
+    pub meta_reads: Vec<bool>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -273,6 +278,8 @@ impl FakeServer {
                 reconnect_admin: true,
                 reconnect_link: None,
                 reconnects: Vec::new(),
+                meta: None,
+                meta_reads: Vec::new(),
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -393,6 +400,17 @@ impl FakeServer {
                 }
             }
             ("POST", "/api/client/v1/auth/revoke") => self.revoke(&mut stream, &body).await,
+            // The server check, answered with no credential: `meta`, or 404 as an older server.
+            ("GET", "/api/client/v1/meta") => {
+                let meta = self.with(|s| {
+                    s.meta_reads.push(bearer.is_some());
+                    s.meta.clone()
+                });
+                match meta {
+                    Some(meta) => respond(&mut stream, 200, &meta).await,
+                    None => respond(&mut stream, 404, &error("not_found", "Not found.")).await,
+                }
+            }
             (_, r) if r.starts_with("/api/client/v1/") => {
                 let content_type = headers.get("content-type").cloned().unwrap_or_default();
                 let key = headers.get("idempotency-key").cloned();

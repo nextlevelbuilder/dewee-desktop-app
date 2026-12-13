@@ -345,6 +345,20 @@ impl Api {
         }
     }
 
+    /// The server check (`GET /api/client/v1/meta`), read with no token through the origin's own
+    /// clients, so its pins apply. None when it cannot be read: no answer, not a success, not
+    /// JSON, or too large. Its only use is the console origin a reconnect link may be on.
+    pub async fn meta(&self, issuer: &Issuer) -> Option<Value> {
+        let resp = self
+            .http(issuer)
+            .ok()?
+            .get(issuer.url("/api/client/v1/meta"))
+            .send()
+            .await
+            .ok()?;
+        json_answer(resp).await.ok()
+    }
+
     pub async fn exchange(
         &self,
         issuer: &Issuer,

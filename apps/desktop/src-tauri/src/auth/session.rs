@@ -1768,8 +1768,9 @@ impl SessionManager {
     /// never trimmed, and the body is `{}`. It is sent once: only a 401 sends it again, with a
     /// fresh token, as the same account and under the same key. The answer is passed on only as
     /// `{handoff_url, expires_at}`, and only when its link is https on the server this account
-    /// signed in to (`reconnect_handoff`). A link anywhere else is `UNAVAILABLE` with relay
-    /// code `handoff_refused` and is never opened.
+    /// signed in to or on the console origin that server advertises (`reconnect_handoff`; the
+    /// server check is read only for a link off the sign-in origin). A link anywhere else is
+    /// `UNAVAILABLE` with relay code `handoff_refused` and is never opened.
     pub async fn connector_reconnect(
         &self,
         request: &ConnectorReconnectRequest,
@@ -1795,10 +1796,16 @@ impl SessionManager {
                 }
             })
             .await?;
-        reconnect_handoff(&issuer, &answer).ok_or_else(|| {
+        if let Some(handoff) = reconnect_handoff(&issuer, &answer, None) {
+            return Ok(handoff);
+        }
+        // Off the sign-in origin: read the server check for its console origin, after the write
+        // was answered and outside its call, so the write is never sent again.
+        let meta = api.meta(&issuer).await;
+        reconnect_handoff(&issuer, &answer, meta.as_ref()).ok_or_else(|| {
             ClientError::new(
                 "UNAVAILABLE",
-                "The server's reconnect link is not on this server, so it was not opened.",
+                "The server's reconnect link is not on this server or its console, so it was not opened.",
             )
             .with_relay_code(HANDOFF_REFUSED)
         })
@@ -2264,13 +2271,18 @@ const RECONNECT_EXPIRY_MAX: usize = 64;
 /// The reconnect answer as it is passed on, built again, under the rule the web Worker applies
 /// (`reconnectHandoff` in `packages/core/src/connector-reconnect.ts`): `handoff_url` an absolute
 /// https URL with no user info on the host and port of `issuer`, the server the account signed in
-/// to (an https origin outside tests, so this is its exact origin); `expires_at` a string of 1 to
-/// 64 characters with no control character. Any other field is dropped. None: not a link to open.
-/// The server builds the link from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never
-/// from the request's host. On Dewee Cloud and staging that is the issuer's origin; on a
-/// self-hosted install whose public app URL is an alias of another host, every reconnect fails
-/// closed as `handoff_refused` until the server advertises its canonical app origin.
-pub(crate) fn reconnect_handoff(issuer: &Issuer, answer: &Value) -> Option<Value> {
+/// to (an https origin outside tests, so this is its exact origin), or exactly on the console
+/// origin `meta` advertises (`console_origin_of`; `meta` is the server check's answer, None when it
+/// was not read or could not be); `expires_at` a string of 1 to 64 characters with no control
+/// character. Any other field is dropped. None: not a link to open. The server builds the link
+/// from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never from the request's host,
+/// and advertises that URL's origin as `console_origin`. A server that advertises none (an older
+/// one, or `null`) leaves the issuer's origin as the only one accepted.
+pub(crate) fn reconnect_handoff(
+    issuer: &Issuer,
+    answer: &Value,
+    meta: Option<&Value>,
+) -> Option<Value> {
     let link = answer.get("handoff_url")?.as_str()?;
     let expires = answer.get("expires_at")?.as_str()?;
     let length = expires.encode_utf16().count();
@@ -2282,12 +2294,31 @@ pub(crate) fn reconnect_handoff(issuer: &Issuer, answer: &Value) -> Option<Value
     if link.scheme() != "https" || !link.username().is_empty() || link.password().is_some() {
         return None;
     }
-    if link.host_str() != server.host_str()
-        || link.port_or_known_default() != server.port_or_known_default()
-    {
+    let on_server = link.host_str() == server.host_str()
+        && link.port_or_known_default() == server.port_or_known_default();
+    let on_console = || {
+        meta.and_then(console_origin_of)
+            .is_some_and(|console| link.origin().ascii_serialization() == console)
+    };
+    if !on_server && !on_console() {
         return None;
     }
     Some(json!({ "handoff_url": link.as_str(), "expires_at": expires }))
+}
+
+/// The console origin a server check (`GET /api/client/v1/meta`) advertises, under the rule the
+/// web Worker applies (`consoleOriginOf`): `console_origin` a string that is exactly an https
+/// origin as the URL standard writes it, with no user info, path, query or fragment (so a trailing
+/// slash, a default port written out or an upper-case host is refused too). None otherwise,
+/// including an answer without the field (an older server) or with `null`.
+pub(crate) fn console_origin_of(meta: &Value) -> Option<String> {
+    let raw = meta.get("console_origin")?.as_str()?;
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let origin = url.origin().ascii_serialization();
+    (origin == raw).then_some(origin)
 }
 
 /// A connector id in the server's shape: `mcp_` or `channel_` (any case) and a UUID, so it can

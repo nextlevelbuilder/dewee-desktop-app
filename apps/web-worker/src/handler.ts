@@ -33,7 +33,16 @@ import {
   withCookies,
 } from "./http";
 import type { IssuerReadiness } from "./issuer-readiness";
-import { authorizeUrl, CLIENT_API, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
+import {
+  authorizeUrl,
+  CLIENT_API,
+  createTokenClient,
+  loggableCode,
+  pkceChallenge,
+  readJson,
+  redirectUriFor,
+  type TokenClient,
+} from "./oauth";
 import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
@@ -528,15 +537,46 @@ async function startsWithContent(res: Response): Promise<boolean> {
 /** Largest reconnect answer read; the upstream's is two short fields. */
 const MAX_RECONNECT_BYTES = 16 * 1024;
 
+/** How long the server check read for a reconnect link may take, body included. */
+const META_TIMEOUT_MS = 5_000;
+
+/**
+ * The issuer's server check (`GET /api/client/v1/meta`), read with no credential (no token, client
+ * secret or cookie) and no redirect followed, within `META_TIMEOUT_MS` and `MAX_TOKEN_BODY`. Null
+ * when it cannot be read (no answer, not 200, not JSON, too large): the server then advertises no
+ * console origin. It never throws.
+ */
+async function readMeta(issuer: string, doFetch: typeof fetch): Promise<unknown> {
+  const deadline = AbortSignal.timeout(META_TIMEOUT_MS);
+  try {
+    const res = await doFetch(new URL(`${CLIENT_API}/meta`, issuer).toString(), {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      signal: deadline,
+    });
+    if (res.status !== 200 || !/^application\/json\b/i.test(res.headers.get("content-type") ?? "")) {
+      void res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    return await readJson(res);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Relays a reconnect answer. A success is read (up to `MAX_RECONNECT_BYTES`) and passed on only
  * as `{handoff_url, expires_at}` built again, and only when the link is https on the server this
- * session signed in to (`reconnectHandoff`). A link anywhere else is never passed on: the answer
+ * session signed in to or on the console origin that server advertises (`reconnectHandoff`). The
+ * server check is read (`readMeta`) only when the link is not on the sign-in origin, after the
+ * reconnect was answered, so the write is never sent again. A link anywhere else, or anywhere but
+ * the sign-in origin while the server advertises no console origin, is never passed on: the answer
  * is 502 `handoff_refused`, which the page explains without opening anything. A success that
  * cannot be read, including one that is not JSON, is 502 `upstream_invalid`, an answer the page
  * reads as an unknown outcome. Every answer that is not a success is relayed as any other.
  */
-async function reconnectResponse(upstream: Response, issuer: string): Promise<Response> {
+async function reconnectResponse(upstream: Response, issuer: string, doFetch: typeof fetch): Promise<Response> {
   if (!upstream.ok) return relayResponse(upstream);
   const unreadable = () => errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
   // A success of any other type (a stream, a page, no type) is never relayed: its link is unchecked.
@@ -553,8 +593,9 @@ async function reconnectResponse(upstream: Response, issuer: string): Promise<Re
   } catch {
     return unreadable();
   }
-  const handoff = reconnectHandoff(body, issuer);
-  if (!handoff) return errorResponse(502, "handoff_refused", "The server's reconnect link is not on this server, so it was not opened.");
+  const handoff = reconnectHandoff(body, issuer) ?? reconnectHandoff(body, issuer, await readMeta(issuer, doFetch));
+  if (!handoff)
+    return errorResponse(502, "handoff_refused", "The server's reconnect link is not on this server or its console, so it was not opened.");
   return jsonResponse(handoff);
 }
 
@@ -656,7 +697,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
       : op.name === "capabilities"
         ? await capabilitiesResponse(upstream)
         : op.name === "connector.reconnect"
-          ? await reconnectResponse(upstream, config.signIn.issuer)
+          ? await reconnectResponse(upstream, config.signIn.issuer, deps.fetch)
           : relayResponse(upstream),
     account,
   );

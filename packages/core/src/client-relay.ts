@@ -740,7 +740,8 @@ export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
 /**
  * The relay's reconnect answer (`POST …/connectors/{id}/reconnect`) as `connectors.reconnect`
  * reads it: `{handoffUrl, expiresAt}`. Each host already checked that the link is https on the
- * server it signed in to; here it must still parse as https with no user info. A link that does
+ * server it signed in to or on the console origin that server advertises; here it must still
+ * parse as https with no user info. A link that does
  * not is never passed on: it maps to `{linkRefused: true}`, which the screen reports as a refused
  * link (final), not as an unknown outcome. An answer without both strings maps to an empty record
  * (unreadable).
