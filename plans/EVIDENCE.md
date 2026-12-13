@@ -7,7 +7,7 @@ Initial status: NOT TESTED for all gates. G0–G7 shared scope requires web/PWA 
 | Gate | Issue | Status | Commit/build, environment, fixture versions, commands/results, trace and review |
 |---|---|---|---|
 | G0 | #2 | NOT TESTED | — |
-| G1 | #3 | NOT TESTED | — |
+| G1 | #3 | BLOCKED (web staging smoke steps 1–6 pass; trace tag not visible in CCP; kill switch not run; desktop not tested) | Web/PWA, staging.chat.dewee.sh beta v0.1.0-beta.110 (dev e69243a), Chrome on Windows 11, owner account of a staging test workspace, 2026-12-13 (#188). Sign-in through SSO with no consent screen; workspace, agent and chat: `POST /bff/api/workspaces/{ws}/chat/stream` 200, the agent streamed its reply and history reloads. Step 6 sign-out: `POST /bff/auth/logout` answered 200 `{"signedOut":true,"revoked":true}`, the app returned to `/login`, then `/bff/session` reported `session: null` and `GET /bff/api/workspaces` answered 401. Step 7 trace: the run has a CCP trace (channel `app`, name `app chat super-agent`, status completed), but neither the CCP trace view nor its detail API exposes trace tags, and the CCP list route ignores a `tag` filter, so the `client:dewee_chat_web` tag the Gateway sets for first-party clients cannot be confirmed from the dashboards. The client sign-in audit events are user-scoped and do not appear in the workspace activity. Step 8 upstream kill switch: not run; it needs an operator flag change on staging with owner approval. Desktop G1 journey: not tested. |
 | G2 | #4 | NOT TESTED | — |
 | G3 | #5 | NOT TESTED | — |
 | G4 | #6 | NOT TESTED | — |
