@@ -376,27 +376,66 @@ export function mapUsageSummary(raw: unknown, names: ReadonlyMap<string, string>
 const CAP_MICROS = 1_000_000;
 
 /**
+ * One spend cap policy as the relay's caps read (`GET …/usage/caps`) sends it, limited to the
+ * fields the client reads. `run_origin` is `null` for a cap on every run origin; any other value
+ * is the one run origin (`interactive`, `proactive`, `cron`, `workflow`, `event` or a later one)
+ * the cap applies to, verbatim. A server from before the field omits it, which reads as `null`.
+ */
+export interface RelayUsageCapPolicy {
+  agent_id: string | null;
+  provider_id: string | null;
+  provider_type: string | null;
+  model_id: string | null;
+  run_origin: string | null;
+  window: string;
+  max_cost_micros: number | null;
+  enabled: boolean;
+}
+
+/**
+ * The run origin a cap policy is scoped to: `null` when it applies to every origin (the server
+ * sent `null`, or an older server omitted the field), the origin verbatim when it is a non-empty
+ * string, and `undefined` for any other value. An `undefined` origin is unreadable, so the
+ * policy is neither every-origin nor labelled: it is never read as the workspace cap.
+ */
+export function capRunOrigin(policy: Record<string, unknown>): string | null | undefined {
+  const origin = policy.run_origin;
+  if (origin === undefined || origin === null) return null;
+  return typeof origin === "string" && origin !== "" ? origin : undefined;
+}
+
+/**
  * The relay's spend caps (`GET …/usage/caps`) in the shape the Usage screen's limits read
  * (`quota.usage`). The monthly cap is the tightest enabled workspace-wide policy (no agent,
- * provider or model) with a monthly cost limit; with none set it is `null`, which the screen
- * shows as "no monthly cap set" (distinct from a cap not reported at all). Agent-scoped and
- * daily caps differ per agent, provider or model, so no single "per agent per day" figure is
- * derived, and nothing is said about what happens at the limit (the Gateway enforces it). An
- * answer without a policy list maps to an empty record, which the screen reports as unreadable.
- *
- * Known gap: a cap can be scoped to one run origin (proactive, cron, …), but the client contract
- * does not project the run origin yet, so such a monthly cap reads as workspace-wide here. Once
- * the server sends it (nextlevelbuilder/dewee#4097), only caps without a run origin count.
+ * provider, provider type, model or run origin) with a monthly cost limit; with none set it is
+ * `null`, which the screen shows as "no monthly cap set" (distinct from a cap not reported at
+ * all). A monthly cap otherwise workspace-wide but scoped to one run origin is never that cap:
+ * it goes under `originCaps`, the tightest per origin in origin order, so the screen can label
+ * it with its origin (the key is left out when there is none). Agent-scoped and daily caps
+ * differ per agent, provider or model, so no single "per agent per day" figure is derived, and
+ * nothing is said about what happens at the limit (the Gateway enforces it). An answer without
+ * a policy list maps to an empty record, which the screen reports as unreadable.
  */
 export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
   const unscoped = (p: Record<string, unknown>) => !p.agent_id && !p.provider_id && !p.provider_type && !p.model_id;
-  const limits = raw.policies.flatMap((p) => {
-    if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) return [];
+  const workspace: number[] = [];
+  const byOrigin = new Map<string, number>();
+  for (const p of raw.policies) {
+    if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) continue;
     const micros = amount(p.max_cost_micros);
-    return micros !== undefined && micros > 0 ? [micros] : [];
-  });
-  return { currency: "USD", monthlyCap: limits.length ? Math.min(...limits) / CAP_MICROS : null };
+    if (micros === undefined || micros <= 0) continue;
+    const origin = capRunOrigin(p);
+    if (origin === null) workspace.push(micros);
+    else if (origin !== undefined) byOrigin.set(origin, Math.min(micros, byOrigin.get(origin) ?? micros));
+  }
+  const out: Record<string, unknown> = { currency: "USD", monthlyCap: workspace.length ? Math.min(...workspace) / CAP_MICROS : null };
+  if (byOrigin.size) {
+    out.originCaps = [...byOrigin]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([origin, micros]) => ({ origin, monthlyCap: micros / CAP_MICROS }));
+  }
+  return out;
 }
 
 /** How long the agent list may take, once the usage answer is in, to label its rows. */

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import type { Transport } from "@dewee/core";
+import { type Transport, translate } from "@dewee/core";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
+import { usageMessages } from "./messages";
 
 afterEach(cleanup);
 
@@ -137,6 +138,36 @@ describe("Usage screen outside demo builds", () => {
     show({ "usage.summary": () => ({ spent: 10, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: null }) });
     expect(await screen.findByText("No monthly cap set")).toBeTruthy();
     expect(screen.queryByText("Budget limits aren't reported by your server yet.")).toBeNull();
+  });
+
+  it("labels each origin-scoped cap with its origin and never shows it as the workspace monthly cap", async () => {
+    const originCaps = [
+      { origin: "cron", monthlyCap: 5 },
+      { origin: "batch-import", monthlyCap: 7 },
+    ];
+    show({
+      "usage.summary": () => ({ spent: 9, currency: "USD" }),
+      "quota.usage": () => ({ currency: "USD", monthlyCap: null, originCaps }),
+    });
+    expect(await screen.findByText("No monthly cap set")).toBeTruthy();
+    expect(screen.getByText("Monthly cap, scheduled runs only")).toBeTruthy();
+    expect(screen.getByText("$5.00")).toBeTruthy();
+    // An origin the client does not know is shown as the server names it.
+    expect(screen.getByText("Monthly cap, batch-import runs only")).toBeTruthy();
+    expect(screen.getByText("$7.00")).toBeTruthy();
+    // Spend is never read against a scoped cap.
+    expect(screen.queryByText("of $5.00")).toBeNull();
+    expect(screen.queryByText("Cap reached")).toBeNull();
+    // Edits stay off: the scoped rows add no edit control.
+    expect(screen.getAllByRole("button", { name: /^Edit/ })).toHaveLength(2);
+  });
+
+  it("words origin-scoped caps in Vietnamese too, an unknown origin as the server names it", () => {
+    const vi = (key: keyof typeof usageMessages.en, vars?: Record<string, string>) => translate(usageMessages, "vi", key, vars);
+    expect(vi("originMonthlyCap", { origin: vi("originCron") })).toBe("Hạn mức tháng, chỉ cho lượt chạy theo lịch");
+    expect(vi("originMonthlyCap", { origin: vi("originOther", { origin: "batch-import" }) })).toBe(
+      "Hạn mức tháng, chỉ cho lượt chạy batch-import",
+    );
   });
 
   it("tells a member whose caps read is refused that only an owner or admin sees them, without a retry", async () => {

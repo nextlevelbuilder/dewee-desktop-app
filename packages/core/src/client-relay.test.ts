@@ -595,6 +595,52 @@ describe("usage reads", () => {
     expect(mapUsageCaps(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
   });
 
+  it("counts a cap whose run origin is null as the workspace cap", () => {
+    expect(mapUsageCaps({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
+      currency: "USD",
+      monthlyCap: 30,
+    });
+  });
+
+  it("counts a cap without the run origin field (an older server) as the workspace cap", () => {
+    const old = policy({ max_cost_micros: 30_000_000 });
+    expect(old).not.toHaveProperty("run_origin");
+    expect(mapUsageCaps({ policies: [old] })).toEqual({ currency: "USD", monthlyCap: 30 });
+  });
+
+  it("never reads a cap scoped to a run origin as the workspace cap, and lists it under its origin verbatim", () => {
+    const caps = {
+      policies: [
+        policy({ id: "all", run_origin: null, max_cost_micros: 80_000_000 }),
+        policy({ id: "cron", run_origin: "cron", max_cost_micros: 5_000_000 }),
+        policy({ id: "cron-tighter", run_origin: "cron", max_cost_micros: 2_000_000 }),
+        policy({ id: "later", run_origin: "Batch-Import", max_cost_micros: 7_000_000 }),
+        policy({ id: "agent", run_origin: "proactive", agent_id: "0b6f", max_cost_micros: 1_000_000 }),
+        policy({ id: "off", run_origin: "event", enabled: false, max_cost_micros: 1_000_000 }),
+      ],
+    };
+    expect(mapUsageCaps(caps)).toEqual({
+      currency: "USD",
+      monthlyCap: 80,
+      originCaps: [
+        { origin: "Batch-Import", monthlyCap: 7 },
+        { origin: "cron", monthlyCap: 2 },
+      ],
+    });
+    // Only scoped caps: no workspace cap is set.
+    expect(mapUsageCaps({ policies: [policy({ run_origin: "proactive" })] })).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      originCaps: [{ origin: "proactive", monthlyCap: 50 }],
+    });
+  });
+
+  it("drops a cap whose run origin it cannot read, rather than reading it as the workspace cap", () => {
+    for (const run_origin of ["", 7, true, { name: "cron" }]) {
+      expect(mapUsageCaps({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({ currency: "USD", monthlyCap: null });
+    }
+  });
+
   it("says no monthly cap is set as null, and maps an unreadable answer to an empty record", () => {
     expect(mapUsageCaps({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
     expect(mapUsageCaps({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });

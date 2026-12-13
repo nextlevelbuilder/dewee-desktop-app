@@ -100,21 +100,41 @@ export function parseUsageSummary(raw: unknown): UsageSummary {
   };
 }
 
+/** A monthly cap that applies only to runs of one origin (`cron`, say), never the workspace cap. */
+export interface OriginCap {
+  /** The run origin as the server names it, verbatim. */
+  origin: string;
+  monthlyCap: number;
+}
+
 export interface QuotaLimits {
   currency?: string;
   /** `null`: the server says no monthly cap is set; undefined: it did not report one. */
   monthlyCap?: number | null;
+  /** Monthly caps scoped to one run origin each; undefined when the server reports none. */
+  originCaps?: OriginCap[];
   perAgentDaily?: number;
   /** What the server does at 100% of the monthly cap. */
   atLimit?: "pause-agents" | "notify";
 }
 
+function toOriginCap(item: unknown): OriginCap | undefined {
+  if (!isRec(item)) return undefined;
+  // Verbatim, untrimmed: the origin is the server's name for it, shown as sent when unknown.
+  const origin = typeof item.origin === "string" && item.origin !== "" ? item.origin : undefined;
+  const monthlyCap = num(item, "monthlyCap");
+  return origin && monthlyCap !== undefined && monthlyCap > 0 ? { origin, monthlyCap } : undefined;
+}
+
 export function parseQuota(raw: unknown): QuotaLimits {
-  const r = requireRecord("quota.usage", raw, "monthlyCap", "monthly", "perAgentDaily", "agentDaily", "atLimit", "onLimit");
+  const r = requireRecord("quota.usage", raw, "monthlyCap", "monthly", "perAgentDaily", "agentDaily", "atLimit", "onLimit", "originCaps");
   const at = str(r, "atLimit", "onLimit");
+  const origins = optionalList("quota.usage", r, "originCaps");
+  const originCaps = origins && readEntries("quota.usage", origins, toOriginCap);
   return {
     currency: str(r, "currency"),
     monthlyCap: r.monthlyCap === null ? null : num(r, "monthlyCap", "monthly"),
+    ...(originCaps?.length ? { originCaps } : {}),
     perAgentDaily: num(r, "perAgentDaily", "agentDaily"),
     atLimit: at === "pause-agents" || at === "notify" ? at : undefined,
   };

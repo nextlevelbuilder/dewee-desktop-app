@@ -9,11 +9,23 @@ import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { usageMessages } from "./messages";
 
+/** The run origins the server names today, by their label; any other is shown as sent. */
+const ORIGIN_LABELS: ReadonlyMap<string, "originInteractive" | "originProactive" | "originCron" | "originWorkflow" | "originEvent"> =
+  new Map([
+    ["interactive", "originInteractive"],
+    ["proactive", "originProactive"],
+    ["cron", "originCron"],
+    ["workflow", "originWorkflow"],
+    ["event", "originEvent"],
+  ]);
+
 /**
  * Budget caps from `quota.usage`. Editing is a policy write and stays off in
  * this build. A failure here is a quiet inline line: the page-level notice
  * stays the screen's only primary action. A monthly cap of `null` is the
  * server saying none is set, which is not the same as not reporting one.
+ * A cap scoped to one run origin is its own row, labelled with that origin,
+ * and never stands in for the workspace monthly cap.
  */
 export function LimitsCard() {
   const t = useT(usageMessages);
@@ -22,6 +34,10 @@ export function LimitsCard() {
   const failure = useReadFailure(quota.error);
   const q = quota.data;
   const money = (n: number | undefined): ReactNode => (n === undefined ? <NotReported /> : formatMoney(n, q?.currency, locale));
+  const originLabel = (origin: string) => {
+    const known = ORIGIN_LABELS.get(origin);
+    return known ? t(known) : t("originOther", { origin });
+  };
   return (
     <section className="card pad col" aria-labelledby="ak-limits">
       <b id="ak-limits">{t("limits")}</b>
@@ -51,6 +67,12 @@ export function LimitsCard() {
                   {t("edit")}
                 </OffButton>
               </div>
+              {q?.originCaps?.map((c) => (
+                <div key={c.origin} className="row s13">
+                  <span className="grow">{t("originMonthlyCap", { origin: originLabel(c.origin) })}</span>
+                  <span className="mono">{money(c.monthlyCap)}</span>
+                </div>
+              ))}
               <div className="row s13">
                 <span className="grow">{t("perAgentDay")}</span>
                 <span className="mono">{money(q?.perAgentDaily)}</span>
