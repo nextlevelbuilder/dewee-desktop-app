@@ -8,6 +8,7 @@ import {
   DEMO_CAPABILITIES,
   Emitter,
   type FixtureHandler,
+  type Locale,
   memoryStorage,
   RpcError,
   type Transport,
@@ -41,7 +42,10 @@ export function renderScreen(
     wrap = (t) => t,
     capabilities = DEMO_CAPABILITIES,
     openExternal = () => {},
+    locale = "en",
   }: {
+    /** The interface language the screen renders in. */
+    locale?: Locale;
     /** What opening a link outside the app does; nothing unless a test records it. */
     openExternal?: (url: string) => void;
     demo?: boolean;
@@ -69,7 +73,7 @@ export function renderScreen(
     demo,
     transport: wrap(transport),
     capabilities: createCapabilities(capabilities),
-    preferences: createPreferences(memoryStorage(), "en"),
+    preferences: createPreferences(memoryStorage(), locale),
     openExternal,
   };
   const view = render(

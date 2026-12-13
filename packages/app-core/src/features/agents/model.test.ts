@@ -256,11 +256,16 @@ describe("relay usage answers", () => {
     });
   });
 
-  it("reject an origin cap list it cannot read, and drop unreadable entries beside readable ones", () => {
+  it("reject an origin cap list that is not a list, and never let one bad entry hide the workspace cap", () => {
     expect(() => parseQuota({ monthlyCap: null, originCaps: "cron" })).toThrow(PayloadShapeError);
-    expect(() => parseQuota({ monthlyCap: null, originCaps: [{ origin: "", monthlyCap: 5 }] })).toThrow(PayloadShapeError);
-    expect(parseQuota({ monthlyCap: null, originCaps: [{ origin: "cron", monthlyCap: 5 }, { origin: "x" }] }).originCaps).toEqual([
+    expect(parseQuota({ monthlyCap: 10, originCaps: [{ origin: "cron" }, "x"] })).toMatchObject({ monthlyCap: 10 });
+    expect(parseQuota({ monthlyCap: 10, originCaps: [{ origin: "cron" }] })).not.toHaveProperty("originCaps");
+    expect(
+      parseQuota({ monthlyCap: null, originCaps: [{ origin: "cron", monthlyCap: 5 }, { origin: "x" }, { origin: " ", monthlyCap: 3 }] })
+        .originCaps,
+    ).toEqual([
       { origin: "cron", monthlyCap: 5 },
+      { origin: null, monthlyCap: 3 },
     ]);
   });
 });

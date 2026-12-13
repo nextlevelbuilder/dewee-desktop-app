@@ -622,9 +622,10 @@ describe("usage reads", () => {
     expect(mapUsageCaps(caps)).toEqual({
       currency: "USD",
       monthlyCap: 80,
+      // In the server's order; the screen orders rows by their label.
       originCaps: [
-        { origin: "Batch-Import", monthlyCap: 7 },
         { origin: "cron", monthlyCap: 2 },
+        { origin: "Batch-Import", monthlyCap: 7 },
       ],
     });
     // Only scoped caps: no workspace cap is set.
@@ -635,9 +636,13 @@ describe("usage reads", () => {
     });
   });
 
-  it("drops a cap whose run origin it cannot read, rather than reading it as the workspace cap", () => {
-    for (const run_origin of ["", 7, true, { name: "cron" }]) {
-      expect(mapUsageCaps({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({ currency: "USD", monthlyCap: null });
+  it("keeps a cap whose run origin it cannot read as a scoped cap without a name, never as the workspace cap", () => {
+    for (const run_origin of ["", "  ", 7, true, { name: "cron" }]) {
+      expect(mapUsageCaps({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({
+        currency: "USD",
+        monthlyCap: null,
+        originCaps: [{ origin: null, monthlyCap: 50 }],
+      });
     }
   });
 

@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { type Transport, translate } from "@dewee/core";
+import type { Transport } from "@dewee/core";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
-import { usageMessages } from "./messages";
 
 afterEach(cleanup);
 
@@ -160,14 +159,56 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText("Cap reached")).toBeNull();
     // Edits stay off: the scoped rows add no edit control.
     expect(screen.getAllByRole("button", { name: /^Edit/ })).toHaveLength(2);
+    // Rows go in label order.
+    const rows = screen.getAllByText(/^Monthly cap, /).map((e) => e.textContent);
+    expect(rows).toEqual(["Monthly cap, batch-import runs only", "Monthly cap, scheduled runs only"]);
   });
 
-  it("words origin-scoped caps in Vietnamese too, an unknown origin as the server names it", () => {
-    const vi = (key: keyof typeof usageMessages.en, vars?: Record<string, string>) => translate(usageMessages, "vi", key, vars);
-    expect(vi("originMonthlyCap", { origin: vi("originCron") })).toBe("Hạn mức tháng, chỉ cho lượt chạy theo lịch");
-    expect(vi("originMonthlyCap", { origin: vi("originOther", { origin: "batch-import" }) })).toBe(
-      "Hạn mức tháng, chỉ cho lượt chạy batch-import",
-    );
+  it("reads spend against the workspace cap only, beside a tighter scoped cap", async () => {
+    show({
+      "usage.summary": () => ({ spent: 9, currency: "USD" }),
+      "quota.usage": () => ({ currency: "USD", monthlyCap: 80, originCaps: [{ origin: "cron", monthlyCap: 5 }] }),
+    });
+    expect(await screen.findByText("of $80.00")).toBeTruthy();
+    expect(screen.getByText("Under cap")).toBeTruthy();
+    expect(screen.queryByText("Cap reached")).toBeNull();
+    expect(screen.getByText("Monthly cap, scheduled runs only")).toBeTruthy();
+  });
+
+  it("names an origin it cannot read as such, and shows a sent origin without control or direction characters", async () => {
+    show({
+      "usage.summary": () => ({ spent: 1, currency: "USD" }),
+      "quota.usage": () => ({
+        currency: "USD",
+        monthlyCap: null,
+        originCaps: [
+          { origin: null, monthlyCap: 3 },
+          { origin: "‮new\u0007", monthlyCap: 4 },
+        ],
+      }),
+    });
+    expect(await screen.findByText("Monthly cap, runs of an origin this app can't name only")).toBeTruthy();
+    expect(screen.getByText("Monthly cap, new runs only")).toBeTruthy();
+  });
+
+  it("words origin-scoped caps in Vietnamese", async () => {
+    renderScreen(<UsageScreen />, {
+      locale: "vi",
+      handlers: {
+        "usage.summary": () => ({ spent: 1, currency: "USD" }),
+        "quota.usage": () => ({
+          currency: "USD",
+          monthlyCap: null,
+          originCaps: [
+            { origin: "cron", monthlyCap: 5 },
+            { origin: "batch-import", monthlyCap: 7 },
+          ],
+        }),
+      },
+    });
+    expect(await screen.findByText("Hạn mức tháng, chỉ cho lượt chạy theo lịch")).toBeTruthy();
+    expect(screen.getByText("Hạn mức tháng, chỉ cho lượt chạy batch-import")).toBeTruthy();
+    expect(screen.getByText("Chưa đặt hạn mức tháng")).toBeTruthy();
   });
 
   it("tells a member whose caps read is refused that only an owner or admin sees them, without a retry", async () => {
