@@ -100,21 +100,44 @@ export function parseUsageSummary(raw: unknown): UsageSummary {
   };
 }
 
+/** A monthly cap that applies only to runs of one origin (`cron`, say), never the workspace cap. */
+export interface OriginCap {
+  /** The run origin as the server names it, verbatim; `null` when it names one the client cannot read. */
+  origin: string | null;
+  monthlyCap: number;
+}
+
 export interface QuotaLimits {
   currency?: string;
   /** `null`: the server says no monthly cap is set; undefined: it did not report one. */
   monthlyCap?: number | null;
+  /** Monthly caps scoped to one run origin each; undefined when the server reports none. */
+  originCaps?: OriginCap[];
   perAgentDaily?: number;
   /** What the server does at 100% of the monthly cap. */
   atLimit?: "pause-agents" | "notify";
 }
 
+function toOriginCap(item: unknown): OriginCap | undefined {
+  if (!isRec(item)) return undefined;
+  const monthlyCap = num(item, "monthlyCap");
+  if (monthlyCap === undefined || monthlyCap <= 0) return undefined;
+  // Verbatim, untrimmed: the origin is the server's name for it, shown as sent when unknown. Any
+  // other value still scopes the cap, to an origin the screen cannot name.
+  const origin = typeof item.origin === "string" && item.origin.trim() !== "" ? item.origin : null;
+  return { origin, monthlyCap };
+}
+
 export function parseQuota(raw: unknown): QuotaLimits {
-  const r = requireRecord("quota.usage", raw, "monthlyCap", "monthly", "perAgentDaily", "agentDaily", "atLimit", "onLimit");
+  const r = requireRecord("quota.usage", raw, "monthlyCap", "monthly", "perAgentDaily", "agentDaily", "atLimit", "onLimit", "originCaps");
   const at = str(r, "atLimit", "onLimit");
+  // A list that is not one is a shape error; an entry it cannot read is left out, so one bad
+  // scoped cap never hides the workspace cap beside it.
+  const originCaps = optionalList("quota.usage", r, "originCaps")?.flatMap((item) => toOriginCap(item) ?? []);
   return {
     currency: str(r, "currency"),
     monthlyCap: r.monthlyCap === null ? null : num(r, "monthlyCap", "monthly"),
+    ...(originCaps?.length ? { originCaps } : {}),
     perAgentDaily: num(r, "perAgentDaily", "agentDaily"),
     atLimit: at === "pause-agents" || at === "notify" ? at : undefined,
   };

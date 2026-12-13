@@ -233,6 +233,41 @@ describe("relay usage answers", () => {
     });
     expect(() => parseQuota(mapUsageCaps({ caps: [] }))).toThrow(PayloadShapeError);
   });
+
+  it("read a run origin of null, and an absent one, as the workspace cap, and a scoped one as its own cap", () => {
+    const cap = {
+      agent_id: null,
+      provider_id: null,
+      provider_type: null,
+      model_id: null,
+      window: "month",
+      enabled: true,
+      max_cost_micros: 25_000_000,
+    };
+    const workspace = { currency: "USD", monthlyCap: 25, perAgentDaily: undefined, atLimit: undefined };
+    expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, run_origin: null }] }))).toEqual(workspace);
+    expect(parseQuota(mapUsageCaps({ policies: [cap] }))).toEqual(workspace);
+    expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, run_origin: "cron" }] }))).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      originCaps: [{ origin: "cron", monthlyCap: 25 }],
+      perAgentDaily: undefined,
+      atLimit: undefined,
+    });
+  });
+
+  it("reject an origin cap list that is not a list, and never let one bad entry hide the workspace cap", () => {
+    expect(() => parseQuota({ monthlyCap: null, originCaps: "cron" })).toThrow(PayloadShapeError);
+    expect(parseQuota({ monthlyCap: 10, originCaps: [{ origin: "cron" }, "x"] })).toMatchObject({ monthlyCap: 10 });
+    expect(parseQuota({ monthlyCap: 10, originCaps: [{ origin: "cron" }] })).not.toHaveProperty("originCaps");
+    expect(
+      parseQuota({ monthlyCap: null, originCaps: [{ origin: "cron", monthlyCap: 5 }, { origin: "x" }, { origin: " ", monthlyCap: 3 }] })
+        .originCaps,
+    ).toEqual([
+      { origin: "cron", monthlyCap: 5 },
+      { origin: null, monthlyCap: 3 },
+    ]);
+  });
 });
 
 describe("relativeTime", () => {

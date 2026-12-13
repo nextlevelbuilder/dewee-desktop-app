@@ -376,27 +376,49 @@ export function mapUsageSummary(raw: unknown, names: ReadonlyMap<string, string>
 const CAP_MICROS = 1_000_000;
 
 /**
+ * The run origin a cap policy is scoped to (`run_origin` on the relay's caps read): `null` when
+ * it applies to every origin (the server sent `null`, or a server from before the field omitted
+ * it), otherwise the origin (`interactive`, `proactive`, `cron`, `workflow`, `event` or a later
+ * one) verbatim. A value that names no origin (not a string, or only blank) is still a scope,
+ * just an unreadable one: it comes back as `""`, so the cap is never read as every-origin.
+ */
+function capRunOrigin(policy: Record<string, unknown>): string | null {
+  const origin = policy.run_origin;
+  if (origin === undefined || origin === null) return null;
+  return typeof origin === "string" && origin.trim() !== "" ? origin : "";
+}
+
+/**
  * The relay's spend caps (`GET …/usage/caps`) in the shape the Usage screen's limits read
  * (`quota.usage`). The monthly cap is the tightest enabled workspace-wide policy (no agent,
- * provider or model) with a monthly cost limit; with none set it is `null`, which the screen
- * shows as "no monthly cap set" (distinct from a cap not reported at all). Agent-scoped and
- * daily caps differ per agent, provider or model, so no single "per agent per day" figure is
- * derived, and nothing is said about what happens at the limit (the Gateway enforces it). An
- * answer without a policy list maps to an empty record, which the screen reports as unreadable.
- *
- * Known gap: a cap can be scoped to one run origin (proactive, cron, …), but the client contract
- * does not project the run origin yet, so such a monthly cap reads as workspace-wide here. Once
- * the server sends it (nextlevelbuilder/dewee#4097), only caps without a run origin count.
+ * provider, provider type, model or run origin) with a monthly cost limit; with none set it is
+ * `null`, which the screen shows as "no monthly cap set" (distinct from a cap not reported at
+ * all). A monthly cap otherwise workspace-wide but scoped to one run origin is never that cap:
+ * it goes under `originCaps`, the tightest per origin in the server's order, with the origin
+ * verbatim, or `null` for an origin it cannot read, so the screen can label each one (the key
+ * is left out when there is none). Agent-scoped and daily caps differ per agent, provider or
+ * model, so no single "per agent per day" figure is derived, and nothing is said about what
+ * happens at the limit (the Gateway enforces it). An answer without a policy list maps to an
+ * empty record, which the screen reports as unreadable.
  */
 export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
   const unscoped = (p: Record<string, unknown>) => !p.agent_id && !p.provider_id && !p.provider_type && !p.model_id;
-  const limits = raw.policies.flatMap((p) => {
-    if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) return [];
+  const workspace: number[] = [];
+  const byOrigin = new Map<string, number>();
+  for (const p of raw.policies) {
+    if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) continue;
     const micros = amount(p.max_cost_micros);
-    return micros !== undefined && micros > 0 ? [micros] : [];
-  });
-  return { currency: "USD", monthlyCap: limits.length ? Math.min(...limits) / CAP_MICROS : null };
+    if (micros === undefined || micros <= 0) continue;
+    const origin = capRunOrigin(p);
+    if (origin === null) workspace.push(micros);
+    else byOrigin.set(origin, Math.min(micros, byOrigin.get(origin) ?? micros));
+  }
+  const out: Record<string, unknown> = { currency: "USD", monthlyCap: workspace.length ? Math.min(...workspace) / CAP_MICROS : null };
+  if (byOrigin.size) {
+    out.originCaps = [...byOrigin].map(([origin, micros]) => ({ origin: origin === "" ? null : origin, monthlyCap: micros / CAP_MICROS }));
+  }
+  return out;
 }
 
 /** How long the agent list may take, once the usage answer is in, to label its rows. */
