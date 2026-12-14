@@ -1,5 +1,5 @@
 import type { FeatureId, GateReason } from "@dewee/core";
-import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
+import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import { useHostSignIn } from "../features/start/sign-in-adapter";
@@ -25,7 +25,8 @@ import {
 } from "./nav";
 import { IosInstallHelp, PwaPrompts, useInstallAction } from "./pwa-prompts";
 import { useSession } from "./session";
-import { isTypingTarget, ShortcutHelp } from "./shortcut-help";
+import { ShortcutHelp } from "./shortcut-help";
+import { bindingMatches, GLOBAL_SHORTCUTS } from "./shortcut-registry";
 import { PageFallback, ShellSkeleton, SystemBanners } from "./system-states";
 import { WorkspaceMenu } from "./workspace-menu";
 
@@ -99,14 +100,14 @@ function Topbar({ onOpenPalette, onShowShortcuts, onInstall }: { onOpenPalette()
         type="button"
         className="searchbox"
         onClick={onOpenPalette}
-        aria-keyshortcuts={ariaKeyShortcut("Mod+K")}
+        aria-keyshortcuts={ariaKeyShortcut(GLOBAL_SHORTCUTS.palette.keys)}
         style={{ cursor: "text" }}
       >
         <Icon name="search" size={14} strokeWidth={2} />
         <span className="grow" style={{ textAlign: "left" }}>
           {t("search")}
         </span>
-        <Kbd>{formatShortcut("Mod+K")}</Kbd>
+        <Kbd>{formatShortcut(GLOBAL_SHORTCUTS.palette.keys)}</Kbd>
       </button>
       <ConnectionIndicator />
       {inboxAvailable && (
@@ -253,14 +254,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   useDockPersistence();
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
+  const { platform } = useRuntime();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (matchesShortcut(e, "Mod+K")) {
+      if (bindingMatches(e, GLOBAL_SHORTCUTS.palette, platform)) {
         e.preventDefault();
         setHelpOpen(false);
         setPaletteOpen((o) => !o);
-      } else if (matchesShortcut(e, "?") && !isTypingTarget(e.target) && !e.defaultPrevented) {
+      } else if (bindingMatches(e, GLOBAL_SHORTCUTS.help, platform)) {
         e.preventDefault();
         setPaletteOpen(false);
         setHelpOpen(true);
@@ -268,7 +270,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [platform]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: close the palette whenever the route changes
   useEffect(() => setPaletteOpen(false), [location.pathname]);
 
