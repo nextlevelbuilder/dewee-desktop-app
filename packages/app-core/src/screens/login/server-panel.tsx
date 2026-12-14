@@ -1,5 +1,6 @@
 import { Button, Chip, Icon } from "@dewee/ui";
 import { useEffect, useId, useRef } from "react";
+import { DESKTOP_RELEASES_URL } from "../../features/start/build-info";
 import type { ManagedServerPreset } from "../../features/start/managed-server";
 import { OFF_STYLE } from "../../features/start/off-control";
 import { DEWEE_CLOUD_ORIGIN, type ServerChoice } from "../../features/start/sign-in-flow";
@@ -37,7 +38,7 @@ export function ServerPanel({
   noticeBodyId: string;
 }) {
   const t = useT(loginMessages);
-  const { platform } = useRuntime();
+  const { platform, openExternal } = useRuntime();
   const errorText = useErrorText();
   const hintId = useId();
   const errorId = useId();
@@ -46,7 +47,7 @@ export function ServerPanel({
   const presetId = useId();
   const regionId = useId();
   const addressRef = useRef<HTMLInputElement>(null);
-  const primaryRef = useRef<HTMLDivElement>(null);
+  const cloudRef = useRef<HTMLDivElement>(null);
   const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
   const unavailable = signIn.status === "unavailable";
   const unavailableNote = unavailable ? noticeBodyId : undefined;
@@ -58,17 +59,24 @@ export function ServerPanel({
   const selfHosted = kind === "self-hosted" && !locked;
   // A host that signs in only to its own server (the web app) offers no other server; it says
   // where a self-hosted server is signed in to instead of offering a choice that cannot work.
+  // An organization preset can still make a self-hosted server the choice on such a host; the
+  // region then stays, so that choice keeps its address and its sign-in action instead of none.
   const otherServers = !signIn.ownServerOnly || selfHosted;
   // Where focus goes after the person opens the self-hosted server or goes back to Dewee Cloud.
-  const movedByPerson = useRef<"address" | "primary" | null>(null);
+  const movedByPerson = useRef<"address" | "cloud" | null>(null);
   useEffect(() => {
     if (selfHosted && movedByPerson.current === "address") addressRef.current?.focus();
-    if (!selfHosted && movedByPerson.current === "primary") primaryRef.current?.querySelector("button")?.focus();
+    if (!selfHosted && movedByPerson.current === "cloud") cloudRef.current?.querySelector("button")?.focus();
     movedByPerson.current = null;
   }, [selfHosted]);
 
+  const continueNote = (noteHost: string) => (
+    <div className="small muted">{t(platform === "desktop" ? "continueNoteDesktop" : "continueNoteWeb", { host: noteHost })}</div>
+  );
+
+  // Sign in to the current choice: the organization's locked server, or the self-hosted address.
   const primary = (
-    <div ref={primaryRef} className="col" style={{ gap: 8, maxWidth: 420 }}>
+    <div className="col" style={{ gap: 8, maxWidth: 420 }}>
       <Button
         variant="primary"
         style={{ justifyContent: "center", padding: "13px 18px", fontSize: 15 }}
@@ -78,10 +86,36 @@ export function ServerPanel({
       >
         {kind === "cloud" ? t("continueCloud") : t("continue")}
       </Button>
-      {kind === "cloud" && !locked && <div className="small sub">{t("cloudHint", { host: CLOUD_HOST })}</div>}
-      {host && !unavailable && (
-        <div className="small muted">{t(platform === "desktop" ? "continueNoteDesktop" : "continueNoteWeb", { host })}</div>
-      )}
+      {host && !unavailable && continueNote(host)}
+    </div>
+  );
+
+  // Dewee Cloud comes first and renders the same, open or closed, so the self-hosted toggle below
+  // it stays where the person pressed it. While the self-hosted server is the choice, Dewee Cloud
+  // is no longer the primary action; the transparent border keeps its height equal to the
+  // bordered secondary button.
+  const cloud = (
+    <div ref={cloudRef} className="col" style={{ gap: 8, maxWidth: 420 }}>
+      <Button
+        variant={selfHosted ? "secondary" : "primary"}
+        style={{
+          justifyContent: "center",
+          padding: "13px 18px",
+          fontSize: 15,
+          ...(selfHosted ? {} : { border: "1px solid transparent" }),
+        }}
+        disabled={busy || signIn.status === "done"}
+        aria-describedby={unavailableNote}
+        onClick={() => {
+          if (unavailable) return onUnavailable();
+          if (selfHosted) onKind("cloud");
+          signIn.start({ kind: "cloud" });
+        }}
+      >
+        {t("continueCloud")}
+      </Button>
+      <div className="small sub">{t("cloudHint", { host: CLOUD_HOST })}</div>
+      {!unavailable && continueNote(CLOUD_HOST)}
     </div>
   );
 
@@ -185,8 +219,8 @@ export function ServerPanel({
         </>
       ) : (
         <>
-          {/* The toggle comes first and nothing before it depends on whether it is open, so it
-              stays where the person pressed it. */}
+          {cloud}
+          {!selfHosted && server && form}
           {otherServers && (
             <div className="row wrap" style={{ gap: 8 }}>
               <Button
@@ -210,8 +244,6 @@ export function ServerPanel({
               </Button>
             </div>
           )}
-          {!selfHosted && primary}
-          {!selfHosted && server && form}
           {otherServers ? (
             <div id={regionId} className="col" style={{ gap: 14 }} hidden={!selfHosted}>
               {selfHosted && (
@@ -225,7 +257,7 @@ export function ServerPanel({
                       small
                       disabled={busy}
                       onClick={() => {
-                        movedByPerson.current = "primary";
+                        movedByPerson.current = "cloud";
                         onKind("cloud");
                       }}
                     >
@@ -237,7 +269,17 @@ export function ServerPanel({
             </div>
           ) : (
             <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
-              {t("selfHostedOwnOnly")}
+              {t("selfHostedOwnOnly")}{" "}
+              <a
+                href={DESKTOP_RELEASES_URL}
+                onClick={(e) => {
+                  e.preventDefault();
+                  openExternal(DESKTOP_RELEASES_URL);
+                }}
+              >
+                {t("selfHostedOwnOnlyDesktop")}
+              </a>
+              .
             </p>
           )}
         </>

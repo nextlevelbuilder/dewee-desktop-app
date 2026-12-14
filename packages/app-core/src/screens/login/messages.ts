@@ -12,7 +12,8 @@ export const loginMessages = defineMessages({
     selfHostedToggle: "Using a self-hosted server?",
     useCloudInstead: "Use Dewee Cloud instead",
     selfHostedOwnOnly:
-      "Using a self-hosted Dewee server? This web app signs in only to its own server. Open your server's own web address, or use Dewee Desktop.",
+      "Using a self-hosted Dewee server? This web app signs in only to its own server. Open your server's own web address, or",
+    selfHostedOwnOnlyDesktop: "use Dewee Desktop",
     address: "Server address",
     addressPlaceholder: "dewee.your-company.com",
     addressHint: "Ask your IT admin, or paste the link from your invite email.",
@@ -136,7 +137,8 @@ export const loginMessages = defineMessages({
     selfHostedToggle: "Bạn dùng máy chủ tự vận hành?",
     useCloudInstead: "Chuyển sang Dewee Cloud",
     selfHostedOwnOnly:
-      "Bạn dùng máy chủ Dewee tự vận hành? Ứng dụng web này chỉ đăng nhập vào máy chủ của chính nó. Hãy mở địa chỉ web của máy chủ đó, hoặc dùng Dewee Desktop.",
+      "Bạn dùng máy chủ Dewee tự vận hành? Ứng dụng web này chỉ đăng nhập vào máy chủ của chính nó. Hãy mở địa chỉ web của máy chủ đó, hoặc",
+    selfHostedOwnOnlyDesktop: "dùng Dewee Desktop",
     address: "Địa chỉ máy chủ",
     addressPlaceholder: "dewee.congty-cua-ban.vn",
     addressHint: "Hỏi quản trị viên IT, hoặc dán đường dẫn trong email mời.",
