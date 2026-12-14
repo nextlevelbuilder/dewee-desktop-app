@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
-import { MarkdownText, parseBlocks, safeHref, withoutFileTokens } from "./markdown-text";
+import { type SignInAdapter, SignInAdapterProvider, type SignInSession } from "../start/sign-in-adapter";
+import type { SignedInAccount } from "../start/sign-in-flow";
+import { MarkdownText, parseBlocks, safeHref, signedFileOpening, withoutFileTokens } from "./markdown-text";
 import { MessageList } from "./message-list";
 import type { ChatMessage } from "./types";
 
@@ -260,7 +263,7 @@ describe("agent markdown", () => {
     return [container.innerHTML, ...attrs, ...opened].filter((s) => s.includes("ft=") || s.includes("0b7c1f0e"));
   }
 
-  it("opens a link to any host as shown, never with a file token, from an agent or a person", () => {
+  it("opens a link to any host as shown, never with a file token, from an agent or a person, with no signed-in server", () => {
     // Anyone in a room can write a link whose path the server signs for each reader as it delivers it.
     const authored =
       "[the report](https://gw.example/v1/files/ws/q3.pdf) and [](https://gw.example/v1/media/c.png) " +
@@ -301,6 +304,213 @@ describe("agent markdown", () => {
     ].flatMap((u) => [u, u]);
     expect(opened).toEqual([...shown, ...shown]);
     expect(tokenSeen(container)).toEqual([]);
+  });
+
+  const GW = "https://gw.example";
+  const account = (origin?: string): SignedInAccount => ({
+    id: "acct",
+    user: { id: "u1", name: "Lan" },
+    workspace: null,
+    server: "self-hosted",
+    where: "gw.example",
+    ...(origin === undefined ? {} : { origin }),
+  });
+
+  /** A host's sign-in adapter as the conversation reads it: the session only, which a test may change. */
+  function hostSession(initial: SignInSession) {
+    let session = initial;
+    const listeners = new Set<() => void>();
+    const adapter = {
+      getSession: () => session,
+      subscribe: (l: () => void) => {
+        listeners.add(l);
+        return () => listeners.delete(l);
+      },
+    } as unknown as SignInAdapter;
+    const set = (next: SignInSession) => {
+      session = next;
+      for (const l of listeners) l();
+    };
+    return { adapter, set };
+  }
+
+  const signedIn = (origin?: string): SignInSession => ({ status: "signed-in", account: account(origin) });
+
+  function withHost(adapter: SignInAdapter, children: ReactNode) {
+    return (
+      <RuntimeProvider runtime={runtime}>
+        <SignInAdapterProvider adapter={adapter}>{children}</SignInAdapterProvider>
+      </RuntimeProvider>
+    );
+  }
+
+  function conversation(adapter: SignInAdapter, messages: ChatMessage[]) {
+    return render(
+      withHost(
+        adapter,
+        <MessageList
+          messages={messages}
+          run={null}
+          agentName="Dev"
+          names={["Lan"]}
+          handlers={{}}
+          onRetryRun={() => {}}
+          onDismissRun={() => {}}
+          label="Conversation"
+        />,
+      ),
+    );
+  }
+
+  function clickAll(container: HTMLElement) {
+    for (const a of container.querySelectorAll(".md a")) {
+      fireEvent.click(a);
+      fireEvent(a, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    }
+  }
+
+  it("opens an agent's link to the signed-in server's file routes with its token, which the page never holds", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const authored = [
+      `[the report](${GW}/v1/files/ws/q3.pdf) and [](${GW}/v1/media/c.png?w=2) and [Q3](HTTPS://GW.Example:443/v1/files/ws/q3.pdf)`,
+      "```",
+      `${GW}/v1/files/ws/q3.pdf`,
+      "```",
+    ].join("\n");
+    const { adapter } = hostSession(signedIn(GW));
+    const { container } = conversation(adapter, [{ id: "1", author: { kind: "agent", name: "Dev" }, text: delivered(authored), at: 1 }]);
+    const links = [...container.querySelectorAll(".md a")];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual([
+      `${GW}/v1/files/ws/q3.pdf`,
+      `${GW}/v1/media/c.png?w=2`,
+      `${GW}/v1/files/ws/q3.pdf`,
+    ]);
+    expect(links.map((a) => a.getAttribute("title"))).toEqual(links.map((a) => a.getAttribute("href")));
+    // Nothing in the page holds the token, before or after a click: markup, attributes, text.
+    expect(tokenSeen(container)).toEqual([]);
+    clickAll(container);
+    // A host written in capitals with its default port is the same origin, so it opens signed too.
+    const signed = [`${GW}/v1/files/ws/q3.pdf?ft=${TOKEN}`, `${GW}/v1/media/c.png?w=2&ft=${TOKEN}`, `${GW}/v1/files/ws/q3.pdf?ft=${TOKEN}`];
+    expect(opened).toEqual(signed.flatMap((u) => [u, u]));
+    expect(tokenSeen(container).filter((v) => !opened.includes(v))).toEqual([]);
+    expect(container.innerHTML).not.toContain(TOKEN);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith(`${GW}/v1/files/ws/q3.pdf`);
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["another host", "https://attacker.example/v1/files/ws/q3.pdf"],
+    ["a host that starts with the server's", "https://gw.example.attacker/v1/files/ws/q3.pdf"],
+    ["a subdomain of the server", "https://files.gw.example/v1/files/ws/q3.pdf"],
+    ["the server's host with a trailing dot", "https://gw.example./v1/files/ws/q3.pdf"],
+    ["another port", "https://gw.example:8443/v1/files/ws/q3.pdf"],
+    ["plain http", "http://gw.example/v1/files/ws/q3.pdf"],
+    ["a path that leaves the file routes", "https://gw.example/v1/files/../../admin/x"],
+    ["an encoded path that leaves the file routes", "https://gw.example/v1/media/%2e%2e/%2e%2e/admin/x"],
+    ["a file route only inside the query", "https://gw.example/c?u=/v1/media/x.png"],
+    ["a file route under another path", "https://gw.example/x/v1/files/ws/q3.pdf"],
+  ])("opens an agent's link to %s as shown, without the token", (_, url) => {
+    const { adapter } = hostSession(signedIn(GW));
+    const text = delivered(`[Q3 report](${url})`);
+    expect(text).toContain(`ft=${TOKEN}`);
+    const { container } = conversation(adapter, [{ id: "1", author: { kind: "agent", name: "Dev" }, text, at: 1 }]);
+    const links = [...container.querySelectorAll(".md a")];
+    expect(links).toHaveLength(1);
+    clickAll(container);
+    expect(opened).toEqual([links[0]?.getAttribute("href"), links[0]?.getAttribute("href")]);
+    expect(tokenSeen(container)).toEqual([]);
+  });
+
+  it("makes no link of one with a user name or password, on the server's host or before it", () => {
+    const { adapter } = hostSession(signedIn(GW));
+    const authored =
+      "[a](https://gw.example@attacker.example/v1/files/a.pdf) [b](https://attacker.example@gw.example/v1/files/b.pdf) [c](https://u:p@gw.example/v1/files/c.pdf)";
+    const { container } = conversation(adapter, [{ id: "1", author: { kind: "agent", name: "Dev" }, text: delivered(authored), at: 1 }]);
+    expect(container.querySelectorAll(".md a")).toHaveLength(0);
+    expect(tokenSeen(container)).toEqual([]);
+  });
+
+  it("never gives a person's link to the signed-in server's file routes its token, the reader's own included", () => {
+    const { adapter } = hostSession(signedIn(GW));
+    const text = delivered(`[the report](${GW}/v1/files/ws/q3.pdf) [](${GW}/v1/media/c.png)`);
+    const { container } = conversation(adapter, [
+      { id: "1", author: { kind: "person", name: "Lan" }, text, at: 1 },
+      { id: "2", author: { kind: "me", name: "Minh" }, text, at: 2 },
+    ]);
+    expect(container.querySelectorAll(".md a")).toHaveLength(4);
+    clickAll(container);
+    expect(opened).toHaveLength(8);
+    expect(new Set(opened)).toEqual(new Set([`${GW}/v1/files/ws/q3.pdf`, `${GW}/v1/media/c.png`]));
+    expect(tokenSeen(container)).toEqual([]);
+  });
+
+  it.each([
+    ["the host says nobody is signed in", { status: "signed-out" } as SignInSession],
+    ["the account names no server origin", signedIn()],
+    ["the server origin has a trailing slash", signedIn(`${GW}/`)],
+    ["the server origin has a path", signedIn(`${GW}/app`)],
+    ["the server origin is not http(s)", signedIn("ftp://gw.example")],
+  ])("opens an agent's server file link as shown when %s", (_, session) => {
+    const { adapter } = hostSession(session);
+    const text = delivered(`[the report](${GW}/v1/files/ws/q3.pdf)`);
+    const { container } = conversation(adapter, [{ id: "1", author: { kind: "agent", name: "Dev" }, text, at: 1 }]);
+    clickAll(container);
+    expect(opened).toEqual([`${GW}/v1/files/ws/q3.pdf`, `${GW}/v1/files/ws/q3.pdf`]);
+    expect(tokenSeen(container)).toEqual([]);
+  });
+
+  it("follows the signed-in account: a link to the previous account's server no longer gets a token", () => {
+    const { adapter, set } = hostSession(signedIn(GW));
+    const text = delivered(`[the report](${GW}/v1/files/ws/q3.pdf)`);
+    const { container } = render(withHost(adapter, <MarkdownText text={text} names={[]} fromAgent />));
+    const link = container.querySelector("a") as HTMLAnchorElement;
+    fireEvent.click(link);
+    act(() => set(signedIn("https://other.example")));
+    fireEvent.click(link);
+    act(() => set({ status: "signed-out" }));
+    fireEvent.click(link);
+    expect(opened).toEqual([`${GW}/v1/files/ws/q3.pdf?ft=${TOKEN}`, `${GW}/v1/files/ws/q3.pdf`, `${GW}/v1/files/ws/q3.pdf`]);
+  });
+
+  it("gives a run's streaming text the agent's rule, and text not marked as an agent's none", () => {
+    const { adapter } = hostSession(signedIn(GW));
+    const text = delivered(`[the report](${GW}/v1/files/ws/q3.pdf)`);
+    const { container } = render(
+      withHost(
+        adapter,
+        <MessageList
+          messages={[]}
+          run={{ status: "running", text, thinking: false, tools: [] }}
+          agentName="Dev"
+          names={[]}
+          handlers={{}}
+          onRetryRun={() => {}}
+          onDismissRun={() => {}}
+          label="Conversation"
+        />,
+      ),
+    );
+    const { container: plain } = render(withHost(adapter, <MarkdownText text={text} names={[]} />));
+    fireEvent.click(container.querySelector(".md a") as HTMLAnchorElement);
+    fireEvent.click(plain.querySelector(".md a") as HTMLAnchorElement);
+    expect(opened).toEqual([`${GW}/v1/files/ws/q3.pdf?ft=${TOKEN}`, `${GW}/v1/files/ws/q3.pdf`]);
+  });
+
+  it("opens the signed URL only on exactly the trusted origin and file route", () => {
+    const href = `${GW}/v1/files/a.pdf`;
+    expect(signedFileOpening(href, `${href}?ft=t`, GW)).toBe(`${href}?ft=t`);
+    expect(signedFileOpening(href, `${href}?ft=t`, null)).toBe(href);
+    expect(signedFileOpening(href, undefined, GW)).toBe(href);
+    // The signed URL must be the shown link's own: same origin, same path, no user name.
+    expect(signedFileOpening(href, "https://attacker.example/v1/files/a.pdf?ft=t", GW)).toBe(href);
+    expect(signedFileOpening(href, `${GW}/v1/files/b.pdf?ft=t`, GW)).toBe(href);
+    expect(signedFileOpening(href, `${GW}/v1/files/a.pdf?ft=t#x`, GW)).toBe(href);
+    expect(signedFileOpening(href, "https://x@gw.example/v1/files/a.pdf?ft=t", GW)).toBe(href);
+    // An origin written with a trailing slash is not the origin: nothing matches it.
+    expect(signedFileOpening(href, `${href}?ft=t`, `${GW}/`)).toBe(href);
   });
 
   it("never shows a gateway link's token where it is not a link, or copies it", async () => {

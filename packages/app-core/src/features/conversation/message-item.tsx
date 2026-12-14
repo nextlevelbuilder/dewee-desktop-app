@@ -171,7 +171,7 @@ export const MessageItem = memo(function MessageItem({
         <div id={whoId} className={continued ? "who sr" : "who"}>
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
-        {m.text && <MarkdownText text={m.text} names={names} small={compact} />}
+        {m.text && <MarkdownText text={m.text} names={names} small={compact} fromAgent={m.author.kind === "agent"} />}
         {files.length > 0 && (
           <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
             {files.map((name, i) => (

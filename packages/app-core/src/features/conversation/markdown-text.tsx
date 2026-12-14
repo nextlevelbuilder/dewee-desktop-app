@@ -1,6 +1,7 @@
 import { Button, Icon } from "@dewee/ui";
-import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
+import { useServerOrigin } from "../start/sign-in-adapter";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
 
@@ -14,9 +15,13 @@ import { splitMentions } from "./ui-helpers";
  * host applies before it opens one. Any other link shows its label as plain text and never its
  * target: the server signs file links (`/v1/files/...?ft=...`) as it delivers a message, so a
  * target can hold a token and a server path. The token is taken off every file URL before the
- * text is parsed, and no link ever gets it back: a link opens exactly the URL it shows, so a
- * link to any host, from anyone in the room, never carries a reader's token. A file the message
- * holds is shown as an attachment under it, by name; a file link here opens no signed URL.
+ * text is parsed, so it is never shown, put in an attribute or copied. A link opens the URL it
+ * shows, with one exception: in text an agent's run delivered (never a person's), a link to the
+ * signed-in server's own file routes (`/v1/files/`, `/v1/media/`), on exactly the origin the
+ * host's verified session names, opens with the token the server signed into it, which only
+ * the click handler holds (`signedFileOpening`). Any other link, to any host, from anyone in
+ * the room, never carries a reader's token. A file the message holds is shown as an attachment
+ * under it, by name.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
@@ -340,6 +345,50 @@ export function withoutFileTokens(s: string): string {
 }
 
 /**
+ * An absolute server file URL with the origin in front of its path, as the server signs it: its
+ * own path pattern (`FILE_URL`), so the match ends where the server put the token. The scheme may
+ * be written in any case, as a URL allows; the path may not, as the server matches it as written.
+ */
+const ABSOLUTE_FILE_URL = /[hH][tT][tT][pP][sS]?:\/\/[^\t\n\f\r /()[\]<>"']+\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
+
+/** The signed form of each absolute file URL in `text`, by the form without its token. */
+function signedFileUrls(text: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  if (!text.includes("ft=")) return out;
+  for (const [url] of text.matchAll(ABSOLUTE_FILE_URL)) if (url.includes("ft=")) out.set(stripToken(url), url);
+  return out;
+}
+
+const FILE_ROUTE = /^\/v1\/(?:files|media)\//;
+
+/**
+ * What a click on a link opens: `href`, or the signed URL `signed` when all of these hold (the
+ * caller has already checked that the text came from an agent's run, not a person):
+ * - `server` is the exact origin of the server the active account signed in to, from the host's
+ *   verified session; never from the message;
+ * - the link and the signed URL are both on exactly that origin (scheme, host and port), with no
+ *   user name or password;
+ * - both name the same server file route (`/v1/files/` or `/v1/media/`), as the URL standard
+ *   resolves the path, so `..` or a path inside the query never counts.
+ * The signed URL goes only to `openExternal`, never into the page.
+ */
+export function signedFileOpening(href: string, signed: string | undefined, server: string | null): string {
+  if (!signed || !server) return href;
+  const shown = new URL(href);
+  const opens = safeHref(signed);
+  if (!opens) return href;
+  const url = new URL(opens);
+  const sameOrigin = shown.origin === server && url.origin === server;
+  const sameRoute = FILE_ROUTE.test(shown.pathname) && url.pathname === shown.pathname && url.hash === shown.hash;
+  return sameOrigin && sameRoute ? url.href : href;
+}
+
+/** What a link's click opens, given its target as the text holds it and its checked `href`. */
+type Opening = (target: string, href: string) => string;
+const asShown: Opening = (_, href) => href;
+const LinkOpening = createContext<Opening>(asShown);
+
+/**
  * What a link that is not a link here shows: its label, never its target. A label that only
  * repeats a path (a file link, say) shows the file name the path ends in, as an attachment is
  * named, and so does a link with no label. A data: target shows nothing beyond a label of its own.
@@ -376,6 +425,7 @@ const INLINE =
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
+  const opening = useContext(LinkOpening);
   const render = (s: string, depth: number): ReactNode[] => {
     const out: ReactNode[] = [];
     let rest = s;
@@ -394,11 +444,12 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
       if (m[1]) out.push(<code key={key}>{m[2]}</code>);
       else if (m[4] !== undefined) {
         const label = m[3] || m[4];
-        // Already without a file token, and it opens as shown: no link gets a token back, as the
-        // client knows no gateway origin to trust and anyone in the room may have written the link.
+        // Already without a file token. What it opens is the same, except a signed link to the
+        // signed-in server's own file routes in an agent's text (`signedFileOpening`).
         const href = safeHref(m[4]);
+        const opens = href && opening(m[4].trim(), href);
         out.push(
-          href ? (
+          href && opens ? (
             <a
               key={key}
               href={href}
@@ -408,13 +459,13 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                openExternal(href);
+                openExternal(opens);
               }}
               // A middle click goes the same way as a click, not to the web view's own new-window handling.
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
-                openExternal(href);
+                openExternal(opens);
               }}
             >
               {render(label, depth + 1)}
@@ -609,12 +660,24 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
   }
 }
 
-/** A message's text, from an agent or a person, as formatted text. */
-export function MarkdownText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
+/**
+ * A message's text, from an agent or a person, as formatted text. `fromAgent` is true only for
+ * text an agent's run delivered (an agent's message, a run's streaming text), as the server's
+ * history or stream says who wrote it; never for a person's own or anyone else's message.
+ */
+export function MarkdownText({ text, names, small, fromAgent }: { text: string; names: string[]; small?: boolean; fromAgent?: boolean }) {
+  const server = useServerOrigin();
+  const opening = useMemo((): Opening => {
+    if (!fromAgent || !server) return asShown;
+    const signed = signedFileUrls(text);
+    return signed.size ? (target, href) => signedFileOpening(href, signed.get(target), server) : asShown;
+  }, [text, fromAgent, server]);
   return (
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
-      {/* No file token reaches a block: not the text, a link, its tooltip, what it opens or what Copy returns. */}
-      <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+      {/* No file token reaches a block: not the text, a link, its tooltip or what Copy returns. Only a click may open one. */}
+      <LinkOpening.Provider value={opening}>
+        <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+      </LinkOpening.Provider>
     </div>
   );
 }
