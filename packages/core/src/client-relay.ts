@@ -338,10 +338,14 @@ const DAY_MS = 86_400_000;
 /** A calendar date as a date input gives it (`YYYY-MM-DD`). */
 const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** A `YYYY-MM-DD` date as the first instant of that UTC day, or undefined when it names no real day. */
+/**
+ * A `YYYY-MM-DD` date as the first instant of that UTC day, or undefined when it names no real
+ * day or no year given in full. A date field passes through years below 1000 (`0202`) while a
+ * year is typed; such a year is read as not given in full, never as a range nobody meant.
+ */
 function utcDay(day: string): number | undefined {
   const m = CALENDAR_DAY.exec(day);
-  if (!m) return undefined;
+  if (!m || Number(m[1]) < 1000) return undefined;
   const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   // Date.UTC rolls an impossible day (02-30) into the next month; such a date names no day.
   return usageInstant(ms).startsWith(day) ? ms : undefined;

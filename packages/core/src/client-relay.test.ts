@@ -499,8 +499,12 @@ describe("usage reads", () => {
     // A cleared field, an impossible day, and a year still being typed (Date.UTC reads 0020 as 1920).
     for (const first of ["", "2026-02-30", "0020-10-05", "2026-3-1"])
       expect(usageDaysRefusal(first, "2026-12-01"), first).toBe("incomplete");
-    // A partial year that is a real one names far too many days.
-    expect(usageDaysRefusal("0202-10-05", "2026-12-01")).toBe("too-long");
+    // A year below 1000 is one still being typed, not a range to read.
+    for (const day of ["0202-10-05", "0999-12-31"]) {
+      expect(usageDaysRefusal(day, "2026-12-01"), day).toBe("incomplete");
+      expect(usageDaysRefusal("2026-12-01", day), day).toBe("incomplete");
+    }
+    expect(usageDaysRange("1000-01-01", "1000-01-02")).toEqual({ from: "1000-01-01T00:00:00Z", to: "1000-01-03T00:00:00Z" });
     expect(USAGE_MAX_DAYS).toBe(366);
   });
 

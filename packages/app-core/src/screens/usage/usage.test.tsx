@@ -115,9 +115,13 @@ describe("Usage screen outside demo builds", () => {
       await waitFor(() => expect(summaryCalls(request).length).toBe(2));
       fireEvent.change(screen.getByLabelText("From"), { target: { value: "" } });
       expect(await screen.findByText("Enter both dates in full.")).toBeTruthy();
-      fireEvent.change(screen.getByLabelText("From"), { target: { value: "0020-10-05" } });
-      await act(() => new Promise((r) => setTimeout(r, 500)));
-      expect(screen.getByText("Enter both dates in full.")).toBeTruthy();
+      for (const value of ["0020-10-05", "0202-10-05"]) {
+        fireEvent.change(screen.getByLabelText("From"), { target: { value } });
+        await act(() => new Promise((r) => setTimeout(r, 500)));
+        // A year below 1000 is still being typed, never a range of too many days.
+        expect(screen.getByText("Enter both dates in full."), value).toBeTruthy();
+        expect(screen.queryByText(/^Choose a range of at most/), value).toBeNull();
+      }
       expect(screen.queryByText("Choose a start date on or before the end date.")).toBeNull();
       expect(summaryCalls(request).length).toBe(2);
     });
