@@ -1,4 +1,4 @@
-import { Chip, Icon, Skeleton } from "@dewee/ui";
+import { avatarInitials, Chip, Icon, Skeleton } from "@dewee/ui";
 import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import type { AgentSummary } from "../../features/agents/model";
@@ -43,7 +43,7 @@ export function AgentList({ agents, selectedId, loading }: { agents: AgentSummar
                     style={a.partner ? { borderRadius: 7 } : undefined}
                     aria-hidden="true"
                   >
-                    {a.name ? a.name.charAt(0).toUpperCase() : "?"}
+                    {avatarInitials(a.name ?? "")}
                   </span>
                   <span className={a.name ? "grow" : "grow muted"}>{a.name ?? tl("unnamedAgent")}</span>
                   <StatusLabel agent={a} />

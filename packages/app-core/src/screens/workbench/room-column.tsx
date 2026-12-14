@@ -1,4 +1,4 @@
-import { StateNotice, Tag } from "@dewee/ui";
+import { avatarInitials, StateNotice, Tag } from "@dewee/ui";
 import { Link } from "react-router";
 import type { DemoSamples } from "../../features/agents/samples";
 import { useT } from "../../runtime";
@@ -36,7 +36,7 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
           <div className="col" style={{ flex: 1, padding: "18px 20px", gap: 16 }}>
             <div className="msg">
               <span className="av av-o" aria-hidden="true">
-                {user.charAt(0).toUpperCase()}
+                {avatarInitials(user)}
               </span>
               <div className="grow">
                 <div className="who">
@@ -47,7 +47,7 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
             </div>
             <div className="msg">
               <span className="av av-a" aria-hidden="true">
-                {room.agent.charAt(0)}
+                {avatarInitials(room.agent)}
               </span>
               <div className="grow">
                 <div className="who row" style={{ gap: 6 }}>

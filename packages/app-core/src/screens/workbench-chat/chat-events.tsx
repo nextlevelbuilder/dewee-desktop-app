@@ -1,4 +1,4 @@
-import { Icon, Tag } from "@dewee/ui";
+import { avatarInitials, Icon, Tag } from "@dewee/ui";
 import { Link } from "react-router";
 import type { DemoSamples } from "../../features/agents/samples";
 import { OffButton } from "../../features/agents/ui";
@@ -18,7 +18,7 @@ export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingCh
     <>
       <div className="msg">
         <span className="av av-o" aria-hidden="true">
-          {user.charAt(0).toUpperCase()}
+          {avatarInitials(user)}
         </span>
         <div className="grow">
           <div className="who">

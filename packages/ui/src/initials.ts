@@ -1,0 +1,49 @@
+/**
+ * Initials for an avatar, safe for Vietnamese and emoji names.
+ *
+ * Rule: the first character of the first word, plus the first character of the last word
+ * when the name has two or more words ("Nguyễn Minh" -> "NM", "Trần Thị Mai" -> "TM",
+ * "Đặng" -> "Đ"). A "character" is a user-perceived character (grapheme cluster), so a
+ * base letter keeps its combining marks and a joined emoji stays whole. Words with no
+ * letter, digit or symbol ("-", "(") are skipped, as is leading punctuation in a word
+ * ("(Bot)" -> "B"). Empty or unusable names give "?".
+ *
+ * The name is normalised to NFC first, so a decomposed "Nguyê\u0303n" and a precomposed
+ * "Nguyễn" give the same initial. `Intl.Segmenter` is used where it exists; without it a
+ * fallback keeps combining marks, emoji modifiers and zero-width-joined emoji together.
+ */
+export function avatarInitials(name: string, locale?: string): string {
+  const words = name
+    .normalize("NFC")
+    .split(/\s+/)
+    .map((w) => w.replace(/^\p{P}+/u, ""))
+    .filter((w) => /[\p{L}\p{N}\p{S}]/u.test(w));
+  const first = words[0];
+  if (first === undefined) return "?";
+  const last = words.length > 1 ? words[words.length - 1] : undefined;
+  const initials = [first, last]
+    .filter((w): w is string => w !== undefined)
+    .map((w) => firstGrapheme(w).toLocaleUpperCase(locale))
+    .join("");
+  return initials.normalize("NFC");
+}
+
+/** Combining marks, variation selectors (both \p{M}) and emoji skin-tone modifiers. */
+const EXTEND = "[\\p{M}\\u{1F3FB}-\\u{1F3FF}]";
+/** A base character with its extenders, then any zero-width-joined continuations. */
+const CLUSTER = new RegExp(`^(?:\\p{RI}\\p{RI}|[^\\p{M}]${EXTEND}*(?:\\u200D[^\\p{M}]${EXTEND}*)*)`, "u");
+
+interface SegmenterLike {
+  segment(input: string): Iterable<{ segment: string }>;
+}
+type SegmenterCtor = new (locale?: string, options?: { granularity: "grapheme" }) => SegmenterLike;
+
+/** First grapheme cluster of a non-empty string. Read at call time so tests can remove Segmenter. */
+export function firstGrapheme(text: string): string {
+  const Segmenter = (globalThis.Intl as { Segmenter?: SegmenterCtor } | undefined)?.Segmenter;
+  if (typeof Segmenter === "function") {
+    for (const { segment } of new Segmenter(undefined, { granularity: "grapheme" }).segment(text)) return segment;
+    return "";
+  }
+  return CLUSTER.exec(text)?.[0] ?? Array.from(text)[0] ?? "";
+}

@@ -1,5 +1,5 @@
 import { formatNumber, RpcError } from "@dewee/core";
-import { Skeleton } from "@dewee/ui";
+import { avatarInitials, Skeleton } from "@dewee/ui";
 import { Link } from "react-router";
 import { useAgentProfile } from "../../features/agents/hooks";
 import { laneMessages } from "../../features/agents/messages";
@@ -56,7 +56,7 @@ export function AgentProfileView({
     <>
       <div className="row wrap" style={{ gap: 16 }}>
         <span className="av av-a" style={{ width: 64, height: 64, fontSize: 26, borderRadius: 18 }} aria-hidden="true">
-          {name ? name.charAt(0).toUpperCase() : "?"}
+          {avatarInitials(name ?? "")}
         </span>
         <div className="ak-title">
           <div className="row wrap" style={{ gap: 8 }}>
