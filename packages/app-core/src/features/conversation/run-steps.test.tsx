@@ -18,7 +18,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { type ChatAction, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
+import { type ChatAction, type ChatState, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
 import { ChatRoom } from "./room";
 import type { ChatMessage } from "./types";
 import { discardUnsettled } from "./unsettled";
@@ -482,12 +482,13 @@ describe("a streamed reply's run id", () => {
     agentName: "Quote",
     at,
   });
-  const stream = (runId: string | undefined, text = REPLY) =>
-    [event("run.started", runId), event("chunk", runId, { content: text }), event("run.completed", runId)].reduce(
-      chatReducer,
-      initialChatState,
-    );
   const agentRow = (id: string, text: string): ChatMessage => ({ id, author: { kind: "agent", name: "Quote" }, text });
+  /** The conversation as opened: its history read once. */
+  const opened = (rows: ChatMessage[] = []) => chatReducer(initialChatState, { type: "history", messages: rows });
+  const stream = (runId: string | undefined, text = REPLY, from = opened()) =>
+    [event("run.started", runId), event("chunk", runId, { content: text }), event("run.completed", runId)].reduce(chatReducer, from);
+  const read = (state: ChatState, rows: ChatMessage[]) => chatReducer(state, { type: "history", messages: rows });
+  const runs = (state: ChatState) => visibleMessages(state).map((m) => [m.id, m.runId]);
 
   it("is kept on the reply, and on its history copy once history holds it", () => {
     const streamed = stream(RUN);
@@ -518,11 +519,7 @@ describe("a streamed reply's run id", () => {
 
   it("never goes to an earlier reply with the same words, only to its own copy once history holds it", () => {
     // History already holds an earlier "Done." when the new "Done." is streamed.
-    const opened = chatReducer(initialChatState, { type: "history", messages: [agentRow("m0", "Done.")] });
-    const streamed = [event("run.started", RUN), event("chunk", RUN, { content: "Done." }), event("run.completed", RUN)].reduce(
-      chatReducer,
-      opened,
-    );
+    const streamed = stream(RUN, "Done.", opened([agentRow("m0", "Done.")]));
     // A read that does not hold the new reply yet: the earlier one stays without a run.
     const early = chatReducer(streamed, { type: "history", messages: [agentRow("m0", "Done.")] });
     expect(visibleMessages(early).map((m) => [m.id, m.runId])).toEqual([["m0", undefined]]);
@@ -531,6 +528,58 @@ describe("a streamed reply's run id", () => {
     expect(visibleMessages(held).map((m) => [m.id, m.runId])).toEqual([
       ["m0", undefined],
       ["m1", RUN],
+    ]);
+  });
+
+  it("is not carried over when the reply was streamed before history was first read", () => {
+    // The composer works while history is still loading (or its read failed): the count of
+    // earlier replies with these words is unknown, so the reply keeps its run only while streamed.
+    const streamed = stream(RUN, "Done.", initialChatState);
+    expect(visibleMessages(streamed).at(-1)?.runId).toBe(RUN);
+    // The first read holds an earlier "Done." but not this one: the earlier one gets nothing.
+    const first = read(streamed, [agentRow("m0", "Done.")]);
+    expect(runs(first)).toEqual([["m0", undefined]]);
+    // Nor does any copy once this reply lands: no steps rather than another reply's.
+    expect(runs(read(first, [agentRow("m0", "Done."), agentRow("m1", "Done.")]))).toEqual([
+      ["m0", undefined],
+      ["m1", undefined],
+    ]);
+  });
+
+  it("goes to no copy once another reply with the same words lands too, since which is whose cannot be told", () => {
+    const streamed = stream(RUN, "Done.");
+    // Another reply with these words (a room member's run, another device) lands after this one.
+    expect(runs(read(streamed, [agentRow("m1", "Done."), agentRow("m2", "Done.")]))).toEqual([
+      ["m1", undefined],
+      ["m2", undefined],
+    ]);
+  });
+
+  it("can sit on one other reply with the same words only while this reply is not stored, then leaves it", () => {
+    const streamed = stream(RUN, "Done.");
+    // Another "Done." is stored first and this reply is not yet: the one copy looks like its own.
+    // This is the known limit of matching by words (history rows carry no run id).
+    const early = read(streamed, [agentRow("m1", "Done.")]);
+    expect(runs(early)).toEqual([["m1", RUN]]);
+    // Once this reply lands too, the copies outnumber the runs and neither gets it.
+    expect(runs(read(early, [agentRow("m1", "Done."), agentRow("m2", "Done.")]))).toEqual([
+      ["m1", undefined],
+      ["m2", undefined],
+    ]);
+  });
+
+  it("gives a stopped reply that was never stored no earlier copy, while a later identical reply keeps its own", () => {
+    const base = opened([agentRow("m0", "Done.")]);
+    // Stopped before it was stored: its run is remembered, its copy never comes.
+    const stopped = [event("run.started", "run-a"), event("chunk", "run-a", { content: "Done." }), event("run.cancelled", "run-a")].reduce(
+      chatReducer,
+      base,
+    );
+    const between = read(stopped, [agentRow("m0", "Done.")]);
+    const again = stream("run-b", "Done.", between);
+    expect(runs(read(again, [agentRow("m0", "Done."), agentRow("m1", "Done.")]))).toEqual([
+      ["m0", undefined],
+      ["m1", "run-b"],
     ]);
   });
 });

@@ -48,6 +48,11 @@ export interface OlderPages {
 export interface ChatState {
   /** Server-confirmed history: the newest read. */
   history: ChatMessage[];
+  /**
+   * A history read has been applied since the last reset, so `history` is what the server
+   * holds rather than "not read yet" (still loading, or the read failed).
+   */
+  historyRead?: boolean;
   older?: OlderPages;
   /** Messages typed or streamed on this device since the last history load. */
   local: ChatMessage[];
@@ -124,8 +129,10 @@ function commit(state: ChatState, text: string, agentName: string, at: number, e
   const runId = state.run?.runId;
   const id = `${runId ?? "run"}-${state.local.length}-${at}`;
   // Only a run id the server named and every host would carry; never one made up here. How many
-  // agent replies with the same words history already holds tells its own copy apart later.
-  const run = isRunId(runId) ? { runId, agentBefore: agentCount(state.history, text) } : {};
+  // agent replies with the same words history already holds tells its own copy apart later; before
+  // the first history read that count is unknown, and the reply keeps its run only while streamed.
+  const before = state.historyRead ? { agentBefore: agentCount(state.history, text) } : {};
+  const run = isRunId(runId) ? { runId, ...before } : {};
   return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...run, ...extra }];
 }
 
@@ -216,7 +223,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withReplyRuns(withSentFiles({ ...state, history: action.messages, local }, retired), retired);
+      return withReplyRuns(withSentFiles({ ...state, history: action.messages, historyRead: true, local }, retired), retired);
     }
     case "pin":
       return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
@@ -328,10 +335,16 @@ function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
   return added.length ? { ...state, sentFiles: [...(state.sentFiles ?? []), ...added] } : state;
 }
 
-/** `state` remembering the run ids of `retired` agent replies that history took over. */
+/**
+ * `state` remembering the run ids of `retired` agent replies that history took over. A reply
+ * streamed before history was first read has no count to tell its copy apart, so its run is
+ * not carried over: its copy offers no steps rather than risk an earlier reply's.
+ */
 function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
   const added = retired.flatMap((m) =>
-    m.author.kind === "agent" && m.runId ? [{ words: sameWords(m.text), runId: m.runId, before: m.agentBefore ?? 0 }] : [],
+    m.author.kind === "agent" && m.runId && m.agentBefore !== undefined
+      ? [{ words: sameWords(m.text), runId: m.runId, before: m.agentBefore }]
+      : [],
   );
   return added.length ? { ...state, replyRuns: [...(state.replyRuns ?? []), ...added] } : state;
 }
@@ -345,20 +358,34 @@ function agentCount(history: ChatMessage[], text: string): number {
 /**
  * History with the run ids of agent replies streamed on this device: each remembered run goes
  * to the newest agent copy of its words that has none yet, newest run first, so two replies
- * with the same words keep their own runs. A run waits until history holds more copies of its
- * words than when its reply was streamed: until then the newest copy is an earlier reply (history
- * read before the reply was stored, or a stopped reply never stored), which must never get it.
- * When history's window drops an earlier reply with the same words as this one lands, the count
- * does not rise and the copy gets no run id: it offers no steps rather than another reply's.
+ * with the same words keep their own runs. History rows carry no run id, so a copy is matched
+ * by its words and counted, and the match has limits:
+ * - A run goes only to a copy past the ones history held when its reply was streamed: until
+ *   history holds more, the newest copy is an earlier reply (history read before the reply was
+ *   stored, or a stopped reply never stored), which never gets it.
+ * - When more copies arrived than this device streamed replies with those words, another reply
+ *   with the same words (a room member's, another device's) landed too, and which copy is whose
+ *   cannot be told: none of them gets a run id.
+ * - One other reply with the same words that lands while this one is not stored yet (or never
+ *   is) still looks like this reply's copy and gets its run id, until this reply's own copy
+ *   lands and the copies outnumber the runs. Its steps are this person's own run's, never
+ *   another person's: the server shows only runs the person may see.
+ * - When history's window drops an earlier reply with the same words as this one lands, the
+ *   count does not rise and the copy gets no run id: it offers no steps rather than another's.
  */
 function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
   if (!runs?.length) return history;
   const out = [...history];
   for (const run of [...runs].reverse()) {
-    if (agentCount(history, run.words) <= run.before) continue;
-    for (let i = out.length - 1; i >= 0; i--) {
-      const h = out[i];
-      if (h && !h.runId && h.author.kind === "agent" && sameWords(h.text) === run.words) {
+    // Where the agent copies of these words sit in history, oldest first.
+    const copies = out.flatMap((h, i) => (h.author.kind === "agent" && sameWords(h.text) === run.words ? [i] : []));
+    const same = runs.filter((r) => r.words === run.words);
+    if (copies.length - Math.min(...same.map((r) => r.before)) > same.length) continue;
+    // Only copies past the ones history held when this reply was streamed can be its own.
+    for (let k = copies.length - 1; k >= run.before; k--) {
+      const i = copies[k] as number;
+      const h = out[i] as ChatMessage;
+      if (!h.runId) {
         out[i] = { ...h, runId: run.runId };
         break;
       }
