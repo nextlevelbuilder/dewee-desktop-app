@@ -9,6 +9,7 @@ import type { SignInSession } from "@dewee/app-core";
 import {
   AGENT_KEY,
   activityQuery,
+  approvalDecisionOf,
   ClientError,
   type ClientMethod,
   chatErrorShape,
@@ -25,31 +26,43 @@ import {
   type MediaRef,
   mapActivityPage,
   mapAgents,
+  mapApprovalDecision,
+  mapApprovalList,
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapKnowledgeSearch,
+  mapNativeTaskList,
+  mapNativeTaskOne,
+  mapRunTimeline,
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
+  mapWorkTeams,
+  mapWorkTeamTask,
+  mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  readApprovalsAs,
   readHistory,
   readUsageSummary,
   relayFrame,
   relayPosition,
+  runTimelineOf,
   SESSIONS_PAGE,
   sessionKeySegment,
   takeFrame,
   traceIdOf,
   translate,
   uploadOfParams,
+  workTaskIdOf,
+  workTeamIdOf,
 } from "@dewee/core";
 import type { ClientRelay, StreamFrame } from "./desktop-session";
 
@@ -71,6 +84,15 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "connectors.reconnect",
   "installed.list",
   "activity.trace.get",
+  "exec.approval.list",
+  "exec.approval.approve",
+  "exec.approval.deny",
+  "native_task.list",
+  "native_task.get",
+  "teams.list",
+  "teams.tasks.list",
+  "teams.tasks.get",
+  "run.timeline.get",
 ]);
 
 /** The largest conversation offset the host passes on unchanged. */
@@ -385,6 +407,51 @@ export function createDesktopChat(
         case "activity.trace.get": {
           const traceId = traceIdOf(raw);
           return mapTraceDetail(await relay.trace({ workspaceId: await workspace(signal), traceId }, { signal })) as T;
+        }
+        // The work group. Approvals are read as this person may see them (`readApprovalsAs`):
+        // the workspace's pending approvals for a decider, otherwise the ones they asked for,
+        // read only. Params are checked here first, and the host checks them again.
+        case "exec.approval.list": {
+          const workspaceId = await workspace(signal);
+          return (await readApprovalsAs((scope) => relay.approvals({ workspaceId, scope }, { signal }), mapApprovalList)) as T;
+        }
+        // A decision: a side effect, sent once to the workspace the person acted in, under the
+        // key of their one confirmed decision. Never a standing grant or an unknown-outcome override.
+        case "exec.approval.approve":
+        case "exec.approval.deny": {
+          const decision = method === "exec.approval.approve" ? "approve" : "deny";
+          const { approvalId, body, idempotencyKey } = approvalDecisionOf(decision, raw);
+          const workspaceId = await sideEffectWorkspace();
+          const answer = await relay.approvalDecide({
+            workspaceId,
+            approvalId,
+            decision,
+            commandHash: body.command_hash,
+            ...(body.reason === undefined ? {} : { reason: body.reason }),
+            idempotencyKey,
+          });
+          return mapApprovalDecision(decision, answer) as T;
+        }
+        case "native_task.list":
+          return mapNativeTaskList(await relay.workTasks(await workspace(signal), { signal })) as T;
+        case "native_task.get": {
+          const taskId = workTaskIdOf(raw);
+          return mapNativeTaskOne(await relay.workTask({ workspaceId: await workspace(signal), taskId }, { signal })) as T;
+        }
+        case "teams.list":
+          return mapWorkTeams(await relay.teams(await workspace(signal), { signal })) as T;
+        case "teams.tasks.list": {
+          const teamId = workTeamIdOf(raw);
+          return mapWorkTeamTasks(await relay.teamTasks({ workspaceId: await workspace(signal), teamId }, { signal }), teamId) as T;
+        }
+        case "teams.tasks.get": {
+          const teamId = workTeamIdOf(raw);
+          const taskId = workTaskIdOf(raw);
+          return mapWorkTeamTask(await relay.teamTask({ workspaceId: await workspace(signal), teamId, taskId }, { signal }), teamId) as T;
+        }
+        case "run.timeline.get": {
+          const query = runTimelineOf(raw);
+          return mapRunTimeline(await relay.runTimeline({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
         }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;

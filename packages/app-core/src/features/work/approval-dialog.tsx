@@ -1,8 +1,9 @@
-import { formatTime, formatVnd } from "@dewee/core";
+import { DECISION_REASON_MAX, formatTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { ApprovalOutcome } from "./approval-outcome";
+import { useApproveHeld } from "./approve-holds";
 import { useIsPast } from "./clock";
 import { type Decision, useApprovals, useDecision, useLastDecision, usePendingDecisions } from "./hooks";
 import { workMessages } from "./messages";
@@ -39,8 +40,12 @@ type Step = "review" | "approve" | "deny";
 /** Risk classes with a reviewed label; anything else gets a neutral one. */
 const RISK_LABEL: Record<string, "risk.external_send"> = { external_send: "risk.external_send" };
 
-function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval; onClose: () => void; returnAction?: ReactNode }) {
+function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: Approval; onClose: () => void; returnAction?: ReactNode }) {
   const t = useT(workMessages);
+  // What the person reviews, and what a decision sends (its command hash), is this snapshot. It
+  // follows the server's list only when they review again, so a command that changed since is
+  // shown before they decide on it, never swapped in under a confirmation.
+  const [approval, setApproval] = useState(opened);
   const locale = useLocale();
   const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
   const [step, setStep] = useState<Step>("review");
@@ -50,7 +55,9 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
   const denyHintId = useId();
   const decision = useDecision();
   const list = useApprovals(false);
-  const expired = useIsPast(approval.expiresAt);
+  // The server's own word first; this device's clock only stops a send it would refuse anyway.
+  const pastLocally = useIsPast(approval.expiresAt);
+  const expired = approval.expired || pastLocally;
   const agent = ctx?.agent ?? t("agent");
   // Includes a decision sent from an earlier, closed dialog for this id.
   const pendingIds = usePendingDecisions();
@@ -58,30 +65,50 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
   const last = useLastDecision(approval.id);
   const [dismissedAt, setDismissedAt] = useState(-1);
   const settled = last && last.at > dismissedAt ? last : undefined;
+  // Dewee said an earlier approval of this request may already have run. This app never sends the
+  // override that would approve it again, so once that answer is reviewed only Deny is offered.
+  // The refusal is kept on the device (`approve-holds.ts`), so a reload or a switch back keeps it;
+  // the local flag covers a device that cannot store it.
+  const [approveHeldHere, setApproveHeld] = useState(false);
+  const approveHeld = useApproveHeld(approval.id) || approveHeldHere;
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = (d: Decision) => {
     if (sending.current || busy) return;
+    if (d.kind === "approve" && approveHeld) return;
     // The expiry timer can trail the clock slightly; never send an approval past its expiry.
-    if (d.kind === "approve" && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) return;
+    if (d.kind === "approve" && (approval.expired || (approval.expiresAt && approval.expiresAt.getTime() <= Date.now()))) return;
     sending.current = true;
     decision.mutate(d);
   };
   const reviewAgain = () => {
     if (settled) setDismissedAt(settled.at);
+    if (settled?.outcome.kind === "prior-unknown") setApproveHeld(true);
+    const latest = list.data?.find((a) => a.id === approval.id);
+    if (latest) setApproval(latest);
     sending.current = false;
     decision.reset();
     setReason("");
     setStep("review");
   };
-  const approveBlock = expired
-    ? t("approveDisabledExpired")
-    : !approval.command
-      ? t("commandHidden")
-      : !approval.canApprove
-        ? t("approveOffNotAllowed")
-        : null;
+  const approveBlock = approveHeld
+    ? t("approveOffPriorUnknown")
+    : expired
+      ? t("approveDisabledExpired")
+      : !approval.command
+        ? t("commandHidden")
+        : !approval.canApprove
+          ? t("approveOffNotAllowed")
+          : null;
   const riskKey = RISK_LABEL[approval.riskClass];
+  // The server's rule for a reason: required to deny, at most DECISION_REASON_MAX characters once trimmed.
+  const trimmedReason = reason.trim();
+  const denyBlock =
+    trimmedReason === ""
+      ? t("addReason")
+      : [...trimmedReason].length > DECISION_REASON_MAX
+        ? t("reasonTooLong", { max: DECISION_REASON_MAX })
+        : null;
 
   return (
     <div className="col drum-corner" style={{ gap: 14, padding: 20 }}>
@@ -108,6 +135,10 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
         <Row label={t("folder")} value={approval.cwd} mono />
         <Row label={t("rule")} value={approval.rule} />
         <Row label={t("risk")} value={approval.riskClass ? (riskKey ? t(riskKey) : t("riskOther")) : undefined} />
+        {/* A read-only request is one this person asked for; a decider's is named only by id, below. */}
+        <Row label={t("requestedBy")} value={approval.canDecide ? undefined : t("requestedByYou")} />
+        <Row label={t("agentReason")} value={approval.requestReason} />
+        <Row label={t("expectedEffects")} value={approval.expectedEffects} />
       </dl>
       <div className="col" style={{ gap: 4 }}>
         <span className="small muted">{t("command")}</span>
@@ -126,6 +157,8 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
           { label: t("idApproval"), value: approval.id },
           { label: t("idAgent"), value: approval.agentId },
           { label: t("idRisk"), value: approval.riskClass },
+          // A read-only request is this person's own, already shown above as "You".
+          { label: t("idRequester"), value: approval.canDecide ? approval.requesterUserId : undefined },
         ]}
       />
 
@@ -143,6 +176,18 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
           onReviewAgain={reviewAgain}
           returnAction={returnAction}
         />
+      ) : !approval.canDecide ? (
+        // Read only: this person asked for it, and an owner or admin of the workspace decides it.
+        <section role="status" className="card pad col" aria-label={t("readOnlyTitle")}>
+          <b>{t("readOnlyTitle")}</b>
+          <p className="s13 sub" style={{ margin: 0 }}>
+            {expired ? t("expiredNote") : t("readOnlyBody")}
+          </p>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("close")}</Button>
+            {returnAction}
+          </div>
+        </section>
       ) : step === "review" ? (
         <div className="col" style={{ gap: 6 }}>
           <div className="row wrap">
@@ -180,7 +225,7 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
           </p>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
-            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve" })}>
+            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve", commandHash: approval.commandHash })}>
               {t("confirmApproveBtn")}
             </Button>
           </div>
@@ -198,7 +243,7 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
               className="input"
               rows={3}
               required
-              maxLength={2000}
+              maxLength={DECISION_REASON_MAX}
               placeholder={t("reasonPlaceholder")}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -208,16 +253,16 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
             <GuardedButton
               variant="danger"
-              blocked={reason.trim() === ""}
+              blocked={denyBlock !== null}
               describedBy={denyHintId}
-              onClick={() => send({ id: approval.id, kind: "deny", reason: reason.trim() })}
+              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, reason: trimmedReason })}
             >
               {t("confirmDenyBtn")}
             </GuardedButton>
           </div>
-          {reason.trim() === "" && (
+          {denyBlock && (
             <span id={denyHintId} className="small muted">
-              {t("addReason")}
+              {denyBlock}
             </span>
           )}
         </section>

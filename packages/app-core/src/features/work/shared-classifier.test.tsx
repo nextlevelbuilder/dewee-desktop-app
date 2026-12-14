@@ -82,7 +82,12 @@ async function stopTask() {
 }
 
 function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
-  return renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", capabilities: { tasks: "live" }, handlers });
+  return renderScreen(McpTaskScreen, {
+    path: "/tasks/task-1",
+    pattern: "/tasks/:taskId",
+    capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
+    handlers,
+  });
 }
 
 /**
@@ -222,7 +227,7 @@ describe("work reads follow the shared read rule", () => {
     renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
       pattern: "/tasks/:taskId",
-      capabilities: { tasks: "live" },
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
       handlers: { "native_task.get": rpc("NOT_FOUND") },
     });
     expect(await screen.findByText("Task not found")).toBeTruthy();
@@ -264,7 +269,7 @@ describe("work side effects never retry and reconcile an unknown outcome", () =>
     renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
       pattern: "/tasks/:taskId",
-      capabilities: { tasks: "live" },
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
       handlers: { "native_task.get": get, "native_task.stop": stop },
     });
     fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
@@ -294,7 +299,7 @@ describe("work side effects never retry and reconcile an unknown outcome", () =>
     renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
       pattern: "/tasks/:taskId",
-      capabilities: { tasks: "live" },
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
       handlers: { "native_task.get": () => TASK, "native_task.stop": stop },
     });
     fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));
@@ -310,7 +315,7 @@ describe("work side effects never retry and reconcile an unknown outcome", () =>
     renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
       pattern: "/tasks/:taskId",
-      capabilities: { tasks: "live" },
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
       handlers: { "native_task.get": () => TASK, "native_task.stop": rpc("TENANT_ACCESS_REVOKED") },
     });
     fireEvent.click(await screen.findByRole("button", { name: "Cancel task" }));

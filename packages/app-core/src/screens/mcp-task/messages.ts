@@ -13,6 +13,11 @@ export const mcpTaskMessages = defineMessages({
     notFound: "Task not found",
     notFoundBody: "It may have been removed, or you may not have access to it.",
     cancelOffNotRunning: "Only a running task can be cancelled.",
+    cancelOffUnserved:
+      "Cancelling a task from this app isn't available on this Dewee server yet. Ask the agent in its conversation to stop.",
+    teamTasksOffTitle: "Team tasks aren't available to you",
+    teamTasksOffBody:
+      "Opening a team's tasks needs team management in this workspace, or this Dewee server doesn't share team tasks yet. Ask a workspace admin if you need it.",
     tasksOffTitle: "Task details aren't available yet",
     tasksOffBody: "Your Dewee server doesn't share task status with this app yet. Ask about the task in its room.",
     openChat: "Open Chat",
@@ -105,6 +110,10 @@ export const mcpTaskMessages = defineMessages({
     notFound: "Không tìm thấy công việc",
     notFoundBody: "Có thể việc đã bị xoá, hoặc bạn không có quyền xem.",
     cancelOffNotRunning: "Chỉ có thể huỷ công việc đang chạy.",
+    cancelOffUnserved: "Máy chủ Dewee này chưa hỗ trợ huỷ công việc từ ứng dụng này. Hãy nhờ agent dừng lại trong cuộc trò chuyện của nó.",
+    teamTasksOffTitle: "Bạn chưa xem được việc của nhóm",
+    teamTasksOffBody:
+      "Mở việc của nhóm cần quyền quản lý nhóm trong không gian làm việc này, hoặc máy chủ Dewee này chưa chia sẻ việc của nhóm. Hãy hỏi quản trị viên nếu bạn cần.",
     tasksOffTitle: "Chưa xem được chi tiết công việc",
     tasksOffBody: "Máy chủ Dewee của bạn chưa chia sẻ trạng thái công việc với ứng dụng này. Hãy hỏi về công việc trong phòng của nó.",
     openChat: "Mở Trò chuyện",

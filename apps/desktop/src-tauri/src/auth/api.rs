@@ -45,8 +45,9 @@ pub enum ApiError {
         code: String,
         message: String,
         retry_after_seconds: Option<u64>,
-        /// `details.reason` when it is one of the codes a refused file type says why with
-        /// (`MEDIA_REFUSAL_REASONS`); the server's free text is never kept.
+        /// `details.reason` when it is one of the codes a refused file type or a decision an
+        /// approval no longer takes says why with (`known_reason`); the server's free text is
+        /// never kept.
         reason: Option<String>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
@@ -709,6 +710,33 @@ const MEDIA_REFUSAL_REASONS: [&str; 5] = [
     "text_encoding_unsupported",
 ];
 
+/// The relay codes of a decision an approval no longer takes as asked (409). Keep in step with
+/// `APPROVAL_CONFLICT_CODES` in packages/core/src/work-routes.ts.
+pub const APPROVAL_CONFLICT_CODES: [&str; 2] = ["approval_conflict", "approval_expired"];
+
+/// The codes such a conflict gives as `details.reason`; any other value is dropped. Keep in step
+/// with `APPROVAL_CONFLICT_REASONS` in packages/core/src/work-routes.ts.
+const APPROVAL_CONFLICT_REASONS: [&str; 8] = [
+    "already_decided",
+    "command_changed",
+    "approve_not_allowed",
+    "idempotency_key_reused",
+    "confirmation_not_applicable",
+    "approval_prior_outcome_unknown",
+    "not_accepted",
+    "expired",
+];
+
+/// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
+/// or why an approval no longer takes a decision), never the server's text.
+fn known_reason(code: &str, reason: &str) -> bool {
+    if APPROVAL_CONFLICT_CODES.contains(&code) {
+        APPROVAL_CONFLICT_REASONS.contains(&reason)
+    } else {
+        MEDIA_REFUSAL_REASONS.contains(&reason)
+    }
+}
+
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
 /// code made from the status when the body is not one.
 async fn read_error(resp: reqwest::Response) -> ApiError {
@@ -720,16 +748,16 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
     match parsed {
         Some(Envelope { error }) => ApiError::Status {
             status,
-            code: error.code,
-            message: error.message,
-            retry_after_seconds: error.retry_after_seconds,
             reason: error
                 .details
                 .as_ref()
                 .and_then(|d| d.get("reason"))
                 .and_then(Value::as_str)
-                .filter(|r| MEDIA_REFUSAL_REASONS.contains(r))
+                .filter(|r| known_reason(&error.code, r))
                 .map(str::to_owned),
+            code: error.code,
+            message: error.message,
+            retry_after_seconds: error.retry_after_seconds,
         },
         // Not the server's envelope (a proxy, or a plain 404): no code to act on.
         None => ApiError::Status {

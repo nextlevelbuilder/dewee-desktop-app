@@ -11,7 +11,7 @@
  * (a refusal, an answer for another account, or a session read), it sends nothing more,
  * never adopts the other account's CSRF token, and discards answers for that account.
  */
-import { ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import { APPROVAL_CONFLICT_CODES, APPROVAL_CONFLICT_REASONS, ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
@@ -93,6 +93,9 @@ const CODE_MAP: Record<string, string> = {
   method_not_allowed: "METHOD_NOT_FOUND",
   rate_limited: "RATE_LIMITED",
   run_in_progress: "SESSION_CONFLICT",
+  // An approval no longer takes the decision as asked (`details.reason` says why, as a code).
+  approval_conflict: "FAILED_PRECONDITION",
+  approval_expired: "FAILED_PRECONDITION",
   // The desktop host's code for the same outcome: the request was not made for this account.
   [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
   [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
@@ -135,9 +138,11 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
-  // Only a known refusal code is passed on, never the server's text.
+  // Only a known refusal code is passed on, never the server's text: why a file was refused, or
+  // why an approval no longer takes the decision as asked.
   const given = isRec(e.details) ? str(e.details.reason) : undefined;
-  const reason = given !== undefined && MEDIA_REFUSAL_REASONS.has(given) ? given : undefined;
+  const known = APPROVAL_CONFLICT_CODES.has(relayCode) ? APPROVAL_CONFLICT_REASONS : MEDIA_REFUSAL_REASONS;
+  const reason = given !== undefined && known.has(given) ? given : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)

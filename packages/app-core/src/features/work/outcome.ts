@@ -1,4 +1,4 @@
-import type { ConnectionState } from "@dewee/core";
+import { APPROVAL_CONFLICT_CODES, type ConnectionState, relayCodeOf } from "@dewee/core";
 import { classifyEffect } from "../../shared/effect-failure";
 
 /** Why the server refused a side effect, as the shared classifier explains it. */
@@ -12,6 +12,9 @@ export type RefusalReason =
   /** This server does not offer the operation. */
   | "unsupported";
 
+/** Why an approval no longer takes a decision, as the server said. */
+export type StaleReason = "decided" | "expired" | "changed";
+
 /**
  * Outcome of a security-sensitive side effect (approve, deny, stop). Decisions are
  * never optimistic: the UI shows "pending" until the server answers, and anything
@@ -20,8 +23,12 @@ export type RefusalReason =
 export type SideEffectOutcome =
   /** The server confirmed the change. */
   | { kind: "confirmed" }
-  /** The item no longer exists or is no longer pending (already decided, expired, finished). */
-  | { kind: "stale" }
+  /**
+   * The item no longer exists or is no longer pending (already decided, expired, finished).
+   * `reason`, when the server said: someone else decided first, it expired, or the command
+   * changed after it was reviewed.
+   */
+  | { kind: "stale"; reason?: StaleReason }
   /** The server refused: no authority, or the request cannot be taken as asked. */
   | { kind: "refused"; reason: RefusalReason }
   /** The session has expired or was never there, so the change was not taken; the next action is signing in. */
@@ -49,6 +56,8 @@ export type SideEffectOutcome =
  * "confirmed", "refused" or "stale".
  */
 export function sideEffectOutcome(err: unknown, connection: ConnectionState): SideEffectOutcome {
+  const conflict = approvalConflict(err);
+  if (conflict) return conflict;
   const c = classifyEffect(err, connection);
   if (c.held) return { kind: "paused" };
   if (c.mayHaveRun) return { kind: "unknown" };
@@ -74,5 +83,39 @@ export function sideEffectOutcome(err: unknown, connection: ConnectionState): Si
       // Proposed mapping: the published contract for these methods does not list this code,
       // so the copy for it stays hedged ("may not have finished").
       return c.code === "FAILED_PRECONDITION" ? { kind: "prior-unknown" } : { kind: "unknown" };
+  }
+}
+
+/** The code a host passed on for why a decision was refused (`details.reason`), if any. */
+function reasonOf(err: unknown): string | undefined {
+  const details = typeof err === "object" && err !== null ? (err as { details?: unknown }).details : undefined;
+  const reason = typeof details === "object" && details !== null ? (details as { reason?: unknown }).reason : undefined;
+  return typeof reason === "string" ? reason : undefined;
+}
+
+/**
+ * A decision the approval no longer takes as asked (409 `approval_conflict` or `approval_expired`),
+ * explained by the reason the server gave. The server answers it before anything runs, so nothing
+ * here is an unknown outcome except a reused key, which is re-checked.
+ */
+function approvalConflict(err: unknown): SideEffectOutcome | undefined {
+  const code = relayCodeOf(err);
+  if (code === undefined || !APPROVAL_CONFLICT_CODES.has(code)) return undefined;
+  const reason = reasonOf(err);
+  if (code === "approval_expired" || reason === "expired") return { kind: "stale", reason: "expired" };
+  switch (reason) {
+    case "already_decided":
+      return { kind: "stale", reason: "decided" };
+    case "command_changed":
+      return { kind: "stale", reason: "changed" };
+    case "approval_prior_outcome_unknown":
+      return { kind: "prior-unknown" };
+    case "approve_not_allowed":
+    case "confirmation_not_applicable":
+      return { kind: "refused", reason: "invalid" };
+    case "idempotency_key_reused":
+      return { kind: "unknown" };
+    default:
+      return { kind: "stale" };
   }
 }
