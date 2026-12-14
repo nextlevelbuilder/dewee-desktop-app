@@ -73,11 +73,11 @@ const typing = (keys: string, owner: string, platforms: readonly ShortcutPlatfor
  * platform's standard menu, window and text-field keys. Other browsers, extensions,
  * assistive technology and OS keys outside these sources can still collide.
  *
- * Chrome keys deliberately left out: Mod+K, the shipped command palette (Chrome's "search
+ * Browser keys deliberately left out: Mod+K, the shipped command palette (Chrome's "search
  * from anywhere" yields to a page that handles it); keys that only act in the address bar
  * or tab strip (Enter combinations, Ctrl+Left/Right on a focused tab); key sequences
- * (Alt+Space then N); and plain Tab, Space, Home, End, PageUp, PageDown and Esc, which
- * widgets own.
+ * (Alt+Space then N); and keys widgets own: plain Tab, Space, Home, End, PageUp, PageDown
+ * and Esc, and Safari's Option-Tab (Alt+Tab), which moves focus as Tab does.
  *
  * Browser-chrome keys (tabs, history, bookmarks, address bar, menus, F6 and F10 focus
  * cycling, the feedback form) are reserved on the web only, so a desktop-only binding
