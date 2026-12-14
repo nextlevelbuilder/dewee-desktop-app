@@ -208,6 +208,16 @@ describe("sign-in adapter", () => {
     );
   });
 
+  it("names the server it signs in to as the BFF reports it: self-hosted, Dewee Cloud, or Dewee Cloud when unsaid", async () => {
+    const self = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, issuerKind: "self-hosted" }) });
+    expect(self.parts.adapter.ownServer).toEqual({ origin: ISSUER, host: "issuer.example", kind: "self-hosted" });
+    const cloud = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, issuerKind: "cloud" }) });
+    expect(cloud.parts.adapter.ownServer.kind).toBe("cloud");
+    // An older BFF does not say, and anything unknown reads the same: today's Dewee Cloud copy.
+    for (const issuerKind of [undefined, "other", 1]) expect(parseSessionInfo({ ...SESSION, issuerKind }).issuerKind).toBe("cloud");
+    expect((await boot({})).parts.adapter.ownServer).toEqual({ origin: ISSUER, host: "issuer.example", kind: "cloud" });
+  });
+
   it("signs out with the CSRF token, then reports signed out after the transport dropped the session", async () => {
     const { parts, bff } = await boot({ "POST /bff/auth/logout": () => Response.json({ signedOut: true, revoked: true }) });
     const order: string[] = [];

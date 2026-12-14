@@ -9,6 +9,8 @@ export const loginMessages = defineMessages({
     leadOwnServer: "Sign in with your Dewee account.",
     cloud: "Dewee Cloud",
     cloudHint: "{host} · managed by dewee",
+    continueOwnServer: "Sign in to {host}",
+    ownServerHint: "{host} · self-hosted Dewee server",
     selfHostedToggle: "Using a self-hosted server?",
     useCloudInstead: "Use Dewee Cloud instead",
     selfHostedOwnOnly:
@@ -134,6 +136,8 @@ export const loginMessages = defineMessages({
     leadOwnServer: "Đăng nhập bằng tài khoản Dewee của bạn.",
     cloud: "Dewee Cloud",
     cloudHint: "{host} · do dewee quản lý",
+    continueOwnServer: "Đăng nhập vào {host}",
+    ownServerHint: "{host} · máy chủ Dewee tự vận hành",
     selfHostedToggle: "Bạn dùng máy chủ tự vận hành?",
     useCloudInstead: "Chuyển sang Dewee Cloud",
     selfHostedOwnOnly:

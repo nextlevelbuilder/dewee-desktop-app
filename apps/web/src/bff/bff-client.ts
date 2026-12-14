@@ -24,6 +24,11 @@ export interface BffSessionInfo {
   signIn: "available" | "unavailable";
   /** The Dewee server this BFF signs in to; null while sign-in is unavailable. */
   issuer: string | null;
+  /**
+   * Who runs that issuer, as the BFF reports it: Dewee Cloud or a self-hosted server. Only
+   * names the server on the sign-in screen; unset (a BFF that does not say) reads as Dewee Cloud.
+   */
+  issuerKind?: "cloud" | "self-hosted";
   session: { user: BffUser; expiresAt: string } | null;
   csrfToken: string | null;
   /** The origin this deployment serves mini-app views from; null while views are off. The panel validates it again. */
@@ -48,7 +53,8 @@ export function parseSessionInfo(v: unknown): BffSessionInfo {
     u && id && csrf
       ? { user: { id, email: str(u.email) ?? "", displayName: str(u.displayName) ?? "" }, expiresAt: str(s?.expiresAt) ?? "" }
       : null;
-  return { signIn: "available", issuer, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };
+  const issuerKind = v.issuerKind === "self-hosted" ? "self-hosted" : "cloud";
+  return { signIn: "available", issuer, issuerKind, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };
 }
 
 /**

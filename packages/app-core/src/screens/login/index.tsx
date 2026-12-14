@@ -40,7 +40,12 @@ export default function LoginScreen() {
   );
   const [address, setAddress] = useState(preset && !preset.cloud ? preset.host : "");
   const noticeRef = useRef<HTMLDivElement>(null);
-  const target = resolveServer(kind === "cloud" ? { kind } : { kind, address });
+  // A host that signs in only to its own server names it; Dewee Cloud is then that server.
+  const own = signIn.ownServer;
+  const target =
+    own && kind === "cloud"
+      ? { ok: true as const, origin: own.origin, host: own.host }
+      : resolveServer(kind === "cloud" ? { kind } : { kind, address });
   const { status, account, reset } = signIn;
 
   // Demo builds prefill a sample self-hosted address; stable bundles never contain it.
