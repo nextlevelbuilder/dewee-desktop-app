@@ -78,6 +78,12 @@ Extensions   Profile: Engineering
 
 Do not show grant successful until broker and Gateway acknowledge. Revocation confirmation shows actual state; local stop works even offline. Extension permission review shows changes from previous version, dependencies and publisher. Profiles do not increase rights.
 
+## Shared presentation contracts
+
+- **AI-presence colour.** `--accent-ai` (indicator: rings, borders, dots), `--accent-ai-ink` (text) and `--accent-ai-soft` (tint) in `packages/ui/src/tokens.css` mark only an AI being present or acting, such as the agent avatar (a squircle ringed in `--accent-ai`). Generic buttons, links, focus and selection stay on `--accent`. Both themes are held to 4.5:1 for the ink and 3:1 for the indicator on paper, paper-2, surface and the soft tint by `packages/ui/src/contrast.test.ts`.
+- **Avatar initials.** `avatarInitials` (`packages/ui/src/initials.ts`) takes the first user-perceived character of the first and last words ("Nguyễn Minh" gives "NM", "Đặng" gives "Đ"). It normalises to NFC and never splits a combining mark or a joined emoji. Where `Intl.Segmenter` is missing, it falls back to a pattern that keeps combining marks, emoji modifiers and zero-width-joined emoji together.
+- **Keyboard shortcuts.** Window-level shortcuts are registered once in `packages/app-core/src/shell/shortcut-registry.ts`. The registry refuses any shortcut that one key press would fire together with another, with the emergency stop (`Mod+Shift+.`, owned by `shell/device-control.tsx`), or with a reserved browser or desktop-menu key. It judges conflicts as `matchesShortcut` matches events, on macOS and elsewhere. Because Shift is ignored unless named, `Mod+K` also fires on `Mod+Shift+K`, so that key needs `Mod+K` tightened before it can be bound. Keys scoped to one widget (Enter, Esc, arrows) stay with that widget.
+
 ## UI component and interaction tests
 
 Story fixtures for 11 screens (loading, empty, populated, denied, offline, error, conflict). Virtualized timeline scroll anchor and unread jump; composer markdown/IME, attachments, keyboard shortcuts; responsive panels at desktop minimum and narrow widths. Accessibility tests, real WebView snapshots, no misleading mock data outside dev mode. Benchmark cold startup and long busy-room soak; memory bounds and process cleanup. User-test 3–5 design partners; prioritize completed tasks and discoverability, not admin feature count.
