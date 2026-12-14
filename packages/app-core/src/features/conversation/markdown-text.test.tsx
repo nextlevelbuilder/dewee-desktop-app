@@ -257,7 +257,9 @@ describe("markdown blocks", () => {
   });
 
   it("keeps an escaped mark as typed without its backslash, and every backslash in a Windows path", () => {
-    const { container } = md(["\\*not italic\\*", "my\\_var and \\_\\_init\\_\\_", "\\[not a link\\](https://dewee.sh)", "\\`x\\` and \\\\"].join("\n\n"));
+    const { container } = md(
+      ["\\*not italic\\*", "my\\_var and \\_\\_init\\_\\_", "\\[not a link\\](https://dewee.sh)", "\\`x\\` and \\\\"].join("\n\n"),
+    );
     expect(container.querySelector("em, strong, a, code")).toBeNull();
     expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual([
       "*not italic*",
