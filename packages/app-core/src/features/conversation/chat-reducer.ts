@@ -374,6 +374,9 @@ function agentCopies(history: ChatMessage[], text: string): string[] {
  * - When more new copies of these words arrived than this device streamed replies with them,
  *   another reply with the same words (a room member's, another device's) landed too, and which
  *   copy is whose cannot be told: none of them gets a run id.
+ * - When fewer new copies arrived than replies, some reply is not stored yet (or never will be,
+ *   if it was stopped or failed first): a copy new to more than one of them could be any of
+ *   theirs, so it gets no run id until the copies match the replies.
  * - One other reply with the same words that lands while this one is not stored yet (or never
  *   is) still looks like this reply's copy and gets its run id, until this reply's own copy
  *   lands and the copies outnumber the runs; if it never lands, for as long as this state lasts.
@@ -391,10 +394,12 @@ function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatM
     if (fresh.length > same.length) continue;
     for (const i of [...copies].reverse()) {
       const h = out[i] as ChatMessage;
-      if (!h.runId && !run.held.includes(copyKey(h))) {
-        out[i] = { ...h, runId: run.runId };
-        break;
-      }
+      const key = copyKey(h);
+      if (h.runId || run.held.includes(key)) continue;
+      // Fewer copies than replies: a copy another of these replies could own too is not told apart.
+      if (fresh.length < same.length && same.some((r) => r !== run && !r.held.includes(key))) continue;
+      out[i] = { ...h, runId: run.runId };
+      break;
     }
   }
   return out;

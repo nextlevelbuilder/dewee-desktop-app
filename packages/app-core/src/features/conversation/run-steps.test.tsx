@@ -628,6 +628,8 @@ describe("a streamed reply's run id", () => {
     const rows = [agentRow("m1", "Done."), agentRow("m2", "Done.")];
     // Both streamed before history held either copy.
     const both = stream("run-b", "Done.", stream("run-a", "Done."));
+    // Only one copy landed so far: it could be either reply's, so it gets neither run yet.
+    expect(runs(read(both, [rows[0] as ChatMessage]))).toEqual([["m1", undefined]]);
     expect(runs(read(both, rows))).toEqual([
       ["m1", "run-a"],
       ["m2", "run-b"],
@@ -640,7 +642,7 @@ describe("a streamed reply's run id", () => {
     ]);
   });
 
-  it("gives a stopped reply that was never stored no earlier copy, while a later identical reply keeps its own", () => {
+  it("gives a stopped reply that was never stored no copy, nor a later identical reply's copy it could own too", () => {
     const base = opened([agentRow("m0", "Done.")]);
     // Stopped before it was stored: its run is remembered, its copy never comes.
     const stopped = [event("run.started", "run-a"), event("chunk", "run-a", { content: "Done." }), event("run.cancelled", "run-a")].reduce(
@@ -649,9 +651,10 @@ describe("a streamed reply's run id", () => {
     );
     const between = read(stopped, [agentRow("m0", "Done.")]);
     const again = stream("run-b", "Done.", between);
+    // m1 is new to both replies, and only one of them was stored: which one cannot be told.
     expect(runs(read(again, [agentRow("m0", "Done."), agentRow("m1", "Done.")]))).toEqual([
       ["m0", undefined],
-      ["m1", "run-b"],
+      ["m1", undefined],
     ]);
   });
 });
