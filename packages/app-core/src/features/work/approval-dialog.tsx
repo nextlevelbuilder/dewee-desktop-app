@@ -64,10 +64,14 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   const last = useLastDecision(approval.id);
   const [dismissedAt, setDismissedAt] = useState(-1);
   const settled = last && last.at > dismissedAt ? last : undefined;
+  // Dewee said an earlier approval of this request may already have run. This app never sends the
+  // override that would approve it again, so once that answer is reviewed only Deny is offered.
+  const [approveHeld, setApproveHeld] = useState(false);
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = (d: Decision) => {
     if (sending.current || busy) return;
+    if (d.kind === "approve" && approveHeld) return;
     // The expiry timer can trail the clock slightly; never send an approval past its expiry.
     if (d.kind === "approve" && (approval.expired || (approval.expiresAt && approval.expiresAt.getTime() <= Date.now()))) return;
     sending.current = true;
@@ -75,6 +79,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   };
   const reviewAgain = () => {
     if (settled) setDismissedAt(settled.at);
+    if (settled?.outcome.kind === "prior-unknown") setApproveHeld(true);
     const latest = list.data?.find((a) => a.id === approval.id);
     if (latest) setApproval(latest);
     sending.current = false;
@@ -82,13 +87,15 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
     setReason("");
     setStep("review");
   };
-  const approveBlock = expired
-    ? t("approveDisabledExpired")
-    : !approval.command
-      ? t("commandHidden")
-      : !approval.canApprove
-        ? t("approveOffNotAllowed")
-        : null;
+  const approveBlock = approveHeld
+    ? t("approveOffPriorUnknown")
+    : expired
+      ? t("approveDisabledExpired")
+      : !approval.command
+        ? t("commandHidden")
+        : !approval.canApprove
+          ? t("approveOffNotAllowed")
+          : null;
   const riskKey = RISK_LABEL[approval.riskClass];
 
   return (

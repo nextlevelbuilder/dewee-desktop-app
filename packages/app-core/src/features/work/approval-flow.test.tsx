@@ -380,6 +380,36 @@ describe("approval decision flow", () => {
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { name: "a relayed conflict", error: () => new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict", reason: "approval_prior_outcome_unknown" } }) },
+    { name: "a bare precondition", error: () => new RpcError({ code: "FAILED_PRECONDITION", message: "earlier attempt" }) },
+  ])("offers only Deny after an earlier attempt may have run ($name)", async ({ error }) => {
+    const approve = vi.fn(() => {
+      throw error();
+    });
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    const { request } = renderInbox({
+      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.approve": approve,
+      "exec.approval.deny": deny,
+    });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/This app won't approve it again/)).toBeTruthy();
+    expect(screen.queryByText(/approving it again/)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    const approveButton = screen.getByRole("button", { name: "Approve once…" });
+    expectBlocked(approveButton, "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.", request);
+    expect(screen.queryByRole("button", { name: "Approve and run once" })).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "It may have run already" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(deny).toHaveBeenCalledTimes(1);
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
   it("reads the request again when its review is reopened, and explains one decided meanwhile", async () => {
     let pending = [APPROVAL];
     renderInbox({ "exec.approval.list": () => ({ pending }) });
