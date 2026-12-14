@@ -210,7 +210,9 @@ export function parseBlocks(src: string, depth = 0): Block[] {
     }
     const h = HEADING.exec(line);
     if (h) {
-      out.push({ t: "h", level: (h[1] ?? "#").length, text: headingText(h[2] ?? "") });
+      const text = headingText(h[2] ?? "");
+      // A heading with no text ("# ", "## ##", or one whose text has not arrived yet) shows nothing.
+      if (text) out.push({ t: "h", level: (h[1] ?? "#").length, text });
       i++;
       continue;
     }

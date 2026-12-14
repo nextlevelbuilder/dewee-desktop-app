@@ -425,9 +425,22 @@ describe("markdown blocks", () => {
     expect(parseBlocks("## Title ##\n# C#\n### ###\n#hashtag")).toEqual([
       { t: "h", level: 2, text: "Title" },
       { t: "h", level: 1, text: "C#" },
-      { t: "h", level: 3, text: "" },
       { t: "p", text: "#hashtag" },
     ]);
+  });
+
+  it("shows nothing for a heading with no text, as one does while it streams in", () => {
+    expect(parseBlocks("# ")).toEqual([]);
+    expect(parseBlocks("Intro\n\n## \t\n\n# #\n\nBody")).toEqual([
+      { t: "p", text: "Intro" },
+      { t: "p", text: "Body" },
+    ]);
+    const { container } = md("- # \n\n> ## \n\n###  ");
+    expect(container.querySelector(".md-h")).toBeNull();
+    expect(container.textContent).toBe("");
+    cleanup();
+    const { container: done } = md("# Plan");
+    expect(done.querySelector(".md-h")?.textContent).toBe("Plan");
   });
 
   it("keeps an escaped mark as typed without its backslash, and every backslash in a Windows path", () => {
