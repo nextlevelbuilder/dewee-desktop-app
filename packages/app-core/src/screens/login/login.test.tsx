@@ -93,6 +93,36 @@ describe("one sign-in action", () => {
     expect(begin.mock.calls[0]?.[0]).toMatchObject({ origin: DEWEE_CLOUD_ORIGIN, kind: "cloud" });
   });
 
+  it("says how to go back to Dewee Cloud while the self-hosted server is open", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    expect(toggle().getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByText("Select again to go back to Dewee Cloud.")).toBeNull();
+    openSelfHosted();
+    expect(document.getElementById(toggle().getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Select again to go back to Dewee Cloud.",
+    );
+    openSelfHosted();
+    expect(toggle().getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByText("Select again to go back to Dewee Cloud.")).toBeNull();
+  });
+
+  it("shows an incompatible Dewee Cloud after Continue without opening the self-hosted server", async () => {
+    const discover = vi.fn<SignInAdapter["discover"]>(async (origin, kind) =>
+      testServer(origin, kind, { version: "3.1", requiredVersion: "4.0", compatible: false }),
+    );
+    const begin = vi.fn<SignInAdapter["begin"]>(() => new Promise(() => {}));
+    const { adapter } = createFakeAdapter({ discover, begin });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Dewee" }));
+    expect(await screen.findByText("Dewee 3.1 · this app needs Dewee 4.0 or newer")).toBeTruthy();
+    expect(discover.mock.calls[0]?.slice(0, 2)).toEqual([DEWEE_CLOUD_ORIGIN, "cloud"]);
+    expect(begin).not.toHaveBeenCalled();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
   it("lands open on a known self-hosted server without stealing focus", async () => {
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <LoginScreen />, "/login");
@@ -106,6 +136,8 @@ describe("one sign-in action", () => {
     renderScreen(runtime, <LoginScreen />, "/login");
     expect(screen.getByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("button", { name: "Tiếp tục với Dewee" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" }));
+    expect(screen.getByText("Bấm lại để quay về Dewee Cloud.")).toBeTruthy();
   });
 });
 
@@ -136,6 +168,15 @@ describe("login without a sign-in implementation", () => {
     expect(router.state.location.pathname).toBe("/login");
     expect(opened).toEqual([]);
     expect(screen.getByText("No accounts yet. Accounts you sign in to appear here.")).toBeTruthy();
+  });
+
+  it("points the Dewee Cloud action at the unavailable explanation", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    const control = screen.getByRole("button", { name: "Continue with Dewee" });
+    expect(document.getElementById(control.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+      "This version of Dewee Desktop and Dewee Chat can't sign in yet.",
+    );
   });
 
   it("advertises no browser handoff, managed preset or version floor that this build lacks", () => {
