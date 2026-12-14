@@ -79,7 +79,8 @@ describe("agent markdown", () => {
 
 /** Nothing executable or remote in the output, and every link is http, https or mailto. */
 function expectInert(container: HTMLElement) {
-  expect(container.querySelector("script, img, iframe, object, embed, style, svg, form, input:not([disabled])")).toBeNull();
+  // The only SVG allowed is the app's own hidden icon (a done task's mark).
+  expect(container.querySelector('script, img, iframe, object, embed, style, form, input, svg:not([aria-hidden="true"])')).toBeNull();
   for (const el of container.querySelectorAll("*")) {
     for (const attr of el.attributes) expect(attr.name.startsWith("on")).toBe(false);
   }
@@ -170,7 +171,6 @@ describe("markdown safety", () => {
     for (const partial of ["`code", "**bold", "[t](https://exa", "- [", "| a | b |", "~~~"]) {
       const { container: c } = md(partial);
       expect(c.querySelector("a, strong, code:not(pre code)")).toBeNull();
-      expect(c.textContent?.length ?? 0).toBeGreaterThanOrEqual(0);
       expectInert(c);
       cleanup();
     }
@@ -183,6 +183,12 @@ describe("markdown safety", () => {
     for (const ch of ["`", "*", "[", "_", "~", ">", "- ", "|", "```\n"]) {
       const { container } = md(`${ch}a`.repeat(3000));
       expectInert(container);
+      cleanup();
+    }
+    // Marks that never pair up: no code span, link or emphasis can close.
+    for (const unmatched of ["``a` ".repeat(5000), "[a](".repeat(5000), "**a ".repeat(5000)]) {
+      const { container } = md(unmatched);
+      expect(container.querySelector("a, strong, em")).toBeNull();
       cleanup();
     }
     const { container } = md(`${">".repeat(500)} deep`);
@@ -206,6 +212,20 @@ describe("markdown blocks", () => {
     expect(screen.getByRole("figure", { name: "md code" })).toBeTruthy();
     expect(screen.getByRole("figure", { name: "Code" })).toBeTruthy();
     expect(blocks[1]?.querySelector(".md-lang")?.textContent).toBe("");
+  });
+
+  it("leaves stars and underscores that do not hug a word exactly as typed", () => {
+    const typed = ["2 * 3 * 4", "*.ts and *.tsx", "a _ b _ c", "x ** y ** z", "a ~~ b ~~ c"];
+    const { container } = md(typed.join("\n\n"));
+    expect(container.querySelector("em, strong, s")).toBeNull();
+    expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual(typed);
+    cleanup();
+    const { container: marked } = md("*one* **two** _three_ ~~four~~ snake_case_name");
+    expect(marked.querySelector("em")?.textContent).toBe("one");
+    expect(marked.querySelector("strong")?.textContent).toBe("two");
+    expect(marked.querySelectorAll("em")[1]?.textContent).toBe("three");
+    expect(marked.querySelector("s")?.textContent).toBe("four");
+    expect(marked.textContent).toContain("snake_case_name");
   });
 
   it("keeps tab indentation inside code", () => {
@@ -245,7 +265,8 @@ describe("markdown blocks", () => {
     const { container } = md("- [x] read the file\n- [ ] write the **fix**\n- plain");
     expect(container.querySelector("input")).toBeNull();
     const items = [...container.querySelectorAll("li")].map((li) => li.textContent);
-    expect(items).toEqual(["✓Done: read the file", "Not done: write the fix", "plain"]);
+    expect(items).toEqual(["Done: read the file", "Not done: write the fix", "plain"]);
+    expect(container.querySelectorAll("li.md-task .md-check svg")).toHaveLength(1);
     expect(container.querySelector("li.md-task strong")?.textContent).toBe("fix");
   });
 

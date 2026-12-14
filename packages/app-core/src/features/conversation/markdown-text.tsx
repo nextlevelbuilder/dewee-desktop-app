@@ -1,4 +1,4 @@
-import { Button } from "@dewee/ui";
+import { Button, Icon } from "@dewee/ui";
 import { Fragment, type ReactNode, useEffect, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { markdownMessages } from "./messages";
@@ -236,9 +236,10 @@ export function safeHref(raw: string): string | undefined {
   }
 }
 
-// Order matters: code first so nothing inside it is formatted.
+// Order matters: code first so nothing inside it is formatted. Emphasis hugs its text, so
+// "2 * 3 * 4" and "*.ts and *.tsx" in what a person typed stay as typed.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<![\w])_([^_\n]+)_(?![\w])/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|__(?!\s)([^_\n]+)(?<!\s)__|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<![\w])_(?!\s)([^_\n]+)(?<!\s)_(?![\w])/;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
@@ -372,7 +373,7 @@ function ItemView({ item, names, id }: { item: ListItem; names: string[]; id: st
   return (
     <li className="md-task" style={{ whiteSpace: "pre-wrap" }}>
       <span className={done ? "md-check md-check-done" : "md-check"} aria-hidden="true">
-        {done ? "✓" : ""}
+        {done && <Icon name="check" size={12} strokeWidth={2.4} />}
       </span>
       <span className="sr">{done ? t("taskDone") : t("taskOpen")} </span>
       {body}
@@ -411,14 +412,7 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
       const items = withIds(b.items, `${id}.li`).map(({ id: itemId, item }) => (
         <ItemView key={itemId} item={item} names={names} id={itemId} />
       ));
-      const tasks = b.items.some((it) => it.task);
-      return b.ordered ? (
-        <ol start={b.start} className={tasks ? "md-tasks" : undefined}>
-          {items}
-        </ol>
-      ) : (
-        <ul className={tasks ? "md-tasks" : undefined}>{items}</ul>
-      );
+      return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
     }
     case "table": {
       const cols = withIds(b.head, "c");

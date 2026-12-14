@@ -394,11 +394,9 @@ label.cv-off {
   overflow-x: auto;
   white-space: pre;
 }
-/* Task list items: a read-only mark in place of the bullet. */
-.md ul.md-tasks,
-.md ol.md-tasks {
+/* Task list items: a read-only mark in place of the bullet; plain items beside them keep theirs. */
+.md li.md-task {
   list-style: none;
-  padding-left: 4px;
 }
 .md li.md-task .md-check {
   display: inline-flex;
