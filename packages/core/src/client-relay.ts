@@ -491,7 +491,9 @@ export function mapUsageCaps(raw: unknown): Record<string, unknown> {
  * name), its run origin (left out for every origin, `null` for one that cannot be read), its
  * limits (cost in USD, tokens) and, from the utilization row with its id, the current window's
  * use: used, and held for runs in progress, each as sent and never added together. A policy
- * without an id, a window or any limit is left out; one without a utilization row has no `use`.
+ * without an id, a window or any limit, or with a provider type or model it cannot read, is left
+ * out; one without a utilization row has no `use`. The window end is when the current window
+ * closes (exclusive), as sent.
  */
 function capList(policies: unknown[], utilization: unknown[]): Record<string, unknown>[] {
   const windows = new Map<string, Record<string, unknown>>();
@@ -509,9 +511,12 @@ function capList(policies: unknown[], utilization: unknown[]): Record<string, un
     const scope: Record<string, string>[] = [];
     if (p.agent_id) scope.push({ kind: "agent" });
     if (p.provider_id) scope.push({ kind: "provider" });
+    // A provider type or model that is set but names nothing readable (blank, say) still scopes
+    // the cap, as `mapUsageCaps` reads it: the row is left out, never shown as workspace-wide.
     const providerType = str(p.provider_type)?.trim();
-    if (providerType) scope.push({ kind: "provider-type", name: providerType });
     const model = str(p.model_id)?.trim();
+    if ((p.provider_type && !providerType) || (p.model_id && !model)) return [];
+    if (providerType) scope.push({ kind: "provider-type", name: providerType });
     if (model) scope.push({ kind: "model", name: model });
     const origin = capRunOrigin(p);
     const cap: Record<string, unknown> = { window, enabled: p.enabled === true, scope };

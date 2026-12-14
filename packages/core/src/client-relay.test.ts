@@ -771,6 +771,14 @@ describe("usage reads", () => {
     expect(mapUsageCaps({ policies: [], utilization: [] }).caps).toEqual([]);
     expect(mapUsageCaps({ policies: [policy({})] }).caps).toEqual([{ window: "month", enabled: true, scope: [], costLimit: 50 }]);
   });
+
+  it("leaves out a cap whose provider type or model names nothing readable, never listing it as workspace-wide", () => {
+    for (const extra of [{ provider_type: "  " }, { model_id: " \t" }, { provider_type: 7 }, { model_id: { name: "m" } }]) {
+      const mapped = mapUsageCaps({ policies: [policy(extra)] });
+      // The same policy is a scope for the monthly cap too: neither read calls it the workspace's.
+      expect(mapped, JSON.stringify(extra)).toEqual({ currency: "USD", monthlyCap: null, caps: [] });
+    }
+  });
 });
 
 describe("knowledge relay reads", () => {
