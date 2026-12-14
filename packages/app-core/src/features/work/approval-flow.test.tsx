@@ -79,7 +79,7 @@ describe("approval detail for deciders and requesters", () => {
   });
 
   it.each([
-    ["already_decided", "Someone else decided it first."],
+    ["already_decided", "It was already decided."],
     ["command_changed", "The command changed after you reviewed it. Check it again before deciding."],
     ["expired", "It expired before your decision arrived."],
   ])("explains a conflict (%s) and re-reads the list, never resending", async (reason, text) => {
