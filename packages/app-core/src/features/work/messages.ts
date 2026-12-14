@@ -143,6 +143,7 @@ export const workMessages = defineMessages({
     "confirmDenyBody.publish": "The draft won't be published. Your reason is kept with the decision.",
     reasonPlaceholderWorkflow: "Why are you denying it?",
     "outcome.approvedWorkflow": "Approved",
+    expiredNoteWorkflow: "This request expired. Start the workflow run or the publish again to ask again.",
   },
   vi: {
     "status.approval": "Phê duyệt",
@@ -284,5 +285,6 @@ export const workMessages = defineMessages({
     "confirmDenyBody.publish": "Bản nháp sẽ không được xuất bản. Lý do của bạn được lưu cùng quyết định.",
     reasonPlaceholderWorkflow: "Vì sao bạn từ chối?",
     "outcome.approvedWorkflow": "Đã duyệt",
+    expiredNoteWorkflow: "Yêu cầu này đã hết hạn. Hãy chạy lại quy trình hoặc yêu cầu xuất bản lại để hỏi lần nữa.",
   },
 });

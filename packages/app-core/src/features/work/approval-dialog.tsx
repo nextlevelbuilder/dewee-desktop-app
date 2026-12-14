@@ -202,7 +202,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         <section role="status" className="card pad col" aria-label={t("readOnlyTitle")}>
           <b>{t("readOnlyTitle")}</b>
           <p className="s13 sub" style={{ margin: 0 }}>
-            {expired ? t("expiredNote") : t("readOnlyBody")}
+            {expired ? t(wf ? "expiredNoteWorkflow" : "expiredNote") : t("readOnlyBody")}
           </p>
           <div className="row wrap">
             <Button onClick={onClose}>{t("close")}</Button>
@@ -231,7 +231,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         // The request expired while the person was confirming: say so instead of offering a send.
         <section role="status" className="card pad col" aria-label={t("expired")}>
           <p className="s13" style={{ margin: 0 }}>
-            <Chip tone="bad">{t("expired")}</Chip> {t("expiredNote")}
+            <Chip tone="bad">{t("expired")}</Chip> {t(wf ? "expiredNoteWorkflow" : "expiredNote")}
           </p>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>

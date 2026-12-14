@@ -186,7 +186,7 @@ describe("work answers", () => {
         node_id: "approve_step",
         attempt_group: "1",
         n: 5,
-        long: "x".repeat(501),
+        long: "x".repeat(2001),
       },
     });
     const [a] = mapApprovalList({ approvals: [wf] }, true).pending;

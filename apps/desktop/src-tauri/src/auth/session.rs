@@ -1880,7 +1880,8 @@ impl SessionManager {
     /// Approve or deny one approval (`POST …/approvals/{id}/approve|deny`): a side effect the
     /// server takes only from a workspace owner or admin who manages tasks. The body is
     /// `{command_hash, reason?}`, or `{reason?}` for a workflow approval served without a hash
-    /// (`approval_decision_body`: a deny needs a reason), never `confirm_unknown_outcome`, and
+    /// (proposed: the upstream route does not take it yet), under `approval_decision_body` (a
+    /// deny needs a reason), never `confirm_unknown_outcome`, and
     /// the key is the person's one confirmed decision's UUID. Params this host refuses carry the
     /// `not_sent` relay code: nothing reached the server. It is
     /// sent once: only a 401 sends it again, with a fresh token, as the same account and under

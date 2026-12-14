@@ -99,7 +99,7 @@ export function runTimelineOf(raw: unknown): { runId: string; limit?: number } {
 /** The most evidence entries one approval keeps, and the longest key and value of one. */
 const EVIDENCE_MAX_ENTRIES = 32;
 const EVIDENCE_KEY_MAX = 64;
-const EVIDENCE_VALUE_MAX = 500;
+const EVIDENCE_VALUE_MAX = 2000;
 
 /**
  * An approval's `evidence` (string to string, as the upstream serves it): only string entries
