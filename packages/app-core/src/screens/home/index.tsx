@@ -5,7 +5,8 @@ import { Link, Navigate } from "react-router";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
-import { useLocale, useRuntime, useT } from "../../runtime";
+import { SignInAgain } from "../../features/work/parts";
+import { useGateReason, useLocale, useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
@@ -37,6 +38,9 @@ export default function HomeScreen() {
   const user = session.status === "signed-in" ? session.account.user : null;
   const summary = useHomeSummary();
   const summaryShown = useRetryInPlace({ ...summary, queryKey: SUMMARY_KEY });
+  // Approvals and tasks (the work group) decide which notice a live Home shows: a sign-in
+  // that lacks their scope is told to sign in again, never that the app is out of date.
+  const workReason = useGateReason("approvals");
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
   if (session.status === "signed-out") return <Navigate to="/login" replace />;
@@ -94,6 +98,11 @@ export default function HomeScreen() {
             <RoomsCard {...props} />
             <SuggestedCard {...props} />
           </div>
+        ) : workReason === "pending" ? (
+          // Never the app-version notice before the capability read answers.
+          <Skeleton lines={2} />
+        ) : workReason === "scope-required" ? (
+          <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />
         ) : (
           <StateNotice
             title={t("unavailableTitle")}

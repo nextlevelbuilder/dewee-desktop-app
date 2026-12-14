@@ -267,6 +267,43 @@ describe("AppShell navigation", () => {
     expect(labels()).toContain("Chat");
   });
 
+  it.each([
+    ["scope_required", ["Inbox, sign in again to use", "Tasks, sign in again to use"]],
+    ["unsupported", []],
+    ["on", ["Inbox", "Tasks"]],
+  ])("keeps the work entries in the rail by the work read (%s)", async (state, expected) => {
+    useSession.setState({ inboxCount: 0 });
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    shell({ ...runtime({}), capabilities: caps });
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const work = () =>
+      Array.from(rail.querySelectorAll("a"))
+        .filter((a) => a.getAttribute("href") === "/inbox" || a.getAttribute("href") === "/tasks")
+        .map((a) => a.getAttribute("aria-label"));
+    await act(async () => answer({ features: { chat: { state: "on" }, work: { state } } }));
+    expect(work()).toEqual(expected);
+  });
+
+  it("leads a work entry without its scope to the explanation and Sign in again", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    const router = renderAt(
+      { ...runtime({}), demo: false, capabilities: caps },
+      <Suspense fallback={null}>
+        <Gate route={{ feature: "inbox", component: stub("inbox body") }} />
+      </Suspense>,
+    );
+    await act(async () => answer({ features: { chat: { state: "on" }, work: { state: "scope_required" } } }));
+    expect(await screen.findByText("Your sign-in doesn't include this")).toBeTruthy();
+    expect(screen.queryByText("inbox body")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Sign in again" }));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.state).toEqual({ from: "/" });
+  });
+
   it("shows the demo transport as not connected", () => {
     shell(runtime({}));
     expect(screen.getByText("Demo, not connected")).toBeTruthy();

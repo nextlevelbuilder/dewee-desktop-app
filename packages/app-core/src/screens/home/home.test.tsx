@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { createSignedOutTransport } from "@dewee/core";
+import { createServerCapabilities, createSignedOutTransport } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
@@ -55,6 +55,43 @@ describe("home screen", () => {
     expect(useSession.getState().user?.name).toBe("Lan");
     act(() => fake.setSession({ status: "signed-out" }));
     expect(router.state.location.pathname).toBe("/login");
+  });
+
+  describe("by the server's work read", () => {
+    function liveHome(work: string) {
+      const { runtime } = createTestRuntime({ demo: false });
+      let answer: (v: unknown) => void = () => {};
+      const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+      caps.sync();
+      runtime.capabilities = caps;
+      const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+      const view = renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
+      return { ...view, answer: () => act(async () => answer({ features: { chat: { state: "on" }, work: { state: work } } })) };
+    }
+    const VERSION = "Your Home summary isn't available in this version of the app yet";
+    const SCOPE = "This sign-in doesn't include approvals and tasks";
+
+    it("explains a sign-in without the work scope and signs in again back to Home", async () => {
+      const { router, answer } = liveHome("scope_required");
+      // Nothing about the app version shows while the read is in flight.
+      expect(screen.queryByText(VERSION)).toBeNull();
+      await answer();
+      expect(await screen.findByText(SCOPE)).toBeTruthy();
+      expect(screen.queryByText(VERSION)).toBeNull();
+      const links = screen.getAllByRole("link", { name: "Sign in again" });
+      expect(links).toHaveLength(1);
+      fireEvent.click(links[0]!);
+      expect(router.state.location.pathname).toBe("/login");
+      expect(router.state.location.state).toEqual({ from: "/" });
+    });
+
+    it.each([["unsupported"], ["on"]])("keeps the app-version notice and no sign-in action when work is %s", async (state) => {
+      const { answer } = liveHome(state);
+      await answer();
+      expect(await screen.findByText(VERSION)).toBeTruthy();
+      expect(screen.queryByText(SCOPE)).toBeNull();
+      expect(screen.queryByRole("link", { name: "Sign in again" })).toBeNull();
+    });
   });
 
   it("renders labelled sample cards in the demo runtime", async () => {
