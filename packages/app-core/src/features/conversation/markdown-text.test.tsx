@@ -280,6 +280,35 @@ describe("markdown blocks", () => {
     expect(container.querySelector("blockquote blockquote")?.textContent).toBe("deeper");
   });
 
+  it("keeps code in a list item exactly as typed, however far the fence is indented, and copies it unchanged", () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const cases: [string, string][] = [
+      ["1. x\n  ```py\n  def f():\n      return 1\n  ```", "def f():\n    return 1"],
+      ["- x\n    ```py\n    def f():\n        return 1\n    ```", "def f():\n    return 1"],
+      ["1. x\n   ```py\n   def f():\n       return 1\n   ```", "def f():\n    return 1"],
+      ["- ```sh\n  ls\n    -la\n  ```", "ls\n  -la"],
+      ["- a\n  - b\n    ```go\n    func f() {\n    \treturn\n    }\n    ```", "func f() {\n\treturn\n}"],
+      ["1. x\n\t```go\n\tif a {\n\t\treturn\n\t}\n\t```", "if a {\n\treturn\n}"],
+    ];
+    for (const [typed, code] of cases) {
+      const { container } = md(typed);
+      expect(container.querySelector("li pre")?.textContent).toBe(code);
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      expect(writeText).toHaveBeenLastCalledWith(code);
+      cleanup();
+    }
+  });
+
+  it("keeps a blank line inside a list item's fence as code and the list going after it", () => {
+    const { container } = md("1. Run:\n   ```sh\n   npm ci\n\n   npm test\n   ```\n2. Then reply **ok**\n\nAfter.");
+    expect(container.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(container.querySelector("ol > li pre")?.textContent).toBe("npm ci\n\nnpm test");
+    expect(container.querySelectorAll("pre")).toHaveLength(1);
+    expect(container.querySelector("ol > li:nth-child(2) strong")?.textContent).toBe("ok");
+    expect(container.querySelector(".md > p:last-child")?.textContent).toBe("After.");
+  });
+
   it("formats a person's message the same way as an agent's", () => {
     const messages: ChatMessage[] = [
       { id: "1", author: { kind: "me", name: "Duy" }, text: "Try `npm ci` and **@Lan** <b>x</b>", at: 1_700_000_000_000 },

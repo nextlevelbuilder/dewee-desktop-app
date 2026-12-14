@@ -77,15 +77,17 @@ function indentOf(line: string): number {
   return n;
 }
 
-/** Removes up to `cols` columns of leading whitespace. */
+/** Removes up to `cols` columns of leading whitespace; a tab wider than what is left keeps the rest as spaces. */
 function dedent(line: string, cols: number): string {
   let n = 0;
   let i = 0;
   while (i < line.length && n < cols) {
     const c = line[i];
     if (c === " ") n++;
-    else if (c === "\t") n += 4;
-    else break;
+    else if (c === "\t") {
+      if (n + 4 > cols) return " ".repeat(n + 4 - cols) + line.slice(i + 1);
+      n += 4;
+    } else break;
     i++;
   }
   return line.slice(i);
@@ -98,6 +100,15 @@ interface Marker {
   col: number;
   start: number;
   text: string;
+}
+
+/** A list item as typed: its first line's text, then the lines under it. */
+interface RawItem {
+  text: string;
+  rest: string[];
+  col: number;
+  /** The least indentation among the lines under it, code inside a fence aside. */
+  least: number;
 }
 
 function marker(line: string): Marker | null {
@@ -150,9 +161,11 @@ export function parseBlocks(src: string, depth = 0): Block[] {
     const fence = fenceStart(line);
     if (fence) {
       const body: string[] = [];
+      // The code keeps its own indentation: only as much as the opening fence was indented goes.
+      const indent = indentOf(line);
       i++;
       // An unclosed fence runs to the end: while a reply streams, its code is code already.
-      while (i < lines.length && !closesFence(lines[i] ?? "", fence)) body.push(lines[i++] ?? "");
+      while (i < lines.length && !closesFence(lines[i] ?? "", fence)) body.push(dedent(lines[i++] ?? "", indent));
       i++;
       out.push({ t: "code", lang: fence.lang, text: body.join("\n") });
       continue;
@@ -185,22 +198,34 @@ export function parseBlocks(src: string, depth = 0): Block[] {
     const first = marker(line);
     if (first) {
       const base = first.indent;
-      const items: string[][] = [[first.text]];
-      let col = first.col;
+      const rawItem = (m: Marker): RawItem => ({ text: m.text, rest: [], col: m.col, least: Number.POSITIVE_INFINITY });
+      const items: RawItem[] = [rawItem(first)];
+      // A fence open inside the current item: every line is its code until the fence closes.
+      let fence: Fence | null = fenceStart(first.text);
       i++;
       while (i < lines.length) {
         const l = lines[i] ?? "";
+        const item = items[items.length - 1] as RawItem;
+        if (fence) {
+          // Blank or less indented lines in the fence are code too; an unclosed fence runs to the end.
+          item.rest.push(l);
+          if (closesFence(l, fence)) fence = null;
+          i++;
+          continue;
+        }
         if (!l.trim()) break;
         const m = marker(l);
         const indent = indentOf(l);
         if (m && indent < base + 2) {
           // A marker at this list's own level: another item, or the end of this list.
           if (m.ordered !== first.ordered) break;
-          items.push([m.text]);
-          col = m.col;
+          items.push(rawItem(m));
+          fence = fenceStart(m.text);
         } else if (indent >= base + 2) {
           // Indented under the item: its next line, or a list nested in it.
-          items[items.length - 1]?.push(dedent(l, Math.min(indent, col)));
+          item.rest.push(l);
+          item.least = Math.min(item.least, indent);
+          fence = fenceStart(l) ?? (m ? fenceStart(m.text) : null);
         } else break;
         i++;
       }
@@ -208,7 +233,12 @@ export function parseBlocks(src: string, depth = 0): Block[] {
         t: "list",
         ordered: first.ordered,
         start: first.ordered ? first.start : 1,
-        items: items.map((it) => listItem(it, depth)),
+        items: items.map((it) => {
+          // One cut for the whole item, so its lines keep their indentation relative to each other
+          // (code in a fence above all): the item's text column, or less where its lines sit left of it.
+          const cut = Math.min(it.col, it.least);
+          return listItem([it.text, ...it.rest.map((l) => dedent(l, cut))], depth);
+        }),
       });
       continue;
     }
