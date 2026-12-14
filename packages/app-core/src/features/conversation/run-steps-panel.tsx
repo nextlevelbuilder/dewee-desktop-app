@@ -98,7 +98,10 @@ function RunStepsBody({ runId }: { runId: string }) {
         error={shown.error}
         onRetry={shown.retry}
         busy={shown.busy}
-        empty={t("empty")}
+        // The server answers not_found when no entry is visible, so an answer with none left
+        // means every entry it sent was unreadable; with only the run's start and end, none
+        // of them is a step.
+        empty={timeline.data?.items.length === 0 ? t("unreadable") : t("empty")}
         notFound={notFound}
         more={timeline.data?.more}
       />

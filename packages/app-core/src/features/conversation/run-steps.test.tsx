@@ -235,12 +235,25 @@ describe("an agent reply's steps", () => {
   });
 
   it("says when no steps are recorded, from an empty answer and from not_found, and checks again", async () => {
-    setup({ "run.timeline.get": () => ({ items: [] }) });
+    // Only the run's start and end: recorded, but none of it is a step.
+    const ends = { items: TIMELINE.items.filter((i) => i.item_type === "run.status") };
+    setup({ "run.timeline.get": () => ends });
     await flush(50);
     await ask();
     fireEvent.click(screen.getByRole("button", { name: "View steps" }));
     await flush(50);
-    expect(await screen.findByText("Dewee recorded no steps for this reply.")).toBeTruthy();
+    expect(await screen.findByText("Dewee recorded no steps for this reply beyond starting and finishing it.")).toBeTruthy();
+    cleanup();
+    discardUnsettled();
+
+    // An answer whose every entry was unreadable (the server never answers with none): not "no steps".
+    setup({ "run.timeline.get": () => ({ items: [{ seq: 1, item_type: "tool.call" }] }) });
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    expect(await screen.findByText("Dewee answered, but none of the steps it sent could be read here.")).toBeTruthy();
+    expect(screen.queryByText(/recorded no steps/)).toBeNull();
     cleanup();
     discardUnsettled();
 
