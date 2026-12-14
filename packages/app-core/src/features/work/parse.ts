@@ -77,6 +77,14 @@ export function parseApprovalList(payload: unknown): Approval[] {
     .filter((a): a is Approval => a !== null);
 }
 
+/**
+ * Whether a list answer says the server holds more items than it carries (`more`), so a screen
+ * can say the list is cut off. Absent means no.
+ */
+export function listHasMore(payload: unknown): boolean {
+  return rec(payload)?.more === true;
+}
+
 /** A decision is confirmed only by an explicit `resolved: true` answer. */
 export function isResolved(payload: unknown): boolean {
   return rec(payload)?.resolved === true;

@@ -8,7 +8,15 @@ import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
-import { isResolved, type NativeState, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
+import {
+  isResolved,
+  listHasMore,
+  type NativeState,
+  parseApprovalList,
+  parseNativeTask,
+  parseNativeTaskList,
+  parseNativeTaskOne,
+} from "./parse";
 import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
 
 /**
@@ -313,6 +321,22 @@ export const canQuery = (a: Availability) => a === "live" || a === "demo";
 // Each read returns its key with the result, so a Try again held in place (`useRetryInPlace`)
 // belongs to this session's read.
 
+/** A list read as it is cached: its items, and whether the server holds more than it carries. */
+interface Listed<T> {
+  items: T[];
+  more: boolean;
+}
+
+const listed = <T>(parse: (raw: unknown) => T[], raw: unknown): Listed<T> => ({ items: parse(raw), more: listHasMore(raw) });
+
+/** A list read as screens use it: `data` is the items, and `more` says the list is cut off. */
+function withMore<Q extends { data: Listed<unknown> | undefined }, K extends readonly unknown[]>(
+  query: Q,
+  queryKey: K,
+): Omit<Q, "data"> & { data: NonNullable<Q["data"]>["items"] | undefined; more: boolean; queryKey: K } {
+  return { ...query, data: query.data?.items, more: query.data?.more === true, queryKey };
+}
+
 export function useApprovals(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
@@ -322,9 +346,9 @@ export function useApprovals(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async (ctx) => parseApprovalList(await transport.request("exec.approval.list", {}, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseApprovalList, await transport.request("exec.approval.list", {}, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 /**
@@ -374,9 +398,9 @@ export function useNativeTasks(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async (ctx) => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseNativeTaskList, await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 export function useNativeTask(taskId: string, enabled: boolean) {
@@ -450,9 +474,9 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!teamId,
-    queryFn: async (ctx) => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseTeamTaskList, await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {

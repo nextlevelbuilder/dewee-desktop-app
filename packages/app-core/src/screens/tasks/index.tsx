@@ -1,3 +1,4 @@
+import { WORK_LIST_LIMIT } from "@dewee/core";
 import { Chip, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -129,6 +130,11 @@ export default function TasksScreen() {
         </div>
       </div>
       <div className="tile-band thin" aria-hidden="true" />
+      {(approvals.more || native.more || teamTasks.more) && (
+        <p className="small muted" style={{ margin: 0 }}>
+          {tw("listCapped", { n: WORK_LIST_LIMIT })}
+        </p>
+      )}
       {!tasksOn && (
         <StateNotice
           title={t("tasksOffTitle")}

@@ -2,6 +2,7 @@
 import type { ClientMethod } from "@dewee/core";
 import { cleanup, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import InboxScreen from "../../screens/inbox";
 import McpTaskScreen from "../../screens/mcp-task";
 import TasksScreen from "../../screens/tasks";
 import { expectBlocked, renderScreen } from "./test-utils";
@@ -17,6 +18,48 @@ const TASK = {
 };
 
 afterEach(() => cleanup());
+
+describe("work lists cut off by the page size", () => {
+  const CAPPED = "Each list here shows at most 100 items, so some may be missing.";
+
+  it("says the board may be missing items when the server holds more tasks", async () => {
+    renderScreen(TasksScreen, {
+      path: "/tasks",
+      capabilities: { tasks: "live", "team-tasks": "gated", approvals: "live" },
+      handlers: {
+        "exec.approval.list": () => ({ pending: [], more: false }),
+        "native_task.list": () => ({ tasks: [TASK], more: true }),
+      },
+    });
+    expect(await screen.findByText("Restock report")).toBeTruthy();
+    expect(screen.getByText(CAPPED)).toBeTruthy();
+  });
+
+  it("says nothing about a cut-off list when every item is shown", async () => {
+    renderScreen(TasksScreen, {
+      path: "/tasks",
+      capabilities: { tasks: "live", "team-tasks": "gated", approvals: "live" },
+      handlers: {
+        "exec.approval.list": () => ({ pending: [], more: false }),
+        "native_task.list": () => ({ tasks: [TASK], more: false }),
+      },
+    });
+    expect(await screen.findByText("Restock report")).toBeTruthy();
+    expect(screen.queryByText(CAPPED)).toBeNull();
+  });
+
+  it("says the Inbox may be missing requests when the server holds more approvals", async () => {
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: { tasks: "live", approvals: "live", inbox: "live" },
+      handlers: {
+        "exec.approval.list": () => ({ pending: [], more: true }),
+        "native_task.list": () => ({ tasks: [], more: false }),
+      },
+    });
+    expect(await screen.findByText(CAPPED)).toBeTruthy();
+  });
+});
 
 describe("work features the server does not offer", () => {
   it("reads no team tasks while the work group's teams entry is off", async () => {

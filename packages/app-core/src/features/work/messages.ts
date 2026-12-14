@@ -99,7 +99,8 @@ export const workMessages = defineMessages({
     addReason: "Add a reason to deny this request.",
     reasonTooLong: "Shorten the reason to {max} characters or fewer.",
     approveOffNotAllowed: "Dewee doesn't allow approving this request from this app. You can still deny it.",
-    approveOffPriorUnknown: "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.",
+    approveOffPriorUnknown:
+      "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.",
     unreadable: "This reply couldn't be read",
     unreadableBody: "Dewee sent something this version of the app can't read. Updating the app usually fixes this.",
     rejectedBody: "Dewee turned this request down, so trying again won't help. If it keeps happening, ask a workspace admin.",
@@ -117,6 +118,7 @@ export const workMessages = defineMessages({
     requestedByYou: "You",
     agentReason: "Agent's reason",
     expectedEffects: "What it changes",
+    listCapped: "Each list here shows at most {n} items, so some may be missing.",
   },
   vi: {
     "status.approval": "Phê duyệt",
@@ -233,5 +235,6 @@ export const workMessages = defineMessages({
     requestedByYou: "Bạn",
     agentReason: "Lý do của agent",
     expectedEffects: "Điều sẽ thay đổi",
+    listCapped: "Mỗi danh sách ở đây hiển thị tối đa {n} mục nên có thể còn thiếu một số mục.",
   },
 });

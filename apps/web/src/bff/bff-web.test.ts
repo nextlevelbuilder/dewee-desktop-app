@@ -1226,7 +1226,7 @@ describe("transport", () => {
   it("reads the person's own tasks, team tasks and run steps in the shapes the screens read", async () => {
     const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
     const { parts, bff } = await boot({
-      [`GET ${WS}/tasks?mine=true&limit=100`]: () => Response.json({ tasks: [task], has_more: false }),
+      [`GET ${WS}/tasks?mine=true&limit=100`]: () => Response.json({ tasks: [task], has_more: true }),
       [`GET ${WS}/tasks/${DOC}`]: () => Response.json({ task }),
       [`GET ${WS}/teams`]: () => Response.json({ teams: [{ id: DOC, name: "Ops" }] }),
       [`GET ${WS}/teams/${DOC}/tasks?filter=all&limit=100`]: () =>
@@ -1237,10 +1237,14 @@ describe("transport", () => {
     const t = parts.parts.transport;
     expect(await t.request("native_task.list", { limit: 100 })).toEqual({
       tasks: [expect.objectContaining({ task_id: DOC, parent_agent_key: "writer" })],
+      more: true,
     });
     expect(await t.request("native_task.get", { taskId: DOC })).toMatchObject({ task_id: DOC });
     expect(await t.request("teams.list", {})).toEqual({ teams: [{ id: DOC, name: "Ops" }] });
-    expect(await t.request("teams.tasks.list", { teamId: DOC })).toEqual({ tasks: [expect.objectContaining({ id: DOC, team_id: DOC })] });
+    expect(await t.request("teams.tasks.list", { teamId: DOC })).toEqual({
+      tasks: [expect.objectContaining({ id: DOC, team_id: DOC })],
+      more: false,
+    });
     expect(await t.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "" }],
     });

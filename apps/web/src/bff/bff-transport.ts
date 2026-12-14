@@ -65,6 +65,7 @@ import {
   takeFrame,
   traceIdOf,
   uploadOfParams,
+  WORK_LIST_LIMIT,
   workTaskIdOf,
   workTeamIdOf,
 } from "@dewee/core";
@@ -346,7 +347,7 @@ export class BffTransport implements Transport {
       case "exec.approval.list": {
         const ws = await this.workspacePath(fresh);
         const read = (scope: string) =>
-          this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=100`, undefined, signal);
+          this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=${WORK_LIST_LIMIT}`, undefined, signal);
         return (await readApprovalsAs(read, mapApprovalList)) as T;
       }
       // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
@@ -359,7 +360,7 @@ export class BffTransport implements Transport {
         return mapApprovalDecision(kind, await this.client.json("POST", path, body, undefined, { idempotencyKey })) as T;
       }
       case "native_task.list": {
-        const path = `${await this.workspacePath(fresh)}/tasks?mine=true&limit=100`;
+        const path = `${await this.workspacePath(fresh)}/tasks?mine=true&limit=${WORK_LIST_LIMIT}`;
         return mapNativeTaskList(await this.client.json("GET", path, undefined, signal)) as T;
       }
       case "native_task.get": {
@@ -370,7 +371,7 @@ export class BffTransport implements Transport {
         return mapWorkTeams(await this.client.json("GET", `${await this.workspacePath(fresh)}/teams`, undefined, signal)) as T;
       case "teams.tasks.list": {
         const team = workTeamIdOf(raw);
-        const path = `${await this.workspacePath(fresh)}/teams/${team}/tasks?filter=all&limit=100`;
+        const path = `${await this.workspacePath(fresh)}/teams/${team}/tasks?filter=all&limit=${WORK_LIST_LIMIT}`;
         return mapWorkTeamTasks(await this.client.json("GET", path, undefined, signal), team) as T;
       }
       case "teams.tasks.get": {

@@ -127,9 +127,23 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
   };
 }
 
-/** An approvals page as the Gateway's `{pending}` list the screens read. */
-export function mapApprovalList(raw: unknown, canDecide: boolean): { pending: Record<string, unknown>[] } {
-  return { pending: list(raw, "approvals").flatMap((a) => nonNull(mapApproval(a, canDecide))) };
+/**
+ * The most items one work list read asks for. A host reads one page of that size, and `more`
+ * says the server holds items beyond it, so a screen can say the list is cut off.
+ */
+export const WORK_LIST_LIMIT = 100;
+
+/**
+ * An approvals page as the Gateway's `{pending}` list the screens read. `more`: the server's
+ * `total` counts more approvals than this page carries.
+ */
+export function mapApprovalList(raw: unknown, canDecide: boolean): { pending: Record<string, unknown>[]; more: boolean } {
+  const page = list(raw, "approvals");
+  const total = isRec(raw) ? raw.total : undefined;
+  return {
+    pending: page.flatMap((a) => nonNull(mapApproval(a, canDecide))),
+    more: typeof total === "number" && total > page.length,
+  };
 }
 
 /** One approval (`{approval}`), or null when the answer is not one. */
@@ -182,8 +196,9 @@ function mapNativeTask(raw: unknown): Record<string, unknown> | null {
   };
 }
 
-export function mapNativeTaskList(raw: unknown): { tasks: Record<string, unknown>[] } {
-  return { tasks: list(raw, "tasks").flatMap((t) => nonNull(mapNativeTask(t))) };
+/** The person's tasks; `more` is the server's `has_more`. */
+export function mapNativeTaskList(raw: unknown): { tasks: Record<string, unknown>[]; more: boolean } {
+  return { tasks: list(raw, "tasks").flatMap((t) => nonNull(mapNativeTask(t))), more: isRec(raw) && raw.has_more === true };
 }
 
 /** One task (`{task}`) as the native task itself, or an empty object the screen reads as unreadable. */
@@ -215,8 +230,13 @@ function mapTeamTask(raw: unknown, teamId: string): Record<string, unknown> | nu
   };
 }
 
-export function mapWorkTeamTasks(raw: unknown, teamId: string): { tasks: Record<string, unknown>[] } {
-  return { tasks: list(raw, "tasks").flatMap((t) => nonNull(mapTeamTask(t, teamId))) };
+/**
+ * One team's tasks. The server sends no count for them, so `more` marks a full page: there may be
+ * more beyond it.
+ */
+export function mapWorkTeamTasks(raw: unknown, teamId: string): { tasks: Record<string, unknown>[]; more: boolean } {
+  const page = list(raw, "tasks");
+  return { tasks: page.flatMap((t) => nonNull(mapTeamTask(t, teamId))), more: page.length >= WORK_LIST_LIMIT };
 }
 
 export function mapWorkTeamTask(raw: unknown, teamId: string): { task: Record<string, unknown> | null } {

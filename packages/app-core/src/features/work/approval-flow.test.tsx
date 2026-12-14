@@ -417,7 +417,15 @@ describe("approval decision flow", () => {
   });
 
   it.each([
-    { name: "a relayed conflict", error: () => new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict", reason: "approval_prior_outcome_unknown" } }) },
+    {
+      name: "a relayed conflict",
+      error: () =>
+        new RpcError({
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relayCode: "approval_conflict", reason: "approval_prior_outcome_unknown" },
+        }),
+    },
     { name: "a bare precondition", error: () => new RpcError({ code: "FAILED_PRECONDITION", message: "earlier attempt" }) },
   ])("offers only Deny after an earlier attempt may have run ($name)", async ({ error }) => {
     const approve = vi.fn(() => {
@@ -435,7 +443,11 @@ describe("approval decision flow", () => {
     expect(screen.queryByText(/approving it again/)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
     const approveButton = screen.getByRole("button", { name: "Approve once…" });
-    expectBlocked(approveButton, "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.", request);
+    expectBlocked(
+      approveButton,
+      "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.",
+      request,
+    );
     expect(screen.queryByRole("button", { name: "Approve and run once" })).toBeNull();
     expect(approve).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Deny…" }));

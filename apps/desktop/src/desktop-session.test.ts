@@ -1078,16 +1078,18 @@ describe("desktop chat over the relay", () => {
     const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
     const host = fakeHost({
       auth_session: ready(),
-      client_work_tasks: () => ({ tasks: [task], has_more: false }),
+      client_work_tasks: () => ({ tasks: [task], has_more: true }),
       client_team_tasks: () => ({ tasks: [{ id: DOC, identifier: "T-1", subject: "x", status: "in_progress" }] }),
       client_run_timeline: () => ({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call", created_at: "t" }], has_more: false }),
     });
     const { transport } = await createDesktopSession(host.bridge);
     expect(await transport.request("native_task.list", { limit: 100 })).toEqual({
       tasks: [expect.objectContaining({ task_id: DOC, parent_agent_key: "writer" })],
+      more: true,
     });
     expect(await transport.request("teams.tasks.list", { teamId: DOC })).toEqual({
       tasks: [expect.objectContaining({ id: DOC, team_id: DOC })],
+      more: false,
     });
     expect(await transport.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "t" }],

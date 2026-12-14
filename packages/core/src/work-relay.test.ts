@@ -11,6 +11,7 @@ import {
   mapWorkTeamTasks,
   readApprovalsAs,
   runTimelineOf,
+  WORK_LIST_LIMIT,
   workTaskIdOf,
 } from "./work-relay";
 import { APPROVALS_QUERY, approvalDecisionBody, isApprovalId, isRunId, TASKS_QUERY, workQuery } from "./work-routes";
@@ -122,6 +123,18 @@ describe("work answers", () => {
       id: "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa",
       canDecide: false,
     });
+  });
+
+  it("says when a list holds more than the page it carries", () => {
+    expect(mapApprovalList({ approvals: [wireApproval()], total: 1 }, true).more).toBe(false);
+    expect(mapApprovalList({ approvals: [wireApproval()], total: 140 }, true).more).toBe(true);
+    expect(mapApprovalList({ approvals: [wireApproval()] }, true).more).toBe(false);
+    expect(mapNativeTaskList({ tasks: [], has_more: true }).more).toBe(true);
+    expect(mapNativeTaskList({ tasks: [] }).more).toBe(false);
+    const team = (n: number) => ({ tasks: Array.from({ length: n }, () => ({ id: TASK, subject: "x", status: "in_progress" })) });
+    // Team tasks carry no count: a full page may have more beyond it.
+    expect(mapWorkTeamTasks(team(WORK_LIST_LIMIT - 1), KEY).more).toBe(false);
+    expect(mapWorkTeamTasks(team(WORK_LIST_LIMIT), KEY).more).toBe(true);
   });
 
   it("confirms a decision only when the approval now carries it", () => {
