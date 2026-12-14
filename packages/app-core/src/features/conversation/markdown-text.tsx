@@ -271,8 +271,12 @@ export function safeHref(raw: string): string | undefined {
 // never open or close inside a word or a file name: foo__bar__baz, snake_case and
 // __init__.py stay as typed (GitHub would bold "init" in the last). A bare __init__ in
 // prose is still bold, as on GitHub.
+// A backslash keeps the mark after it as typed (\*not italic\*), for the marks this grammar
+// acts on only, and not inside a Windows path: a word that has a drive (C:) or a backslash
+// before a letter or digit (D:\www\_tmp, \\server\share) keeps every backslash. A relative
+// path whose only backslashes come before a mark (logs\*.log) still loses them.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|(?<!\w)__(?!\s)([^_\n]+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<!\w)_(?!\s)([^_\n]+)(?<!\s)_(?!\w|[./-]\w)/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|(?<!\w)__(?!\s)([^_\n]+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<!\w)_(?!\s)([^_\n]+)(?<!\s)_(?!\w|[./-]\w)|(?<![A-Za-z]:\S{0,256}|\\[A-Za-z0-9]\S{0,256})\\([\\`*_~\[\]])(?!\S{0,256}\\[A-Za-z0-9])/;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
@@ -312,6 +316,7 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
         );
       } else if (m[5] ?? m[6]) out.push(<strong key={key}>{render((m[5] ?? m[6]) as string, depth + 1)}</strong>);
       else if (m[7]) out.push(<s key={key}>{render(m[7], depth + 1)}</s>);
+      else if (m[10]) out.push(<Fragment key={key}>{m[10]}</Fragment>);
       else out.push(<em key={key}>{render((m[8] ?? m[9]) as string, depth + 1)}</em>);
       rest = rest.slice(m.index + m[0].length);
     }
