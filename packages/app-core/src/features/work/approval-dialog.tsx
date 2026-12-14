@@ -131,6 +131,10 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         <Row label={t("folder")} value={approval.cwd} mono />
         <Row label={t("rule")} value={approval.rule} />
         <Row label={t("risk")} value={approval.riskClass ? (riskKey ? t(riskKey) : t("riskOther")) : undefined} />
+        {/* A read-only request is one this person asked for; a decider's is named only by id, below. */}
+        <Row label={t("requestedBy")} value={approval.canDecide ? undefined : t("requestedByYou")} />
+        <Row label={t("agentReason")} value={approval.requestReason} />
+        <Row label={t("expectedEffects")} value={approval.expectedEffects} />
       </dl>
       <div className="col" style={{ gap: 4 }}>
         <span className="small muted">{t("command")}</span>
@@ -149,6 +153,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
           { label: t("idApproval"), value: approval.id },
           { label: t("idAgent"), value: approval.agentId },
           { label: t("idRisk"), value: approval.riskClass },
+          { label: t("idRequester"), value: approval.requesterUserId },
         ]}
       />
 

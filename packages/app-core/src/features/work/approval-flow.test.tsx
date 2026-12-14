@@ -59,12 +59,27 @@ describe("approval detail for deciders and requesters", () => {
     const approve = vi.fn();
     const deny = vi.fn();
     renderInbox({
-      "exec.approval.list": () => ({ pending: [{ ...APPROVAL, canDecide: false }] }),
+      "exec.approval.list": () => ({
+        pending: [
+          {
+            ...APPROVAL,
+            canDecide: false,
+            requestReason: "The supplier asked for a quote today",
+            expectedEffects: "Emails quote 142 to the supplier",
+            requesterUserId: "user-7",
+          },
+        ],
+      }),
       "exec.approval.approve": approve,
       "exec.approval.deny": deny,
     });
     const dialog = await openApproval();
     expect(within(dialog).getByText("Waiting for a decision")).toBeTruthy();
+    // What the agent said it needs and changes, and who asked, as the person reads them.
+    expect(within(dialog).getByText("The supplier asked for a quote today")).toBeTruthy();
+    expect(within(dialog).getByText("Emails quote 142 to the supplier")).toBeTruthy();
+    expect(within(dialog).getByText("You")).toBeTruthy();
+    expect(within(dialog).getByText("user-7")).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Approve once…" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Deny…" })).toBeNull();
     expect(approve).not.toHaveBeenCalled();

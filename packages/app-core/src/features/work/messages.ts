@@ -111,6 +111,11 @@ export const workMessages = defineMessages({
     "risk.external_send": "Sends outside the workspace",
     riskOther: "Needs your review",
     idRisk: "Risk class",
+    idRequester: "Requested by",
+    requestedBy: "Requested by",
+    requestedByYou: "You",
+    agentReason: "Agent's reason",
+    expectedEffects: "What it changes",
   },
   vi: {
     "status.approval": "Phê duyệt",
@@ -222,5 +227,10 @@ export const workMessages = defineMessages({
     "risk.external_send": "Gửi ra ngoài không gian làm việc",
     riskOther: "Cần bạn xem xét",
     idRisk: "Loại rủi ro",
+    idRequester: "Người yêu cầu",
+    requestedBy: "Người yêu cầu",
+    requestedByYou: "Bạn",
+    agentReason: "Lý do của agent",
+    expectedEffects: "Điều sẽ thay đổi",
   },
 });

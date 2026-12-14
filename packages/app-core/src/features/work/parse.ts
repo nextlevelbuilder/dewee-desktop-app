@@ -36,6 +36,12 @@ export interface Approval {
   canDecide: boolean;
   /** The server says the request expired (its own clock, not this device's). */
   expired: boolean;
+  /** Why the agent asks, in its own words, when it said. */
+  requestReason?: string;
+  /** What the agent says the command will change, when it said. */
+  expectedEffects?: string;
+  /** Who asked, as the server's user id (no name is served with it). */
+  requesterUserId?: string;
 }
 
 export function parseApproval(v: unknown): Approval | null {
@@ -59,6 +65,9 @@ export function parseApproval(v: unknown): Approval | null {
     commandHash: str(r.commandHash),
     canDecide: r.canDecide !== false,
     expired: r.expired === true || r.status === "expired",
+    requestReason: opt(r.requestReason),
+    expectedEffects: opt(r.expectedEffects),
+    requesterUserId: opt(r.requesterUserId),
   };
 }
 
