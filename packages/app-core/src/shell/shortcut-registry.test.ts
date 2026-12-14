@@ -46,6 +46,14 @@ describe("the global shortcut registry", () => {
     expect(conflicts[0]?.b).toMatch(/^filter/);
   });
 
+  it("leaves a reserved key alone when the binding adds Shift, since browsers match Shift exactly", () => {
+    expect(() => defineShortcuts({ a: bind("Mod+Shift+L") })).not.toThrow();
+    expect(() => defineShortcuts({ a: bind("Mod+L") })).toThrow(/reserved Mod\+L/);
+    // Without Shift named, our listener would also take the reserved Mod+Shift+T.
+    const takesShifted = findShortcutConflicts({ a: bind("Mod+T") }).map((c) => c.b);
+    expect(takesShifted).toContain("reserved Mod+Shift+T (browser: reopen closed tab)");
+  });
+
   it("refuses browser and desktop-menu keys, and duplicates written differently", () => {
     expect(() => defineShortcuts({ a: bind("Mod+W") })).toThrow(/reserved Mod\+W/);
     expect(() => defineShortcuts({ a: bind("Mod+Q") })).toThrow(/Quit/);

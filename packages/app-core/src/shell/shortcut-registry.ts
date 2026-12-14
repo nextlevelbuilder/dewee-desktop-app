@@ -1,4 +1,4 @@
-import { matchesShortcut, type ShortcutPlatform, shortcutsCollide } from "@dewee/ui";
+import { matchesShortcut, parseShortcut, type ShortcutPlatform, shortcutsCollide } from "@dewee/ui";
 import { STOP_SHORTCUT } from "./device-control";
 import type { shellMessages } from "./messages";
 
@@ -60,16 +60,21 @@ const PLATFORMS: readonly ShortcutPlatform[] = ["mac", "other"];
  * Every pair of entries one key press would fire together, on macOS or elsewhere, judged
  * as `matchesShortcut` judges events (see `shortcutsCollide`). Bindings are checked against
  * each other and against the reserved keys; reserved keys are not checked among themselves.
+ * Browsers match Shift exactly, so a binding that names Shift ("Mod+Shift+L") leaves a
+ * reserved key without it ("Mod+L") alone; the reverse is still a conflict, because our
+ * listener ignores an unnamed Shift and would take the reserved key.
  */
 export function findShortcutConflicts(
   bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner">>>,
   reserved: readonly ReservedShortcut[] = RESERVED_SHORTCUTS,
 ): ShortcutConflict[] {
-  const named = Object.entries(bindings).map(([id, b]) => ({ name: `${id} (${b.keys}, ${b.owner})`, keys: b.keys }));
-  const fixed = reserved.map((r) => ({ name: `reserved ${r.keys} (${r.owner})`, keys: r.keys }));
+  const shifted = (keys: string) => parseShortcut(keys).modifiers.has("shift");
+  const named = Object.entries(bindings).map(([id, b]) => ({ name: `${id} (${b.keys}, ${b.owner})`, keys: b.keys, reserved: false }));
+  const fixed = reserved.map((r) => ({ name: `reserved ${r.keys} (${r.owner})`, keys: r.keys, reserved: true }));
   const conflicts: ShortcutConflict[] = [];
   named.forEach((x, i) => {
     for (const y of [...named.slice(i + 1), ...fixed]) {
+      if (y.reserved && shifted(x.keys) && !shifted(y.keys)) continue;
       const platform = PLATFORMS.find((p) => shortcutsCollide(x.keys, y.keys, p));
       if (platform) conflicts.push({ a: x.name, b: y.name, platform });
     }
