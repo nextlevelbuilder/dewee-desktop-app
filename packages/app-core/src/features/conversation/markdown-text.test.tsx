@@ -281,6 +281,15 @@ describe("markdown blocks", () => {
     expect(container.querySelector("li.md-task strong")?.textContent).toBe("fix");
   });
 
+  it("keeps a task's label on its mark's line when the task holds a nested list", () => {
+    const { container } = md("- [ ] parent\n  - child\n- [x] done");
+    const task = container.querySelector("ul > li.md-task") as HTMLElement;
+    expect(task.querySelector(":scope > p")).toBeNull();
+    expect([...task.childNodes].map((n) => n.nodeName)).toEqual(["SPAN", "SPAN", "#text", "UL"]);
+    expect(task.childNodes[2]?.textContent).toBe("parent");
+    expect(task.querySelector(":scope > ul > li")?.textContent).toBe("child");
+  });
+
   it("nests lists by indentation and holds blocks inside list items and quotes", () => {
     const { container } = md("1. first\n   - sub a\n   - sub b\n2. second\n  continued\n\n> **quoted**\n> - one\n> - two\n>\n> > deeper");
     expect(container.querySelectorAll("ol > li")).toHaveLength(2);

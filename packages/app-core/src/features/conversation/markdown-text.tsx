@@ -402,6 +402,17 @@ function ItemView({ item, names, id }: { item: ListItem; names: string[]; id: st
     only?.t === "p" ? <Inline text={only.text} names={names} /> : <Blocks blocks={item.blocks} names={names} prefix={`${id}.`} />;
   if (!item.task) return <li style={{ whiteSpace: "pre-wrap" }}>{body}</li>;
   const done = item.task === "done";
+  // The label sits on the mark's line; anything under it (a nested list, code) follows below.
+  const [lead, ...rest] = item.blocks;
+  const label =
+    lead?.t === "p" ? (
+      <>
+        <Inline text={lead.text} names={names} />
+        {rest.length > 0 && <Blocks blocks={rest} names={names} prefix={`${id}.`} />}
+      </>
+    ) : (
+      body
+    );
   // A read-only mark, not a checkbox: ticking it here would change nothing anywhere.
   return (
     <li className="md-task" style={{ whiteSpace: "pre-wrap" }}>
@@ -409,7 +420,7 @@ function ItemView({ item, names, id }: { item: ListItem; names: string[]; id: st
         {done && <Icon name="check" size={12} strokeWidth={2.4} />}
       </span>
       <span className="sr">{done ? t("taskDone") : t("taskOpen")} </span>
-      {body}
+      {label}
     </li>
   );
 }
