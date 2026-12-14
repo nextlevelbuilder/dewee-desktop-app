@@ -400,6 +400,10 @@ pub const NO_ANSWER: &str = "no_answer";
 /// Relay code of a call whose answer came but could not be read (see `map_api_error`).
 pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
 
+/// Relay code of a side effect this host refused itself before sending anything (its params
+/// were not ones the server takes), so the app never presents it as the server's refusal.
+pub const NOT_SENT: &str = "not_sent";
+
 /// What a relay call is. Only a read can be cancelled; a side effect that was sent
 /// cannot be withdrawn, so it has no way to take a cancel.
 enum Call<'a> {
@@ -1875,8 +1879,11 @@ impl SessionManager {
 
     /// Approve or deny one approval (`POST …/approvals/{id}/approve|deny`): a side effect the
     /// server takes only from a workspace owner or admin who manages tasks. The body is
-    /// `{command_hash, reason?}` (`approval_decision_body`: a deny needs a reason), never
-    /// `confirm_unknown_outcome`, and the key is the person's one confirmed decision's UUID. It is
+    /// `{command_hash, reason?}`, or `{reason?}` for a workflow approval served without a hash
+    /// (proposed: the upstream route does not take it yet), under `approval_decision_body` (a
+    /// deny needs a reason), never `confirm_unknown_outcome`, and
+    /// the key is the person's one confirmed decision's UUID. Params this host refuses carry the
+    /// `not_sent` relay code: nothing reached the server. It is
     /// sent once: only a 401 sends it again, with a fresh token, as the same account and under
     /// the same key. A conflict (409 `approval_conflict` or `approval_expired`) keeps its reason
     /// code (`details.reason`).
@@ -1884,21 +1891,27 @@ impl SessionManager {
         &self,
         request: &ApprovalDecisionRequest,
     ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
         if !valid_approval_id(&request.approval_id) {
-            return Err(ClientError::invalid("invalid approval id"));
+            return Err(not_sent("invalid approval id"));
         }
         if !valid_document_id(&request.idempotency_key) {
-            return Err(ClientError::invalid("invalid idempotency key"));
+            return Err(not_sent("invalid idempotency key"));
         }
         let decision = match request.decision.as_str() {
             "approve" | "deny" => request.decision.as_str(),
-            _ => return Err(ClientError::invalid("invalid decision")),
+            _ => return Err(not_sent("invalid decision")),
         };
-        let body =
-            approval_decision_body(decision, &request.command_hash, request.reason.as_deref())
-                .ok_or_else(|| ClientError::invalid("invalid decision body"))?;
+        let body = approval_decision_body(
+            decision,
+            request.command_hash.as_deref(),
+            request.approval_type.as_deref(),
+            request.reason.as_deref(),
+        )
+        .ok_or_else(|| not_sent("invalid decision body"))?;
         let tail = format!("approvals/{}/{decision}", request.approval_id);
-        let path = workspace_path(&request.workspace_id, &tail)?;
+        let path = workspace_path(&request.workspace_id, &tail)
+            .map_err(|error| error.with_relay_code(NOT_SENT))?;
         let api = &self.host.api;
         let key = request.idempotency_key.as_str();
         self.call(Call::SideEffect, |issuer, token| {
@@ -2710,7 +2723,11 @@ pub struct ApprovalDecisionRequest {
     /// `approve` or `deny`.
     pub decision: String,
     /// The reviewed command's hash, so the server refuses the decision when the command changed.
-    pub command_hash: String,
+    /// Absent only for a workflow approval the server serves without one (`approval_type`).
+    pub command_hash: Option<String>,
+    /// `workflow_node` or `workflow_publish`, named in place of a hash the server never served.
+    /// Checked here and never forwarded.
+    pub approval_type: Option<String>,
     pub reason: Option<String>,
     /// The key of the person's one confirmed decision, a UUID made in the app.
     pub idempotency_key: String,
@@ -2780,20 +2797,35 @@ fn valid_run_id(value: &str) -> bool {
 const COMMAND_HASH_MAX: usize = 256;
 const DECISION_REASON_MAX: usize = 1000;
 
+/// The approval types the server serves without a command or `command_hash`
+/// (`WORKFLOW_APPROVAL_TYPES` in packages/core/src/work-routes.ts).
+const WORKFLOW_APPROVAL_TYPES: [&str; 2] = ["workflow_node", "workflow_publish"];
+
 /// The decision body to forward, under the rule of `approvalDecisionBody` in
 /// packages/core/src/work-routes.ts: a printable ASCII `command_hash` of at most 256, taken as
-/// given; a reason trimmed (as ECMAScript `trim` does), at most 1000 code points, with no control
-/// character but a line break or tab, and required to deny. `None` when it is not one.
+/// given, required unless `approval_type` names a workflow approval (then none is forwarded, nor
+/// the type); a type, when given, is one of those; a reason trimmed (as ECMAScript `trim` does),
+/// at most 1000 code points, with no control character but a line break or tab, and required to
+/// deny. `None` when it is not one.
 fn approval_decision_body(
     decision: &str,
-    command_hash: &str,
+    command_hash: Option<&str>,
+    approval_type: Option<&str>,
     reason: Option<&str>,
 ) -> Option<Value> {
-    if command_hash.is_empty()
-        || command_hash.len() > COMMAND_HASH_MAX
-        || !command_hash.bytes().all(|b| (0x21..=0x7e).contains(&b))
-    {
+    if approval_type.is_some_and(|t| !WORKFLOW_APPROVAL_TYPES.contains(&t)) {
         return None;
+    }
+    match command_hash {
+        None if approval_type.is_none() => return None,
+        Some(hash)
+            if hash.is_empty()
+                || hash.len() > COMMAND_HASH_MAX
+                || !hash.bytes().all(|b| (0x21..=0x7e).contains(&b)) =>
+        {
+            return None;
+        }
+        _ => {}
     }
     let reason = reason
         .unwrap_or("")
@@ -2802,11 +2834,17 @@ fn approval_decision_body(
     if reason.chars().any(control) || reason.chars().count() > DECISION_REASON_MAX {
         return None;
     }
-    match (decision, reason.is_empty()) {
-        ("deny", true) => None,
-        (_, true) => Some(json!({ "command_hash": command_hash })),
-        _ => Some(json!({ "command_hash": command_hash, "reason": reason })),
+    if decision == "deny" && reason.is_empty() {
+        return None;
     }
+    let mut body = serde_json::Map::new();
+    if let Some(hash) = command_hash {
+        body.insert("command_hash".to_owned(), json!(hash));
+    }
+    if !reason.is_empty() {
+        body.insert("reason".to_owned(), json!(reason));
+    }
+    Some(Value::Object(body))
 }
 
 fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {

@@ -1,3 +1,4 @@
+import { isWorkflowApprovalType } from "@dewee/core";
 import { clampPct, list, opt, rec, str, toDate, WireError } from "./wire";
 
 /**
@@ -7,14 +8,42 @@ import { clampPct, list, opt, rec, str, toDate, WireError } from "./wire";
 
 // ---- exec.approval.list ----------------------------------------------------
 
+/**
+ * What a workflow approval is about, from the evidence the server records with it. A workflow's
+ * approval node records its workflow, version, run and step; a publish records the workflow, how
+ * many steps it has, which of them have side effects, and the agent that asked when one did. No
+ * workflow name is served for a step: the approval's title is the step's own.
+ */
+export interface WorkflowApproval {
+  kind: "step" | "publish";
+  workflowId?: string;
+  version?: string;
+  runId?: string;
+  /** The step's id in the workflow (an approval node). */
+  step?: string;
+  /** How many steps the draft to publish has. */
+  stepCount?: string;
+  /** The draft's steps that act outside the workflow, comma-separated as served. */
+  sideEffectSteps?: string;
+  /** The agent that asked to publish, when an agent did. */
+  requestedByAgentId?: string;
+}
+
 export interface Approval {
   id: string;
-  /** Redacted one-line summary of what will run. */
+  /** Redacted one-line summary of what will run, or a workflow approval's title. */
   summary: string;
-  /** Full redacted command; empty when the server cannot show it faithfully. */
+  /** Full redacted command; empty when the server cannot show it faithfully, and for a workflow approval. */
   command: string;
-  /** False when the full command is not available: approve is refused server-side. */
+  /**
+   * The server's `approve_allowed`. A command's approval also needs its full command shown; a
+   * workflow approval has none and follows the server alone.
+   */
   canApprove: boolean;
+  /** The server's `approval_type` (`exec_shell`, `workflow_node`, `workflow_publish`, …); empty when not sent. */
+  approvalType: string;
+  /** Set for a workflow approval (`workflow_node` or `workflow_publish`). */
+  workflow?: WorkflowApproval;
   agentId: string;
   riskClass: string;
   status: string;
@@ -44,16 +73,47 @@ export interface Approval {
   requesterUserId?: string;
 }
 
+/**
+ * Who asked, as far as the served fields say: an agent when the server names one (`agent_id`, or
+ * the agent a publish records), a person when only their user id is served, otherwise unknown.
+ */
+export type Requester = "agent" | "person" | "unknown";
+
+export function requesterOf(a: Pick<Approval, "agentId" | "requesterUserId" | "workflow">): Requester {
+  if (a.agentId || a.workflow?.requestedByAgentId) return "agent";
+  if (a.requesterUserId) return "person";
+  return "unknown";
+}
+
+function workflowOf(type: string, evidence: unknown): WorkflowApproval | undefined {
+  if (!isWorkflowApprovalType(type)) return undefined;
+  const e = rec(evidence) ?? {};
+  return {
+    kind: type === "workflow_publish" ? "publish" : "step",
+    workflowId: opt(e.workflow_id),
+    version: opt(e.version),
+    runId: opt(e.run_id),
+    step: opt(e.node_id),
+    stepCount: opt(e.node_count),
+    sideEffectSteps: opt(e.side_effect_nodes),
+    requestedByAgentId: opt(e.requested_by_agent_id),
+  };
+}
+
 export function parseApproval(v: unknown): Approval | null {
   const r = rec(v);
   const id = r ? str(r.id) : "";
   if (!r || !id) return null;
   const command = str(r.command);
+  const approvalType = str(r.approvalType);
+  const workflow = workflowOf(approvalType, r.evidence);
   return {
     id,
     summary: str(r.commandSummary) || command,
     command,
-    canApprove: r.approveAllowed === true && command !== "",
+    canApprove: r.approveAllowed === true && (command !== "" || workflow !== undefined),
+    approvalType,
+    ...(workflow ? { workflow } : {}),
     agentId: str(r.agentId),
     riskClass: str(r.riskClass),
     status: str(r.status) || "pending",

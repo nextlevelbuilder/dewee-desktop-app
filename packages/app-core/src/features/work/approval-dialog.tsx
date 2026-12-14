@@ -12,9 +12,10 @@ import { GuardedButton, TechDetails } from "./parts";
 import { useWorkSamples } from "./samples";
 
 /**
- * Trusted approval detail. Shows the exact command and scope, asks for a named
- * confirmation, then waits for the server: nothing is shown as decided until
- * Dewee confirms, and an unknown outcome is re-checked, never resent.
+ * Trusted approval detail. Shows the exact command and scope (or, for a workflow approval, which
+ * has no command, the workflow step or publish it is about), asks for a named confirmation, then
+ * waits for the server: nothing is shown as decided until Dewee confirms, and an unknown outcome
+ * is re-checked, never resent.
  * `onClose` must be stable (useCallback) so focus is not reset while typing.
  */
 export function ApprovalDialog({
@@ -59,6 +60,10 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   const pastLocally = useIsPast(approval.expiresAt);
   const expired = approval.expired || pastLocally;
   const agent = ctx?.agent ?? t("agent");
+  // A workflow approval carries no command: the server's approve_allowed alone says whether it may
+  // be approved, and the step or publish it is about is shown instead.
+  const wf = approval.workflow;
+  const typed = approval.approvalType ? { approvalType: approval.approvalType } : {};
   // Includes a decision sent from an earlier, closed dialog for this id.
   const pendingIds = usePendingDecisions();
   const busy = decision.isPending || pendingIds.has(approval.id);
@@ -95,7 +100,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
     ? t("approveOffPriorUnknown")
     : expired
       ? t("approveDisabledExpired")
-      : !approval.command
+      : !approval.command && !wf
         ? t("commandHidden")
         : !approval.canApprove
           ? t("approveOffNotAllowed")
@@ -129,33 +134,49 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         {approval.summary}
       </h2>
       <dl className="col s13" style={{ gap: 6, margin: 0 }}>
+        <Row label={t("requestKind")} value={wf ? t(`kind.${wf.kind}`) : undefined} />
         <Row label={t("agent")} value={ctx ? `${ctx.agent} · ${ctx.ref}` : undefined} />
         <Row label={t("room")} value={ctx ? `# ${ctx.room}` : undefined} />
         <Row label={t("amount")} value={ctx?.amountVnd !== undefined ? formatVnd(ctx.amountVnd) : undefined} />
         <Row label={t("folder")} value={approval.cwd} mono />
         <Row label={t("rule")} value={approval.rule} />
         <Row label={t("risk")} value={approval.riskClass ? (riskKey ? t(riskKey) : t("riskOther")) : undefined} />
+        <Row label={t("workflowVersion")} value={wf?.version} />
+        <Row label={t("workflowStep")} value={wf?.step} mono />
+        <Row label={t("workflowStepCount")} value={wf?.stepCount} />
+        <Row label={t("workflowSideEffects")} value={wf?.sideEffectSteps} mono />
         {/* A read-only request is one this person asked for; a decider's is named only by id, below. */}
         <Row label={t("requestedBy")} value={approval.canDecide ? undefined : t("requestedByYou")} />
-        <Row label={t("agentReason")} value={approval.requestReason} />
+        <Row label={wf ? t("workflowReason") : t("agentReason")} value={approval.requestReason} />
         <Row label={t("expectedEffects")} value={approval.expectedEffects} />
       </dl>
-      <div className="col" style={{ gap: 4 }}>
-        <span className="small muted">{t("command")}</span>
-        {approval.command ? (
-          <pre className="mono s13 card pad" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-            {approval.command}
-          </pre>
-        ) : (
-          <p className="s13 sub" style={{ margin: 0 }}>
-            {t("commandHidden")}
+      {wf ? (
+        <div className="col" style={{ gap: 4 }}>
+          <span className="small muted">{t("workflowWhat")}</span>
+          <p className="s13" style={{ margin: 0 }}>
+            {t(`workflowEffect.${wf.kind}`)}
           </p>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="col" style={{ gap: 4 }}>
+          <span className="small muted">{t("command")}</span>
+          {approval.command ? (
+            <pre className="mono s13 card pad" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              {approval.command}
+            </pre>
+          ) : (
+            <p className="s13 sub" style={{ margin: 0 }}>
+              {t("commandHidden")}
+            </p>
+          )}
+        </div>
+      )}
       <TechDetails
         rows={[
           { label: t("idApproval"), value: approval.id },
-          { label: t("idAgent"), value: approval.agentId },
+          { label: t("idAgent"), value: approval.agentId || wf?.requestedByAgentId },
+          { label: t("idWorkflow"), value: wf?.workflowId },
+          { label: t("idRun"), value: wf?.runId },
           { label: t("idRisk"), value: approval.riskClass },
           // A read-only request is this person's own, already shown above as "You".
           { label: t("idRequester"), value: approval.canDecide ? approval.requesterUserId : undefined },
@@ -181,7 +202,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         <section role="status" className="card pad col" aria-label={t("readOnlyTitle")}>
           <b>{t("readOnlyTitle")}</b>
           <p className="s13 sub" style={{ margin: 0 }}>
-            {expired ? t("expiredNote") : t("readOnlyBody")}
+            {expired ? t(wf ? "expiredNoteWorkflow" : "expiredNote") : t("readOnlyBody")}
           </p>
           <div className="row wrap">
             <Button onClick={onClose}>{t("close")}</Button>
@@ -210,7 +231,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         // The request expired while the person was confirming: say so instead of offering a send.
         <section role="status" className="card pad col" aria-label={t("expired")}>
           <p className="s13" style={{ margin: 0 }}>
-            <Chip tone="bad">{t("expired")}</Chip> {t("expiredNote")}
+            <Chip tone="bad">{t("expired")}</Chip> {t(wf ? "expiredNoteWorkflow" : "expiredNote")}
           </p>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
@@ -221,12 +242,15 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         <section className="card pad col" aria-label={t("confirmApproveTitle")}>
           <b>{t("confirmApproveTitle")}</b>
           <p className="s13 sub" style={{ margin: 0 }}>
-            {t("confirmApproveBody", { agent, folder: approval.cwd ?? t("workspaceFolder") })}
+            {wf ? t(`confirmApproveBody.${wf.kind}`) : t("confirmApproveBody", { agent, folder: approval.cwd ?? t("workspaceFolder") })}
           </p>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
-            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve", commandHash: approval.commandHash })}>
-              {t("confirmApproveBtn")}
+            <Button
+              variant="primary"
+              onClick={() => send({ id: approval.id, kind: "approve", commandHash: approval.commandHash, ...typed })}
+            >
+              {wf ? t("confirmApproveWorkflowBtn") : t("confirmApproveBtn")}
             </Button>
           </div>
         </section>
@@ -234,7 +258,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         <section className="card pad col" aria-label={t("confirmDenyTitle")}>
           <b>{t("confirmDenyTitle")}</b>
           <p className="s13 sub" style={{ margin: 0 }}>
-            {t("confirmDenyBody", { agent })}
+            {wf ? t(`confirmDenyBody.${wf.kind}`) : t("confirmDenyBody", { agent })}
           </p>
           <label className="field" htmlFor={reasonId}>
             {t("reason")}
@@ -244,7 +268,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
               rows={3}
               required
               maxLength={DECISION_REASON_MAX}
-              placeholder={t("reasonPlaceholder")}
+              placeholder={wf ? t("reasonPlaceholderWorkflow") : t("reasonPlaceholder")}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
@@ -255,7 +279,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
               variant="danger"
               blocked={denyBlock !== null}
               describedBy={denyHintId}
-              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, reason: trimmedReason })}
+              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, ...typed, reason: trimmedReason })}
             >
               {t("confirmDenyBtn")}
             </GuardedButton>

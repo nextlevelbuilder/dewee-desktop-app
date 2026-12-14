@@ -7,12 +7,13 @@
 import { relayCodeOf } from "./server-capabilities";
 import { ClientError } from "./transport";
 import {
-  type ApprovalDecisionBody,
+  type ApprovalDecisionInput,
   type ApprovalDecisionKind,
-  approvalDecisionBody,
+  approvalDecisionInput,
   DECISION_KEY,
   isApprovalId,
   isRunId,
+  isWorkflowApprovalType,
   isWorkUuid,
 } from "./work-routes";
 
@@ -42,24 +43,31 @@ export function approvalIdOf(raw: unknown): string {
   return id;
 }
 
-/** One decision as a host sends it: the approval, the body to forward and the person's one key. */
+/**
+ * One decision as a client hands it to its host: the approval, the decision (`{command_hash,
+ * reason?}`, or `{approval_type, reason?}` for a workflow approval served without a hash) and the
+ * person's one key. The host checks it again and forwards it without the type.
+ */
 export interface ApprovalDecisionRequest {
   approvalId: string;
-  body: ApprovalDecisionBody;
+  body: ApprovalDecisionInput;
   idempotencyKey: string;
 }
 
 /**
- * A decision's params (`{id, commandHash, reason?, idempotencyKey}`), checked before anything is
- * sent: the hash is the one of the approval the person reviewed, and the key a UUID.
+ * A decision's params (`{id, commandHash, approvalType?, reason?, idempotencyKey}`), checked
+ * before anything is sent: the hash is the one of the approval the person reviewed, and the key a
+ * UUID. Only a workflow approval (`approvalType`) the server sent without a hash is decided
+ * without one; any other approval needs its hash.
  */
 export function approvalDecisionOf(kind: ApprovalDecisionKind, raw: unknown): ApprovalDecisionRequest {
   const approvalId = approvalIdOf(raw);
   const r = raw as Record<string, unknown>;
   const key = r.idempotencyKey;
   if (typeof key !== "string" || !DECISION_KEY.test(key)) throw invalid("A decision key is required.");
-  const body = approvalDecisionBody(kind, {
-    command_hash: r.commandHash,
+  const unhashedWorkflow = (r.commandHash === undefined || r.commandHash === "") && isWorkflowApprovalType(r.approvalType);
+  const body = approvalDecisionInput(kind, {
+    ...(unhashedWorkflow ? { approval_type: r.approvalType } : { command_hash: r.commandHash }),
     ...(r.reason === undefined ? {} : { reason: r.reason }),
   });
   if (!body) throw invalid(kind === "deny" ? "A reason is required to deny." : "The approval you reviewed is required.");
@@ -88,11 +96,35 @@ export function runTimelineOf(raw: unknown): { runId: string; limit?: number } {
   return limit === undefined ? { runId: r.runId } : { runId: r.runId, limit };
 }
 
+/** The most evidence entries one approval keeps, and the longest key and value of one. */
+const EVIDENCE_MAX_ENTRIES = 32;
+const EVIDENCE_KEY_MAX = 64;
+const EVIDENCE_VALUE_MAX = 2000;
+
+/**
+ * An approval's `evidence` (string to string, as the upstream serves it): only string entries
+ * with a short key and value, and at most `EVIDENCE_MAX_ENTRIES` of them, so a screen reads named
+ * keys from a bounded record. Anything else is dropped.
+ */
+function evidenceOf(v: unknown): Record<string, string> {
+  if (!isRec(v)) return {};
+  const out: Record<string, string> = {};
+  let n = 0;
+  for (const [key, value] of Object.entries(v)) {
+    if (n >= EVIDENCE_MAX_ENTRIES) break;
+    if (typeof value !== "string" || key.length > EVIDENCE_KEY_MAX || value.length > EVIDENCE_VALUE_MAX) continue;
+    out[key] = value;
+    n += 1;
+  }
+  return out;
+}
+
 /**
  * One approval in the Gateway's camelCase shape, times in epoch milliseconds. `id` is the
  * external id a chat card carries when there is one (the upstream takes either), so a card and
  * the Inbox name the same approval. `canDecide` says whether this person's read came from the
- * workspace-wide list (task management): only then is a decision offered.
+ * workspace-wide list (task management): only then is a decision offered. `approvalType` and
+ * `evidence` say what a workflow approval is about, since it carries no command.
  */
 export function mapApproval(raw: unknown, canDecide: boolean): Record<string, unknown> | null {
   if (!isRec(raw)) return null;
@@ -103,6 +135,7 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
   return {
     id,
     rowId,
+    approvalType: str(raw.approval_type),
     commandSummary: str(raw.command_summary),
     command: str(raw.command),
     commandHash: str(raw.command_hash),
@@ -123,6 +156,7 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
     resolvedAt: ms(raw.resolved_at),
     expired: raw.expired === true,
     actionable: raw.actionable === true,
+    evidence: evidenceOf(raw.evidence),
     canDecide,
   };
 }

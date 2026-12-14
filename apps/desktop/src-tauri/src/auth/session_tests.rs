@@ -4446,9 +4446,23 @@ fn decision(id: &str, kind: &str, reason: Option<&str>) -> ApprovalDecisionReque
         workspace_id: "ws_acme".into(),
         approval_id: id.into(),
         decision: kind.into(),
-        command_hash: "sha256:a".into(),
+        command_hash: Some("sha256:a".into()),
+        approval_type: None,
         reason: reason.map(str::to_owned),
         idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+/// A decision on a workflow approval, which the server serves without a command or hash.
+fn workflow_decision(
+    kind: &str,
+    approval_type: &str,
+    reason: Option<&str>,
+) -> ApprovalDecisionRequest {
+    ApprovalDecisionRequest {
+        command_hash: None,
+        approval_type: Some(approval_type.into()),
+        ..decision("wfnode:run-1:approve_step:1", kind, reason)
     }
 }
 
@@ -4619,23 +4633,102 @@ async fn a_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_reason() 
         decision("exec-1", "deny", Some("bad\u{0}")),
         decision("exec-1", "deny", Some(&"x".repeat(1001))),
         ApprovalDecisionRequest {
-            command_hash: String::new(),
+            command_hash: Some(String::new()),
             ..decision("exec-1", "approve", None)
         },
         ApprovalDecisionRequest {
-            command_hash: "has space".into(),
+            command_hash: Some("has space".into()),
             ..decision("exec-1", "approve", None)
         },
+        // No hash is taken only for a workflow approval: never for a command's.
+        ApprovalDecisionRequest {
+            command_hash: None,
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            command_hash: None,
+            approval_type: Some("exec_shell".into()),
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            approval_type: Some("exec_shell".into()),
+            ..decision("exec-1", "approve", None)
+        },
+        workflow_decision("deny", "workflow_node", None),
         ApprovalDecisionRequest {
             idempotency_key: "retry-1".into(),
             ..decision("exec-1", "approve", None)
         },
     ] {
+        let refused = h.manager.approval_decide(&bad).await.unwrap_err();
+        assert_eq!(refused.code, "INVALID_REQUEST", "{bad:?}");
+        // Refused here, so the app says nothing was sent rather than that the server refused it.
         assert_eq!(
-            code(h.manager.approval_decide(&bad).await),
-            "INVALID_REQUEST",
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
             "{bad:?}"
         );
     }
     assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_decision_is_sent_without_a_hash_or_its_type() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let route = |kind: &str| {
+        format!("/api/client/v1/workspaces/ws_acme/approvals/wfnode:run-1:approve_step:1/{kind}")
+    };
+    for (request, kind, body) in [
+        (
+            workflow_decision("approve", "workflow_node", None),
+            "approve",
+            json!({}),
+        ),
+        (
+            workflow_decision("deny", "workflow_node", Some("  wrong data  ")),
+            "deny",
+            json!({ "reason": "wrong data" }),
+        ),
+        (
+            workflow_decision("approve", "workflow_publish", Some("ok")),
+            "approve",
+            json!({ "reason": "ok" }),
+        ),
+    ] {
+        h.server.with(|s| s.decisions.clear());
+        // The server's answer is the server's: this host only shapes what it sends.
+        let _ = h.manager.approval_decide(&request).await;
+        let sent = h.server.with(|s| s.decisions.clone());
+        assert_eq!(sent.len(), 1, "{request:?}");
+        assert_eq!(sent[0].0, route(kind));
+        assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+        assert_eq!(serde_json::from_str::<Value>(&sent[0].2).unwrap(), body);
+    }
+
+    // A served hash is still sent as given, with the type checked and dropped.
+    h.server.with(|s| s.decisions.clear());
+    let hashed = ApprovalDecisionRequest {
+        command_hash: Some("sha256:wf".into()),
+        ..workflow_decision("approve", "workflow_node", None)
+    };
+    h.manager.approval_decide(&hashed).await.unwrap();
+    let sent = h.server.with(|s| s.decisions.clone());
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent[0].2).unwrap(),
+        json!({ "command_hash": "sha256:wf" })
+    );
+
+    // The server's own refusal of a body keeps no `not_sent` code.
+    h.server.with(|s| s.decisions.clear());
+    let refused = h
+        .manager
+        .approval_decide(&workflow_decision("approve", "workflow_node", None))
+        .await
+        .unwrap_err();
+    assert_ne!(
+        refused.details.and_then(|d| d.get("relay_code").cloned()),
+        Some(json!("not_sent"))
+    );
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
 }

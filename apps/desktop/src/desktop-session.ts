@@ -33,6 +33,8 @@ import { createDesktopChat, type DesktopChat } from "./desktop-chat";
 const NO_ANSWER = "no_answer";
 /** The host's relay code for a call whose answer came but could not be read. */
 const UNEXPECTED_ANSWER = "unexpected_answer";
+/** The host's relay code for a side effect it refused itself before sending anything. */
+const NOT_SENT = "not_sent";
 
 /**
  * What this module needs from the native host. `main.tsx` passes the Tauri functions;
@@ -188,7 +190,10 @@ export interface ClientRelay {
     workspaceId: string;
     approvalId: string;
     decision: "approve" | "deny";
-    commandHash: string;
+    /** The reviewed command's hash; absent only for a workflow approval served without one. */
+    commandHash?: string;
+    /** `workflow_node` or `workflow_publish`, sent only in place of a hash the server never served. */
+    approvalType?: string;
     reason?: string;
     idempotencyKey: string;
   }): Promise<unknown>;
@@ -292,7 +297,8 @@ function toSignInError(error: unknown): Error {
  * in the app's language. A call the host marks `no_answer` (no answer came from the
  * server) becomes a `NoAnswerError`, and one it marks `unexpected_answer` (an answer
  * came but could not be read) the `unexpected-answer` client error the web client uses;
- * both keep the host's code.
+ * both keep the host's code. A call the host refused itself before sending (`not_sent`) is the
+ * `incomplete-request` client error, so a screen never presents it as the server's refusal.
  *
  * Anything else is the IPC layer refusing the call (a permission the app lacks, arguments
  * the command does not accept, an unknown command): the host did answer, and asking again
@@ -306,6 +312,7 @@ function toRpcError(error: unknown, locale: Locale): RpcError {
     const relayCode = typeof details === "object" && details !== null ? (details as { relay_code?: unknown }).relay_code : undefined;
     if (relayCode === NO_ANSWER) return new NoAnswerError(shape);
     if (relayCode === UNEXPECTED_ANSWER) return new ClientError("unexpected-answer", shape);
+    if (relayCode === NOT_SENT) return new ClientError("incomplete-request", shape);
     return new RpcError(shape);
   }
   return new RpcError({ code: "", message: typeof error === "string" ? error : "The app's native host refused the call." });

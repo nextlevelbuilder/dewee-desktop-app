@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { type ClientMethod, type FixtureHandler, type RequestOptions, RpcError } from "@dewee/core";
+import { ClientError, type ClientMethod, type FixtureHandler, type RequestOptions, RpcError } from "@dewee/core";
 import { onlineManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
@@ -605,6 +605,168 @@ describe("approval decision flow", () => {
     pending = [];
     await act(async () => answer.resolve({ resolved: true, decision: "allow-once" }));
     expect(await screen.findByText("Approved · runs once")).toBeTruthy();
+  });
+});
+
+/**
+ * A workflow's approval node as the Gateway serves it: no command, no hash, no agent, and the
+ * person who started the run as the requester. The step's title and reason come from the node.
+ */
+const WORKFLOW_STEP = {
+  id: "wfnode:run-1:approve_step:1",
+  approvalType: "workflow_node",
+  commandSummary: "Check the weekly report",
+  command: "",
+  commandHash: "",
+  approveAllowed: true,
+  agentId: "",
+  status: "pending",
+  createdAt: Date.now() - 60_000,
+  expiresAt: Date.now() + 3_600_000,
+  requestReason: "A person checks the numbers before they are sent",
+  requesterUserId: "user-7",
+  evidence: { workflow_id: "wf-1", version: "3", run_id: "run-1", node_id: "approve_step", attempt_group: "1" },
+};
+
+/** A workflow publish as the Gateway serves it. */
+const WORKFLOW_PUBLISH = {
+  ...WORKFLOW_STEP,
+  id: "wfpub:wf-1:abc:1",
+  approvalType: "workflow_publish",
+  commandSummary: "Publish workflow Weekly report (weekly-report)",
+  requestReason: "Ready for the team",
+  evidence: { workflow_id: "wf-1", definition_hash: "abc", node_count: "4", side_effect_nodes: "send_mail" },
+};
+
+describe("workflow approvals", () => {
+  it("names a workflow step and its requester as served, never as an agent", async () => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [WORKFLOW_STEP] }) });
+    // The row says what it is and that a person asked: the server sends only their user id.
+    expect(await screen.findByText(/Workflow step · A person/)).toBeTruthy();
+    expect(screen.queryByText(/Agent ·/)).toBeNull();
+    const dialog = await openApproval();
+    expect(within(dialog).getByText("Check the weekly report")).toBeTruthy();
+    expect(within(dialog).getByText("Workflow step")).toBeTruthy();
+    expect(within(dialog).getByText("approve_step")).toBeTruthy();
+    expect(within(dialog).getByText("Workflow version")).toBeTruthy();
+    expect(within(dialog).getByText("Reason given")).toBeTruthy();
+    expect(within(dialog).queryByText("Agent's reason")).toBeNull();
+    expect(within(dialog).getByText(/The workflow run continues past this step/)).toBeTruthy();
+    // No command is served, and none is asked for.
+    expect(within(dialog).queryByText(/can't show the full command/)).toBeNull();
+    expect(within(dialog).queryByText("Exact command")).toBeNull();
+  });
+
+  it("approves a workflow step without a command, following the server's approve_allowed", async () => {
+    const approve = vi.fn(() => ({ resolved: true }));
+    renderInbox({ "exec.approval.list": () => ({ pending: [WORKFLOW_STEP] }), "exec.approval.approve": approve });
+    await openApproval();
+    const open = screen.getByRole("button", { name: "Approve once…" });
+    expect(open.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(open);
+    expect(screen.getByText(/Dewee first checks that the run is still waiting on it/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(screen.queryByText("Approved · runs once")).toBeNull();
+    expect(approve).toHaveBeenCalledWith(
+      { id: WORKFLOW_STEP.id, commandHash: "", approvalType: "workflow_node", idempotencyKey: expect.stringMatching(UUID) },
+      expect.any(Function),
+      {},
+    );
+  });
+
+  it("denies a workflow step with the person's reason", async () => {
+    const deny = vi.fn(() => ({ resolved: true }));
+    renderInbox({ "exec.approval.list": () => ({ pending: [WORKFLOW_STEP] }), "exec.approval.deny": deny });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    expect(screen.getByText(/won't continue past this step/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: " The numbers are wrong " } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(deny).toHaveBeenCalledWith(
+      {
+        id: WORKFLOW_STEP.id,
+        commandHash: "",
+        approvalType: "workflow_node",
+        idempotencyKey: expect.stringMatching(UUID),
+        reason: "The numbers are wrong",
+      },
+      expect.any(Function),
+      {},
+    );
+  });
+
+  it("shows a workflow publish and approves it without a command", async () => {
+    const approve = vi.fn(() => ({ resolved: true }));
+    renderInbox({ "exec.approval.list": () => ({ pending: [WORKFLOW_PUBLISH] }), "exec.approval.approve": approve });
+    expect(await screen.findByText(/Workflow publish · A person/)).toBeTruthy();
+    const dialog = await openApproval();
+    expect(within(dialog).getByText("Publish workflow Weekly report (weekly-report)")).toBeTruthy();
+    expect(within(dialog).getByText("Steps")).toBeTruthy();
+    expect(within(dialog).getByText("send_mail")).toBeTruthy();
+    expect(within(dialog).getByText(/published as a new version/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText("Approved")).toBeTruthy();
+    expect(approve).toHaveBeenCalledWith(
+      { id: WORKFLOW_PUBLISH.id, commandHash: "", approvalType: "workflow_publish", idempotencyKey: expect.stringMatching(UUID) },
+      expect.any(Function),
+      {},
+    );
+  });
+
+  it("labels a publish an agent asked for as the agent's", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({
+        pending: [{ ...WORKFLOW_PUBLISH, evidence: { ...WORKFLOW_PUBLISH.evidence, requested_by_agent_id: "builder" } }],
+      }),
+    });
+    expect(await screen.findByText(/Workflow publish · Agent/)).toBeTruthy();
+  });
+
+  it("still follows the server when it does not allow approving a workflow approval", async () => {
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...WORKFLOW_STEP, approveAllowed: false }] }) });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /doesn't allow approving this request/, request);
+  });
+
+  it("keeps an exec_shell approval without its full command unapprovable", async () => {
+    const { request } = renderInbox({
+      "exec.approval.list": () => ({ pending: [{ ...APPROVAL, approvalType: "exec_shell", command: "", commandHash: "" }] }),
+    });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /can't show the full command/, request);
+  });
+
+  it("says a decision this app refused itself was not sent, never that Dewee refused it", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [WORKFLOW_STEP] }),
+      "exec.approval.deny": () => {
+        throw new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "A reason is required to deny." });
+      },
+    });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "no" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+    expect(await screen.findByText("Not sent")).toBeTruthy();
+    expect(screen.getByText(/This app didn't send your decision/)).toBeTruthy();
+    expect(screen.queryByText(/Dewee refused this decision/)).toBeNull();
+  });
+
+  it("still says Dewee refused a decision the server refused", async () => {
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [WORKFLOW_STEP] }),
+      "exec.approval.approve": () => {
+        throw new RpcError({ code: "INVALID_REQUEST", message: "command_hash is required." });
+      },
+    });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(/Dewee refused this decision/)).toBeTruthy();
+    expect(screen.queryByText("Not sent")).toBeNull();
   });
 });
 

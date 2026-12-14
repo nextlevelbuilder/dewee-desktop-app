@@ -2700,6 +2700,23 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ]);
   });
 
+  it.each([
+    ["approve", "workflow_node", {}, {}],
+    ["deny", "workflow_node", { reason: " wrong data " }, { reason: "wrong data" }],
+    ["approve", "workflow_publish", { reason: "ok" }, { reason: "ok" }],
+  ] as const)("forwards a %s of a %s approval without a hash or its type", async (kind, type, extra, forwarded) => {
+    // The Gateway serves workflow approvals with no command or command_hash.
+    const h = createHarness();
+    const id = "wfnode:run-1:approve_step:1";
+    const up = `${W}/approvals/${encodeURIComponent(id)}/${kind}`;
+    h.upstream.routes.set(`POST ${up}`, () => Response.json({ approval: { id: "x", status: "pending" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, `approvals/${id}/${kind}`, JSON.stringify({ approval_type: type, ...extra })), h.deps);
+    expect(res.status).toBe(200);
+    const calls = h.upstream.callsTo(up);
+    expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([["POST", KEY, forwarded]]);
+  });
+
   it("passes a conflict through as the upstream answered it", async () => {
     const h = createHarness();
     const conflict = {
@@ -2718,6 +2735,9 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ["a key that is not a UUID", JSON.stringify({ command_hash: "h", reason: "x" }), { "idempotency-key": "retry-1" }],
     ["a deny without a reason", JSON.stringify({ command_hash: "h" }), {}],
     ["no command hash", JSON.stringify({ reason: "x" }), {}],
+    ["no command hash for a command's approval", JSON.stringify({ approval_type: "exec_shell", reason: "x" }), {}],
+    ["an empty command hash on a workflow approval", JSON.stringify({ approval_type: "workflow_node", command_hash: "", reason: "x" }), {}],
+    ["a workflow deny without a reason", JSON.stringify({ approval_type: "workflow_node" }), {}],
     ["an unknown field", JSON.stringify({ command_hash: "h", reason: "x", confirm_unknown_outcome: true }), {}],
   ])("refuses a decision with %s before any upstream call", async (_what, raw, headers: Record<string, string>) => {
     const h = createHarness();

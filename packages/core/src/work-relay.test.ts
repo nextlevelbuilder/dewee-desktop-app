@@ -14,7 +14,7 @@ import {
   WORK_LIST_LIMIT,
   workTaskIdOf,
 } from "./work-relay";
-import { APPROVALS_QUERY, approvalDecisionBody, isApprovalId, isRunId, TASKS_QUERY, workQuery } from "./work-routes";
+import { APPROVALS_QUERY, approvalDecisionBody, approvalDecisionInput, isApprovalId, isRunId, TASKS_QUERY, workQuery } from "./work-routes";
 
 const KEY = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";
 const TASK = "5d0c2a9e-7b1f-4e3a-8c6d-0f9e8d7c6b5a";
@@ -87,6 +87,30 @@ describe("work route rules", () => {
     expect(approvalDecisionBody("deny", { command_hash: "h", reason: "bad\u0000" })).toBeNull();
     expect(approvalDecisionBody("deny", { command_hash: "h", reason: "a\ud800" })).toBeNull();
   });
+
+  it("takes a workflow approval's decision without a hash, and forwards neither a hash nor the type", () => {
+    // The Gateway serves workflow_node and workflow_publish approvals with no command or hash.
+    expect(approvalDecisionBody("approve", { approval_type: "workflow_node" })).toEqual({});
+    expect(approvalDecisionBody("deny", { approval_type: "workflow_node", reason: "  wrong data " })).toEqual({ reason: "wrong data" });
+    expect(approvalDecisionBody("approve", { approval_type: "workflow_publish", reason: "ok" })).toEqual({ reason: "ok" });
+    expect(approvalDecisionInput("deny", { approval_type: "workflow_publish", reason: "no" })).toEqual({
+      approval_type: "workflow_publish",
+      reason: "no",
+    });
+    // A served hash is still sent as given; the type is checked and dropped.
+    expect(approvalDecisionBody("approve", { approval_type: "workflow_node", command_hash: "h" })).toEqual({ command_hash: "h" });
+    // A deny still needs its reason.
+    expect(approvalDecisionBody("deny", { approval_type: "workflow_node" })).toBeNull();
+  });
+
+  it("still needs the full command's hash for any other approval", () => {
+    expect(approvalDecisionBody("approve", {})).toBeNull();
+    expect(approvalDecisionBody("approve", { reason: "ok" })).toBeNull();
+    expect(approvalDecisionBody("approve", { approval_type: "exec_shell" })).toBeNull();
+    expect(approvalDecisionBody("approve", { approval_type: "exec_shell", command_hash: "h" })).toBeNull();
+    expect(approvalDecisionBody("approve", { approval_type: "workflow_node", command_hash: "" })).toBeNull();
+    expect(approvalDecisionBody("approve", { approval_type: 5 })).toBeNull();
+  });
 });
 
 describe("work params", () => {
@@ -102,6 +126,29 @@ describe("work params", () => {
       body: { command_hash: "h" },
       idempotencyKey: KEY,
     });
+  });
+
+  it("decides a workflow approval served without a hash, and an exec_shell one only with its hash", () => {
+    const wf = { id: "wfnode:run-1:approve_step:1", commandHash: "", idempotencyKey: KEY };
+    expect(approvalDecisionOf("approve", { ...wf, approvalType: "workflow_node" }).body).toEqual({ approval_type: "workflow_node" });
+    expect(approvalDecisionOf("deny", { ...wf, approvalType: "workflow_node", reason: "wrong data" }).body).toEqual({
+      approval_type: "workflow_node",
+      reason: "wrong data",
+    });
+    expect(approvalDecisionOf("approve", { ...wf, approvalType: "workflow_publish" }).body).toEqual({ approval_type: "workflow_publish" });
+    // A workflow approval served with a hash sends it, as any other does.
+    expect(approvalDecisionOf("approve", { ...wf, commandHash: "h", approvalType: "workflow_node" }).body).toEqual({ command_hash: "h" });
+    // A command's approval without its hash is refused here, before anything is sent.
+    expect(() => approvalDecisionOf("approve", { ...wf, approvalType: "exec_shell" })).toThrow(ClientError);
+    expect(() => approvalDecisionOf("approve", wf)).toThrow(ClientError);
+    expect(() => approvalDecisionOf("deny", { ...wf, approvalType: "workflow_node" })).toThrow(ClientError);
+    let refused: unknown;
+    try {
+      approvalDecisionOf("approve", { ...wf, approvalType: "exec_shell" });
+    } catch (error) {
+      refused = error;
+    }
+    expect((refused as ClientError).clientReason).toBe("incomplete-request");
   });
 });
 
@@ -123,6 +170,29 @@ describe("work answers", () => {
       id: "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa",
       canDecide: false,
     });
+  });
+
+  it("keeps a workflow approval's type and string evidence, bounded", () => {
+    const wf = wireApproval({
+      external_id: "wfnode:run-1:approve_step:1",
+      approval_type: "workflow_node",
+      agent_id: "",
+      command: "",
+      command_hash: "",
+      evidence: {
+        workflow_id: "wf-1",
+        version: "1",
+        run_id: "run-1",
+        node_id: "approve_step",
+        attempt_group: "1",
+        n: 5,
+        long: "x".repeat(2001),
+      },
+    });
+    const [a] = mapApprovalList({ approvals: [wf] }, true).pending;
+    expect(a).toMatchObject({ approvalType: "workflow_node", commandHash: "", approveAllowed: true });
+    expect(a?.evidence).toEqual({ workflow_id: "wf-1", version: "1", run_id: "run-1", node_id: "approve_step", attempt_group: "1" });
+    expect(mapApprovalList({ approvals: [wireApproval({ evidence: ["x"] })] }, true).pending[0]?.evidence).toEqual({});
   });
 
   it("says when a list holds more than the page it carries", () => {

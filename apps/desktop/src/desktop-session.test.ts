@@ -1109,6 +1109,68 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.filter((c) => c.command === "client_approval_decide")).toHaveLength(1);
   });
 
+  it("decides a workflow approval through the host without a hash, naming its type instead", async () => {
+    const host = fakeHost({ auth_session: ready(), client_approval_decide: () => ({ approval: { ...APPROVAL, status: "approved" } }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const id = "wfnode:run-1:approve_step:1";
+    await transport.request("exec.approval.approve", { id, commandHash: "", approvalType: "workflow_node", idempotencyKey: RECONNECT_KEY });
+    await transport.request("exec.approval.deny", {
+      id,
+      commandHash: "",
+      approvalType: "workflow_node",
+      reason: " wrong data ",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    await transport.request("exec.approval.approve", {
+      id: "wfpub:wf-1:abc:1",
+      commandHash: "",
+      approvalType: "workflow_publish",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    expect(host.calls.filter((c) => c.command === "client_approval_decide").map((c) => c.args?.request)).toEqual([
+      { workspaceId: "ws_acme", approvalId: id, decision: "approve", approvalType: "workflow_node", idempotencyKey: RECONNECT_KEY },
+      {
+        workspaceId: "ws_acme",
+        approvalId: id,
+        decision: "deny",
+        approvalType: "workflow_node",
+        reason: "wrong data",
+        idempotencyKey: RECONNECT_KEY,
+      },
+      {
+        workspaceId: "ws_acme",
+        approvalId: "wfpub:wf-1:abc:1",
+        decision: "approve",
+        approvalType: "workflow_publish",
+        idempotencyKey: RECONNECT_KEY,
+      },
+    ]);
+    // An exec_shell approval without its hash never reaches the host.
+    await expect(
+      transport.request("exec.approval.approve", {
+        id: "exec-1",
+        commandHash: "",
+        approvalType: "exec_shell",
+        idempotencyKey: RECONNECT_KEY,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_REQUEST", clientReason: "incomplete-request" });
+    expect(host.calls.filter((c) => c.command === "client_approval_decide")).toHaveLength(3);
+  });
+
+  it("tells a decision the host refused before sending from one the server refused", async () => {
+    let answer: () => Promise<unknown> = () =>
+      Promise.reject({ code: "INVALID_REQUEST", message: "invalid decision body", details: { relay_code: "not_sent" } });
+    const host = fakeHost({ auth_session: ready(), client_approval_decide: () => answer() });
+    const { transport } = await createDesktopSession(host.bridge);
+    const params = { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY };
+    const local = await transport.request("exec.approval.approve", params).catch((e: unknown) => e);
+    expect(local).toMatchObject({ code: "INVALID_REQUEST", clientReason: "incomplete-request" });
+    answer = () => Promise.reject({ code: "INVALID_REQUEST", message: "", details: { relay_code: "invalid_request", status: 400 } });
+    const server = await transport.request("exec.approval.approve", params).catch((e: unknown) => e);
+    expect(server).toMatchObject({ code: "INVALID_REQUEST" });
+    expect((server as { clientReason?: unknown }).clientReason).toBeUndefined();
+  });
+
   it("hands a decision conflict on with its reason code", async () => {
     const host = fakeHost({
       auth_session: ready(),

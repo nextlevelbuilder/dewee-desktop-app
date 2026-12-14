@@ -1,4 +1,4 @@
-import { APPROVAL_CONFLICT_CODES, type ConnectionState, relayCodeOf } from "@dewee/core";
+import { APPROVAL_CONFLICT_CODES, type ConnectionState, clientReasonOf, relayCodeOf } from "@dewee/core";
 import { classifyEffect } from "../../shared/effect-failure";
 
 /** Why the server refused a side effect, as the shared classifier explains it. */
@@ -31,6 +31,12 @@ export type SideEffectOutcome =
   | { kind: "stale"; reason?: StaleReason }
   /** The server refused: no authority, or the request cannot be taken as asked. */
   | { kind: "refused"; reason: RefusalReason }
+  /**
+   * Never sent: this app refused the request itself because it is not one the server takes (for
+   * example a decision missing what the server needs). Nothing reached the server, so it must
+   * never be shown as the server's refusal.
+   */
+  | { kind: "not-sent" }
   /** The session has expired or was never there, so the change was not taken; the next action is signing in. */
   | { kind: "signed-out" }
   /** An earlier run of the same command started but never reported a result. */
@@ -56,6 +62,7 @@ export type SideEffectOutcome =
  * "confirmed", "refused" or "stale".
  */
 export function sideEffectOutcome(err: unknown, connection: ConnectionState): SideEffectOutcome {
+  if (clientReasonOf(err) === "incomplete-request") return { kind: "not-sent" };
   const conflict = approvalConflict(err);
   if (conflict) return conflict;
   const c = classifyEffect(err, connection);

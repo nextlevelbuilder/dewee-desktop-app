@@ -427,7 +427,8 @@ export function createDesktopChat(
             workspaceId,
             approvalId,
             decision,
-            commandHash: body.command_hash,
+            // A workflow approval served without a hash names its type instead; the host forwards neither.
+            ...(body.command_hash === undefined ? { approvalType: body.approval_type } : { commandHash: body.command_hash }),
             ...(body.reason === undefined ? {} : { reason: body.reason }),
             idempotencyKey,
           });

@@ -1,3 +1,4 @@
+import { isWorkflowApprovalType } from "@dewee/core";
 import { Button, Chip } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { useT } from "../../runtime";
@@ -10,6 +11,7 @@ import { Recheck } from "./recheck";
 const OUTCOME_CHIP = {
   stale: { tone: "neutral", label: "status.stale" },
   refused: { tone: "bad", label: "status.blocked" },
+  "not-sent": { tone: "neutral", label: "status.not-sent" },
   "prior-unknown": { tone: "warn", label: "status.outcome-unknown" },
   paused: { tone: "warn", label: "status.paused" },
   "signed-out": { tone: "warn", label: "status.signed-out" },
@@ -45,7 +47,11 @@ export function ApprovalOutcome({
     <div role="status" className="col" style={{ gap: 10 }}>
       {outcome.kind === "confirmed" ? (
         <Chip tone={variables.kind === "deny" ? "neutral" : "ok"}>
-          {variables.kind === "deny" ? t("outcome.denied") : t("outcome.approved")}
+          {variables.kind === "deny"
+            ? t("outcome.denied")
+            : isWorkflowApprovalType(variables.approvalType)
+              ? t("outcome.approvedWorkflow")
+              : t("outcome.approved")}
         </Chip>
       ) : outcome.kind === "unknown" ? (
         <p className="s13" style={{ margin: 0 }}>

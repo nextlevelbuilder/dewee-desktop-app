@@ -220,11 +220,12 @@ const useSignedIn = () => useSession((s) => s.user !== null);
 
 /**
  * One decision as the person confirmed it. `commandHash` is the reviewed command's, so the server
- * refuses the decision when the command changed since.
+ * refuses the decision when the command changed since. A workflow approval is served without one
+ * (empty), and its `approvalType` lets the decision go without it; any other needs the hash.
  */
 export type Decision =
-  | { id: string; kind: "approve"; commandHash: string; reason?: string }
-  | { id: string; kind: "deny"; commandHash: string; reason: string };
+  | { id: string; kind: "approve"; commandHash: string; approvalType?: string; reason?: string }
+  | { id: string; kind: "deny"; commandHash: string; approvalType?: string; reason: string };
 
 /** A fresh key for one confirmed decision: the server takes the same decision once per key. */
 const decisionKey = (): string => globalThis.crypto.randomUUID();
@@ -380,7 +381,12 @@ export function useDecision() {
         async (): Promise<SideEffectOutcome> => {
           // One key per confirmed decision: a host sends it again only when it resends this same
           // request after a refreshed sign-in, never for a later decision on the same request.
-          const sent = { id: d.id, commandHash: d.commandHash, idempotencyKey: decisionKey() };
+          const sent = {
+            id: d.id,
+            commandHash: d.commandHash,
+            ...(d.approvalType ? { approvalType: d.approvalType } : {}),
+            idempotencyKey: decisionKey(),
+          };
           const res =
             d.kind === "approve"
               ? await transport.request("exec.approval.approve", { ...sent, ...(d.reason ? { reason: d.reason } : {}) })
