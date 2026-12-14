@@ -1107,6 +1107,7 @@ describe("desktop chat over the relay", () => {
     });
     expect(await transport.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "t" }],
+      more: false,
     });
     expect(host.calls.find((c) => c.command === "client_run_timeline")?.args?.request).toEqual({
       workspaceId: "ws_acme",

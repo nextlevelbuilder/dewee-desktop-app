@@ -1246,7 +1246,7 @@ describe("transport", () => {
       [`GET ${WS}/teams/${DOC}/tasks?filter=all&limit=100`]: () =>
         Response.json({ tasks: [{ id: DOC, identifier: "T-1", status: "in_progress" }] }),
       [`GET ${WS}/runs/run-1/timeline?limit=200`]: () =>
-        Response.json({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call" }] }),
+        Response.json({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call" }], has_more: true }),
     });
     const t = parts.parts.transport;
     expect(await t.request("native_task.list", { limit: 100 })).toEqual({
@@ -1261,6 +1261,7 @@ describe("transport", () => {
     });
     expect(await t.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "" }],
+      more: true,
     });
     expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });

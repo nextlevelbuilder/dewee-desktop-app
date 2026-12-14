@@ -2,7 +2,15 @@ import { Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
-import { canQuery, useNativeTask, useRunTimeline, useTeamTask, useWorkScope, type WorkScope } from "../../features/work/hooks";
+import {
+  canQuery,
+  RUN_TIMELINE_LIMIT,
+  useNativeTask,
+  useRunTimeline,
+  useTeamTask,
+  useWorkScope,
+  type WorkScope,
+} from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import { DisabledAction, GuardedButton, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
 import { useSamples, useWorkSamples } from "../../features/work/samples";
@@ -41,7 +49,7 @@ export default function McpTaskScreen() {
   // instead of a skeleton replacing it.
   const shown = useRetryInPlace(query);
   const timelineShown = useRetryInPlace(timeline);
-  const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
+  const view = useMemo(() => buildRunView(timeline.data?.items ?? []), [timeline.data]);
   const scope = useWorkScope();
   // The stop confirmation belongs to the session and the task it was opened for. It never
   // reopens for the next account, and Back or Forward to another task closes it rather
@@ -172,6 +180,7 @@ export default function McpTaskScreen() {
           busy={timelineShown.busy}
           next={backToTasks}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
+          cutOffAt={timeline.data?.more ? RUN_TIMELINE_LIMIT : undefined}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
         />
         <section

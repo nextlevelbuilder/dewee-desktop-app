@@ -174,7 +174,10 @@ describe("work answers", () => {
     );
     expect(mapRunTimeline({ items: [{ id: "i1", seq: 1, type: "tool_call", tool_name: "search", created_at: "t" }, { seq: 2 }] })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", tool_name: "search", created_at: "t" }],
+      more: false,
     });
+    expect(mapRunTimeline({ items: [], has_more: true }).more).toBe(true);
+    expect(mapRunTimeline({ items: [], has_more: "yes" }).more).toBe(false);
   });
 
   it("reads the workspace's approvals for a decider and falls back to the person's own otherwise", async () => {

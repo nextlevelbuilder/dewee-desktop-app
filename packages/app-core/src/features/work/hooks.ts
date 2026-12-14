@@ -18,7 +18,7 @@ import {
   parseNativeTaskList,
   parseNativeTaskOne,
 } from "./parse";
-import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
+import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline, parseTimelineMore } from "./parse-team";
 
 /**
  * Whose work-lane data a key holds: the signed-in workspace and principal, in the
@@ -500,9 +500,13 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   return { ...query, queryKey };
 }
 
+/** How many steps of one run are read: the first ones, in the order the server recorded them. */
+export const RUN_TIMELINE_LIMIT = 200;
+
 /**
  * Timeline of one run. Requested by run id only: a task's session key names the
- * conversation it started from, which would mix in every other run there.
+ * conversation it started from, which would mix in every other run there. `more` says the
+ * run has steps past the first `RUN_TIMELINE_LIMIT`.
  */
 export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
@@ -513,7 +517,10 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!runId,
-    queryFn: async (ctx) => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 }, readRequest(ctx))),
+    queryFn: async (ctx) => {
+      const raw = await transport.request("run.timeline.get", { runId, limit: RUN_TIMELINE_LIMIT }, readRequest(ctx));
+      return { items: parseTimeline(raw), more: parseTimelineMore(raw) };
+    },
   });
   return { ...query, queryKey };
 }

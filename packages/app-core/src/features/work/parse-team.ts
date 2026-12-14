@@ -117,3 +117,8 @@ export function parseTimeline(payload: unknown): TimelineItem[] {
     })
     .filter((t): t is TimelineItem => t !== null);
 }
+
+/** Whether the run has steps past the ones read: the hosts' `more`, from the server's `has_more`. */
+export function parseTimelineMore(payload: unknown): boolean {
+  return rec(payload)?.more === true;
+}

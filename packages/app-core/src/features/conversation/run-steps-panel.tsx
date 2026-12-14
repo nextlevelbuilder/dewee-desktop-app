@@ -5,7 +5,7 @@ import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime"
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
-import { canQuery, useRunTimeline } from "../work/hooks";
+import { canQuery, RUN_TIMELINE_LIMIT, useRunTimeline } from "../work/hooks";
 import { workMessages } from "../work/messages";
 import { SignInAgain, TechDetails } from "../work/parts";
 import { useWorkSignedOut } from "../work/signed-out";
@@ -70,7 +70,7 @@ function RunStepsBody({ runId }: { runId: string }) {
   const signedOut = useWorkSignedOut();
   const timeline = useRunTimeline(runId, on && !signedOut);
   const shown = useRetryInPlace(timeline);
-  const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
+  const view = useMemo(() => buildRunView(timeline.data?.items ?? []), [timeline.data]);
   const scopeNotice = <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />;
 
   if (signedOut) return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInAgain />} />;
@@ -100,6 +100,7 @@ function RunStepsBody({ runId }: { runId: string }) {
         busy={shown.busy}
         empty={t("empty")}
         notFound={notFound}
+        cutOffAt={timeline.data?.more ? RUN_TIMELINE_LIMIT : undefined}
       />
       <TechDetails rows={[{ label: t("idRun"), value: runId }]} />
     </>
@@ -138,7 +139,8 @@ export function RunStepsPanel({
 
   // The side panel takes focus when it opens and, if it still held focus when it closes, gives
   // it back to the control that opened it, or to the composer once that control is gone (the
-  // reply re-rendered as its history copy, say). The dialog does both on its own.
+  // reply re-rendered as its history copy, say). The dialog does both on its own. The opener is
+  // read once, on mount: a host showing another reply's steps keys the panel by its run.
   useLayoutEffect(() => {
     if (variant !== "panel") return;
     const active = document.activeElement;

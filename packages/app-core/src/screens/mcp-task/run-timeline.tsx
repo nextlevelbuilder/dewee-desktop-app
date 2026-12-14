@@ -39,6 +39,8 @@ export interface TimelineProps {
    * the list renders without its own side column and heading.
    */
   framed?: boolean;
+  /** Set when the run has steps past the ones read: how many were read, said under the list. */
+  cutOffAt?: number;
 }
 
 /** Run steps: done = success, current = accent and bold, pending = dashed and muted. Each carries a text state. */
@@ -55,6 +57,7 @@ export function RunTimeline({
   empty,
   notFound,
   framed = true,
+  cutOffAt,
 }: TimelineProps) {
   const t = useT(mcpTaskMessages);
   const titleId = useId();
@@ -114,6 +117,9 @@ export function RunTimeline({
             );
           })}
         </ol>
+      )}
+      {!loading && !failed && steps.length > 0 && cutOffAt !== undefined && (
+        <p className="small muted">{t("moreSteps", { n: cutOffAt })}</p>
       )}
       {note && <p className="small muted">{note}</p>}
     </>
