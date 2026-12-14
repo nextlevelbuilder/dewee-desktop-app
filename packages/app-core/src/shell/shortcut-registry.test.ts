@@ -69,10 +69,10 @@ describe("the global shortcut registry", () => {
   });
 
   it("checks two bindings against each other only on hosts they share", () => {
-    const web: ShortcutBinding = { ...bind("Mod+\\"), hosts: ["web"] };
-    const desktop: ShortcutBinding = { ...bind("Mod+\\"), hosts: ["desktop"] };
+    const web: ShortcutBinding = { ...bind("Mod+;"), hosts: ["web"] };
+    const desktop: ShortcutBinding = { ...bind("Mod+;"), hosts: ["desktop"] };
     expect(findShortcutConflicts({ web, desktop })).toEqual([]);
-    expect(findShortcutConflicts({ web, both: bind("Mod+\\") })).toHaveLength(1);
+    expect(findShortcutConflicts({ web, both: bind("Mod+;") })).toHaveLength(1);
   });
 
   it("refuses every key in Chrome's published list that a page receives, shifted or not", () => {
@@ -128,7 +128,7 @@ describe("the global shortcut registry", () => {
   });
 
   it("frees browser-chrome keys such as Alt+Shift+I and F6 for desktop-only bindings, not for the web", () => {
-    for (const keys of ["Alt+Shift+I", "F6", "Mod+Shift+B", "Mod+Shift+O"]) {
+    for (const keys of ["F6", "Mod+Shift+B", "Mod+Shift+O", "Mod+E"]) {
       const desktop: ShortcutBinding = { ...bind(keys), hosts: ["desktop"] };
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
@@ -153,10 +153,21 @@ describe("the global shortcut registry", () => {
     expect(() => defineShortcuts({ other: { ...bind("Mod+Left"), skipWhileTyping: true, hosts: ["desktop"] } })).not.toThrow();
   });
 
-  it("allows the planned shortcuts that no browser, menu, text field or the stop chord owns", () => {
-    for (const keys of ["Mod+Shift+\\", "Mod+\\", "Alt+Shift+M", "Alt+Shift+S"]) {
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: bind(keys) }), keys).not.toThrow();
+  it("reports the planned keys that collide, so each needs a host, a typing guard or another key", () => {
+    // Safari's tab overview is Shift-Command-\. The planned inspector key names Shift, and
+    // the planned sidebar key ignores an unnamed Shift, so both take it on the macOS web.
+    for (const keys of ["Mod+Shift+\\", "Mod+\\"]) {
+      expect(() => defineShortcuts({ other: bind(keys) }), keys).toThrow(/Safari tab overview\) on mac \(web\)/);
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...bind(keys), hosts: ["desktop"] } }), keys).not.toThrow();
     }
+    // Option+Shift+letter types a character in a macOS text field; Chrome also owns Alt+Shift+I.
+    for (const keys of ["Alt+Shift+M", "Alt+Shift+S", "Alt+Shift+I"]) {
+      expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/special character\) on mac/);
+      const guarded: ShortcutBinding = { ...bind(keys), hosts: ["desktop"], skipWhileTyping: true };
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: guarded }), keys).not.toThrow();
+    }
+    expect(() => defineShortcuts({ other: { ...bind("Alt+Shift+I"), skipWhileTyping: true } })).toThrow(/feedback form\) on other \(web\)/);
+    expect(() => defineShortcuts({ other: { ...bind("Alt+Shift+M"), skipWhileTyping: true } })).not.toThrow();
   });
 
   it("reports that Mod+K already fires on Mod+Shift+K, so a quick filter there needs Mod+K tightened first", () => {

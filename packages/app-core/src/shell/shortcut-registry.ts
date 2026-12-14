@@ -68,10 +68,10 @@ const typing = (keys: string, owner: string, platforms: readonly ShortcutPlatfor
 /**
  * Keys the app must not take. Browser entries follow every key in Chrome's published
  * shortcut list (support.google.com/chrome/answer/157179, Windows & Linux and Mac) that a
- * page can receive, plus Safari's tab keys (support.apple.com, "Keyboard shortcuts in
- * Safari on Mac"); desktop entries follow `apps/desktop/src-tauri/src/app_menu.rs` and the
- * platform's standard menu, window and text-field keys. Extensions, assistive technology
- * and OS keys outside these sources can still collide.
+ * page can receive, and every such key in Safari's list (support.apple.com/guide/safari/
+ * cpsh003/mac); desktop entries follow `apps/desktop/src-tauri/src/app_menu.rs` and the
+ * platform's standard menu, window and text-field keys. Other browsers, extensions,
+ * assistive technology and OS keys outside these sources can still collide.
  *
  * Chrome keys deliberately left out: Mod+K, the shipped command palette (Chrome's "search
  * from anywhere" yields to a page that handles it); keys that only act in the address bar
@@ -105,6 +105,10 @@ export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
   browser("Mod+Shift+[", "Safari previous tab", MAC),
   browser("Mod+Alt+Right", "next tab", MAC),
   browser("Mod+Alt+Left", "previous tab", MAC),
+  browser("Mod+Shift+\\", "Safari tab overview", MAC),
+  browser("Ctrl+Mod+1", "Safari bookmarks sidebar", MAC),
+  browser("Ctrl+Mod+2", "Safari reading list sidebar", MAC),
+  { keys: "Mod+`", owner: "macOS: next window of the app", platforms: MAC },
   ...["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((n) => browser(`Mod+${n}`, n === "9" ? "last tab" : `tab ${n}`)),
   browser("Alt+Shift+N", "split view", OTHER),
   browser("Mod+Alt+N", "split view", MAC),
@@ -194,6 +198,10 @@ export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
     typing(`Mod+Shift+${k}`, "select to line or text start or end", MAC),
   ]),
   typing("Alt+Backspace", "delete word", MAC),
+  // Option and Option+Shift with a letter or digit type a special character on macOS.
+  ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    .split("")
+    .flatMap((k) => [typing(`Alt+${k}`, "types a special character", MAC), typing(`Alt+Shift+${k}`, "types a special character", MAC)]),
   typing("Mod+Backspace", "delete to line start", MAC),
   ...["Left", "Right"].flatMap((k) => [typing(`Ctrl+${k}`, "move by word", OTHER), typing(`Ctrl+Shift+${k}`, "select by word", OTHER)]),
   ...["Home", "End"].flatMap((k) => [
