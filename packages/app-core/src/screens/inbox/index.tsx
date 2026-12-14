@@ -1,3 +1,4 @@
+import { WORK_LIST_LIMIT } from "@dewee/core";
 import { Button, Dialog, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -59,7 +60,7 @@ export default function InboxScreen() {
   const foreign = stamp !== undefined && stamp !== scope;
   const rawReview = params.get("review");
   const reviewId = signedIn && !foreign ? rawReview : null;
-  const reviewKnown = rawReview !== null && approvals.isSuccess && approvals.data.some((a) => a.id === rawReview);
+  const reviewKnown = rawReview !== null && approvals.isSuccess && !!approvals.data?.some((a) => a.id === rawReview);
   // The conversation whose approval card opened this review. Anything that is not a safe
   // conversation route falls back to the plain inbox.
   const from = owned ? conversationReturnPath(params.get("from")) : null;
@@ -285,6 +286,11 @@ export default function InboxScreen() {
         <p className="sub" style={{ margin: "-4px 0 0" }}>
           {t("note")}
         </p>
+        {(approvals.more || tasks.more) && (
+          <p className="small muted" style={{ margin: 0 }}>
+            {tw("listCapped", { n: WORK_LIST_LIMIT })}
+          </p>
+        )}
         {/* Always mounted, so screen readers announce the line when it appears; out of the flow while empty.
             While a person's Try again runs, its busy button says so instead. */}
         <p

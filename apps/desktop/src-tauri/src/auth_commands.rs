@@ -19,12 +19,13 @@ use crate::auth::managed;
 use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
-    AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure, ClientError,
-    ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
-    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, ServerView, SessionManager,
-    SessionSnapshot, SessionsRequest, SignedOutNotice, StreamRequest, TraceRequest, UsageRequest,
-    CALLBACK_TIMEOUT,
+    AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
+    AuthError, AuthFailure, ClientError, ConnectorReconnectRequest, ConnectorRequest,
+    HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
+    KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView, RunStatusRequest,
+    RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionsRequest,
+    SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest,
+    WorkTaskRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -522,6 +523,101 @@ pub async fn client_installed(
     session
         .relay()?
         .installed(&request, request_id.as_deref())
+        .await
+}
+
+/// The approvals this person may see, read as `scope` says (`workspace` or `mine`).
+#[tauri::command]
+pub async fn client_approvals(
+    session: State<'_, Session>,
+    request: ApprovalsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .approvals(&request, request_id.as_deref())
+        .await
+}
+
+/// Approve or deny one approval: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_approval_decide(
+    session: State<'_, Session>,
+    request: ApprovalDecisionRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.approval_decide(&request).await
+}
+
+#[tauri::command]
+pub async fn client_work_tasks(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .work_tasks(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_work_task(
+    session: State<'_, Session>,
+    request: WorkTaskRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .work_task(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_teams(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .teams(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_team_tasks(
+    session: State<'_, Session>,
+    request: TeamTasksRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .team_tasks(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_team_task(
+    session: State<'_, Session>,
+    request: TeamTaskRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .team_task(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_run_timeline(
+    session: State<'_, Session>,
+    request: RunTimelineRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .run_timeline(&request, request_id.as_deref())
         .await
 }
 

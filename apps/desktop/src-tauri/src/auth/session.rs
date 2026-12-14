@@ -361,6 +361,8 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         (403, _) => "PERMISSION_DENIED",
         (404, _) => "NOT_FOUND",
         (409, "run_in_progress") => "SESSION_CONFLICT",
+        // An approval no longer takes the decision as asked; `reason` says why.
+        (409, "approval_conflict" | "approval_expired") => "FAILED_PRECONDITION",
         (429, _) => "RATE_LIMITED",
         (400, _) => "INVALID_REQUEST",
         (s, _) if s >= 500 && side_effect => "INTERNAL",
@@ -1013,13 +1015,13 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            // `computer` is granted only while the workspace has Computer Use on, and `usage`,
+            // `computer` is granted only while the workspace has Computer Use on, and `work`, `usage`,
             // `knowledge`, `activity` and `connectors` only while the server's group of that
             // name is on; otherwise the server drops them without an error and every other
             // feature works as before.
             .append_pair(
                 "scope",
-                "workspaces chat computer usage knowledge activity connectors",
+                "workspaces chat computer work usage knowledge activity connectors",
             );
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
@@ -1852,6 +1854,146 @@ impl SessionManager {
             .await
     }
 
+    /// The workspace's approvals as this person may see them (`GET …/approvals`): `scope` is
+    /// `workspace` (a decider's read: a workspace owner or admin who manages tasks) or `mine`
+    /// (the ones this person asked for), always the pending ones, at most 100. The server checks
+    /// the scope's permission; the app falls back to `mine` when `workspace` is refused.
+    pub async fn approvals(
+        &self,
+        request: &ApprovalsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let scope = approval_scope(&request.scope)?;
+        let path = workspace_path(&request.workspace_id, "approvals")?;
+        let query = vec![
+            ("scope", scope),
+            ("status", "pending".to_owned()),
+            ("limit", "100".to_owned()),
+        ];
+        self.get_read(path, query, id).await
+    }
+
+    /// Approve or deny one approval (`POST …/approvals/{id}/approve|deny`): a side effect the
+    /// server takes only from a workspace owner or admin who manages tasks. The body is
+    /// `{command_hash, reason?}` (`approval_decision_body`: a deny needs a reason), never
+    /// `confirm_unknown_outcome`, and the key is the person's one confirmed decision's UUID. It is
+    /// sent once: only a 401 sends it again, with a fresh token, as the same account and under
+    /// the same key. A conflict (409 `approval_conflict` or `approval_expired`) keeps its reason
+    /// code (`details.reason`).
+    pub async fn approval_decide(
+        &self,
+        request: &ApprovalDecisionRequest,
+    ) -> Result<Value, ClientError> {
+        if !valid_approval_id(&request.approval_id) {
+            return Err(ClientError::invalid("invalid approval id"));
+        }
+        if !valid_document_id(&request.idempotency_key) {
+            return Err(ClientError::invalid("invalid idempotency key"));
+        }
+        let decision = match request.decision.as_str() {
+            "approve" | "deny" => request.decision.as_str(),
+            _ => return Err(ClientError::invalid("invalid decision")),
+        };
+        let body =
+            approval_decision_body(decision, &request.command_hash, request.reason.as_deref())
+                .ok_or_else(|| ClientError::invalid("invalid decision body"))?;
+        let tail = format!("approvals/{}/{decision}", request.approval_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        let api = &self.host.api;
+        let key = request.idempotency_key.as_str();
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
+    }
+
+    /// This person's own tasks (`GET …/tasks?mine=true`), at most 100. The server serves only
+    /// a person's own tasks to this app.
+    pub async fn work_tasks(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "tasks")?;
+        let query = vec![("mine", "true".to_owned()), ("limit", "100".to_owned())];
+        self.get_read(path, query, id).await
+    }
+
+    /// One of this person's tasks (`GET …/tasks/{uuid}`). No query. Stopping a task is not
+    /// relayed: the server does not serve it to this app.
+    pub async fn work_task(
+        &self,
+        request: &WorkTaskRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.task_id) {
+            return Err(ClientError::invalid("invalid task id"));
+        }
+        let tail = format!("tasks/{}", request.task_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's teams (`GET …/teams`); the server needs team management.
+    pub async fn teams(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "teams")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One team's tasks (`GET …/teams/{uuid}/tasks?filter=all`), at most 100.
+    pub async fn team_tasks(
+        &self,
+        request: &TeamTasksRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.team_id) {
+            return Err(ClientError::invalid("invalid team id"));
+        }
+        let tail = format!("teams/{}/tasks", request.team_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        let query = vec![("filter", "all".to_owned()), ("limit", "100".to_owned())];
+        self.get_read(path, query, id).await
+    }
+
+    /// One team task (`GET …/teams/{uuid}/tasks/{uuid}`). No query.
+    pub async fn team_task(
+        &self,
+        request: &TeamTaskRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.team_id) || !valid_document_id(&request.task_id) {
+            return Err(ClientError::invalid("invalid team task id"));
+        }
+        let tail = format!("teams/{}/tasks/{}", request.team_id, request.task_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One run's archived steps (`GET …/runs/{run_id}/timeline?limit=`), `limit` 1 to 499.
+    pub async fn run_timeline(
+        &self,
+        request: &RunTimelineRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_run_id(&request.run_id) {
+            return Err(ClientError::invalid("invalid run id"));
+        }
+        let mut query = Vec::new();
+        if let Some(limit) = request.limit {
+            if !(1..=499).contains(&limit) {
+                return Err(ClientError::invalid("invalid limit"));
+            }
+            query.push(("limit", limit.to_string()));
+        }
+        let tail = format!("runs/{}/timeline", request.run_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, query, id).await
+    }
+
     /// One `GET` read of an already checked path and query.
     async fn get_read(
         &self,
@@ -2550,6 +2692,121 @@ pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
                 name: w["name"].as_str().unwrap_or(id).to_string(),
             })
         })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalsRequest {
+    pub workspace_id: String,
+    /// `mine` or `workspace`.
+    pub scope: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalDecisionRequest {
+    pub workspace_id: String,
+    pub approval_id: String,
+    /// `approve` or `deny`.
+    pub decision: String,
+    /// The reviewed command's hash, so the server refuses the decision when the command changed.
+    pub command_hash: String,
+    pub reason: Option<String>,
+    /// The key of the person's one confirmed decision, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkTaskRequest {
+    pub workspace_id: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamTasksRequest {
+    pub workspace_id: String,
+    pub team_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamTaskRequest {
+    pub workspace_id: String,
+    pub team_id: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunTimelineRequest {
+    pub workspace_id: String,
+    pub run_id: String,
+    pub limit: Option<u32>,
+}
+
+/// An approvals read's `scope`: `mine` or `workspace`, nothing else.
+fn approval_scope(scope: &str) -> Result<String, ClientError> {
+    match scope {
+        "mine" | "workspace" => Ok(scope.to_owned()),
+        _ => Err(ClientError::invalid("invalid approval scope")),
+    }
+}
+
+/// One path segment of letters, digits, `.`, `_`, `:` and `-`, at most `max` long and never dots
+/// only, so it names one resource. The rule of `isApprovalId` and `isRunId` in
+/// packages/core/src/work-routes.ts.
+fn valid_work_segment(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && !value.bytes().all(|b| b == b'.')
+}
+
+/// An approval id as the server takes it: a row UUID or a chat card's external id.
+fn valid_approval_id(value: &str) -> bool {
+    valid_work_segment(value, 100)
+}
+
+/// A run id as this app sends it (the ids the Gateway mints).
+fn valid_run_id(value: &str) -> bool {
+    valid_work_segment(value, 200)
+}
+
+/// The upstream's longest `command_hash` and decision reason (code points, once trimmed).
+const COMMAND_HASH_MAX: usize = 256;
+const DECISION_REASON_MAX: usize = 1000;
+
+/// The decision body to forward, under the rule of `approvalDecisionBody` in
+/// packages/core/src/work-routes.ts: a printable ASCII `command_hash` of at most 256, taken as
+/// given; a reason trimmed (as ECMAScript `trim` does), at most 1000 code points, with no control
+/// character but a line break or tab, and required to deny. `None` when it is not one.
+fn approval_decision_body(
+    decision: &str,
+    command_hash: &str,
+    reason: Option<&str>,
+) -> Option<Value> {
+    if command_hash.is_empty()
+        || command_hash.len() > COMMAND_HASH_MAX
+        || !command_hash.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return None;
+    }
+    let reason = reason
+        .unwrap_or("")
+        .trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let control = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}');
+    if reason.chars().any(control) || reason.chars().count() > DECISION_REASON_MAX {
+        return None;
+    }
+    match (decision, reason.is_empty()) {
+        ("deny", true) => None,
+        (_, true) => Some(json!({ "command_hash": command_hash })),
+        _ => Some(json!({ "command_hash": command_hash, "reason": reason })),
+    }
 }
 
 fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {

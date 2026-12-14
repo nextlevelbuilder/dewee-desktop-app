@@ -7,8 +7,17 @@ import { useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
+import { holdApprove, useApproveHoldKey } from "./approve-holds";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
-import { isResolved, type NativeState, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
+import {
+  isResolved,
+  listHasMore,
+  type NativeState,
+  parseApprovalList,
+  parseNativeTask,
+  parseNativeTaskList,
+  parseNativeTaskOne,
+} from "./parse";
 import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
 
 /**
@@ -209,7 +218,16 @@ export function useWorkScope(): WorkScope {
  */
 const useSignedIn = () => useSession((s) => s.user !== null);
 
-export type Decision = { id: string; kind: "approve"; reason?: string } | { id: string; kind: "deny"; reason: string };
+/**
+ * One decision as the person confirmed it. `commandHash` is the reviewed command's, so the server
+ * refuses the decision when the command changed since.
+ */
+export type Decision =
+  | { id: string; kind: "approve"; commandHash: string; reason?: string }
+  | { id: string; kind: "deny"; commandHash: string; reason: string };
+
+/** A fresh key for one confirmed decision: the server takes the same decision once per key. */
+const decisionKey = (): string => globalThis.crypto.randomUUID();
 
 export interface StopRequest {
   taskId: string;
@@ -304,6 +322,22 @@ export const canQuery = (a: Availability) => a === "live" || a === "demo";
 // Each read returns its key with the result, so a Try again held in place (`useRetryInPlace`)
 // belongs to this session's read.
 
+/** A list read as it is cached: its items, and whether the server holds more than it carries. */
+interface Listed<T> {
+  items: T[];
+  more: boolean;
+}
+
+const listed = <T>(parse: (raw: unknown) => T[], raw: unknown): Listed<T> => ({ items: parse(raw), more: listHasMore(raw) });
+
+/** A list read as screens use it: `data` is the items, and `more` says the list is cut off. */
+function withMore<Q extends { data: Listed<unknown> | undefined }, K extends readonly unknown[]>(
+  query: Q,
+  queryKey: K,
+): Omit<Q, "data"> & { data: NonNullable<Q["data"]>["items"] | undefined; more: boolean; queryKey: K } {
+  return { ...query, data: query.data?.items, more: query.data?.more === true, queryKey };
+}
+
 export function useApprovals(enabled: boolean) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
@@ -313,9 +347,9 @@ export function useApprovals(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async (ctx) => parseApprovalList(await transport.request("exec.approval.list", {}, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseApprovalList, await transport.request("exec.approval.list", {}, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 /**
@@ -328,13 +362,15 @@ export function useDecision() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
   const scope = useWorkScope();
+  // The scope the decision is sent in: a refusal over an earlier attempt is remembered there.
+  const holdKey = useApproveHoldKey();
   return useMutation({
     mutationKey: workKeys.decide(scope),
     retry: false,
     // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
     networkMode: "always",
-    mutationFn: (d: Decision): Promise<SideEffectOutcome> =>
-      sendAttempt(
+    mutationFn: async (d: Decision): Promise<SideEffectOutcome> => {
+      const outcome = await sendAttempt(
         qc,
         transport,
         scope,
@@ -342,14 +378,21 @@ export function useDecision() {
         d.id,
         d,
         async (): Promise<SideEffectOutcome> => {
+          // One key per confirmed decision: a host sends it again only when it resends this same
+          // request after a refreshed sign-in, never for a later decision on the same request.
+          const sent = { id: d.id, commandHash: d.commandHash, idempotencyKey: decisionKey() };
           const res =
             d.kind === "approve"
-              ? await transport.request("exec.approval.approve", { id: d.id, always: false, ...(d.reason ? { reason: d.reason } : {}) })
-              : await transport.request("exec.approval.deny", { id: d.id, reason: d.reason });
+              ? await transport.request("exec.approval.approve", { ...sent, ...(d.reason ? { reason: d.reason } : {}) })
+              : await transport.request("exec.approval.deny", { ...sent, reason: d.reason });
           return isResolved(res) ? { kind: "confirmed" } : { kind: "unknown" };
         },
         () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),
-      ),
+      );
+      // An earlier approval may already have run: this app never approves the request again.
+      if (d.kind === "approve" && outcome.kind === "prior-unknown") holdApprove(holdKey, d.id);
+      return outcome;
+    },
   });
 }
 
@@ -362,9 +405,9 @@ export function useNativeTasks(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async (ctx) => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseNativeTaskList, await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 export function useNativeTask(taskId: string, enabled: boolean) {
@@ -438,9 +481,9 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!teamId,
-    queryFn: async (ctx) => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseTeamTaskList, await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {

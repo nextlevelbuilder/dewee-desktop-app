@@ -1,3 +1,4 @@
+import { WORK_LIST_LIMIT } from "@dewee/core";
 import { Chip, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -28,11 +29,14 @@ export default function TasksScreen() {
   const view: View = params.get("view") === "list" ? "list" : "board";
   const tasksOn = canQuery(useAvailability("tasks"));
   const approvalsOn = canQuery(useAvailability("approvals"));
+  // Team tasks need team management (`work.teams`): a member without it reads only their own.
+  const teamTasksOn = canQuery(useAvailability("team-tasks"));
+  const teamsOn = tasksOn && teamTasksOn;
   const approvals = useApprovals(approvalsOn);
   const native = useNativeTasks(tasksOn);
-  const teams = useTeams(tasksOn);
+  const teams = useTeams(teamsOn);
   const teamId = params.get("team") ?? teams.data?.[0]?.id;
-  const teamTasks = useTeamTasks(teamId, tasksOn);
+  const teamTasks = useTeamTasks(teamId, teamsOn);
   // A person's Try again keeps each notice (and the focused button) in place while it runs,
   // instead of the loading board replacing it.
   const approvalsShown = useRetryInPlace(approvals);
@@ -66,10 +70,11 @@ export default function TasksScreen() {
   // A source whose failure is held on screen during a retry is failed, not loading.
   const pending = (q: { isPending: boolean }, shown: { failed: boolean }) => q.isPending && !shown.failed;
   const loading =
-    (tasksOn && (pending(native, nativeShown) || pending(teams, teamsShown) || (!!teamId && pending(teamTasks, teamTasksShown)))) ||
+    (tasksOn && pending(native, nativeShown)) ||
+    (teamsOn && (pending(teams, teamsShown) || (!!teamId && pending(teamTasks, teamTasksShown)))) ||
     (approvalsOn && pending(approvals, approvalsShown));
   const primaryError = tasksOn && nativeShown.failed ? nativeShown : approvalsOn && approvalsShown.failed ? approvalsShown : null;
-  const teamError = !tasksOn ? null : teamsShown.failed ? teamsShown : teamTasksShown.failed ? teamTasksShown : null;
+  const teamError = !teamsOn ? null : teamsShown.failed ? teamsShown : teamTasksShown.failed ? teamTasksShown : null;
   const empty = tasksOn && !loading && !primaryError && !teamError && boardSize(board) === 0;
 
   return (
@@ -125,6 +130,11 @@ export default function TasksScreen() {
         </div>
       </div>
       <div className="tile-band thin" aria-hidden="true" />
+      {(approvals.more || native.more || teamTasks.more) && (
+        <p className="small muted" style={{ margin: 0 }}>
+          {tw("listCapped", { n: WORK_LIST_LIMIT })}
+        </p>
+      )}
       {!tasksOn && (
         <StateNotice
           title={t("tasksOffTitle")}

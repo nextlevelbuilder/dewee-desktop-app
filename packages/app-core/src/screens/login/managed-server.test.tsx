@@ -69,17 +69,22 @@ describe("a preset the person may change", () => {
     expect(
       screen.getByText(/Your organization set up Dewee to use chat\.corp\.example:8443\. You can still choose another server\./),
     ).toBeTruthy();
-    const selfHosted = screen.getByLabelText(/Self-hosted/) as HTMLInputElement;
-    expect(selfHosted.checked).toBe(true);
+    // The self-hosted disclosure lands open on the organization's server.
+    const toggle = screen.getByRole("button", { name: "Using a self-hosted server?" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect((screen.getByLabelText("Server address") as HTMLInputElement).value).toBe("chat.corp.example:8443");
-    fireEvent.click(screen.getByLabelText(/Dewee Cloud/));
-    expect((screen.getByLabelText(/Dewee Cloud/) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText("Continue with company SSO")).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByLabelText("Server address")).toBeNull();
+    expect(screen.getByText("Continue with Dewee")).toBeTruthy();
   });
 
   it("selects Dewee Cloud when the preset is this build's Dewee Cloud", () => {
     const host = new URL(DEWEE_CLOUD_ORIGIN).host;
     renderLogin(preset({ origin: DEWEE_CLOUD_ORIGIN, host, cloud: true }));
-    expect((screen.getByLabelText(/Dewee Cloud/) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("button", { name: "Using a self-hosted server?" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByText("Continue with Dewee")).toBeTruthy();
     expect(screen.queryByLabelText("Server address")).toBeNull();
   });
 });
@@ -90,7 +95,7 @@ describe("a locked preset", () => {
     const begin = vi.fn<SignInAdapter["begin"]>(() => new Promise(() => {}));
     const { adapter } = createFakeAdapter({ begin });
     renderLogin(locked(), adapter);
-    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Using a self-hosted server?" })).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByText("Your organization set this server. It can't be changed on this computer.")).toBeTruthy();
     expect(screen.getByText("chat.corp.example:8443")).toBeTruthy();
@@ -773,7 +778,7 @@ describe("a policy that cannot be used", () => {
     expect(alert.textContent).toContain("Dewee won't connect to any server until your IT admin fixes them. Nothing was signed out.");
     expect(alert.textContent).toContain('For your IT admin: unknown setting "LockSever" (from HKLM\\SOFTWARE\\Policies\\Dewee\\Desktop).');
     expect(alert.textContent).toContain("Details are in C:\\Users\\me\\AppData\\Local\\sh.dewee.desktop\\logs\\desktop.log.");
-    expect(screen.queryAllByRole("radio")).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Using a self-hosted server?" })).toBeNull();
     expect(screen.queryByText("Continue with company SSO")).toBeNull();
     expect(screen.queryByText("Continue with Dewee")).toBeNull();
     expect(screen.queryByText("Sign-in happens in your browser")).toBeNull();
@@ -831,9 +836,10 @@ describe("the account the start did not restore", () => {
 });
 
 describe("no policy", () => {
-  it("shows the normal server choice and no organization note", () => {
+  it("shows the normal sign-in choice and no organization note", () => {
     renderLogin(undefined);
-    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(screen.getByText("Continue with Dewee")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Using a self-hosted server?" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("Set by your organization")).toBeNull();
     expect(screen.queryByText(loginMessages.en.webPresetExplain)).toBeNull();
   });

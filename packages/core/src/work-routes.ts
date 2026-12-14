@@ -1,0 +1,170 @@
+/**
+ * The work group's routes of the first-party client contract
+ * (`/api/client/v1/workspaces/{id}/…`: approvals, the person's own tasks, team tasks and run
+ * timelines) under the one rule every host applies: the web Worker and the clients here, the
+ * desktop host in Rust (`work_*` in `auth/session.rs`). This module has no imports, so the
+ * Worker can apply the same rule without bundling the rest of the core package.
+ *
+ * Served upstream, all behind the `work` scope and the workspace's `work` flag:
+ * - `GET approvals?scope=mine|workspace&status&limit&offset` and `GET approvals/{id}?scope`:
+ *   `mine` (the default) is what this person asked for; `workspace` needs task management.
+ * - `POST approvals/{id}/approve` `{command_hash, reason?}` and `/deny` `{command_hash, reason}`,
+ *   each with an `Idempotency-Key`: a workspace owner or admin with task management only.
+ *   `confirm_unknown_outcome` is never sent from this client.
+ * - `GET tasks?mine=true&status&limit&offset` and `GET tasks/{uuid}`: the person's own tasks.
+ * - `GET teams`, `GET teams/{uuid}/tasks?filter&limit&offset`, `GET teams/{uuid}/tasks/{uuid}`:
+ *   team task reads, which need team management (`work.teams`).
+ * - `GET runs/{run_id}/timeline?limit&offset`: one run's archived steps.
+ * Not wired: the task stop (served as 404 `client_unavailable` until it goes through the approval
+ * policy), task creation (no route), team task review and interaction cases (no screen reads them).
+ */
+
+/**
+ * An approval id as the upstream takes it: a row UUID or the external id an approval card
+ * carries (`exec-<uuid>`). A value of dots only is refused too, so the id can only ever be one
+ * path segment that names one approval.
+ */
+export const APPROVAL_ID = /^[A-Za-z0-9._:-]{1,100}$/;
+
+/** A task or team id: a UUID in any case, as the upstream takes it. */
+export const WORK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A run id. The upstream takes any printable ASCII token of up to 200 characters; this client
+ * sends only the run ids the Gateway mints (letters, digits, `.`, `_`, `:` and `-`), never dots
+ * only, so the id is always one path segment.
+ */
+export const RUN_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+
+/**
+ * The key one decision is sent under: a UUID in any case, never trimmed. The client makes one
+ * when the person confirms; a host sends it again only when it resends the same request after a
+ * refreshed sign-in. The upstream takes any 1 to 128 printable ASCII characters.
+ */
+export const DECISION_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The upstream's longest `command_hash`. */
+export const COMMAND_HASH_MAX = 256;
+/** The upstream's longest decision reason, in code points once trimmed. */
+export const DECISION_REASON_MAX = 1000;
+/** The upstream's largest decision body, in bytes. */
+export const DECISION_BODY_MAX = 16 * 1024;
+
+const DOTS_ONLY = /^\.+$/;
+const COMMAND_HASH = /^[\x21-\x7e]+$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this refuses
+const REASON_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const LONE_SURROGATE = /\p{Cs}/u;
+
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export function isApprovalId(v: unknown): v is string {
+  return typeof v === "string" && APPROVAL_ID.test(v) && !DOTS_ONLY.test(v);
+}
+
+export function isRunId(v: unknown): v is string {
+  return typeof v === "string" && RUN_ID.test(v) && !DOTS_ONLY.test(v);
+}
+
+export function isWorkUuid(v: unknown): v is string {
+  return typeof v === "string" && WORK_UUID.test(v);
+}
+
+export type ApprovalDecisionKind = "approve" | "deny";
+
+/** A decision body as it is forwarded: the hash as given, and the reason trimmed when there is one. */
+export interface ApprovalDecisionBody {
+  command_hash: string;
+  reason?: string;
+}
+
+/**
+ * The decision body to forward, or null when `input` is not one the upstream takes:
+ * `{command_hash, reason?}` and nothing else. `command_hash` is printable ASCII of at most
+ * `COMMAND_HASH_MAX` characters, taken as given; `reason` is required to deny, at most
+ * `DECISION_REASON_MAX` code points once trimmed, and holds no control character other than a
+ * line break or tab, nor a lone surrogate (it has no UTF-8 form, so the desktop host cannot carry it).
+ */
+export function approvalDecisionBody(kind: ApprovalDecisionKind, input: unknown): ApprovalDecisionBody | null {
+  if (!isRec(input)) return null;
+  for (const key of Object.keys(input)) if (key !== "command_hash" && key !== "reason") return null;
+  const hash = input.command_hash;
+  if (typeof hash !== "string" || hash.length > COMMAND_HASH_MAX || !COMMAND_HASH.test(hash)) return null;
+  const raw = input.reason;
+  if (raw !== undefined && typeof raw !== "string") return null;
+  const reason = (raw ?? "").trim();
+  if (REASON_CONTROL.test(reason) || LONE_SURROGATE.test(reason) || [...reason].length > DECISION_REASON_MAX) return null;
+  if (kind === "deny" && reason === "") return null;
+  return reason ? { command_hash: hash, reason } : { command_hash: hash };
+}
+
+/** A whole number in the upstream's shape (`^\d{1,6}$`) within `min`..`max`. */
+const whole = (min: number, max: number) => (v: string) => /^\d{1,6}$/.test(v) && Number(v) >= min && Number(v) <= max;
+
+/** The query keys each read takes, each at most once, non-empty and in the upstream's shape. */
+export type QueryRules = Readonly<Record<string, (v: string) => boolean>>;
+
+export const APPROVAL_STATUSES: readonly string[] = ["pending", "approved", "denied", "expired"];
+export const TASK_STATUSES: readonly string[] = ["running", "completed", "failed", "cancelled"];
+export const TEAM_TASK_FILTERS: readonly string[] = ["active", "in_review", "completed", "all"];
+
+export const APPROVALS_QUERY: QueryRules = {
+  scope: (v) => v === "mine" || v === "workspace",
+  status: (v) => APPROVAL_STATUSES.includes(v),
+  limit: whole(1, 100),
+  offset: whole(0, 10_000),
+};
+export const APPROVAL_QUERY: QueryRules = { scope: (v) => v === "mine" || v === "workspace" };
+/** Only the person's own tasks are served (`mine=false` is a 400 upstream), so only `mine=true` is sent. */
+export const TASKS_QUERY: QueryRules = {
+  mine: (v) => v === "true",
+  status: (v) => TASK_STATUSES.includes(v),
+  limit: whole(1, 100),
+  offset: whole(0, 10_000),
+};
+export const TEAMS_QUERY: QueryRules = { limit: whole(1, 100), offset: whole(0, 10_000) };
+export const TEAM_TASKS_QUERY: QueryRules = {
+  filter: (v) => TEAM_TASK_FILTERS.includes(v),
+  limit: whole(1, 100),
+  offset: whole(0, 10_000),
+};
+/** One below the upstream's per-read cap, and its bound on paging into one run. */
+export const TIMELINE_QUERY: QueryRules = { limit: whole(1, 499), offset: whole(0, 100_000) };
+
+/**
+ * The query rebuilt from `entries` under `rules`, or null when any key is unknown, repeated or
+ * out of shape. Nothing is forwarded as sent.
+ */
+export function workQuery(entries: Iterable<[string, string]>, rules: QueryRules): string | null {
+  const out = new URLSearchParams();
+  for (const [key, value] of entries) {
+    const valid = Object.hasOwn(rules, key) ? rules[key] : undefined;
+    if (!valid || out.has(key) || !valid(value)) return null;
+    out.set(key, value);
+  }
+  const q = out.toString();
+  return q ? `?${q}` : "";
+}
+
+/**
+ * The relay codes of a decision the approval no longer takes as asked (409): `approval_conflict`
+ * (its `details.reason` says why) and `approval_expired`.
+ */
+export const APPROVAL_CONFLICT_CODES: ReadonlySet<string> = new Set(["approval_conflict", "approval_expired"]);
+
+/**
+ * The `details.reason` codes a decision conflict carries, the only ones a host passes on (never
+ * the server's text): someone else decided first, the command changed since it was reviewed, the
+ * command may not be approved, the key was used for another decision, an earlier run of the same
+ * command never reported, the server would not take it, or it expired.
+ */
+export const APPROVAL_CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  "already_decided",
+  "command_changed",
+  "approve_not_allowed",
+  "idempotency_key_reused",
+  "confirmation_not_applicable",
+  "approval_prior_outcome_unknown",
+  "not_accepted",
+  "expired",
+]);

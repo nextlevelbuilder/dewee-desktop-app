@@ -15,6 +15,8 @@ export type FeatureId =
   | "sessions"
   | "approvals"
   | "tasks"
+  | "team-tasks"
+  | "task-stop"
   | "inbox"
   | "rooms"
   | "direct-messages"
@@ -154,6 +156,8 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   sessions: "demo",
   approvals: "demo",
   tasks: "demo",
+  "team-tasks": "demo",
+  "task-stop": "demo",
   inbox: "demo",
   rooms: "demo",
   "direct-messages": "demo",

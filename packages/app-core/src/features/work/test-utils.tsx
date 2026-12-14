@@ -33,7 +33,7 @@ export function renderScreen(
     path,
     pattern = path.split("?")[0] ?? path,
     handlers = {},
-    capabilities = { tasks: "live", approvals: "live" },
+    capabilities = { tasks: "live", "team-tasks": "live", "task-stop": "live", approvals: "live" },
     state,
     signedOut = false,
     adapter,

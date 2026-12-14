@@ -13,6 +13,7 @@ import {
   AGENT_KEY,
   activityQuery,
   activitySearch,
+  approvalDecisionOf,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -28,15 +29,23 @@ import {
   type MediaRef,
   mapActivityPage,
   mapAgents,
+  mapApprovalDecision,
+  mapApprovalList,
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapKnowledgeSearch,
+  mapNativeTaskList,
+  mapNativeTaskOne,
+  mapRunTimeline,
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
+  mapWorkTeams,
+  mapWorkTeamTask,
+  mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -44,9 +53,11 @@ import {
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  readApprovalsAs,
   readHistory,
   readUsageSummary,
   relayPosition,
+  runTimelineOf,
   SESSIONS_PAGE,
   sessionKeySegment,
   type Transport,
@@ -54,6 +65,9 @@ import {
   traceIdOf,
   uploadOfParams,
   usageSummaryQuery,
+  WORK_LIST_LIMIT,
+  workTaskIdOf,
+  workTeamIdOf,
 } from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
@@ -328,6 +342,49 @@ export class BffTransport implements Transport {
         const id = traceIdOf(raw);
         const path = `${await this.workspacePath(fresh)}/traces/${id}`;
         return mapTraceDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The work group. Approvals are read as this person may see them (`readApprovalsAs`): the
+      // workspace's pending approvals for a decider, otherwise the ones they asked for, read only.
+      case "exec.approval.list": {
+        const ws = await this.workspacePath(fresh);
+        const read = (scope: string) =>
+          this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=${WORK_LIST_LIMIT}`, undefined, signal);
+        return (await readApprovalsAs(read, mapApprovalList)) as T;
+      }
+      // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
+      // POST, under the key of the person's one confirmed action.
+      case "exec.approval.approve":
+      case "exec.approval.deny": {
+        const kind = method === "exec.approval.approve" ? "approve" : "deny";
+        const { approvalId, body, idempotencyKey } = approvalDecisionOf(kind, raw);
+        const path = `${await this.workspacePath()}/approvals/${encodeURIComponent(approvalId)}/${kind}`;
+        return mapApprovalDecision(kind, await this.client.json("POST", path, body, undefined, { idempotencyKey })) as T;
+      }
+      case "native_task.list": {
+        const path = `${await this.workspacePath(fresh)}/tasks?mine=true&limit=${WORK_LIST_LIMIT}`;
+        return mapNativeTaskList(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "native_task.get": {
+        const path = `${await this.workspacePath(fresh)}/tasks/${workTaskIdOf(raw)}`;
+        return mapNativeTaskOne(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "teams.list":
+        return mapWorkTeams(await this.client.json("GET", `${await this.workspacePath(fresh)}/teams`, undefined, signal)) as T;
+      case "teams.tasks.list": {
+        const team = workTeamIdOf(raw);
+        const path = `${await this.workspacePath(fresh)}/teams/${team}/tasks?filter=all&limit=${WORK_LIST_LIMIT}`;
+        return mapWorkTeamTasks(await this.client.json("GET", path, undefined, signal), team) as T;
+      }
+      case "teams.tasks.get": {
+        const team = workTeamIdOf(raw);
+        const path = `${await this.workspacePath(fresh)}/teams/${team}/tasks/${workTaskIdOf(raw)}`;
+        return mapWorkTeamTask(await this.client.json("GET", path, undefined, signal), team) as T;
+      }
+      case "run.timeline.get": {
+        const { runId, limit } = runTimelineOf(raw);
+        const query = limit ? `?limit=${limit}` : "";
+        const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
+        return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
       }
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
