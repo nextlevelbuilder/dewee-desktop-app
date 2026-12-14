@@ -69,14 +69,92 @@ describe("the global shortcut registry", () => {
   });
 
   it("checks two bindings against each other only on hosts they share", () => {
-    const web: ShortcutBinding = { ...bind("Mod+J"), hosts: ["web"] };
-    const desktop: ShortcutBinding = { ...bind("Mod+J"), hosts: ["desktop"] };
+    const web: ShortcutBinding = { ...bind("Mod+\\"), hosts: ["web"] };
+    const desktop: ShortcutBinding = { ...bind("Mod+\\"), hosts: ["desktop"] };
     expect(findShortcutConflicts({ web, desktop })).toEqual([]);
-    expect(findShortcutConflicts({ web, both: bind("Mod+J") })).toHaveLength(1);
+    expect(findShortcutConflicts({ web, both: bind("Mod+\\") })).toHaveLength(1);
   });
 
-  it("allows the planned shortcuts that no browser, menu or the stop chord owns", () => {
-    for (const keys of ["Mod+Shift+\\", "Mod+\\", "Alt+Up", "Alt+Shift+Down", "Alt+Shift+I"]) {
+  it("refuses every key in Chrome's published list that a page receives, shifted or not", () => {
+    const refused = [
+      // Windows and Linux.
+      "Alt+Shift+I",
+      "Alt+Shift+A",
+      "Alt+Shift+T",
+      "Alt+Shift+N",
+      "Ctrl+Shift+B",
+      "Ctrl+Shift+O",
+      "Ctrl+Shift+J",
+      "Ctrl+Shift+M",
+      "Ctrl+Shift+D",
+      "Ctrl+Shift+G",
+      "Ctrl+Shift+Delete",
+      "Ctrl+Shift+PageUp",
+      "Ctrl+J",
+      "Ctrl+E",
+      "F1",
+      "F3",
+      "F5",
+      "F6",
+      "F7",
+      "F10",
+      "F11",
+      "F12",
+      "Shift+F5",
+      "Shift+Esc",
+      "Alt+D",
+      "Alt+F",
+      "Alt+E",
+      "Alt+Home",
+      "Alt+F4",
+      // macOS.
+      "Cmd+Shift+B",
+      "Cmd+Shift+J",
+      "Cmd+Shift+M",
+      "Cmd+Shift+D",
+      "Cmd+Shift+G",
+      "Cmd+Shift+H",
+      "Cmd+Shift+I",
+      "Cmd+Option+I",
+      "Cmd+Option+J",
+      "Cmd+Option+B",
+      "Cmd+Option+Shift+I",
+      "Cmd+G",
+      "Cmd+Y",
+    ];
+    for (const keys of refused) {
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: bind(keys) }), keys).toThrow(/reserved/);
+    }
+  });
+
+  it("frees browser-chrome keys such as Alt+Shift+I and F6 for desktop-only bindings, not for the web", () => {
+    for (const keys of ["Alt+Shift+I", "F6", "Mod+Shift+B", "Mod+Shift+O"]) {
+      const desktop: ShortcutBinding = { ...bind(keys), hosts: ["desktop"] };
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
+    }
+    // Developer tools and find stay taken in the desktop WebView.
+    for (const keys of ["F12", "Mod+Shift+I", "Mod+G", "F5"]) {
+      expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/\(desktop\)/);
+    }
+  });
+
+  it("refuses caret keys on every host unless the binding stands aside while the user types", () => {
+    // Option+arrows and Command+arrows move the caret on macOS; Ctrl+arrows do elsewhere.
+    for (const keys of ["Alt+Up", "Alt+Shift+Down", "Alt+Left", "Mod+Left", "Mod+Right", "Mod+Shift+Up", "Ctrl+Left", "Ctrl+Home"]) {
+      expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/reserved .*text field/);
+    }
+    for (const keys of ["Alt+Up", "Alt+Down", "Alt+Shift+Up", "Alt+Shift+Down"]) {
+      const standsAside: ShortcutBinding = { ...bind(keys), skipWhileTyping: true };
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: standsAside }), keys).not.toThrow();
+    }
+    // Standing aside while typing does not free a key the browser owns everywhere.
+    expect(() => defineShortcuts({ other: { ...bind("Mod+Left"), skipWhileTyping: true } })).toThrow(/Chrome|browser: back/);
+    expect(() => defineShortcuts({ other: { ...bind("Mod+Left"), skipWhileTyping: true, hosts: ["desktop"] } })).not.toThrow();
+  });
+
+  it("allows the planned shortcuts that no browser, menu, text field or the stop chord owns", () => {
+    for (const keys of ["Mod+Shift+\\", "Mod+\\", "Alt+Shift+M", "Alt+Shift+S"]) {
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: bind(keys) }), keys).not.toThrow();
     }
   });

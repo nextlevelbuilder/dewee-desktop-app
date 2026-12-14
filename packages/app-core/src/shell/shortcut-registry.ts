@@ -38,6 +38,11 @@ export interface ReservedShortcut {
   hosts?: readonly ShortcutHost[];
   /** Platforms where the key is taken; both when absent. */
   platforms?: readonly ShortcutPlatform[];
+  /**
+   * Taken only inside text fields (caret movement and word deletion), so a binding with
+   * `skipWhileTyping` may use it; any other binding would break editing in the composer.
+   */
+  whileTyping?: true;
 }
 
 /** The macOS desktop app menu's keys; the host installs the menu, the cheat sheet lists them. */
@@ -47,58 +52,133 @@ const WEB = ["web"] as const;
 const MAC = ["mac"] as const;
 const OTHER = ["other"] as const;
 
+const browser = (keys: string, owner: string, platforms?: readonly ShortcutPlatform[]): ReservedShortcut => ({
+  keys,
+  owner: `browser: ${owner}`,
+  hosts: WEB,
+  ...(platforms ? { platforms } : {}),
+});
+const typing = (keys: string, owner: string, platforms: readonly ShortcutPlatform[]): ReservedShortcut => ({
+  keys,
+  owner: `text field: ${owner}`,
+  platforms,
+  whileTyping: true,
+});
+
 /**
- * Keys the app must not take. Browser entries follow Chrome's published shortcut list
- * (support.google.com/chrome/answer/157179) and Safari's (support.apple.com, "Keyboard
- * shortcuts in Safari on Mac"); desktop entries follow `apps/desktop/src-tauri/src/app_menu.rs`
- * and the platform's standard menu and window keys. The list covers the keys a page is most
- * likely to collide with; it is not every key any browser, extension or OS owns.
+ * Keys the app must not take. Browser entries follow every key in Chrome's published
+ * shortcut list (support.google.com/chrome/answer/157179, Windows & Linux and Mac) that a
+ * page can receive, plus Safari's tab keys (support.apple.com, "Keyboard shortcuts in
+ * Safari on Mac"); desktop entries follow `apps/desktop/src-tauri/src/app_menu.rs` and the
+ * platform's standard menu, window and text-field keys. Extensions, assistive technology
+ * and OS keys outside these sources can still collide.
  *
- * Keys a browser owns only for its tabs and history (Mod+1..9, Mod+[ and Mod+]) are
- * reserved on the web only, so a desktop-only binding (`hosts: ["desktop"]`) may use them.
- * Reload, find, print, zoom, back and forward stay reserved on the desktop too, because
- * the desktop WebView can act on them as a browser does.
+ * Chrome keys deliberately left out: Mod+K, the shipped command palette (Chrome's "search
+ * from anywhere" yields to a page that handles it); keys that only act in the address bar
+ * or tab strip (Enter combinations, Ctrl+Left/Right on a focused tab); key sequences
+ * (Alt+Space then N); and plain Tab, Space, Home, End, PageUp, PageDown and Esc, which
+ * widgets own.
+ *
+ * Browser-chrome keys (tabs, history, bookmarks, address bar, menus, F6 and F10 focus
+ * cycling, the feedback form) are reserved on the web only, so a desktop-only binding
+ * (`hosts: ["desktop"]`) may use them. Reload, find, print, zoom, back, forward and
+ * developer tools stay reserved on the desktop too, because the desktop WebView can act
+ * on them as a browser does. Caret keys (`whileTyping`) are reserved on both hosts.
  */
 export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
   // Tabs and windows.
-  { keys: "Mod+T", owner: "browser: new tab", hosts: WEB },
-  { keys: "Mod+Shift+T", owner: "browser: reopen closed tab", hosts: WEB },
-  { keys: "Mod+N", owner: "browser: new window", hosts: WEB },
-  { keys: "Mod+Shift+N", owner: "browser: new private window", hosts: WEB },
+  browser("Mod+T", "new tab"),
+  browser("Mod+Shift+T", "reopen closed tab"),
+  browser("Mod+N", "new window"),
+  browser("Mod+Shift+N", "new private window"),
   { keys: "Mod+W", owner: "browser: close tab; desktop: close window" },
   { keys: "Mod+Shift+W", owner: "browser: close window" },
-  { keys: "Ctrl+Tab", owner: "browser: next tab", hosts: WEB },
-  { keys: "Ctrl+Shift+Tab", owner: "browser: previous tab", hosts: WEB },
-  { keys: "Ctrl+PageDown", owner: "browser: next tab", hosts: WEB, platforms: OTHER },
-  { keys: "Ctrl+PageUp", owner: "browser: previous tab", hosts: WEB, platforms: OTHER },
-  { keys: "Mod+Shift+]", owner: "Safari: next tab", hosts: WEB, platforms: MAC },
-  { keys: "Mod+Shift+[", owner: "Safari: previous tab", hosts: WEB, platforms: MAC },
-  { keys: "Mod+Alt+Right", owner: "Chrome: next tab", hosts: WEB, platforms: MAC },
-  { keys: "Mod+Alt+Left", owner: "Chrome: previous tab", hosts: WEB, platforms: MAC },
-  ...["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((n) => ({
-    keys: `Mod+${n}`,
-    owner: n === "9" ? "browser: last tab" : `browser: tab ${n}`,
-    hosts: WEB,
-  })),
+  browser("Ctrl+F4", "close tab", OTHER),
+  { keys: "Alt+F4", owner: "OS: close window", platforms: OTHER },
+  browser("Ctrl+Tab", "next tab"),
+  browser("Ctrl+Shift+Tab", "previous tab"),
+  browser("Ctrl+PageDown", "next tab", OTHER),
+  browser("Ctrl+PageUp", "previous tab", OTHER),
+  browser("Ctrl+Shift+PageDown", "move tab right"),
+  browser("Ctrl+Shift+PageUp", "move tab left"),
+  browser("Mod+Shift+]", "Safari next tab", MAC),
+  browser("Mod+Shift+[", "Safari previous tab", MAC),
+  browser("Mod+Alt+Right", "next tab", MAC),
+  browser("Mod+Alt+Left", "previous tab", MAC),
+  ...["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((n) => browser(`Mod+${n}`, n === "9" ? "last tab" : `tab ${n}`)),
+  browser("Alt+Shift+N", "split view", OTHER),
+  browser("Mod+Alt+N", "split view", MAC),
+  browser("F11", "full screen", OTHER),
   // History and navigation.
-  { keys: "Mod+[", owner: "browser: back", hosts: WEB, platforms: MAC },
-  { keys: "Mod+]", owner: "browser: forward", hosts: WEB, platforms: MAC },
-  { keys: "Mod+Left", owner: "Chrome: back", hosts: WEB, platforms: MAC },
-  { keys: "Mod+Right", owner: "Chrome: forward", hosts: WEB, platforms: MAC },
+  browser("Mod+[", "back", MAC),
+  browser("Mod+]", "forward", MAC),
+  browser("Mod+Left", "back", MAC),
+  browser("Mod+Right", "forward", MAC),
   { keys: "Alt+Left", owner: "browser and WebView: back", platforms: OTHER },
   { keys: "Alt+Right", owner: "browser and WebView: forward", platforms: OTHER },
+  browser("Alt+Home", "home page", OTHER),
+  browser("Mod+Shift+H", "home page", MAC),
   { keys: "Mod+R", owner: "browser and WebView: reload" },
   { keys: "Mod+Shift+R", owner: "browser and WebView: hard reload" },
-  { keys: "Mod+L", owner: "browser: address bar", hosts: WEB },
-  { keys: "Mod+D", owner: "browser: bookmark page", hosts: WEB },
-  { keys: "Mod+H", owner: "browser: history", hosts: WEB, platforms: OTHER },
-  { keys: "Mod+Y", owner: "Chrome: history", hosts: WEB, platforms: MAC },
+  { keys: "F5", owner: "browser and WebView: reload", platforms: OTHER },
+  { keys: "Shift+F5", owner: "browser and WebView: hard reload", platforms: OTHER },
+  { keys: "Ctrl+F5", owner: "browser: address bar; WebView: hard reload" },
+  browser("Mod+L", "address bar"),
+  browser("Alt+D", "address bar", OTHER),
+  browser("F6", "cycle address bar, toolbars and page", OTHER),
+  browser("Mod+E", "search from the page"),
+  browser("Mod+Alt+F", "search the web", MAC),
+  // Bookmarks, history, downloads and other browser pages.
+  browser("Mod+D", "bookmark page"),
+  browser("Mod+Shift+D", "bookmark all tabs"),
+  browser("Mod+Shift+B", "bookmarks bar"),
+  browser("Mod+Shift+O", "bookmarks manager", OTHER),
+  browser("Mod+Alt+B", "bookmarks manager", MAC),
+  browser("Mod+H", "history", OTHER),
+  browser("Mod+Y", "history", MAC),
+  browser("Mod+J", "downloads", OTHER),
+  browser("Mod+Shift+J", "downloads", MAC),
+  browser("Mod+Shift+Delete", "clear browsing data"),
+  browser("Mod+Shift+M", "switch profile"),
+  browser("Shift+Esc", "task manager", OTHER),
+  browser("F1", "help", OTHER),
+  // Browser menus, toolbars and dialogs.
+  browser("Alt+F", "Chrome menu", OTHER),
+  browser("Alt+E", "Chrome menu", OTHER),
+  browser("F10", "focus toolbar", OTHER),
+  browser("Alt+Shift+T", "focus toolbar", OTHER),
+  browser("Alt+Shift+A", "focus inactive dialog", OTHER),
+  browser("Mod+Alt+Shift+A", "focus inactive dialog", MAC),
+  browser("Alt+Shift+I", "feedback form", OTHER),
+  browser("Mod+Alt+Shift+I", "feedback form", MAC),
+  browser("Mod+Shift+I", "email page link", MAC),
+  browser("Mod+Alt+Up", "cycle toolbars and dialogs", MAC),
+  browser("Mod+Alt+Down", "cycle toolbars and dialogs", MAC),
+  browser("Ctrl+F2", "menu bar", MAC),
+  browser("Ctrl+F6", "focus page", OTHER),
+  browser("F7", "caret browsing"),
   // Page tools.
   { keys: "Mod+F", owner: "browser and WebView: find in page" },
+  { keys: "F3", owner: "browser and WebView: find in page", platforms: OTHER },
+  { keys: "Mod+G", owner: "browser and WebView: next find match" },
+  { keys: "Mod+Shift+G", owner: "browser and WebView: previous find match" },
   { keys: "Mod+P", owner: "browser and WebView: print" },
+  browser("Mod+Alt+P", "page setup", MAC),
+  browser("Mod+S", "save page"),
+  browser("Mod+O", "open file"),
+  browser("Mod+U", "view source", OTHER),
+  browser("Mod+Alt+U", "view source", MAC),
   { keys: "Mod+=", owner: "browser and WebView: zoom in" },
   { keys: "Mod+-", owner: "browser and WebView: zoom out" },
   { keys: "Mod+0", owner: "browser and WebView: reset zoom" },
+  // Developer tools, which a desktop build with them enabled also opens.
+  { keys: "F12", owner: "browser and WebView: developer tools", platforms: OTHER },
+  { keys: "Mod+Shift+I", owner: "browser and WebView: developer tools", platforms: OTHER },
+  { keys: "Mod+Shift+J", owner: "browser and WebView: console", platforms: OTHER },
+  { keys: "Mod+Shift+C", owner: "browser and WebView: inspect element", platforms: OTHER },
+  { keys: "Mod+Alt+I", owner: "browser and WebView: developer tools", platforms: MAC },
+  { keys: "Mod+Alt+J", owner: "browser and WebView: console", platforms: MAC },
+  { keys: "Mod+Alt+C", owner: "browser and WebView: inspect element", platforms: MAC },
   // Text editing, which every text field relies on.
   { keys: "Mod+Z", owner: "text editing: undo" },
   { keys: "Mod+Shift+Z", owner: "text editing: redo" },
@@ -106,10 +186,27 @@ export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
   { keys: "Mod+C", owner: "text editing: copy" },
   { keys: "Mod+V", owner: "text editing: paste" },
   { keys: "Mod+A", owner: "text editing: select all" },
+  // Caret movement and selection inside text fields, on the web and the desktop.
+  ...["Left", "Right", "Up", "Down"].flatMap((k) => [
+    typing(`Alt+${k}`, "move by word or paragraph", MAC),
+    typing(`Alt+Shift+${k}`, "select by word or paragraph", MAC),
+    typing(`Mod+${k}`, "move to line or text start or end", MAC),
+    typing(`Mod+Shift+${k}`, "select to line or text start or end", MAC),
+  ]),
+  typing("Alt+Backspace", "delete word", MAC),
+  typing("Mod+Backspace", "delete to line start", MAC),
+  ...["Left", "Right"].flatMap((k) => [typing(`Ctrl+${k}`, "move by word", OTHER), typing(`Ctrl+Shift+${k}`, "select by word", OTHER)]),
+  ...["Home", "End"].flatMap((k) => [
+    typing(`Ctrl+${k}`, "move to text start or end", OTHER),
+    typing(`Ctrl+Shift+${k}`, "select to text start or end", OTHER),
+  ]),
+  typing("Ctrl+Backspace", "delete word", OTHER),
+  typing("Ctrl+Delete", "delete next word", OTHER),
   // macOS application and window keys, in the browser and in the desktop app's menu.
   { keys: "Mod+H", owner: "macOS: hide app", platforms: MAC },
   { keys: "Mod+Alt+H", owner: "macOS: hide others", platforms: MAC },
   { keys: "Mod+M", owner: "macOS: minimize window", platforms: MAC },
+  { keys: "Ctrl+Mod+F", owner: "macOS: full screen", platforms: MAC },
   { keys: APP_MENU_SHORTCUTS.settings, owner: "desktop app menu (macOS): Settings", platforms: MAC },
   { keys: APP_MENU_SHORTCUTS.quit, owner: "desktop app menu (macOS): Quit", platforms: MAC },
 ];
@@ -129,12 +226,14 @@ const within = <T>(list: readonly T[] | undefined, all: readonly T[]) => all.fil
  * (web or desktop) both entries apply to. Bindings are checked against each other and
  * against the reserved keys; reserved keys are not checked among themselves.
  * Browsers match Shift exactly, so a binding that names Shift ("Mod+Shift+L") leaves a
- * reserved key without it ("Mod+L") alone; that is why every shifted key a browser owns
- * ("Mod+Shift+R", "Mod+Shift+W") is listed on its own. The reverse is still a conflict,
- * because our listener ignores an unnamed Shift and would take the reserved key.
+ * reserved key without it ("Mod+L") alone. So a shifted key someone owns must be listed
+ * on its own ("Mod+Shift+R", "Alt+Shift+I"); `RESERVED_SHORTCUTS` does so for every
+ * shifted key in the sources it cites. The reverse is still a conflict, because our
+ * listener ignores an unnamed Shift and would take the reserved key.
+ * A reserved key marked `whileTyping` does not conflict with a `skipWhileTyping` binding.
  */
 export function findShortcutConflicts(
-  bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner" | "hosts">>>,
+  bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner" | "hosts" | "skipWhileTyping">>>,
   reserved: readonly ReservedShortcut[] = RESERVED_SHORTCUTS,
 ): ShortcutConflict[] {
   const shifted = (keys: string) => parseShortcut(keys).modifiers.has("shift");
@@ -142,6 +241,7 @@ export function findShortcutConflicts(
     name: `${id} (${b.keys}, ${b.owner})`,
     keys: b.keys,
     reserved: false,
+    typing: b.skipWhileTyping === true,
     hosts: within(b.hosts, HOSTS),
     platforms: PLATFORMS,
   }));
@@ -149,6 +249,7 @@ export function findShortcutConflicts(
     name: `reserved ${r.keys} (${r.owner})`,
     keys: r.keys,
     reserved: true,
+    typing: r.whileTyping === true,
     hosts: within(r.hosts, HOSTS),
     platforms: within(r.platforms, PLATFORMS),
   }));
@@ -156,6 +257,8 @@ export function findShortcutConflicts(
   named.forEach((x, i) => {
     for (const y of [...named.slice(i + 1), ...fixed]) {
       if (y.reserved && shifted(x.keys) && !shifted(y.keys)) continue;
+      // A key taken only inside text fields is free for a binding that stands aside there.
+      if (y.reserved && y.typing && x.typing) continue;
       const host = x.hosts.find((h) => y.hosts.includes(h));
       const platform = y.platforms.find((p) => shortcutsCollide(x.keys, y.keys, p));
       if (host && platform) conflicts.push({ a: x.name, b: y.name, platform, host });
