@@ -5,19 +5,19 @@
  * when the name has two or more words ("Nguyễn Minh" -> "NM", "Trần Thị Mai" -> "TM",
  * "Đặng" -> "Đ"). A "character" is a user-perceived character (grapheme cluster), so a
  * base letter keeps its combining marks and a joined emoji stays whole. Words with no
- * letter, digit or symbol ("-", "(") are skipped, as is leading punctuation in a word
- * ("(Bot)" -> "B"). Empty or unusable names give "?".
+ * letter, digit or symbol ("-", "(") are skipped, as is leading punctuation in a word.
+ * Bracketed asides are qualifiers, not part of the name, so they are dropped first
+ * ("Setup Concierge (beta)" -> "SC", "Minh (on leave)" -> "M"); a name that is only an
+ * aside keeps it ("(Bot)" -> "B"). Empty or unusable names give "?".
  *
  * The name is normalised to NFC first, so a decomposed "Nguyê\u0303n" and a precomposed
  * "Nguyễn" give the same initial. `Intl.Segmenter` is used where it exists; without it a
  * fallback keeps combining marks, emoji modifiers and zero-width-joined emoji together.
  */
 export function avatarInitials(name: string, locale?: string): string {
-  const words = name
-    .normalize("NFC")
-    .split(/\s+/)
-    .map((w) => w.replace(/^\p{P}+/u, ""))
-    .filter((w) => /[\p{L}\p{N}\p{S}]/u.test(w));
+  const normal = name.normalize("NFC");
+  const unbracketed = usableWords(normal.replace(BRACKETED, " "));
+  const words = unbracketed.length > 0 ? unbracketed : usableWords(normal);
   const first = words[0];
   if (first === undefined) return "?";
   const last = words.length > 1 ? words[words.length - 1] : undefined;
@@ -26,6 +26,17 @@ export function avatarInitials(name: string, locale?: string): string {
     .map((w) => firstGrapheme(w).toLocaleUpperCase(locale))
     .join("");
   return initials.normalize("NFC");
+}
+
+/** A balanced bracketed aside, such as "(beta)", "[bot]" or "（bạn）". */
+const BRACKETED = /\([^()]*\)|\[[^[\]]*\]|\{[^{}]*\}|（[^（）]*）/gu;
+
+/** Words with a letter, digit or symbol, leading punctuation removed. */
+function usableWords(text: string): string[] {
+  return text
+    .split(/\s+/)
+    .map((w) => w.replace(/^\p{P}+/u, ""))
+    .filter((w) => /[\p{L}\p{N}\p{S}]/u.test(w));
 }
 
 /** Combining marks, variation selectors (both \p{M}) and emoji skin-tone modifiers. */

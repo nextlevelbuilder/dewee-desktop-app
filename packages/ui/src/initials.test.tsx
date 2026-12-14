@@ -7,16 +7,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/**
+ * Stubs Intl as the real one minus Segmenter, as in older WebViews. Intl's members are not
+ * enumerable, so spreading it would leave an empty object; inheriting keeps the rest.
+ */
+function removeSegmenter() {
+  vi.stubGlobal("Intl", Object.assign(Object.create(Intl), { Segmenter: undefined }));
+}
+
 /** Runs the cases with Intl.Segmenter present, then with it removed (older WebViews). */
 const engines: [string, () => void][] = [
   ["with Intl.Segmenter", () => {}],
-  [
-    "without Intl.Segmenter",
-    () => {
-      const { Segmenter: _gone, ...rest } = Intl as typeof Intl & { Segmenter?: unknown };
-      vi.stubGlobal("Intl", rest);
-    },
-  ],
+  ["without Intl.Segmenter", removeSegmenter],
 ];
 
 describe.each(engines)("avatarInitials %s", (_name, setup) => {
@@ -49,8 +51,18 @@ describe.each(engines)("avatarInitials %s", (_name, setup) => {
     expect(avatarInitials("")).toBe("?");
     expect(avatarInitials("   ")).toBe("?");
     expect(avatarInitials("- —")).toBe("?");
-    expect(avatarInitials("(Bot) Setup Concierge")).toBe("BC");
+    expect(avatarInitials("(Bot) Setup Concierge")).toBe("SC");
+    expect(avatarInitials("(Bot)")).toBe("B");
     expect(avatarInitials("  minh  ")).toBe("M");
+  });
+
+  it("leaves out bracketed asides such as (beta), (bot) or (you)", () => {
+    setup();
+    expect(avatarInitials("Setup Concierge (beta)")).toBe("SC");
+    expect(avatarInitials("Nguyễn Minh (you)")).toBe("NM");
+    expect(avatarInitials("Minh (on leave)")).toBe("M");
+    expect(avatarInitials("Lan [bot]")).toBe("L");
+    expect(avatarInitials("Trợ lý (beta")).toBe("TB");
   });
 });
 
@@ -61,9 +73,10 @@ describe("firstGrapheme", () => {
   });
 
   it("falls back without splitting a combining mark when Intl.Segmenter is missing", () => {
-    const { Segmenter: _gone, ...rest } = Intl as typeof Intl & { Segmenter?: unknown };
-    vi.stubGlobal("Intl", rest);
+    removeSegmenter();
     expect((globalThis.Intl as { Segmenter?: unknown }).Segmenter).toBeUndefined();
+    // Only Segmenter is gone; the rest of Intl is still there.
+    expect(typeof globalThis.Intl.Collator).toBe("function");
     expect(firstGrapheme("e\u0301x")).toBe("e\u0301");
     expect(firstGrapheme("Ư\u0303a")).toBe("Ư\u0303");
   });
