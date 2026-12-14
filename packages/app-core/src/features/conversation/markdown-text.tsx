@@ -33,9 +33,9 @@ interface ListItem {
 }
 
 /** Only the prefix: the closing # run comes off in code (`headingText`), so matching stays linear. */
-const HEADING = /^(#{1,6})[ \t]+(.*)$/;
-const BULLET = /^(\s*)([-*+])(\s+)(.*)$/;
-const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)(.*)$/;
+const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
+const BULLET = /^(\s*)([-*+])(\s+)([\s\S]*)$/;
+const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)([\s\S]*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 /** One cell of a table's delimiter row, already trimmed: `---`, `:--`, `--:` or `:-:`. */
 const SEP_CELL = /^:?-+:?$/;
@@ -53,7 +53,7 @@ interface Fence {
 }
 
 function fenceStart(line: string): Fence | null {
-  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  const m = /^\s*(`{3,}|~{3,})([\s\S]*)$/.exec(line);
   if (!m) return null;
   const run = m[1] ?? "";
   const info = (m[2] ?? "").trim();

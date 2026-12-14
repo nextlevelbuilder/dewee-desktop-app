@@ -249,6 +249,11 @@ describe("markdown safety", () => {
     expect(parseBlocks(`# a${spaces}b`)).toEqual([{ t: "h", level: 1, text: `a${spaces}b` }]);
     expect(parseBlocks(`# a${spaces}`)).toEqual([{ t: "h", level: 1, text: "a" }]);
     expect(parseBlocks(`a|b\n${" ".repeat(400_000)}x`)).toEqual([{ t: "p", text: `a|b\n${" ".repeat(400_000)}x` }]);
+    // A line separator (U+2028) is not a line break here, and "." would not match it.
+    expect(parseBlocks(`# ${spaces} x`)).toEqual([{ t: "h", level: 1, text: "x" }]);
+    expect(parseBlocks(`${"`".repeat(100_000)} `)).toEqual([{ t: "code", lang: "", text: "" }]);
+    expect(parseBlocks(`- ${spaces}a `)).toHaveLength(1);
+    expect(parseBlocks(`1. ${spaces}a `)).toHaveLength(1);
     const wide = " ".repeat(400_000);
     expect(parseBlocks(`a|b\n|${wide}---|---${wide}|`)).toEqual([{ t: "table", head: ["a", "b"], rows: [] }]);
   });
