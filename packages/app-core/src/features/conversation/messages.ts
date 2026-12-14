@@ -481,7 +481,11 @@ export const runStepsMessages = defineMessages({
     scopeBody:
       "Your current sign-in doesn't include agent work, so the steps of this reply can't be read. Signing in again renews it and brings you back here.",
     offTitle: "Steps aren't available",
-    offBody: "Agent work isn't turned on for you in this workspace, so the steps of this reply can't be shown.",
+    offBody:
+      "Agent work isn't turned on for this workspace, or this Dewee server doesn't offer it yet, so the steps of this reply can't be shown.",
+    uncheckedTitle: "Couldn't check whether steps are available",
+    uncheckedBody: "Dewee didn't answer. Check your connection, then try again.",
+    tryAgain: "Try again",
     idRun: "Run",
   },
   vi: {
@@ -499,7 +503,10 @@ export const runStepsMessages = defineMessages({
       "Lần đăng nhập hiện tại chưa bao gồm công việc của agent, nên chưa đọc được các bước của câu trả lời này. Đăng nhập lại sẽ làm mới quyền và đưa bạn quay lại đây.",
     offTitle: "Không xem được các bước",
     offBody:
-      "Công việc của agent chưa được bật cho bạn trong không gian làm việc này, nên không hiển thị được các bước của câu trả lời này.",
+      "Công việc của agent chưa được bật trong không gian làm việc này, hoặc máy chủ Dewee này chưa hỗ trợ, nên không hiển thị được các bước của câu trả lời này.",
+    uncheckedTitle: "Không kiểm tra được các bước có sẵn hay không",
+    uncheckedBody: "Dewee không phản hồi. Hãy kiểm tra kết nối rồi thử lại.",
+    tryAgain: "Thử lại",
     idRun: "Lượt chạy",
   },
 });

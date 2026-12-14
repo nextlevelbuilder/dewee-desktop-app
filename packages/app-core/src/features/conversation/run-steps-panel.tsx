@@ -1,25 +1,64 @@
-import { relayCodeOf } from "@dewee/core";
-import { ariaKeyShortcut, Dialog, formatShortcut, Icon, StateNotice } from "@dewee/ui";
+import { type GateReason, relayCodeOf } from "@dewee/core";
+import { ariaKeyShortcut, Dialog, formatShortcut, Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
-import { useAvailability, useGateReason, useT } from "../../runtime";
+import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
 import { canQuery, useRunTimeline } from "../work/hooks";
+import { workMessages } from "../work/messages";
 import { SignInAgain, TechDetails } from "../work/parts";
 import { useWorkSignedOut } from "../work/signed-out";
 import { buildRunView } from "../work/timeline";
 import { runStepsMessages } from "./messages";
 
 /**
- * Whether an agent reply's steps can be offered: the work group is live (or a labelled demo),
- * or this sign-in only lacks its scope, where opening explains signing in again and reads
- * nothing. Switched off, forbidden or not served: no "View steps" at all.
+ * Whether an agent reply's steps can be offered: the work group is live, or this sign-in only
+ * lacks its scope, where opening explains signing in again and reads nothing. Switched off,
+ * forbidden or not served: no "View steps" at all. Demo builds offer none either: their runs
+ * have no recorded steps to show.
  */
 export function useRunStepsOffered(): boolean {
-  const on = canQuery(useAvailability("tasks"));
+  const live = useAvailability("tasks") === "live";
   const reason = useGateReason("tasks");
-  return on || reason === "scope-required";
+  return live || reason === "scope-required";
+}
+
+/** Why the work group is not live, as the steps panel explains it; undefined while it is. */
+function GatedSteps({ reason }: { reason: GateReason | undefined }) {
+  const t = useT(runStepsMessages);
+  const tl = useT(laneMessages);
+  const tw = useT(workMessages);
+  const { capabilities } = useRuntime();
+  switch (reason) {
+    case "pending":
+      return <Skeleton lines={3} />;
+    case "signed-out":
+      return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInAgain />} />;
+    case "scope-required":
+      return <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />;
+    case "unreachable":
+      return (
+        <StateNotice
+          tone="bad"
+          title={t("uncheckedTitle")}
+          body={t("uncheckedBody")}
+          action={
+            capabilities.refresh ? (
+              <button type="button" className="btn btn-sm" onClick={() => capabilities.refresh?.()}>
+                {t("tryAgain")}
+              </button>
+            ) : undefined
+          }
+        />
+      );
+    case "forbidden":
+      return <StateNotice title={tw("noAccess")} body={tw("noAccessBody")} />;
+    case "no-access":
+      return <StateNotice tone="bad" title={tl("notMemberTitle")} body={tl("notMemberBody")} />;
+    default:
+      return <StateNotice title={t("offTitle")} body={t("offBody")} />;
+  }
 }
 
 /** The run's served steps, or the state that explains why they cannot be shown. */
@@ -35,7 +74,7 @@ function RunStepsBody({ runId }: { runId: string }) {
   const scopeNotice = <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />;
 
   if (signedOut) return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInAgain />} />;
-  if (!on) return reason === "scope-required" ? scopeNotice : <StateNotice title={t("offTitle")} body={t("offBody")} />;
+  if (!on) return <GatedSteps reason={reason} />;
   // The work scope missing from this sign-in, reported by the read itself rather than the map.
   if (shown.failed && relayCodeOf(shown.error) === "scope_required") return scopeNotice;
   const notFound = (

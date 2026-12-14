@@ -100,6 +100,8 @@ export interface ChatMessage {
    * streamed here have one (carried onto their history copy while this state lasts). Memory only.
    */
   runId?: string;
+  /** Agent replies with the same words history held when this streamed reply was written here. */
+  agentBefore?: number;
 }
 
 /* ---------- Typed widgets: agents answer with structured data, never HTML. ---------- */

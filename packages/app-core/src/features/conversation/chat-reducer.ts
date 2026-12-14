@@ -68,10 +68,12 @@ export interface ChatState {
   replyRuns?: ReplyRun[];
 }
 
-/** The run of one streamed agent reply that history now holds, matched to it by its words. */
+/** The run of one streamed agent reply that history took over, matched to its copy by its words. */
 export interface ReplyRun {
   words: string;
   runId: string;
+  /** Agent replies with these words history held when the reply was streamed. */
+  before: number;
 }
 
 /** The files of one own message that history now holds, matched to it by its words. */
@@ -121,8 +123,9 @@ function commit(state: ChatState, text: string, agentName: string, at: number, e
   if (!text.trim() && !extra.widget) return state.local;
   const runId = state.run?.runId;
   const id = `${runId ?? "run"}-${state.local.length}-${at}`;
-  // Only a run id the server named and every host would carry; never one made up here.
-  const run = isRunId(runId) ? { runId } : {};
+  // Only a run id the server named and every host would carry; never one made up here. How many
+  // agent replies with the same words history already holds tells its own copy apart later.
+  const run = isRunId(runId) ? { runId, agentBefore: agentCount(state.history, text) } : {};
   return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...run, ...extra }];
 }
 
@@ -327,19 +330,30 @@ function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
 
 /** `state` remembering the run ids of `retired` agent replies that history took over. */
 function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
-  const added = retired.flatMap((m) => (m.author.kind === "agent" && m.runId ? [{ words: sameWords(m.text), runId: m.runId }] : []));
+  const added = retired.flatMap((m) =>
+    m.author.kind === "agent" && m.runId ? [{ words: sameWords(m.text), runId: m.runId, before: m.agentBefore ?? 0 }] : [],
+  );
   return added.length ? { ...state, replyRuns: [...(state.replyRuns ?? []), ...added] } : state;
+}
+
+/** Agent replies in `history` with the same words as `text`. */
+function agentCount(history: ChatMessage[], text: string): number {
+  const words = sameWords(text);
+  return history.filter((h) => h.author.kind === "agent" && sameWords(h.text) === words).length;
 }
 
 /**
  * History with the run ids of agent replies streamed on this device: each remembered run goes
  * to the newest agent copy of its words that has none yet, newest run first, so two replies
- * with the same words keep their own runs. A reply history does not hold gets no run.
+ * with the same words keep their own runs. A run waits until history holds more copies of its
+ * words than when its reply was streamed: until then the newest copy is an earlier reply (history
+ * read before the reply was stored, or a stopped reply never stored), which must never get it.
  */
 function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
   if (!runs?.length) return history;
   const out = [...history];
   for (const run of [...runs].reverse()) {
+    if (agentCount(history, run.words) <= run.before) continue;
     for (let i = out.length - 1; i >= 0; i--) {
       const h = out[i];
       if (h && !h.runId && h.author.kind === "agent" && sameWords(h.text) === run.words) {

@@ -53,7 +53,31 @@ function capabilities(map: Partial<Record<FeatureId, Availability>>, reasons: Pa
 
 const WORK_ON = capabilities({ chat: "live", tasks: "live" });
 
-function setup(handlers: Record<string, FixtureHandler>, caps: Capabilities = WORK_ON, locale: "en" | "vi" = "en") {
+/** A capability map the test changes, as the server's read does (a recheck after a refusal). */
+function mutableCapabilities() {
+  let map: Partial<Record<FeatureId, Availability>> = { chat: "live", tasks: "live" };
+  let reasons: Partial<Record<FeatureId, GateReason>> = {};
+  let revision = 0;
+  const listeners = new Set<() => void>();
+  const caps: Capabilities = {
+    get: (id) => map[id] ?? "gated",
+    reason: (id) => reasons[id],
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    revision: () => revision,
+  };
+  const set = (next: Partial<Record<FeatureId, Availability>>, why: Partial<Record<FeatureId, GateReason>> = {}) => {
+    map = next;
+    reasons = why;
+    revision += 1;
+    for (const l of listeners) l();
+  };
+  return { caps, set };
+}
+
+function setup(handlers: Record<string, FixtureHandler>, caps: Capabilities = WORK_ON, locale: "en" | "vi" = "en", compact = false) {
   const runtime: Runtime = {
     platform: "web",
     demo: false,
@@ -69,7 +93,9 @@ function setup(handlers: Record<string, FixtureHandler>, caps: Capabilities = WO
     openExternal: () => {},
   };
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
-  const router = createMemoryRouter([{ path: "/chat/:roomId?", element: <ChatRoom /> }], { initialEntries: [`/chat/${SESSION}`] });
+  const router = createMemoryRouter([{ path: "/chat/:roomId?", element: <ChatRoom forceCompact={compact} /> }], {
+    initialEntries: [`/chat/${SESSION}`],
+  });
   return render(
     <RuntimeProvider runtime={runtime}>
       <RouterProvider router={router} />
@@ -222,6 +248,66 @@ describe("an agent reply's steps", () => {
     await flush(50);
     expect(screen.getByRole("complementary", { name: "Các bước của câu trả lời này" })).toBeTruthy();
   });
+
+  it("opens as a dialog on a narrow window", async () => {
+    setup({ "run.timeline.get": () => TIMELINE }, WORK_ON, "en", true);
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    const dialog = screen.getByRole("dialog", { name: "Steps of this reply" });
+    expect(await within(dialog).findByText("Search suppliers")).toBeTruthy();
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Steps of this reply" })).toBeNull();
+  });
+
+  it("explains signing in again for the desktop host's scope_required too", async () => {
+    setup({
+      "run.timeline.get": () => {
+        throw new RpcError({
+          code: "PERMISSION_DENIED",
+          message: "scope_required",
+          details: { relay_code: "scope_required", status: 403 },
+        });
+      },
+    });
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    expect(await screen.findByText("Sign in again to see steps")).toBeTruthy();
+  });
+
+  it("offers nothing in a demo build, whose runs have no recorded steps", async () => {
+    const timeline = vi.fn(() => TIMELINE);
+    setup({ "run.timeline.get": timeline }, capabilities({ chat: "live", tasks: "demo" }));
+    await flush(50);
+    await ask();
+    expect(screen.queryByRole("button", { name: "View steps" })).toBeNull();
+    expect(timeline).not.toHaveBeenCalled();
+  });
+
+  it("follows the capability map while open: a recheck in flight, off, then live again", async () => {
+    const timeline = vi.fn(() => TIMELINE);
+    const map = mutableCapabilities();
+    setup({ "run.timeline.get": timeline }, map.caps);
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    const panel = screen.getByRole("complementary", { name: "Steps of this reply" });
+    expect(await within(panel).findByText("Search suppliers")).toBeTruthy();
+    act(() => map.set({ chat: "live", tasks: "gated" }, { tasks: "pending" }));
+    expect(within(panel).queryByText("Search suppliers")).toBeNull();
+    act(() => map.set({ chat: "live", tasks: "gated" }, { tasks: "off" }));
+    expect(within(panel).getByText("Steps aren't available")).toBeTruthy();
+    act(() => map.set({ chat: "live", tasks: "live" }));
+    await flush(50);
+    expect(await within(panel).findByText("Search suppliers")).toBeTruthy();
+    // No read loop: at most one read again after the work group came back.
+    await flush(5_000);
+    expect(timeline.mock.calls.length).toBeLessThanOrEqual(2);
+  });
 });
 
 describe("a streamed reply's run id", () => {
@@ -265,5 +351,23 @@ describe("a streamed reply's run id", () => {
   it("goes to no history row with other words", () => {
     const later = chatReducer(stream(RUN), { type: "history", messages: [agentRow("m1", "Something else")] });
     expect(visibleMessages(later).every((m) => m.runId === undefined)).toBe(true);
+  });
+
+  it("never goes to an earlier reply with the same words, only to its own copy once history holds it", () => {
+    // History already holds an earlier "Done." when the new "Done." is streamed.
+    const opened = chatReducer(initialChatState, { type: "history", messages: [agentRow("m0", "Done.")] });
+    const streamed = [event("run.started", RUN), event("chunk", RUN, { content: "Done." }), event("run.completed", RUN)].reduce(
+      chatReducer,
+      opened,
+    );
+    // A read that does not hold the new reply yet: the earlier one stays without a run.
+    const early = chatReducer(streamed, { type: "history", messages: [agentRow("m0", "Done.")] });
+    expect(visibleMessages(early).map((m) => [m.id, m.runId])).toEqual([["m0", undefined]]);
+    // Once history holds it, only the newest copy gets the run.
+    const held = chatReducer(early, { type: "history", messages: [agentRow("m0", "Done."), agentRow("m1", "Done.")] });
+    expect(visibleMessages(held).map((m) => [m.id, m.runId])).toEqual([
+      ["m0", undefined],
+      ["m1", RUN],
+    ]);
   });
 });
