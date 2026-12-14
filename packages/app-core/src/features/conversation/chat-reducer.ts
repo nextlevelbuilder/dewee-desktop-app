@@ -348,6 +348,8 @@ function agentCount(history: ChatMessage[], text: string): number {
  * with the same words keep their own runs. A run waits until history holds more copies of its
  * words than when its reply was streamed: until then the newest copy is an earlier reply (history
  * read before the reply was stored, or a stopped reply never stored), which must never get it.
+ * When history's window drops an earlier reply with the same words as this one lands, the count
+ * does not rise and the copy gets no run id: it offers no steps rather than another reply's.
  */
 function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
   if (!runs?.length) return history;

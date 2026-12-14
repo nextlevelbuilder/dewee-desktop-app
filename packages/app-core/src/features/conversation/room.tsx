@@ -105,14 +105,24 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
 
   // The steps of one agent reply, open beside the conversation. They belong to the conversation
   // and the account they were opened in: a switch to another conversation, account or
-  // workspace closes them rather than showing them there.
+  // workspace closes them, so coming back does not bring them back either. This screen stays
+  // mounted across those switches, so they are closed here, while rendering, before anything
+  // of the new conversation shows beside them.
   const stepsOffered = useRunStepsOffered();
-  const [stepsFor, setStepsFor] = useState<{ runId: string; sessionKey: string; scope: string } | null>(null);
+  const [stepsFor, setStepsFor] = useState<{ runId: string; roomId?: string; sessionKey: string; scope: string } | null>(null);
+  if (stepsFor && (stepsFor.roomId !== selectedId || stepsFor.scope !== scope)) setStepsFor(null);
+  const appId = safeAppId(search.get("app"));
+  // One side panel at a time: an app that opens by any route (a link, Back or Forward) closes
+  // the steps for good, so closing the app does not bring them back.
+  const [appSeen, setAppSeen] = useState(appId);
+  if (appSeen !== appId) {
+    setAppSeen(appId);
+    if (appId) setStepsFor(null);
+  }
   // Steps already open stay open if the work group goes off meanwhile, and say so.
   const stepsRunId = stepsFor && stepsFor.sessionKey === target?.sessionKey && stepsFor.scope === scope ? stepsFor.runId : null;
   const closeSteps = useCallback(() => setStepsFor(null), []);
 
-  const appId = safeAppId(search.get("app"));
   const openApp = useCallback(
     (id: string) => {
       // Called from the click that opens the panel: focus returns to that control on close.
@@ -132,7 +142,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     (runId: string, opener?: HTMLElement) => {
       if (!sessionKeyOpen) return;
       stepsOpener.current = opener ?? null;
-      setStepsFor({ runId, sessionKey: sessionKeyOpen, scope });
+      setStepsFor({ runId, roomId: selectedId, sessionKey: sessionKeyOpen, scope });
       // One side panel at a time: the steps take the place of an open app.
       if (appId)
         setSearch((p) => {
@@ -140,7 +150,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
           return p;
         });
     },
-    [sessionKeyOpen, scope, appId, setSearch],
+    [sessionKeyOpen, selectedId, scope, appId, setSearch],
   );
   const closeApp = useCallback(
     () =>
@@ -284,7 +294,14 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
       )}
       {appId && <MiniAppPanel appId={appId} onClose={closeApp} variant={compact ? "sheet" : "panel"} />}
       {!appId && stepsRunId && target && (
-        <RunStepsPanel runId={stepsRunId} opener={stepsOpener} onClose={closeSteps} variant={compact ? "sheet" : "panel"} />
+        // Keyed by its run: another reply's steps take focus and return it to that reply's control.
+        <RunStepsPanel
+          key={stepsRunId}
+          runId={stepsRunId}
+          opener={stepsOpener}
+          onClose={closeSteps}
+          variant={compact ? "sheet" : "panel"}
+        />
       )}
     </div>
   );

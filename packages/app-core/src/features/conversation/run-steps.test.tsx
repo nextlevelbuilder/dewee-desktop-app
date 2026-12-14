@@ -3,8 +3,10 @@ import {
   type AgentEvent,
   type Availability,
   type Capabilities,
+  type ConnectionState,
   createFixtureTransport,
   createPreferences,
+  Emitter,
   type FeatureId,
   type FixtureHandler,
   type GateReason,
@@ -26,7 +28,13 @@ const RUN = "run-7f3a";
 const REPLY = "Đã gửi báo giá cho 3 nhà cung cấp.";
 
 const agentsList: FixtureHandler = () => ({ agents: [{ id: "quote", displayName: "Quote Agent" }] });
-const liveSessions: FixtureHandler = () => ({ sessions: [{ key: SESSION, agentId: "quote", label: "Supplier quotes" }] });
+const OTHER = "s-2";
+const liveSessions: FixtureHandler = () => ({
+  sessions: [
+    { key: SESSION, agentId: "quote", label: "Supplier quotes" },
+    { key: OTHER, agentId: "quote", label: "Shipping" },
+  ],
+});
 
 /** A chat turn the server answers on the stream: it names its run, writes the reply and ends. */
 const send: FixtureHandler = (_params, emit) => {
@@ -77,31 +85,50 @@ function mutableCapabilities() {
   return { caps, set };
 }
 
-function setup(handlers: Record<string, FixtureHandler>, caps: Capabilities = WORK_ON, locale: "en" | "vi" = "en", compact = false) {
+function setup(
+  handlers: Record<string, FixtureHandler>,
+  caps: Capabilities = WORK_ON,
+  locale: "en" | "vi" = "en",
+  compact = false,
+  path = `/chat/${SESSION}`,
+) {
+  const base = createFixtureTransport({
+    "sessions.list": liveSessions,
+    "agents.list": agentsList,
+    "chat.history": () => ({ messages: [] }),
+    "chat.send": send,
+    ...handlers,
+  });
+  // The connection as the transport reports it; a reconnect reads history again.
+  const states = new Emitter<ConnectionState>();
+  let state: ConnectionState = "connected";
+  const setConnection = (next: ConnectionState) => {
+    state = next;
+    states.emit(next);
+  };
   const runtime: Runtime = {
     platform: "web",
     demo: false,
-    transport: createFixtureTransport({
-      "sessions.list": liveSessions,
-      "agents.list": agentsList,
-      "chat.history": () => ({ messages: [] }),
-      "chat.send": send,
-      ...handlers,
-    }),
+    transport: { ...base, state: () => state, onState: (l) => states.on(l) },
     capabilities: caps,
     preferences: createPreferences(memoryStorage(), locale),
     openExternal: () => {},
   };
-  useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
+  useSession.getState().setSession(ME, LIVE);
   const router = createMemoryRouter([{ path: "/chat/:roomId?", element: <ChatRoom forceCompact={compact} /> }], {
-    initialEntries: [`/chat/${SESSION}`],
+    initialEntries: [path],
   });
-  return render(
+  render(
     <RuntimeProvider runtime={runtime}>
       <RouterProvider router={router} />
     </RuntimeProvider>,
   );
+  return { router, setConnection };
 }
+
+const ME = { id: "me-1", name: "Duy" };
+const LIVE = { id: "ws-live", name: "Live" };
+const stepsPanel = () => screen.queryByRole("complementary", { name: "Steps of this reply" });
 
 const flush = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
@@ -307,6 +334,144 @@ describe("an agent reply's steps", () => {
     // No read loop: at most one read again after the work group came back.
     await flush(5_000);
     expect(timeline.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  /** Opens the steps of the one streamed reply and waits for them. */
+  async function openSteps() {
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    expect(await within(stepsPanel() as HTMLElement).findByText("Search suppliers")).toBeTruthy();
+  }
+
+  it("closes for good on a switch to another conversation: coming back does not reopen it", async () => {
+    const { router } = setup({ "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    await openSteps();
+    await act(() => router.navigate(`/chat/${OTHER}`));
+    await flush(50);
+    expect(stepsPanel()).toBeNull();
+    await act(() => router.navigate(`/chat/${SESSION}`));
+    await flush(50);
+    expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
+    expect(stepsPanel()).toBeNull();
+    expect(document.querySelector(".cv-room.has-panel")).toBeNull();
+  });
+
+  it("closes for good on a switch to another workspace, another account, or a sign-out", async () => {
+    setup({ "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    const away = [
+      () => useSession.getState().setSession(ME, { id: "ws-other", name: "Other" }),
+      () => useSession.getState().setSession({ id: "me-2", name: "Lan" }, LIVE),
+      () => useSession.getState().setSession(null, null),
+    ];
+    for (const leave of away) {
+      await openSteps();
+      act(leave);
+      await flush(50);
+      expect(stepsPanel()).toBeNull();
+      act(() => useSession.getState().setSession(ME, LIVE));
+      await flush(50);
+      expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
+      expect(stepsPanel()).toBeNull();
+    }
+  });
+
+  it("swaps with a mini-app: one side panel at a time, and the one replaced does not come back", async () => {
+    const { router } = setup({ "run.timeline.get": () => TIMELINE }, WORK_ON, "en", false, `/chat/${SESSION}?app=lich`);
+    await flush(50);
+    expect(document.querySelectorAll("aside.apppanel")).toHaveLength(1);
+    // Steps take the place of the app.
+    await openSteps();
+    expect(router.state.location.search).not.toContain("app=");
+    expect(document.querySelectorAll("aside.apppanel")).toHaveLength(1);
+    // An app opened by a link or Back takes the place of the steps, and closing it leaves none.
+    await act(() => router.navigate(`/chat/${SESSION}?app=lich`));
+    await flush(50);
+    expect(stepsPanel()).toBeNull();
+    expect(document.querySelectorAll("aside.apppanel")).toHaveLength(1);
+    await act(() => router.navigate(`/chat/${SESSION}`));
+    await flush(50);
+    expect(document.querySelectorAll("aside.apppanel")).toHaveLength(0);
+    expect(stepsPanel()).toBeNull();
+  });
+
+  it("moves to another reply's steps, and closing returns focus to that reply's control", async () => {
+    let n = 0;
+    const twoRuns: FixtureHandler = (_params, emit) => {
+      n += 1;
+      const base = { runId: `run-${n}`, sessionKey: SESSION, agentId: "quote" };
+      emit("agent", { ...base, type: "run.started" });
+      emit("agent", { ...base, type: "chunk", payload: { content: `Reply ${n}` } });
+      emit("agent", { ...base, type: "run.completed" });
+      return { runId: base.runId };
+    };
+    const timeline = vi.fn((_params: unknown) => TIMELINE);
+    setup({ "chat.send": twoRuns, "run.timeline.get": timeline });
+    await flush(50);
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    for (const text of ["one", "two"]) {
+      fireEvent.change(box, { target: { value: text } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await flush(50);
+    }
+    const [first, second] = screen.getAllByRole("button", { name: "View steps" });
+    // Each control is told apart by the reply it belongs to.
+    expect(first?.getAttribute("aria-describedby")).toBeTruthy();
+    expect(first?.getAttribute("aria-describedby")).not.toBe(second?.getAttribute("aria-describedby"));
+    fireEvent.click(first as HTMLElement);
+    await flush(50);
+    (second as HTMLElement).focus();
+    fireEvent.click(second as HTMLElement);
+    await flush(50);
+    const panel = stepsPanel() as HTMLElement;
+    expect(timeline.mock.calls.map((c) => (c[0] as { runId: string }).runId)).toEqual(["run-1", "run-2"]);
+    expect(document.activeElement).toBe(within(panel).getByRole("button", { name: /Close steps/ }));
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(stepsPanel()).toBeNull();
+    expect(document.activeElement).toBe(second);
+  });
+
+  it("returns focus to the composer when the reply re-rendered as its history copy meanwhile", async () => {
+    let held = false;
+    const history: FixtureHandler = () => ({
+      messages: held
+        ? [
+            { id: "m0", role: "user", content: "Gửi báo giá", author: { id: ME.id, name: ME.name } },
+            { id: "m1", role: "assistant", content: REPLY },
+          ]
+        : [],
+    });
+    const { setConnection } = setup({ "chat.history": history, "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    await openSteps();
+    const opener = screen.getByRole("button", { name: "View steps" });
+    // History now holds the reply; a reconnect reads it, and the copy keeps the reply's run.
+    held = true;
+    act(() => setConnection("offline"));
+    act(() => setConnection("connected"));
+    await flush(50);
+    expect(opener.isConnected).toBe(false);
+    expect(screen.getByRole("button", { name: "View steps" })).toBeTruthy();
+    fireEvent.keyDown(within(stepsPanel() as HTMLElement).getByRole("button", { name: /Close steps/ }), { key: "Escape" });
+    expect(stepsPanel()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
+  });
+
+  it("says when the run has more steps than were read", async () => {
+    setup({ "run.timeline.get": () => ({ ...TIMELINE, more: true }) });
+    await flush(50);
+    await openSteps();
+    expect(
+      within(stepsPanel() as HTMLElement).getByText("Only the first 200 steps are shown. Dewee recorded more steps for this run."),
+    ).toBeTruthy();
+    cleanup();
+    discardUnsettled();
+    setup({ "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    await openSteps();
+    expect(within(stepsPanel() as HTMLElement).queryByText(/Only the first/)).toBeNull();
   });
 });
 

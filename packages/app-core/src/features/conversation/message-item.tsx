@@ -162,6 +162,7 @@ export const MessageItem = memo(function MessageItem({
 }) {
   const t = useT(convMessages);
   const ts = useT(runStepsMessages);
+  const whoId = useId();
   const files = messageFiles(m);
   const locale = useLocale();
   const name =
@@ -185,7 +186,7 @@ export const MessageItem = memo(function MessageItem({
         <AuthorAvatar author={m.author} name={name} small={compact} />
       )}
       <div className="grow" style={{ minWidth: 0 }}>
-        <div className={continued ? "who sr" : "who"}>
+        <div id={whoId} className={continued ? "who sr" : "who"}>
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
         {m.text &&
@@ -239,6 +240,8 @@ export const MessageItem = memo(function MessageItem({
             type="button"
             className="btn-g small"
             style={{ marginTop: 4, padding: "2px 4px", color: "var(--accent-ink)" }}
+            // Every reply's button reads "View steps": its author and time tell them apart.
+            aria-describedby={whoId}
             onClick={(e) => m.runId && handlers.onViewSteps?.(m.runId, e.currentTarget)}
           >
             {ts("viewSteps")}
