@@ -62,6 +62,11 @@ export function ServerPanel({
   // An organization preset can still make a self-hosted server the choice on such a host; the
   // region then stays, so that choice keeps its address and its sign-in action instead of none.
   const otherServers = !signIn.ownServerOnly || selfHosted;
+  // The Dewee Cloud action signs in to the host's own server when the host names it (the web
+  // app's BFF issuer), else to this build's Dewee Cloud. A self-hosted own server is named as
+  // itself: the person is already at that server's web app, so nothing sends them elsewhere.
+  const ownSelfHosted = signIn.ownServer?.kind === "self-hosted";
+  const cloudHost = signIn.ownServer?.host ?? CLOUD_HOST;
   // Where focus goes after the person opens the self-hosted server or goes back to Dewee Cloud.
   const movedByPerson = useRef<"address" | "cloud" | null>(null);
   useEffect(() => {
@@ -112,10 +117,10 @@ export function ServerPanel({
           signIn.start({ kind: "cloud" });
         }}
       >
-        {t("continueCloud")}
+        {ownSelfHosted ? t("continueOwnServer", { host: cloudHost }) : t("continueCloud")}
       </Button>
-      <div className="small sub">{t("cloudHint", { host: CLOUD_HOST })}</div>
-      {!unavailable && continueNote(CLOUD_HOST)}
+      <div className="small sub">{t(ownSelfHosted ? "ownServerHint" : "cloudHint", { host: cloudHost })}</div>
+      {!unavailable && continueNote(cloudHost)}
     </div>
   );
 
@@ -270,19 +275,21 @@ export function ServerPanel({
               )}
             </div>
           ) : (
-            <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
-              {t("selfHostedOwnOnly")}{" "}
-              <a
-                href={DESKTOP_RELEASES_URL}
-                onClick={(e) => {
-                  e.preventDefault();
-                  openExternal(DESKTOP_RELEASES_URL);
-                }}
-              >
-                {t("selfHostedOwnOnlyDesktop")}
-              </a>
-              .
-            </p>
+            !ownSelfHosted && (
+              <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
+                {t("selfHostedOwnOnly")}{" "}
+                <a
+                  href={DESKTOP_RELEASES_URL}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    openExternal(DESKTOP_RELEASES_URL);
+                  }}
+                >
+                  {t("selfHostedOwnOnlyDesktop")}
+                </a>
+                .
+              </p>
+            )
           )}
         </>
       )}

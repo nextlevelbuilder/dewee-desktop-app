@@ -15,6 +15,7 @@ export {
   parseManagedServer,
 } from "./features/start/managed-server";
 export {
+  type OwnServer,
   type SecureStoreKind,
   type SignedOutNotice,
   type SignInAdapter,

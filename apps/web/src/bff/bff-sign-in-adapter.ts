@@ -4,7 +4,7 @@
  * app), so `begin` never resolves in this page: the app restarts signed in. Only display
  * identity ever reaches this code; the tokens stay in the BFF.
  */
-import type { ServerInfo, SessionWorkspace, SignedInAccount, SignInAdapter, SignInSession } from "@dewee/app-core";
+import type { OwnServer, ServerInfo, SessionWorkspace, SignedInAccount, SignInAdapter, SignInSession } from "@dewee/app-core";
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
 import { RpcError } from "@dewee/core";
 import type { BffClient, BffSessionInfo } from "./bff-client";
@@ -37,6 +37,8 @@ export interface BffAdapterOptions {
   storage?: ChoiceStorage;
   /** Receives `session_ended` when a session ends without the user signing out. */
   notify?: (reason: NoticeReason) => void;
+  /** Who runs the issuer, as `/bff/session` reports it; unset reads as Dewee Cloud. */
+  issuerKind?: OwnServer["kind"];
 }
 
 const sameList = (a: readonly SessionWorkspace[], b: readonly SessionWorkspace[]) =>
@@ -70,6 +72,8 @@ export function openWorkspaces(raw: unknown): SessionWorkspace[] {
 export class BffSignInAdapter implements SignInAdapter {
   /** The BFF signs in only to the issuer it is configured for (see `discover`). */
   readonly servers = "own";
+  /** That issuer, so the sign-in screen names the server this BFF actually signs in to. */
+  readonly ownServer: OwnServer;
   private session: SignInSession = SIGNED_OUT;
   private workspaces: SessionWorkspace[] = [];
   private readonly listeners = new Set<() => void>();
@@ -93,6 +97,7 @@ export class BffSignInAdapter implements SignInAdapter {
     private readonly opts: BffAdapterOptions = {},
   ) {
     this.issuer = new URL(issuer);
+    this.ownServer = { origin: this.issuer.origin, host: this.issuer.host, kind: opts.issuerKind ?? "cloud" };
     client.onSessionEnded = () => {
       // Signing out ends the session on purpose; only an unexpected end asks to sign in again.
       if (this.session.status === "signed-in" && !this.signingOut) this.opts.notify?.("session_ended");

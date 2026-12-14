@@ -311,6 +311,26 @@ describe("session endpoint and capability", () => {
     await expectNoSecrets(res);
   });
 
+  it("says who runs the issuer: Dewee Cloud on Dewee's own domain, else a self-hosted server", async () => {
+    for (const [issuer, kind] of [
+      ["https://app.dewee.sh", "cloud"],
+      ["https://dewee.sh", "cloud"],
+      ["https://staging.app.dewee.sh", "cloud"],
+      [ISSUER, "self-hosted"],
+      ["https://dewee.acme.example", "self-hosted"],
+      // Only a host under the domain is Dewee's: a look-alike name is not.
+      ["https://notdewee.sh", "self-hosted"],
+      ["https://dewee.sh.acme.example", "self-hosted"],
+    ] as const) {
+      const h = createHarness({ ...VARS, DEWEE_ISSUER: issuer });
+      const body = (await (await handle(req("/bff/session"), h.deps)).json()) as { issuer: string; issuerKind: string };
+      expect([issuer, body.issuer, body.issuerKind]).toEqual([issuer, issuer, kind]);
+    }
+    const off = createHarness({ ...VARS, DEWEE_CHAT_SIGN_IN_ENABLED: "0" });
+    const body = (await (await handle(req("/bff/session"), off.deps)).json()) as { issuerKind: unknown };
+    expect(body.issuerKind).toBeNull();
+  });
+
   it("refuses a cross-site read", async () => {
     const res = await handle(req("/bff/session", { headers: { "sec-fetch-site": "cross-site" } }), createHarness().deps);
     expect(res.status).toBe(403);

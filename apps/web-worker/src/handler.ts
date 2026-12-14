@@ -13,7 +13,7 @@ import { needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reco
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
-import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
+import { type BffConfig, issuerKind, resolveConfig, type WorkerVars } from "./config";
 import {
   CSRF_COOKIE,
   CSRF_HEADER,
@@ -276,8 +276,9 @@ function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
 }
 
 /**
- * What the page may know: whether sign-in is offered, the signed-in display identity, and
- * the origin mini-app views are framed from (null while views are off). Never a token.
+ * What the page may know: whether sign-in is offered, the issuer it signs in to and who runs
+ * it, the signed-in display identity, and the origin mini-app views are framed from (null
+ * while views are off). Never a token.
  */
 async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
@@ -291,6 +292,8 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
     signIn: signIn.available ? "available" : "unavailable",
     reason: signIn.available ? null : signIn.reason,
     issuer: signIn.available ? signIn.issuer : null,
+    // Who runs that issuer, for the sign-in copy only: "cloud" or "self-hosted".
+    issuerKind: signIn.available ? issuerKind(signIn.issuer) : null,
     appViewOrigin: config.appViewOrigin,
     session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string },
     csrfToken: null as string | null,

@@ -17,7 +17,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 
 | Route | Purpose |
 | --- | --- |
-| `GET /bff/session` | Whether sign-in is offered, the signed-in display identity, the CSRF token and the mini-app view origin (`appViewOrigin`, null while views are off). Never a token. |
+| `GET /bff/session` | Whether sign-in is offered, the issuer it signs in to (`issuer`) and who runs it (`issuerKind`: `cloud` for an issuer on `dewee.sh` or a subdomain, else `self-hosted`; both null while sign-in is unavailable), the signed-in display identity, the CSRF token and the mini-app view origin (`appViewOrigin`, null while views are off). Never a token. `issuerKind` only chooses the sign-in copy; the Worker signs in to its configured issuer alone either way. |
 | `GET /bff/auth/login?return_to=/path` | Checks that the issuer can take the sign-in (see [Sign-in readiness](#sign-in-readiness)), then starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
 | `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
