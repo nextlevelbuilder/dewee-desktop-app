@@ -1247,6 +1247,28 @@ describe("transport", () => {
     expect((await t.request<{ more: boolean }>("exec.approval.list", {}, { fresh: true })).more).toBe(false);
   });
 
+  it("decides a workflow approval served without a hash by naming its type, and an exec one only with its hash", async () => {
+    const id = "wfnode:run-1:approve_step:1";
+    const path = `${WS}/approvals/${encodeURIComponent(id)}`;
+    const { parts, bff } = await boot({
+      [`POST ${path}/approve`]: () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } }),
+      [`POST ${path}/deny`]: () => Response.json({ approval: { ...WIRE_APPROVAL, status: "denied" } }),
+    });
+    const t = parts.parts.transport;
+    const wf = { id, commandHash: "", approvalType: "workflow_node", idempotencyKey: RECONNECT_KEY };
+    await t.request("exec.approval.approve", wf);
+    await t.request("exec.approval.deny", { ...wf, reason: " wrong data " });
+    expect(bff.calls.filter((c) => c.path.startsWith(path)).map((c) => [c.path, c.body])).toEqual([
+      [`${path}/approve`, { approval_type: "workflow_node" }],
+      [`${path}/deny`, { approval_type: "workflow_node", reason: "wrong data" }],
+    ]);
+    const before = bff.calls.length;
+    await expect(
+      t.request("exec.approval.approve", { id: "exec-1", commandHash: "", approvalType: "exec_shell", idempotencyKey: RECONNECT_KEY }),
+    ).rejects.toMatchObject({ code: "INVALID_REQUEST", clientReason: "incomplete-request" });
+    expect(bff.calls.length).toBe(before);
+  });
+
   it("decides as one POST with the CSRF header, the person's key and the reviewed hash, and keeps a conflict's reason", async () => {
     let answer = () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } });
     const { parts, bff } = await boot({ [`POST ${WS}/approvals/exec-1/approve`]: () => answer() });

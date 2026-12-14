@@ -10,7 +10,9 @@
  *   `mine` (the default) is what this person asked for; `workspace` needs task management.
  * - `POST approvals/{id}/approve` `{command_hash, reason?}` and `/deny` `{command_hash, reason}`,
  *   each with an `Idempotency-Key`: a workspace owner or admin with task management only.
- *   `confirm_unknown_outcome` is never sent from this client.
+ *   `confirm_unknown_outcome` is never sent from this client. A workflow approval
+ *   (`workflow_node`, `workflow_publish`) is served without a command or `command_hash`, so its
+ *   decision is sent without one (`approvalDecisionBody`).
  * - `GET tasks?mine=true&status&limit&offset` and `GET tasks/{uuid}`: the person's own tasks.
  * - `GET teams`, `GET teams/{uuid}/tasks?filter&limit&offset`, `GET teams/{uuid}/tasks/{uuid}`:
  *   team task reads, which need team management (`work.teams`).
@@ -72,30 +74,73 @@ export function isWorkUuid(v: unknown): v is string {
 
 export type ApprovalDecisionKind = "approve" | "deny";
 
-/** A decision body as it is forwarded: the hash as given, and the reason trimmed when there is one. */
+/**
+ * The approval types the Gateway serves without a command or `command_hash`: a workflow's
+ * approval node (`workflow_node`) and a workflow publish (`workflow_publish`). The Gateway decides
+ * them by the approval alone, and the workflow checks the decision again before it applies.
+ */
+export const WORKFLOW_APPROVAL_TYPES: ReadonlySet<string> = new Set(["workflow_node", "workflow_publish"]);
+
+export function isWorkflowApprovalType(v: unknown): boolean {
+  return typeof v === "string" && WORKFLOW_APPROVAL_TYPES.has(v);
+}
+
+/**
+ * A decision body as it is forwarded: the hash as given, and the reason trimmed when there is
+ * one. `command_hash` is absent only for a workflow approval served without one.
+ */
 export interface ApprovalDecisionBody {
-  command_hash: string;
+  command_hash?: string;
   reason?: string;
 }
 
 /**
- * The decision body to forward, or null when `input` is not one the upstream takes:
- * `{command_hash, reason?}` and nothing else. `command_hash` is printable ASCII of at most
- * `COMMAND_HASH_MAX` characters, taken as given; `reason` is required to deny, at most
- * `DECISION_REASON_MAX` code points once trimmed, and holds no control character other than a
- * line break or tab, nor a lone surrogate (it has no UTF-8 form, so the desktop host cannot carry it).
+ * A decision as a client hands it to a host: the forwarded body, with `approval_type` in place of
+ * `command_hash` for a workflow approval served without a hash, so the host can tell it from a
+ * decision whose hash is missing. The type is never forwarded.
  */
-export function approvalDecisionBody(kind: ApprovalDecisionKind, input: unknown): ApprovalDecisionBody | null {
+export interface ApprovalDecisionInput extends ApprovalDecisionBody {
+  approval_type?: string;
+}
+
+/**
+ * The decision as a host takes it, or null when `input` is not one: `{command_hash, reason?}`,
+ * or `{approval_type, reason?}` for a workflow approval, and nothing else. `command_hash` is
+ * printable ASCII of at most `COMMAND_HASH_MAX` characters, taken as given, and required unless
+ * `approval_type` names a workflow approval; `approval_type`, when given, is one of those.
+ * `reason` is required to deny, at most `DECISION_REASON_MAX` code points once trimmed, and holds
+ * no control character other than a line break or tab, nor a lone surrogate (it has no UTF-8
+ * form, so the desktop host cannot carry it).
+ */
+export function approvalDecisionInput(kind: ApprovalDecisionKind, input: unknown): ApprovalDecisionInput | null {
   if (!isRec(input)) return null;
-  for (const key of Object.keys(input)) if (key !== "command_hash" && key !== "reason") return null;
+  for (const key of Object.keys(input)) if (key !== "command_hash" && key !== "reason" && key !== "approval_type") return null;
+  const type = input.approval_type;
+  if (type !== undefined && !isWorkflowApprovalType(type)) return null;
   const hash = input.command_hash;
-  if (typeof hash !== "string" || hash.length > COMMAND_HASH_MAX || !COMMAND_HASH.test(hash)) return null;
+  if (hash === undefined ? type === undefined : typeof hash !== "string" || hash.length > COMMAND_HASH_MAX || !COMMAND_HASH.test(hash)) {
+    return null;
+  }
   const raw = input.reason;
   if (raw !== undefined && typeof raw !== "string") return null;
   const reason = (raw ?? "").trim();
   if (REASON_CONTROL.test(reason) || LONE_SURROGATE.test(reason) || [...reason].length > DECISION_REASON_MAX) return null;
   if (kind === "deny" && reason === "") return null;
-  return reason ? { command_hash: hash, reason } : { command_hash: hash };
+  return {
+    ...(typeof hash === "string" ? { command_hash: hash } : { approval_type: type as string }),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+/**
+ * The decision body to forward upstream, or null when `input` is not one a host takes
+ * (`approvalDecisionInput`). A workflow approval's type is checked, never forwarded.
+ */
+export function approvalDecisionBody(kind: ApprovalDecisionKind, input: unknown): ApprovalDecisionBody | null {
+  const checked = approvalDecisionInput(kind, input);
+  if (!checked) return null;
+  const { approval_type: _type, ...body } = checked;
+  return body;
 }
 
 /** A whole number in the upstream's shape (`^\d{1,6}$`) within `min`..`max`. */

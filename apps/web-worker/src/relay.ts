@@ -596,7 +596,9 @@ function workRead(method: string, search: URLSearchParams, rules: QueryRules, na
  * The work group's routes (`@dewee/core/work-routes`), or undefined when `parts` names none of
  * them. Every id is decoded once, checked (never trimmed) and encoded again, so it names one
  * resource. A decision is the group's only write: its `Idempotency-Key` must be a UUID and is the
- * only header passed on, and its body is rebuilt as `{command_hash, reason?}`; the session, origin
+ * only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
+ * for a workflow approval the client named (`approval_type`), which the Gateway serves without a
+ * hash; the type is checked and never forwarded (`approvalDecisionBody`). The session, origin
  * and CSRF checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
  */
 async function workOperation(

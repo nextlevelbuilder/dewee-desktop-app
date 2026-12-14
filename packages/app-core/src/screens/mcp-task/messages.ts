@@ -90,6 +90,7 @@ export const mcpTaskMessages = defineMessages({
     "stop.finished": "This task had already ended on its own before the cancel arrived.",
     "stop.stale": "Dewee can't find this task for you any more. It may have finished or been removed.",
     "stop.refused": "Dewee refused to stop this task, so it keeps its current state.",
+    "stop.not-sent": "This app didn't send the stop because the request was incomplete. Nothing changed on Dewee.",
     "stop.paused":
       "Not sent. Changes are paused while Dewee confirms which workspace is active, so the task was not cancelled. Try again once that is confirmed.",
     "refusedWhy.access": "Reason: your role or a workspace policy doesn't allow stopping it.",
@@ -183,6 +184,7 @@ export const mcpTaskMessages = defineMessages({
     "stop.finished": "Công việc này đã tự kết thúc trước khi yêu cầu huỷ tới.",
     "stop.stale": "Dewee không còn tìm thấy công việc này cho bạn. Có thể nó đã kết thúc hoặc đã bị xoá.",
     "stop.refused": "Dewee từ chối dừng công việc này nên công việc giữ nguyên trạng thái hiện tại.",
+    "stop.not-sent": "Ứng dụng chưa gửi yêu cầu dừng vì yêu cầu chưa đầy đủ. Không có gì thay đổi trên Dewee.",
     "stop.paused":
       "Chưa gửi. Các thay đổi đang tạm dừng trong khi Dewee xác nhận không gian làm việc nào đang hoạt động, nên công việc chưa bị huỷ. Hãy thử lại sau khi xác nhận xong.",
     "refusedWhy.access": "Lý do: vai trò của bạn hoặc chính sách của không gian làm việc không cho phép dừng công việc này.",
