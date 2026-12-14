@@ -126,3 +126,32 @@ describe("the radio form of the segmented control shows keyboard focus", () => {
     expect(block(".sr")).toContain("overflow: hidden");
   });
 });
+
+describe("the AI-presence accent is its own token set, readable in both themes", () => {
+  const themes: [string, string][] = [
+    ["light", LIGHT],
+    ["dark", DARK],
+  ];
+  const grounds = ["paper", "paper-2", "surface", "accent-ai-soft"];
+
+  describe.each(themes)("%s", (_theme, scope) => {
+    it.each(grounds)("--accent-ai-ink text keeps 4.5:1 on --%s", (ground) => {
+      expect(contrast(token(scope, "accent-ai-ink"), token(scope, ground))).toBeGreaterThanOrEqual(4.5);
+    });
+    it.each(grounds)("--accent-ai indicator keeps 3:1 on --%s", (ground) => {
+      expect(contrast(token(scope, "accent-ai"), token(scope, ground))).toBeGreaterThanOrEqual(3);
+    });
+    it("is a colour of its own, not an alias of the generic --accent", () => {
+      expect(block(scope)).not.toMatch(/--accent-ai[a-z-]*: var\(/);
+      expect(token(scope, "accent-ai")).not.toEqual(token(scope, "accent"));
+    });
+  });
+
+  it("draws agent avatars in the AI-presence tokens, not the generic accent", () => {
+    const rule = block(".av-a");
+    expect(rule).toContain("background: var(--accent-ai-soft)");
+    expect(rule).toContain("color: var(--accent-ai-ink)");
+    expect(rule).toContain("var(--accent-ai)");
+    expect(rule).not.toMatch(/var\(--accent(-ink|-soft|-contrast)?\)/);
+  });
+});
