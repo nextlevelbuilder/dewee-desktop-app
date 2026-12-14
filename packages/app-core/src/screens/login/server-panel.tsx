@@ -45,8 +45,8 @@ export function ServerPanel({
   const addressId = useId();
   const presetId = useId();
   const regionId = useId();
-  const backId = useId();
   const addressRef = useRef<HTMLInputElement>(null);
+  const primaryRef = useRef<HTMLDivElement>(null);
   const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
   const unavailable = signIn.status === "unavailable";
   const unavailableNote = unavailable ? noticeBodyId : undefined;
@@ -56,14 +56,19 @@ export function ServerPanel({
   // The self-hosted address is behind a disclosure: open exactly while that server is the choice,
   // so an organization's (or the demo's) self-hosted server lands open on its address.
   const selfHosted = kind === "self-hosted" && !locked;
-  const openedByPerson = useRef(false);
+  // A host that signs in only to its own server (the web app) offers no other server; it says
+  // where a self-hosted server is signed in to instead of offering a choice that cannot work.
+  const otherServers = !signIn.ownServerOnly || selfHosted;
+  // Where focus goes after the person opens the self-hosted server or goes back to Dewee Cloud.
+  const movedByPerson = useRef<"address" | "primary" | null>(null);
   useEffect(() => {
-    if (selfHosted && openedByPerson.current) addressRef.current?.focus();
-    openedByPerson.current = false;
+    if (selfHosted && movedByPerson.current === "address") addressRef.current?.focus();
+    if (!selfHosted && movedByPerson.current === "primary") primaryRef.current?.querySelector("button")?.focus();
+    movedByPerson.current = null;
   }, [selfHosted]);
 
   const primary = (
-    <div className="col" style={{ gap: 8, maxWidth: 420 }}>
+    <div ref={primaryRef} className="col" style={{ gap: 8, maxWidth: 420 }}>
       <Button
         variant="primary"
         style={{ justifyContent: "center", padding: "13px 18px", fontSize: 15 }}
@@ -180,43 +185,61 @@ export function ServerPanel({
         </>
       ) : (
         <>
+          {/* The toggle comes first and nothing before it depends on whether it is open, so it
+              stays where the person pressed it. */}
+          {otherServers && (
+            <div className="row wrap" style={{ gap: 8 }}>
+              <Button
+                type="button"
+                variant="ghost"
+                small
+                aria-expanded={selfHosted}
+                aria-controls={regionId}
+                disabled={busy}
+                onClick={() => {
+                  movedByPerson.current = selfHosted ? null : "address";
+                  onKind(selfHosted ? "cloud" : "self-hosted");
+                }}
+              >
+                <Icon
+                  name="chevron"
+                  size={14}
+                  style={{ transform: selfHosted ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+                />
+                {t("selfHostedToggle")}
+              </Button>
+            </div>
+          )}
           {!selfHosted && primary}
           {!selfHosted && server && form}
-          <div className="row wrap" style={{ gap: 8 }}>
-            <Button
-              type="button"
-              variant="ghost"
-              small
-              aria-expanded={selfHosted}
-              aria-controls={regionId}
-              aria-describedby={selfHosted ? backId : undefined}
-              disabled={busy}
-              onClick={() => {
-                openedByPerson.current = !selfHosted;
-                onKind(selfHosted ? "cloud" : "self-hosted");
-              }}
-            >
-              <Icon
-                name="chevron"
-                size={14}
-                style={{ transform: selfHosted ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
-              />
-              {t("selfHostedToggle")}
-            </Button>
-            {selfHosted && (
-              <span id={backId} className="small muted">
-                {t("selfHostedBack")}
-              </span>
-            )}
-          </div>
-          <div id={regionId} className="col" style={{ gap: 14 }} hidden={!selfHosted}>
-            {selfHosted && (
-              <>
-                {form}
-                {primary}
-              </>
-            )}
-          </div>
+          {otherServers ? (
+            <div id={regionId} className="col" style={{ gap: 14 }} hidden={!selfHosted}>
+              {selfHosted && (
+                <>
+                  {form}
+                  {primary}
+                  <div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      small
+                      disabled={busy}
+                      onClick={() => {
+                        movedByPerson.current = "primary";
+                        onKind("cloud");
+                      }}
+                    >
+                      {t("useCloudInstead")}
+                    </Button>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : (
+            <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
+              {t("selfHostedOwnOnly")}
+            </p>
+          )}
         </>
       )}
     </>

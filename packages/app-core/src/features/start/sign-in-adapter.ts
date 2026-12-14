@@ -39,6 +39,14 @@ export interface SignInAdapter {
   readonly secureStore?: SecureStoreKind;
   /** The name of this app's entries in that store, so a message can tell which to delete. */
   readonly secureStoreEntry?: string;
+  /**
+   * Which servers this adapter can sign in to. `any` (also when unset): Dewee Cloud or any
+   * self-hosted address the person enters. `own`: only the one server this host is set up
+   * for (the web app's BFF signs in to its own issuer), so the sign-in screen offers no other
+   * server and says where a self-hosted server is signed in to instead. `discover` still
+   * refuses any other server; this only keeps the screen from offering one.
+   */
+  readonly servers?: "any" | "own";
   /** Check a server: reachable, version and the minimum this app needs, supported sign-in method. */
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**

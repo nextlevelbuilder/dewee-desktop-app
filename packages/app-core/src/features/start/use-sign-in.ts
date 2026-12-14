@@ -24,6 +24,8 @@ export interface SignInApi extends SignInState {
    */
   reloadAccounts(): void;
   canReopen: boolean;
+  /** This host signs in only to its own server (the web app's BFF), so no other server is offered. */
+  ownServerOnly: boolean;
   /** The simulated demo adapter is in use, so outcomes and accounts are sample data. */
   simulated: boolean;
   check(choice: ServerChoice): void;
@@ -182,6 +184,7 @@ export function useSignIn(): SignInApi {
     accountsFailed,
     reloadAccounts: () => setAccountsLoad((n) => n + 1),
     canReopen: provided?.reopen !== undefined,
+    ownServerOnly: provided?.servers === "own",
     simulated: provided === null && demo,
     check: (choice) => void run(choice, false),
     start: (choice) => void run(choice, true),

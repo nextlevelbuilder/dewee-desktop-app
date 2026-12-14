@@ -93,18 +93,34 @@ describe("one sign-in action", () => {
     expect(begin.mock.calls[0]?.[0]).toMatchObject({ origin: DEWEE_CLOUD_ORIGIN, kind: "cloud" });
   });
 
-  it("says how to go back to Dewee Cloud while the self-hosted server is open", () => {
+  it("keeps the toggle where it was pressed: first, and the same element, open or closed", () => {
     const { runtime } = createTestRuntime({ demo: false });
     renderScreen(runtime, <LoginScreen />, "/login");
-    expect(toggle().getAttribute("aria-describedby")).toBeNull();
-    expect(screen.queryByText("Select again to go back to Dewee Cloud.")).toBeNull();
+    const before = toggle();
+    const follows = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    expect(follows(before, screen.getByRole("button", { name: "Continue with Dewee" }))).toBe(true);
     openSelfHosted();
-    expect(document.getElementById(toggle().getAttribute("aria-describedby") ?? "")?.textContent).toBe(
-      "Select again to go back to Dewee Cloud.",
-    );
+    expect(toggle()).toBe(before);
+    expect(follows(before, screen.getByRole("textbox", { name: "Server address" }))).toBe(true);
+    expect(follows(before, screen.getByRole("button", { name: "Continue with company SSO" }))).toBe(true);
     openSelfHosted();
-    expect(toggle().getAttribute("aria-describedby")).toBeNull();
-    expect(screen.queryByText("Select again to go back to Dewee Cloud.")).toBeNull();
+    expect(toggle()).toBe(before);
+  });
+
+  it("goes back to Dewee Cloud in one step and puts focus on Continue with Dewee", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    expect(screen.queryByRole("button", { name: "Use Dewee Cloud instead" })).toBeNull();
+    openSelfHosted();
+    fireEvent.change(screen.getByRole("textbox", { name: "Server address" }), { target: { value: "dewee.acme.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use Dewee Cloud instead" }));
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use Dewee Cloud instead" })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Continue with Dewee" }));
+    // The typed address is kept for when the person opens it again.
+    openSelfHosted();
+    expect((screen.getByRole("textbox", { name: "Server address" }) as HTMLInputElement).value).toBe("dewee.acme.example");
   });
 
   it("shows an incompatible Dewee Cloud after Continue without opening the self-hosted server", async () => {
@@ -137,8 +153,56 @@ describe("one sign-in action", () => {
     expect(screen.getByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("button", { name: "Tiếp tục với Dewee" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" }));
-    expect(screen.getByText("Bấm lại để quay về Dewee Cloud.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Chuyển sang Dewee Cloud" })).toBeTruthy();
   });
+});
+
+describe("a host that signs in only to its own server", () => {
+  const OWN_ONLY_EN =
+    "Using a self-hosted Dewee server? This web app signs in only to its own server. Open your server's own web address, or use Dewee Desktop.";
+
+  it("offers no other server and says where a self-hosted server is signed in to", async () => {
+    const discover = vi.fn<SignInAdapter["discover"]>(async (origin, kind) => testServer(origin, kind));
+    const begin = vi.fn<SignInAdapter["begin"]>(() => new Promise(() => {}));
+    const { adapter } = createFakeAdapter({ servers: "own", discover, begin });
+    const { runtime } = createTestRuntime({ demo: false, platform: "web" });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    expect(screen.queryByRole("button", { name: SELF_HOSTED })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText("Continue with company SSO")).toBeNull();
+    expect(screen.getByText(OWN_ONLY_EN)).toBeTruthy();
+    expect(screen.getByText("Sign in with your Dewee account.")).toBeTruthy();
+    expect(screen.queryByText("Sign in to Dewee Cloud or to your company's own Dewee server.")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Dewee" }));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(discover.mock.calls.map((c) => c[1])).toEqual(["cloud"]);
+  });
+
+  it("says so in Vietnamese", () => {
+    const { adapter } = createFakeAdapter({ servers: "own" });
+    const { runtime } = createTestRuntime({ demo: false, platform: "web", locale: "vi" });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    expect(screen.queryByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" })).toBeNull();
+    expect(
+      screen.getByText(
+        "Bạn dùng máy chủ Dewee tự vận hành? Ứng dụng web này chỉ đăng nhập vào máy chủ của chính nó. Hãy mở địa chỉ web của máy chủ đó, hoặc dùng Dewee Desktop.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Đăng nhập bằng tài khoản Dewee của bạn.")).toBeTruthy();
+  });
+
+  for (const servers of [undefined, "any"] as const) {
+    it(`still offers a self-hosted server when the host can sign in to any (${servers ?? "unset"})`, () => {
+      const { adapter } = createFakeAdapter(servers ? { servers } : {});
+      const { runtime } = createTestRuntime({ demo: false, platform: "desktop" });
+      renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByText(OWN_ONLY_EN)).toBeNull();
+      expect(screen.getByText("Sign in to Dewee Cloud or to your company's own Dewee server.")).toBeTruthy();
+      openSelfHosted();
+      expect(screen.getByRole("textbox", { name: "Server address" })).toBeTruthy();
+    });
+  }
 });
 
 describe("Dewee Cloud in this build", () => {

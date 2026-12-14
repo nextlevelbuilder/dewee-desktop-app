@@ -89,7 +89,7 @@ export default function LoginScreen() {
           {t("title")} <span className="em">{t("titleEm")}</span>
         </h1>
         <p className="sub" style={{ margin: 0, fontSize: 16, maxWidth: "46ch" }}>
-          {t("lead")}
+          {t(signIn.ownServerOnly ? "leadOwnServer" : "lead")}
         </p>
         <SignedOutNote />
         <RestoreSkippedNote />

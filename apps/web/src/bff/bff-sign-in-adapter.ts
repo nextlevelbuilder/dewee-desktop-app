@@ -68,6 +68,8 @@ export function openWorkspaces(raw: unknown): SessionWorkspace[] {
 }
 
 export class BffSignInAdapter implements SignInAdapter {
+  /** The BFF signs in only to the issuer it is configured for (see `discover`). */
+  readonly servers = "own";
   private session: SignInSession = SIGNED_OUT;
   private workspaces: SessionWorkspace[] = [];
   private readonly listeners = new Set<() => void>();
