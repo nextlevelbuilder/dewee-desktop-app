@@ -1,3 +1,4 @@
+import { lastMonthUsageRange, usageDaysRange } from "@dewee/core";
 import { useQuery } from "@tanstack/react-query";
 import { useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
@@ -57,21 +58,35 @@ export function useWorkspaceSkills() {
   });
 }
 
-export type UsagePeriod = "this-month" | "last-month";
+/** The Usage screen's period: this or last UTC calendar month, or chosen UTC days (`YYYY-MM-DD`, both included). */
+export type UsagePeriod = { kind: "this-month" } | { kind: "last-month" } | { kind: "custom"; first: string; last: string };
 
 /**
- * The `period` param is an unverified proposal, so only the demo fixtures
- * receive it; a real server is asked for its default (current) period.
+ * The `usage.summary` params of a period. This month sends none, so the transport asks for the
+ * current UTC month up to now; last month and chosen days send `{from, to}` as the relay takes
+ * them (`to` exclusive). Chosen days that name no range give `null`: nothing is read. The demo
+ * fixtures take `{period}` and know only the two months.
+ */
+export function usagePeriodParams(period: UsagePeriod, demo: boolean, now: Date = new Date()): Record<string, string> | undefined | null {
+  if (period.kind === "custom") return demo ? { period: "custom" } : (usageDaysRange(period.first, period.last) ?? null);
+  if (demo) return { period: period.kind };
+  return period.kind === "last-month" ? lastMonthUsageRange(now) : undefined;
+}
+
+/**
+ * The period's usage. The key names the period, never the moment it was read, so "this month"
+ * stays one entry while its end moves with the clock.
  */
 export function useUsageSummary(period: UsagePeriod) {
   const { transport, demo } = useRuntime();
   const ws = useScope();
-  const sent: UsagePeriod = demo ? period : "this-month";
-  const queryKey = [ws, "usage.summary", sent];
+  const queryKey = [ws, "usage.summary", period.kind === "custom" ? `custom:${period.first}..${period.last}` : period.kind];
   const query = useQuery({
     queryKey,
     ...useReadRetry(queryKey),
-    queryFn: async (ctx) => parseUsageSummary(await transport.request("usage.summary", demo ? { period } : undefined, readRequest(ctx))),
+    enabled: usagePeriodParams(period, demo) !== null,
+    queryFn: async (ctx) =>
+      parseUsageSummary(await transport.request("usage.summary", usagePeriodParams(period, demo) ?? undefined, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }

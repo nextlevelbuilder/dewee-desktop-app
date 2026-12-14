@@ -794,6 +794,28 @@ describe("transport", () => {
     }
   });
 
+  it("reads a chosen period's usage with the range the screen sends, and refuses half a range before asking", async () => {
+    const usage = "/bff/api/workspaces/ws_1/usage?from=2026-11-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&group_by=agent";
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      [`GET ${usage}`]: () =>
+        Response.json({ from: "2026-11-01T00:00:00Z", currency: "USD", breakdown_group_by: "agent", total_cost: 7, breakdown: [] }),
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("usage")).toBe("live"));
+    const t = parts.parts.transport;
+    expect(await t.request("usage.summary", { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })).toEqual({
+      spent: 7,
+      currency: "USD",
+      periodStart: "2026-11-01T00:00:00Z",
+      breakdown: [],
+    });
+    const before = bff.calls.length;
+    await expect(t.request("usage.summary", { from: "2026-11-01T00:00:00Z" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+    expect(bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage")).map((c) => c.path)).toEqual([usage]);
+  });
+
   it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));

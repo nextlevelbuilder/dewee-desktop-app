@@ -1,4 +1,4 @@
-import { formatNumber } from "@dewee/core";
+import { formatNumber, usageDaysRange } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
 import { type ReactNode, useId, useState } from "react";
 import { type UsagePeriod, useQuotaUsage, useUsageSummary } from "../../features/agents/hooks";
@@ -6,6 +6,7 @@ import { formatMoney } from "../../features/agents/model";
 import { LaneDemoBadge, LoadError, NotReported, StatCard } from "../../features/agents/ui";
 import { capStatus, monthName, type QuotaLimits, type UsageSummary } from "../../features/agents/usage-model";
 import { useLocale, useRuntime, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { LimitsCard } from "./limits-card";
 import { usageMessages } from "./messages";
@@ -25,11 +26,15 @@ function capFor(s: UsageSummary, limits: QuotaLimits | undefined): number | unde
   return limits?.currency && s.currency && limits.currency.toUpperCase() === s.currency.toUpperCase() ? cap : undefined;
 }
 
-function Stats({ s: summary }: { s: UsageSummary }) {
+/**
+ * The period's numbers. Spend is read against the monthly cap only for the current month: the
+ * caps' utilization is the current window, so last month or chosen days never say "Cap reached".
+ */
+function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
   const t = useT(usageMessages);
   const locale = useLocale();
   const limits = useQuotaUsage();
-  const s = { ...summary, cap: capFor(summary, limits.data) };
+  const s = { ...summary, cap: current ? capFor(summary, limits.data) : undefined };
   const n = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatNumber(v, locale));
   const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
@@ -39,7 +44,7 @@ function Stats({ s: summary }: { s: UsageSummary }) {
       <StatCard label={t("acceptedTasks")} value={n(s.acceptedTasks)} />
       <StatCard label={t("costPerAccepted")} value={money(s.costPerAccepted)} />
       <StatCard
-        label={t("spentCap")}
+        label={current ? t("spentCap") : t("spent")}
         value={money(s.spent)}
         note={
           s.cap !== undefined && (
@@ -55,40 +60,79 @@ function Stats({ s: summary }: { s: UsageSummary }) {
   );
 }
 
+/** Today as a UTC day (`YYYY-MM-DD`). */
+const utcToday = () => new Date().toISOString().slice(0, 10);
+
 /**
- * Period choice. Only the demo fixtures accept a period today, so a real
- * server shows the current period as text with the reason, not a dead control.
+ * Period choice: this month, last month or chosen UTC days, each read again from the server.
+ * Chosen days are both included; ones that name no range say so and read nothing.
  */
-function PeriodPicker({ period, month, onChange }: { period: UsagePeriod; month?: string; onChange: (p: UsagePeriod) => void }) {
+function PeriodPicker({ period, onChange }: { period: UsagePeriod; onChange: (p: UsagePeriod) => void }) {
   const t = useT(usageMessages);
-  const { demo } = useRuntime();
   const id = useId();
-  if (!demo)
-    return (
-      <div className="col" style={{ gap: 4 }}>
-        <span className="s13">
-          <span className="sub">{t("period")}: </span>
-          {month ?? t("currentPeriod")}
-        </span>
-        <span className="small muted">{t("periodOff")}</span>
-      </div>
-    );
+  const choose = (kind: string) => {
+    if (kind === "custom") {
+      const today = utcToday();
+      onChange({ kind: "custom", first: `${today.slice(0, 8)}01`, last: today });
+    } else onChange({ kind: kind === "last-month" ? "last-month" : "this-month" });
+  };
   return (
     <div className="col" style={{ gap: 4 }}>
       <label htmlFor={id} className="sr">
         {t("period")}
       </label>
-      <select
-        id={id}
-        className="input"
-        style={{ width: "auto" }}
-        value={period}
-        onChange={(e) => onChange(e.target.value === "last-month" ? "last-month" : "this-month")}
-      >
+      <select id={id} className="input" style={{ width: "auto" }} value={period.kind} onChange={(e) => choose(e.target.value)}>
         <option value="this-month">{t("thisMonth")}</option>
         <option value="last-month">{t("lastMonth")}</option>
+        <option value="custom">{t("customDays")}</option>
       </select>
+      {period.kind === "custom" && (
+        <fieldset className="row wrap" style={{ gap: 8, border: 0, padding: 0, margin: 0 }} aria-describedby={`${id}-utc`}>
+          <legend className="sr">{t("customDays")}</legend>
+          <label className="col small" style={{ gap: 2 }}>
+            {t("rangeFrom")}
+            <input type="date" className="input" value={period.first} onChange={(e) => onChange({ ...period, first: e.target.value })} />
+          </label>
+          <label className="col small" style={{ gap: 2 }}>
+            {t("rangeTo")}
+            <input type="date" className="input" value={period.last} onChange={(e) => onChange({ ...period, last: e.target.value })} />
+          </label>
+          <span id={`${id}-utc`} className="small muted" style={{ alignSelf: "flex-end" }}>
+            {t("rangeUtc")}
+          </span>
+        </fieldset>
+      )}
     </div>
+  );
+}
+
+/** The period's figures, or why they are not shown: chosen days that name no range, or a range the server refused. */
+function PeriodBody({ period, summary }: { period: UsagePeriod; summary: ReturnType<typeof useUsageSummary> }) {
+  const t = useT(usageMessages);
+  const failure = useReadFailure(summary.error);
+  if (period.kind === "custom" && !usageDaysRange(period.first, period.last))
+    return (
+      <p className="small muted" role="status">
+        {t("rangeInvalid")}
+      </p>
+    );
+  if (summary.isPending) return <Skeleton lines={4} />;
+  if (summary.isError) {
+    // The Gateway judges the range (at most 366 days); its refusal is answered by other dates.
+    if (period.kind === "custom" && failure.kind === "invalid")
+      return (
+        <p className="small" role="alert">
+          {t("rangeRefused")}
+        </p>
+      );
+    return <LoadError error={summary.error} onRetry={() => void refetchPressed(summary)} />;
+  }
+  return (
+    <>
+      <Stats s={summary.data} current={period.kind === "this-month"} />
+      <SpendChart lines={summary.data.breakdown} currency={summary.data.currency} dataThrough={summary.data.dataThrough} />
+      <LimitsCard />
+    </>
   );
 }
 
@@ -97,9 +141,10 @@ export default function UsageScreen() {
   const t = useT(usageMessages);
   const locale = useLocale();
   const { demo } = useRuntime();
-  const [period, setPeriod] = useState<UsagePeriod>("this-month");
+  const [period, setPeriod] = useState<UsagePeriod>({ kind: "this-month" });
   const summary = useUsageSummary(period);
-  const month = summary.data?.period ? monthName(summary.data.period, locale) : undefined;
+  // A month is named from the period start the server reports; chosen days are named by the picker.
+  const month = period.kind !== "custom" && summary.data?.period ? monthName(summary.data.period, locale) : undefined;
   return (
     <div className="ak-screen">
       <SettingsNav />
@@ -114,20 +159,10 @@ export default function UsageScreen() {
               {t("title")}
             </h1>
           </div>
-          <PeriodPicker period={period} month={month} onChange={setPeriod} />
+          <PeriodPicker period={period} onChange={setPeriod} />
         </div>
         <div className="tile-band thin" aria-hidden="true" />
-        {summary.isPending ? (
-          <Skeleton lines={4} />
-        ) : summary.isError ? (
-          <LoadError error={summary.error} onRetry={() => void refetchPressed(summary)} />
-        ) : (
-          <>
-            <Stats s={summary.data} />
-            <SpendChart lines={summary.data.breakdown} currency={summary.data.currency} dataThrough={summary.data.dataThrough} />
-            <LimitsCard />
-          </>
-        )}
+        <PeriodBody period={period} summary={summary} />
         {demo && <div className="small muted">{t("illustrative")}</div>}
       </main>
     </div>

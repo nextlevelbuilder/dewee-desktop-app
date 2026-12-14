@@ -15,6 +15,7 @@ import {
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
+  lastMonthUsageRange,
   mapActivityPage,
   mapAgents,
   mapConnectors,
@@ -39,6 +40,8 @@ import {
   toAgentEvent,
   traceIdOf,
   UNATTRIBUTED_USAGE,
+  usageDaysRange,
+  usageSummaryQuery,
 } from "./client-relay";
 import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
@@ -460,6 +463,55 @@ describe("usage reads", () => {
       "row",
     ],
   };
+
+  it("asks for the previous UTC calendar month up to the start of this one", () => {
+    expect(lastMonthUsageRange(new Date("2026-12-12T15:04:05.678Z"))).toEqual({
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-12-01T00:00:00Z",
+    });
+    // January's previous month is December of the year before, in UTC whatever the viewer's zone.
+    expect(lastMonthUsageRange(new Date("2027-01-01T00:00:00.400Z"))).toEqual({
+      from: "2026-12-01T00:00:00Z",
+      to: "2027-01-01T00:00:00Z",
+    });
+  });
+
+  it("covers chosen UTC days end to end, the last day included, and refuses a range that names no days", () => {
+    expect(usageDaysRange("2026-11-03", "2026-11-17")).toEqual({ from: "2026-11-03T00:00:00Z", to: "2026-11-18T00:00:00Z" });
+    expect(usageDaysRange("2026-12-31", "2026-12-31")).toEqual({ from: "2026-12-31T00:00:00Z", to: "2027-01-01T00:00:00Z" });
+    expect(usageDaysRange("2028-02-28", "2028-02-29")).toEqual({ from: "2028-02-28T00:00:00Z", to: "2028-03-01T00:00:00Z" });
+    expect(usageDaysRange("2026-11-17", "2026-11-03")).toBeUndefined();
+    expect(usageDaysRange("2026-02-30", "2026-03-02")).toBeUndefined();
+    expect(usageDaysRange("", "2026-03-02")).toBeUndefined();
+    expect(usageDaysRange("2026-3-1", "2026-03-02")).toBeUndefined();
+  });
+
+  it("reads the screen's period params: a range as sent, nothing as this month, anything else refused", () => {
+    const now = new Date("2026-12-12T15:04:05.678Z");
+    expect(usageSummaryQuery({ from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" }, now)).toEqual({
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-12-01T00:00:00Z",
+      group_by: "agent",
+    });
+    expect(usageSummaryQuery(undefined, now)).toEqual(currentMonthUsageQuery(now));
+    // The demo's own param is never sent on.
+    expect(usageSummaryQuery({ period: "last-month" }, now)).toEqual(currentMonthUsageQuery(now));
+    for (const bad of [
+      { from: "2026-11-01T00:00:00Z" },
+      { to: "2026-12-01T00:00:00Z" },
+      { from: "2026-11-01", to: 5 },
+      { from: "last month", to: "2026-12-01" },
+      { from: "2026-11-01&group_by=model", to: "2026-12-01" },
+    ]) {
+      let err: unknown;
+      try {
+        usageSummaryQuery(bad, now);
+      } catch (e) {
+        err = e;
+      }
+      expect(classifyError(err), JSON.stringify(bad)).toMatchObject({ kind: "invalid" });
+    }
+  });
 
   it("carries the total cost, currency, period start and each agent's cost, nothing derived", () => {
     expect(mapUsageSummary(usage)).toEqual({

@@ -319,6 +319,67 @@ export function currentMonthUsageQuery(now: Date = new Date()): UsageQuery {
   return { from: rfc3339(start), to: rfc3339(end), group_by: "agent" };
 }
 
+/** An instant as the relay takes it: RFC 3339 UTC in whole seconds. */
+const usageInstant = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/**
+ * The range of the previous UTC calendar month, from its first instant up to the first instant
+ * of the current one (`to` is exclusive, so nothing of this month is counted).
+ */
+export function lastMonthUsageRange(now: Date = new Date()): { from: string; to: string } {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  return { from: usageInstant(Date.UTC(year, month - 1, 1)), to: usageInstant(Date.UTC(year, month, 1)) };
+}
+
+/** One UTC day (UTC has no daylight-saving shifts). */
+const DAY_MS = 86_400_000;
+
+/** A calendar date as a date input gives it (`YYYY-MM-DD`). */
+const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A `YYYY-MM-DD` date as the first instant of that UTC day, or undefined when it names no real day. */
+function utcDay(day: string): number | undefined {
+  const m = CALENDAR_DAY.exec(day);
+  if (!m) return undefined;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  // Date.UTC rolls an impossible day (02-30) into the next month; such a date names no day.
+  return usageInstant(ms).startsWith(day) ? ms : undefined;
+}
+
+/**
+ * The range covering the UTC days `first` through `last`, both included (`YYYY-MM-DD`): from the
+ * start of `first` to the start of the day after `last`, because `to` is exclusive. Undefined
+ * when either names no real day or `last` is before `first`. How long a range may be is the
+ * Gateway's rule (it refuses one over 366 days), not checked here.
+ */
+export function usageDaysRange(first: string, last: string): { from: string; to: string } | undefined {
+  const start = utcDay(first);
+  const end = utcDay(last);
+  if (start === undefined || end === undefined || end < start) return undefined;
+  return { from: usageInstant(start), to: usageInstant(end + DAY_MS) };
+}
+
+/** A UTC date or RFC 3339 time in the relay's shape; whether it is a valid one is the Gateway's rule. */
+const USAGE_TIME = /^[0-9][0-9T:.+\-Z]{0,39}$/;
+
+const invalidUsage = () => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "The usage period is not valid." });
+
+/**
+ * The usage query for `usage.summary` params. `{from, to}` (both, each a UTC date or RFC 3339
+ * time) asks for that range, broken down by agent; with neither, the current UTC month
+ * (`currentMonthUsageQuery`). Only one of them, or a value not in the relay's shape, is refused
+ * before any request, as the relay would refuse it. Other params (the demo's `period`) are not
+ * sent on.
+ */
+export function usageSummaryQuery(raw: unknown, now: Date = new Date()): UsageQuery {
+  const p = isRec(raw) ? raw : {};
+  if (p.from === undefined && p.to === undefined) return currentMonthUsageQuery(now);
+  const { from, to } = p;
+  if (typeof from !== "string" || typeof to !== "string" || !USAGE_TIME.test(from) || !USAGE_TIME.test(to)) throw invalidUsage();
+  return { from, to, group_by: "agent" };
+}
+
 /** The breakdown id of usage recorded outside any agent (a workflow run, say): the relay's empty key. */
 export const UNATTRIBUTED_USAGE = "unattributed";
 

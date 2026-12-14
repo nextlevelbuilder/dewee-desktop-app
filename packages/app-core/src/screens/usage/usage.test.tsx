@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Transport } from "@dewee/core";
+import { RpcError, type Transport } from "@dewee/core";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
@@ -15,13 +15,88 @@ const show = (handlers: Handlers, setup?: (transport: Transport) => void) => {
 const quota = () => ({ currency: "VND", monthlyCap: 1_000_000, perAgentDaily: 200_000, atLimit: "pause-agents" });
 
 describe("Usage screen outside demo builds", () => {
-  it("does not send the unverified period param and shows the period as text, not a dead control", async () => {
+  it("reads this month by default, sending no range, and names the month the server reports", async () => {
     const { request } = show({ "usage.summary": () => ({ periodStart: "2026-11-01", spent: 10 }), "quota.usage": quota });
     await screen.findByText("— Usage & budget · November");
     expect(request).toHaveBeenCalledWith("usage.summary", undefined, { signal: expect.any(AbortSignal) });
-    expect(screen.queryByRole("combobox")).toBeNull();
-    expect(screen.getByText("Other periods aren't available from your server yet.")).toBeTruthy();
+    expect((screen.getByRole("combobox", { name: "Period" }) as HTMLSelectElement).value).toBe("this-month");
     expect(screen.queryByText("DEMO DATA")).toBeNull();
+  });
+
+  describe("period select", () => {
+    afterEach(() => vi.useRealTimers());
+    const pick = (value: string) => fireEvent.change(screen.getByRole("combobox", { name: "Period" }), { target: { value } });
+    const summaryCalls = (request: { mock: { calls: unknown[][] } }) => request.mock.calls.filter((c) => c[0] === "usage.summary");
+
+    it("reads last month from the server as a UTC range, without reading its spend against today's cap", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+      const { request } = show({
+        "usage.summary": (params) =>
+          params
+            ? { periodStart: "2026-11-01T00:00:00Z", spent: 12, currency: "USD" }
+            : { periodStart: "2026-12-01T00:00:00Z", spent: 9, currency: "USD" },
+        "quota.usage": () => ({ currency: "USD", monthlyCap: 10 }),
+      });
+      expect(await screen.findByText("Near cap")).toBeTruthy();
+      pick("last-month");
+      await screen.findByText("— Usage & budget · November");
+      expect(summaryCalls(request).at(-1)?.[1]).toEqual({ from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" });
+      expect(screen.getByText("$12.00")).toBeTruthy();
+      expect(screen.getByText("Spent")).toBeTruthy();
+      expect(screen.queryByText("Cap reached")).toBeNull();
+      expect(screen.queryByText("of $10.00")).toBeNull();
+      // The limits are still the current ones, shown as they are.
+      expect(screen.getByText("Monthly cap")).toBeTruthy();
+    });
+
+    it("reads chosen UTC days with the last day included, and reads nothing for days that name no range", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+      const { request } = show({ "usage.summary": () => ({ spent: 3, currency: "USD" }), "quota.usage": quota });
+      await screen.findByText("$3.00");
+      pick("custom");
+      const from = screen.getByLabelText("From") as HTMLInputElement;
+      const to = screen.getByLabelText("To (included)") as HTMLInputElement;
+      expect([from.value, to.value]).toEqual(["2026-12-01", "2026-12-12"]);
+      expect(screen.getByText("Dates are in UTC.")).toBeTruthy();
+      await waitFor(() => expect(summaryCalls(request).at(-1)?.[1]).toEqual({ from: "2026-12-01T00:00:00Z", to: "2026-12-13T00:00:00Z" }));
+      fireEvent.change(from, { target: { value: "2026-10-05" } });
+      fireEvent.change(to, { target: { value: "2026-10-20" } });
+      await waitFor(() => expect(summaryCalls(request).at(-1)?.[1]).toEqual({ from: "2026-10-05T00:00:00Z", to: "2026-10-21T00:00:00Z" }));
+      const before = summaryCalls(request).length;
+      fireEvent.change(to, { target: { value: "2026-10-01" } });
+      expect(await screen.findByText("Choose a start date on or before the end date.")).toBeTruthy();
+      expect(summaryCalls(request).length).toBe(before);
+      expect(screen.queryByText("Spent")).toBeNull();
+    });
+
+    it("answers the server's refusal of chosen days with what to change, not a retry", async () => {
+      show({
+        "usage.summary": (params) => {
+          if (params) throw new RpcError({ code: "INVALID_REQUEST", message: "range" });
+          return { spent: 3, currency: "USD" };
+        },
+        "quota.usage": quota,
+      });
+      await screen.findByText("$3.00");
+      pick("custom");
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: "2024-01-01" } });
+      expect(await screen.findByText("Your server can't read this range. Choose dates at most 366 days apart.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+
+    it("words the period choice in Vietnamese", async () => {
+      renderScreen(<UsageScreen />, {
+        locale: "vi",
+        handlers: { "usage.summary": () => ({ spent: 1, currency: "USD" }), "quota.usage": quota },
+      });
+      fireEvent.change(await screen.findByRole("combobox", { name: "Kỳ" }), { target: { value: "custom" } });
+      expect(screen.getByLabelText("Từ ngày")).toBeTruthy();
+      expect(screen.getByLabelText("Đến ngày (tính cả ngày này)")).toBeTruthy();
+      expect(screen.getByText("Ngày tính theo giờ UTC.")).toBeTruthy();
+      expect(screen.getByRole("option", { name: "Tháng trước" })).toBeTruthy();
+    });
   });
 
   it("shows one primary action when every read fails", async () => {

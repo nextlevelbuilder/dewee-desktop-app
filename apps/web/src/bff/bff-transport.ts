@@ -18,7 +18,6 @@ import {
   type ConnectionState,
   chatErrorShape,
   connectorReconnectOf,
-  currentMonthUsageQuery,
   Emitter,
   type HistoryPage,
   installedKindOf,
@@ -54,6 +53,7 @@ import {
   takeFrame,
   traceIdOf,
   uploadOfParams,
+  usageSummaryQuery,
 } from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
@@ -266,11 +266,12 @@ export class BffTransport implements Transport {
         if (!segment) throw invalid("A conversation is required.");
         return (await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions/${segment}/status`, undefined, signal)) as T;
       }
-      // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
-      // admin read; anyone else gets the server's refusal, which the screen explains).
+      // The Usage screen: the chosen period's usage (this month unless the screen sends a range),
+      // and its limits from the spend caps (an owner or admin read; anyone else gets the server's
+      // refusal, which the screen explains). The period is checked before the workspace is read.
       case "usage.summary": {
+        const query = new URLSearchParams({ ...usageSummaryQuery(raw) }).toString();
         const ws = await this.workspacePath(fresh);
-        const query = new URLSearchParams({ ...currentMonthUsageQuery() }).toString();
         // The agent list only labels rows, under its own bound (`readUsageSummary`).
         return (await readUsageSummary(
           () => this.client.json("GET", `${ws}/usage?${query}`, undefined, signal),
