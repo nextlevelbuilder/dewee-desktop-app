@@ -47,6 +47,20 @@ export const homeMessages = defineMessages({
     scopeTitle: "This sign-in doesn't include approvals and tasks",
     scopeBody:
       "Signing in again renews your sign-in and brings you back here. If this message stays, this version of Dewee can't show approvals and tasks yet. Your rooms and messages are still in Chat.",
+    retry: "Try again",
+    workOffTitle: "Approvals and tasks are turned off on this server",
+    workOffBody:
+      "Your Dewee server has approvals and tasks switched off for now, so Home can't show them. Your rooms and messages are still in Chat.",
+    workForbiddenTitle: "Your role doesn't include approvals and tasks",
+    workForbiddenBody:
+      "Your role in this workspace doesn't include approvals and tasks, so Home can't show them. A workspace owner or admin can give you access.",
+    workUnreachableTitle: "Couldn't check what this server offers",
+    workUnreachableBody:
+      "Dewee couldn't read what your server offers in this workspace, so Home can't show approvals and tasks for now. Check your connection, then try again.",
+    workNoWorkspaceTitle: "No workspace is open yet",
+    workNoWorkspaceBody: "Home fills in once a workspace of yours is ready. If one is still being set up, try again in a moment.",
+    workNoAccessTitle: "No access to this workspace",
+    workNoAccessBody: "Your account isn't a member of this workspace any more. A workspace owner or admin can add you again.",
   },
   vi: {
     morning: "Chào buổi sáng, {name}.",
@@ -94,5 +108,21 @@ export const homeMessages = defineMessages({
     scopeTitle: "Lần đăng nhập này chưa có quyền xem phê duyệt và công việc",
     scopeBody:
       "Đăng nhập lại sẽ làm mới phiên đăng nhập và đưa bạn quay lại đây. Nếu thông báo này vẫn còn, phiên bản Dewee này chưa hiển thị được phê duyệt và công việc. Phòng và tin nhắn của bạn vẫn ở mục Trò chuyện.",
+    retry: "Thử lại",
+    workOffTitle: "Máy chủ đang tắt phê duyệt và công việc",
+    workOffBody:
+      "Máy chủ Dewee của bạn đang tạm tắt phê duyệt và công việc, nên Trang chủ chưa hiển thị được. Phòng và tin nhắn của bạn vẫn ở mục Trò chuyện.",
+    workForbiddenTitle: "Vai trò của bạn chưa có quyền xem phê duyệt và công việc",
+    workForbiddenBody:
+      "Vai trò của bạn trong không gian làm việc này chưa bao gồm phê duyệt và công việc, nên Trang chủ chưa hiển thị được. Chủ sở hữu hoặc quản trị viên có thể cấp quyền cho bạn.",
+    workUnreachableTitle: "Chưa kiểm tra được máy chủ hỗ trợ gì",
+    workUnreachableBody:
+      "Dewee chưa đọc được những gì máy chủ hỗ trợ trong không gian làm việc này, nên Trang chủ tạm chưa hiển thị được phê duyệt và công việc. Hãy kiểm tra kết nối rồi thử lại.",
+    workNoWorkspaceTitle: "Chưa có không gian làm việc nào được mở",
+    workNoWorkspaceBody:
+      "Trang chủ sẽ có nội dung khi một không gian làm việc của bạn sẵn sàng. Nếu đang được thiết lập, hãy thử lại sau ít phút.",
+    workNoAccessTitle: "Không có quyền vào không gian làm việc này",
+    workNoAccessBody:
+      "Tài khoản của bạn không còn là thành viên của không gian làm việc này. Chủ sở hữu hoặc quản trị viên có thể thêm bạn lại.",
   },
 });

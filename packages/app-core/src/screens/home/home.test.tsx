@@ -61,12 +61,24 @@ describe("home screen", () => {
     function liveHome(work: string) {
       const { runtime } = createTestRuntime({ demo: false });
       let answer: (v: unknown) => void = () => {};
-      const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+      let fail: (e: unknown) => void = () => {};
+      const caps = createServerCapabilities({
+        scope: () => "u1|w1",
+        read: () =>
+          new Promise((resolve, reject) => {
+            answer = resolve;
+            fail = reject;
+          }),
+      });
       caps.sync();
       runtime.capabilities = caps;
       const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
       const view = renderScreen(runtime, <HomeScreen />, "/", { adapter: fake.adapter });
-      return { ...view, answer: () => act(async () => answer({ features: { chat: { state: "on" }, work: { state: work } } })) };
+      return {
+        ...view,
+        answer: () => act(async () => answer({ features: { chat: { state: "on" }, work: { state: work } } })),
+        fail: () => act(async () => fail(new Error("offline"))),
+      };
     }
     const VERSION = "Your Home summary isn't available in this version of the app yet";
     const SCOPE = "This sign-in doesn't include approvals and tasks";
@@ -86,6 +98,26 @@ describe("home screen", () => {
       fireEvent.click(links[0]!);
       expect(router.state.location.pathname).toBe("/login");
       expect(router.state.location.state).toEqual({ from: "/" });
+    });
+
+    it.each([
+      ["off", "Approvals and tasks are turned off on this server"],
+      ["forbidden", "Your role doesn't include approvals and tasks"],
+    ])("names the real cause, not the app version, when work is %s", async (state, title) => {
+      const { answer } = liveHome(state);
+      await answer();
+      expect(await screen.findByText(title)).toBeTruthy();
+      expect(screen.queryByText(VERSION)).toBeNull();
+      expect(screen.queryByRole("link", { name: "Sign in again" })).toBeNull();
+      expect(screen.getByRole("link", { name: "Open Chat" })).toBeTruthy();
+    });
+
+    it("offers to check again, not the app-version notice, when the read fails", async () => {
+      const { fail } = liveHome("on");
+      await fail();
+      expect(await screen.findByText("Couldn't check what this server offers")).toBeTruthy();
+      expect(screen.queryByText(VERSION)).toBeNull();
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     });
 
     it.each([["unsupported"], ["on"]])("keeps the app-version notice and no sign-in action when work is %s", async (state) => {
