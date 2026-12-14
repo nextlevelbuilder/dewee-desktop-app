@@ -140,6 +140,8 @@ describe("Gate", () => {
     );
     expect(await screen.findByText("Sign in to see this")).toBeTruthy();
     expect(screen.queryByText("Sign-in isn't available yet")).toBeNull();
+    // Both sign-in actions on an unavailable page are the page's one primary action.
+    expect(screen.getByRole("link", { name: "Sign in" }).className).toBe("btn-p");
     fireEvent.click(screen.getByRole("link", { name: "Sign in" }));
     expect(router.state.location.pathname).toBe("/login");
     expect(router.state.location.state).toEqual({ from: "/agents?tab=all" });
@@ -199,6 +201,7 @@ describe("Gate", () => {
     const router = chatGate({ ...runtime({}), demo: false, capabilities: caps });
     await answer("scope_required");
     expect(await screen.findByText("Your sign-in doesn't include this")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sign in again" }).className).toBe("btn-p");
     fireEvent.click(await screen.findByRole("link", { name: "Sign in again" }));
     expect(router.state.location.pathname).toBe("/login");
   });

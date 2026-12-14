@@ -246,7 +246,7 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
     );
   } else if (signIn) {
     action = (
-      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+      <Link className="btn-p" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
         {t("signIn")}
       </Link>
     );
