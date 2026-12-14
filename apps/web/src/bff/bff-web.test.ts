@@ -1183,6 +1183,20 @@ describe("transport", () => {
     ]);
   });
 
+  it("says approvals may be cut off when the server answers a full page, whose total is the page's own length", async () => {
+    const page = (n: number) => Array.from({ length: n }, () => WIRE_APPROVAL);
+    let size = 100;
+    const { parts } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => Response.json({ approvals: page(size), total: size }),
+    });
+    const t = parts.parts.transport;
+    const full = await t.request<{ pending: unknown[]; more: boolean }>("exec.approval.list", {});
+    expect(full.pending).toHaveLength(100);
+    expect(full.more).toBe(true);
+    size = 99;
+    expect((await t.request<{ more: boolean }>("exec.approval.list", {}, { fresh: true })).more).toBe(false);
+  });
+
   it("decides as one POST with the CSRF header, the person's key and the reviewed hash, and keeps a conflict's reason", async () => {
     let answer = () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } });
     const { parts, bff } = await boot({ [`POST ${WS}/approvals/exec-1/approve`]: () => answer() });

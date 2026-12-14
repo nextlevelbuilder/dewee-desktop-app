@@ -126,9 +126,18 @@ describe("work answers", () => {
   });
 
   it("says when a list holds more than the page it carries", () => {
-    expect(mapApprovalList({ approvals: [wireApproval()], total: 1 }, true).more).toBe(false);
-    expect(mapApprovalList({ approvals: [wireApproval()], total: 140 }, true).more).toBe(true);
-    expect(mapApprovalList({ approvals: [wireApproval()] }, true).more).toBe(false);
+    // The server's approvals `total` is the page's own length, so only a full page says more may exist.
+    const approvals = (n: number) => ({ approvals: Array.from({ length: n }, () => wireApproval()), total: n });
+    expect(mapApprovalList(approvals(WORK_LIST_LIMIT - 1), true).more).toBe(false);
+    expect(mapApprovalList(approvals(WORK_LIST_LIMIT), true).more).toBe(true);
+    expect(mapApprovalList(approvals(WORK_LIST_LIMIT), false).more).toBe(true);
+    // A full page counts as sent, even when an item in it can't be read.
+    const withUnreadable = approvals(WORK_LIST_LIMIT);
+    withUnreadable.approvals[0] = { id: ".." } as never;
+    const mapped = mapApprovalList(withUnreadable, true);
+    expect(mapped.pending).toHaveLength(WORK_LIST_LIMIT - 1);
+    expect(mapped.more).toBe(true);
+    expect(mapApprovalList({ approvals: [] }, true).more).toBe(false);
     expect(mapNativeTaskList({ tasks: [], has_more: true }).more).toBe(true);
     expect(mapNativeTaskList({ tasks: [] }).more).toBe(false);
     const team = (n: number) => ({ tasks: Array.from({ length: n }, () => ({ id: TASK, subject: "x", status: "in_progress" })) });

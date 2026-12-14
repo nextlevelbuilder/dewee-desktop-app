@@ -1020,6 +1020,20 @@ describe("desktop chat over the relay", () => {
     ]);
   });
 
+  it("says approvals may be cut off when the host answers a full page, whose total is the page's own length", async () => {
+    let size = 100;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: () => ({ approvals: Array.from({ length: size }, () => APPROVAL), total: size }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const full = await transport.request<{ pending: unknown[]; more: boolean }>("exec.approval.list", {});
+    expect(full.pending).toHaveLength(100);
+    expect(full.more).toBe(true);
+    size = 99;
+    expect((await transport.request<{ more: boolean }>("exec.approval.list", {}, { fresh: true })).more).toBe(false);
+  });
+
   it("decides through the host as a side effect: one command, the reviewed hash, the key, no request id", async () => {
     const host = fakeHost({ auth_session: ready(), client_approval_decide: () => ({ approval: { ...APPROVAL, status: "denied" } }) });
     const { transport } = await createDesktopSession(host.bridge);

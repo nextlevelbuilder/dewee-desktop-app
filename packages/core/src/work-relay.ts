@@ -134,15 +134,16 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
 export const WORK_LIST_LIMIT = 100;
 
 /**
- * An approvals page as the Gateway's `{pending}` list the screens read. `more`: the server's
- * `total` counts more approvals than this page carries.
+ * An approvals page as the Gateway's `{pending}` list the screens read. The server's `total` is
+ * the length of this page, not a count of every match, and a page holds at most
+ * `WORK_LIST_LIMIT` (the server's own cap), so `more` marks a full page: there may be more beyond
+ * it. It counts the page as sent, before any unreadable item is dropped.
  */
 export function mapApprovalList(raw: unknown, canDecide: boolean): { pending: Record<string, unknown>[]; more: boolean } {
   const page = list(raw, "approvals");
-  const total = isRec(raw) ? raw.total : undefined;
   return {
     pending: page.flatMap((a) => nonNull(mapApproval(a, canDecide))),
-    more: typeof total === "number" && total > page.length,
+    more: page.length >= WORK_LIST_LIMIT,
   };
 }
 
