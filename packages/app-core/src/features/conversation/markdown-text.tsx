@@ -11,7 +11,10 @@ import { splitMentions } from "./ui-helpers";
  * the text stays text, nothing is injected as markup, and no remote resource loads (an image
  * is shown as a link to it). Links open outside the app, and only http and https links to a
  * host, with no user name or password in them, are links at all: the same rule the desktop
- * host applies before it opens one. Any other target is shown as text after its label.
+ * host applies before it opens one. Any other link shows its label as plain text and never its
+ * target: the server signs file links (`/v1/files/...?ft=...`) as it delivers a message, so a
+ * target can hold a token and a server path. A file the message holds is shown as an
+ * attachment under it, by name; a file link here opens nothing.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
@@ -295,7 +298,7 @@ export function parseBlocks(src: string, depth = 0): Block[] {
  * Only these link targets become links: http(s) with a host and no user info, which is what
  * the desktop host's `open_external` accepts too, so a link that looks clickable opens on every
  * surface. Anything else (mailto:, javascript:, data:, relative paths, `https://dewee.sh@evil.example`)
- * stays text.
+ * shows its label only (`refusedLabel`).
  */
 export function safeHref(raw: string): string | undefined {
   try {
@@ -307,6 +310,35 @@ export function safeHref(raw: string): string | undefined {
     return undefined;
   }
 }
+
+/** A file URL as the server finds one to sign (its own pattern), so a token is found wherever it was put. */
+const FILE_URL = /\/v1\/(?:files|media)\/[^\s)"'<>]+/g;
+
+/**
+ * Text with the `ft` token taken off every server file URL in it. The server signs each such URL
+ * in a message as it delivers it, in prose and code too; the token opens the file for whoever
+ * holds it, so it is never shown or copied. The rest of the URL stays as written.
+ */
+export function withoutFileTokens(s: string): string {
+  if (!s.includes("ft=")) return s;
+  return s.replace(FILE_URL, (url) => url.replace(/([?&])ft=[^&#]*&?/g, "$1").replace(/[?&]+(?=#|$)/, ""));
+}
+
+/**
+ * What a link that is not a link here shows: its label, never its target. A link with no label,
+ * or whose label only repeats its target, shows the file name a path ends in (as an attachment
+ * is named), and nothing for a target with a scheme, such as a data: image's payload.
+ */
+function refusedLabel(label: string, target: string): string {
+  const t = withoutFileTokens(target.trim());
+  if (label.trim() && withoutFileTokens(label.trim()) !== t) return label;
+  if (/^[a-z][a-z\d+.-]*:/i.test(t)) return "";
+  const path = t.split(/[?#]/)[0] ?? "";
+  return (path.split("/").pop() ?? "").slice(0, 255);
+}
+
+/** A link, as `INLINE` matches one: used past the nesting limit, where nothing else is formatted. */
+const LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 
 // Order matters: code first so nothing inside it is formatted. Emphasis hugs its text, so
 // "2 * 3 * 4" and "*.ts and *.tsx" in what a person typed stay as typed. Underscores also
@@ -334,12 +366,15 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
     while (rest) {
       const m = depth < 4 ? INLINE.exec(rest) : null;
       if (!m) {
-        out.push(...plain(rest, k));
+        // Past the nesting limit nothing is formatted, but a link still shows only its label.
+        const flat =
+          depth < 4 ? rest : rest.replace(LINK, (_, label: string, to: string) => (safeHref(to) ? label || to : refusedLabel(label, to)));
+        out.push(...plain(flat, k));
         break;
       }
       if (m.index > 0) out.push(...plain(rest.slice(0, m.index), k++));
       const key = `${depth}-${k++}`;
-      if (m[1]) out.push(<code key={key}>{m[2]}</code>);
+      if (m[1]) out.push(<code key={key}>{withoutFileTokens(m[2] ?? "")}</code>);
       else if (m[4] !== undefined) {
         const label = m[3] || m[4];
         const href = safeHref(m[4]);
@@ -366,8 +401,8 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
               {render(label, depth + 1)}
             </a>
           ) : (
-            // Not a link here: the label and where it pointed both stay readable, as text.
-            <Fragment key={key}>{m[3] && m[3] !== m[4] ? `${m[3]} (${m[4]})` : m[4]}</Fragment>
+            // Not a link here: its label as plain text, never its target (it may hold a file token).
+            <Fragment key={key}>{plain(refusedLabel(m[3] ?? "", m[4]), k++)}</Fragment>
           ),
         );
       } else if (m[5] ?? m[6]) out.push(<strong key={key}>{render((m[5] ?? m[6]) as string, depth + 1)}</strong>);
@@ -379,7 +414,7 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
     return out;
   };
   const plain = (s: string, k: number): ReactNode[] =>
-    splitMentions(s, names).map((part, i) =>
+    splitMentions(withoutFileTokens(s), names).map((part, i) =>
       part.mention ? (
         // biome-ignore lint/suspicious/noArrayIndexKey: text segments are positional and immutable
         <span key={`m${k}-${i}`} style={{ color: "var(--accent-ink)", fontWeight: 500 }}>
@@ -434,8 +469,10 @@ function CopyCode({ text }: { text: string }) {
   );
 }
 
-function CodeBlock({ lang, text }: { lang: string; text: string }) {
+function CodeBlock({ lang, text: raw }: { lang: string; text: string }) {
   const t = useT(markdownMessages);
+  // Shown and copied without a file token.
+  const text = withoutFileTokens(raw);
   return (
     <figure className="md-codeblock" aria-label={lang ? t("codeIn", { lang }) : t("code")}>
       <div className="md-codebar">

@@ -3,7 +3,7 @@ import { createCapabilities, createFixtureTransport, createPreferences, memorySt
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
-import { MarkdownText, parseBlocks, safeHref } from "./markdown-text";
+import { MarkdownText, parseBlocks, safeHref, withoutFileTokens } from "./markdown-text";
 import { MessageList } from "./message-list";
 import type { ChatMessage } from "./types";
 
@@ -76,13 +76,76 @@ describe("agent markdown", () => {
     expect(safeHref("https://dewee.sh/x")).toBe("https://dewee.sh/x");
     const { container } = md("[mail Lan](mailto:lan@example.com) and [login](https://dewee.sh@evil.example/)");
     expect(container.querySelector("a")).toBeNull();
-    expect(container.textContent).toBe("mail Lan (mailto:lan@example.com) and login (https://dewee.sh@evil.example/)");
+    expect(container.textContent).toBe("mail Lan and login");
   });
 
-  it("shows where a refused link pointed instead of dropping it", () => {
+  it("shows a refused link's label and never its target", () => {
     const { container } = md("[file](/v1/files/report.pdf), [/tmp/a.txt](/tmp/a.txt) and [](relative/x)");
     expect(container.querySelector("a")).toBeNull();
-    expect(container.textContent).toBe("file (/v1/files/report.pdf), /tmp/a.txt and relative/x");
+    // A label that only repeats its target, or none, shows the file name the path ends in.
+    expect(container.textContent).toBe("file, a.txt and x");
+  });
+
+  // The server signs every /v1/files/ and /v1/media/ URL in a message as it delivers it
+  // (SignFileURLs): a link target, a label that repeats it, prose and code alike.
+  const signed = "/v1/files/ws/tenant-1/reports/q3.pdf?ft=SECRETTOKEN";
+  const leaks = (text: string) => ["ft=", "SECRETTOKEN", "/v1/files", "/v1/media", "tenant-1"].filter((s) => text.includes(s));
+
+  it.each([
+    ["a labelled file link", `See [the report](${signed}).`, "See the report."],
+    ["an unlabelled file link", `See [](${signed}).`, "See q3.pdf."],
+    ["a label that repeats its target", `[/v1/files/ws/tenant-1/reports/q3.pdf?ft=OTHERTOKEN](${signed})`, "q3.pdf"],
+    ["a file image", `![chart](/v1/media/tenant-1/c.png?ft=SECRETTOKEN)`, "chart"],
+    ["an unlabelled file image", "![](/v1/media/tenant-1/c.png?w=2&ft=SECRETTOKEN)", "c.png"],
+    ["a link past the nesting limit", `**_~~*[q3](${signed})*~~_**`, "q3"],
+    ["an unlabelled link past the nesting limit", `**_~~*[](${signed})*~~_**`, "q3.pdf"],
+  ])("never shows a file link's target or token: %s", (_, text, shown) => {
+    const { container } = md(text);
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toBe(shown);
+    expect(leaks(container.textContent ?? "")).toEqual([]);
+  });
+
+  it("never shows a file token in prose, code or a link it cannot read, and never copies one", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const text = [
+      `Saved to ${signed} just now, and \`${signed}\` too.`,
+      `[titled](${signed} "Q3") and [q3[1]](${signed}&x=1)`,
+      "```",
+      `curl https://gw.example${signed}&dl=1#top`,
+      "```",
+    ].join("\n");
+    const { container } = md(text);
+    expect(container.textContent).not.toContain("ft=");
+    expect(container.textContent).not.toContain("SECRETTOKEN");
+    // The rest of a URL the renderer cannot take as a link stays as written.
+    expect(container.textContent).toContain("curl https://gw.example/v1/files/ws/tenant-1/reports/q3.pdf?dl=1#top");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith("curl https://gw.example/v1/files/ws/tenant-1/reports/q3.pdf?dl=1#top");
+    vi.unstubAllGlobals();
+  });
+
+  it("never shows a file link's target or token while the message streams in", () => {
+    const text = `Here: [the report](${signed}) and ![](${signed}) done.`;
+    for (let n = 1; n <= text.length; n++) {
+      const { container } = md(text.slice(0, n));
+      const shown = container.textContent ?? "";
+      expect(shown, `prefix ${n}`).not.toContain("ft=");
+      expect(shown, `prefix ${n}`).not.toContain("SECRETTOKEN");
+      // A finished link never shows its path; one still arriving shows it at most, never its token.
+      if (shown.includes(" done.")) expect(leaks(shown), `prefix ${n}`).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("takes only the file token off a URL", () => {
+    expect(withoutFileTokens("/v1/files/a.pdf?ft=x")).toBe("/v1/files/a.pdf");
+    expect(withoutFileTokens("/v1/files/a.pdf?ft=x&dl=1")).toBe("/v1/files/a.pdf?dl=1");
+    expect(withoutFileTokens("/v1/media/a.png?w=2&ft=x#h")).toBe("/v1/media/a.png?w=2#h");
+    expect(withoutFileTokens("/v1/files/a.pdf?soft=1")).toBe("/v1/files/a.pdf?soft=1");
+    expect(withoutFileTokens("https://example.com/?ft=kept")).toBe("https://example.com/?ft=kept");
   });
 
   it("keeps parentheses that belong to a link target", () => {
