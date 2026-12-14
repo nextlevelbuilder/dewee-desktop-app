@@ -173,6 +173,8 @@ export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
   browser("Mod+U", "view source", OTHER),
   browser("Mod+Alt+U", "view source", MAC),
   { keys: "Mod+=", owner: "browser and WebView: zoom in" },
+  // Chrome and Safari list zoom in as Mod and "+", which is Shift+= on the US layout.
+  { keys: "Mod+Shift+=", owner: "browser and WebView: zoom in" },
   { keys: "Mod+-", owner: "browser and WebView: zoom out" },
   { keys: "Mod+0", owner: "browser and WebView: reset zoom" },
   // Developer tools, which a desktop build with them enabled also opens.

@@ -177,6 +177,12 @@ describe("the global shortcut registry", () => {
     expect(conflicts[0]?.b).toMatch(/^filter/);
   });
 
+  it("refuses zoom in written with Shift, as Chrome and Safari list it (Mod and +)", () => {
+    for (const keys of ["Mod+Shift+=", "Mod+Shift+Plus", "Mod+="]) {
+      expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/zoom in/);
+    }
+  });
+
   it("leaves a reserved key alone when the binding adds Shift, since browsers match Shift exactly", () => {
     expect(() => defineShortcuts({ a: bind("Mod+Shift+L") })).not.toThrow();
     expect(() => defineShortcuts({ a: bind("Mod+L") })).toThrow(/reserved Mod\+L/);
