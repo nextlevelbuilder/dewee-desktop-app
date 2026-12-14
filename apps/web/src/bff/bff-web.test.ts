@@ -200,8 +200,9 @@ describe("sign-in adapter", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  it("refuses a self-hosted server this BFF is not configured for", async () => {
+  it("refuses a self-hosted server this BFF is not configured for, and says it signs in only to its own", async () => {
     const { parts } = await boot({});
+    expect(parts.adapter.servers).toBe("own");
     await expect(parts.adapter.discover("https://other.example", "self-hosted", new AbortController().signal)).rejects.toBeInstanceOf(
       SignInFailure,
     );

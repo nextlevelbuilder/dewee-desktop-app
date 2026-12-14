@@ -14,7 +14,7 @@ Same Dewee account, workspace list and canonical setup state. Web uses first-par
 | Existing Dewee user with one workspace | Sign in -> discover authorized workspace -> ready: open last safe destination; incomplete: resume current setup |
 | Existing user with multiple workspaces | Choose from named workspaces (recent first); add/join option; no raw IDs |
 | Invited user | Open verified invite -> sign in/signup -> explicitly accept -> existing workspace; never create a redundant personal workspace |
-| Self-hosted/dedicated | Secondary “Connect to your organization” flow -> explicit HTTPS server -> discover supported auth -> sign in locally or verified SSO if actually supported -> select workspace |
+| Self-hosted/dedicated | Secondary “Connect to your organization” flow -> explicit HTTPS server -> discover supported auth -> sign in locally or verified SSO if actually supported -> select workspace. Desktop only: the web/PWA client signs in only to the server its BFF is configured for, so it offers no other server and points self-hosted users to their server's own web address or Dewee Desktop |
 | Returning or interrupted | Resume server-owned setup/operation state; no repeated provisioning or secret entry after a completed step |
 
 Default hosted entry button is “Get started” or “Continue with Dewee”; explain “One Dewee account for you and your team's AI agents” in plain language. Show enterprise connection as secondary. No separate Dewee client account or mandatory tutorial. Terms, cost/entitlement and organization creation require explicit consent; a default does not create or purchase resources silently.

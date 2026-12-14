@@ -2,6 +2,7 @@ import { formatTime, type Vars } from "@dewee/core";
 import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
+import { DESKTOP_RELEASES_URL } from "../features/start/build-info";
 import { useLocale, useRuntime, useT } from "../runtime";
 import { useSignOutAction } from "./account-menu";
 import { LOAD_TIMEOUT_MS, rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
@@ -11,9 +12,6 @@ import { type SessionWorkspace, type SwitchFailure, useSession } from "./session
 
 type ShellKey = keyof (typeof shellMessages)["en"];
 type T = (key: ShellKey, vars?: Vars) => string;
-
-/** Public download page for desktop builds, used when the server needs a newer client. */
-const DESKTOP_RELEASES_URL = "https://github.com/nextlevelbuilder/dewee-desktop-app/releases";
 
 export function formatWait(seconds: number, t: T): string {
   const m = Math.floor(seconds / 60);
