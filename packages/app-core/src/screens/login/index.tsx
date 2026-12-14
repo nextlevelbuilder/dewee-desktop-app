@@ -75,7 +75,7 @@ export default function LoginScreen() {
   return (
     <div className="st-bare">
       <span className="drum-face strong" aria-hidden="true" style={{ width: 1100, left: -420, top: -200 }} />
-      <main className="st-bare-left">
+      <main className="st-bare-left st-bare-top">
         <div className="row" style={{ gap: 14 }}>
           <Link className="brand" to="/" aria-label={t("brandHome")}>
             <img src={logoUrl} alt="" style={{ width: 40, height: 34 }} />
