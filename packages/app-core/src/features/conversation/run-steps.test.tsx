@@ -235,14 +235,25 @@ describe("an agent reply's steps", () => {
   });
 
   it("says when no steps are recorded, from an empty answer and from not_found, and checks again", async () => {
-    // Only the run's start and end: recorded, but none of it is a step.
+    // Only the run's start and end so far: none of it is a step, and the rest may still be saving.
     const ends = { items: TIMELINE.items.filter((i) => i.item_type === "run.status") };
-    setup({ "run.timeline.get": () => ends });
+    let endReads = 0;
+    setup({
+      "run.timeline.get": () => {
+        endReads += 1;
+        return endReads === 1 ? ends : TIMELINE;
+      },
+    });
     await flush(50);
     await ask();
     fireEvent.click(screen.getByRole("button", { name: "View steps" }));
     await flush(50);
-    expect(await screen.findByText("Dewee recorded no steps for this reply beyond starting and finishing it.")).toBeTruthy();
+    const endsPanel = screen.getByRole("complementary", { name: "Steps of this reply" });
+    expect(await within(endsPanel).findByText("No steps yet")).toBeTruthy();
+    expect(within(endsPanel).getByText(/some may still be on their way/)).toBeTruthy();
+    fireEvent.click(within(endsPanel).getByRole("button", { name: "Check again" }));
+    await flush(50);
+    expect(await within(endsPanel).findByText("Search suppliers")).toBeTruthy();
     cleanup();
     discardUnsettled();
 
@@ -253,7 +264,7 @@ describe("an agent reply's steps", () => {
     fireEvent.click(screen.getByRole("button", { name: "View steps" }));
     await flush(50);
     expect(await screen.findByText("Dewee answered, but none of the steps it sent could be read here.")).toBeTruthy();
-    expect(screen.queryByText(/recorded no steps/)).toBeNull();
+    expect(screen.queryByText("No steps yet")).toBeNull();
     cleanup();
     discardUnsettled();
 

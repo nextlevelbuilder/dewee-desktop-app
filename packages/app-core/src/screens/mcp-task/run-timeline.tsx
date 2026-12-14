@@ -32,7 +32,8 @@ export interface TimelineProps {
   /** Action offered when retrying cannot help. */
   next?: ReactNode;
   note?: string;
-  empty: string;
+  /** Said when the read holds no step: a line of text, or a host's own notice. */
+  empty: ReactNode;
   /** Shown instead of the failure notice when the read answers that the run is not there. */
   notFound?: ReactNode;
   /**
@@ -81,7 +82,11 @@ export function RunTimeline({
           <LoadError error={error} onRetry={onRetry} busy={busy} next={next} notFound={notFound} />
         </div>
       ) : rows.length === 0 ? (
-        <p className="small muted">{empty}</p>
+        typeof empty === "string" ? (
+          <p className="small muted">{empty}</p>
+        ) : (
+          empty
+        )
       ) : (
         <ol className="col" style={{ listStyle: "none", margin: "14px 0 0", padding: 0, gap: 0 }}>
           {rows.map((r) => {

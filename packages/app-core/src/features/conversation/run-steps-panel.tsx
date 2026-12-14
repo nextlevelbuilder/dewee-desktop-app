@@ -82,17 +82,13 @@ function RunStepsBody({ runId }: { runId: string }) {
   if (!on) return <GatedSteps reason={reason} />;
   // The work scope missing from this sign-in, reported by the read itself rather than the map.
   if (shown.failed && relayCodeOf(shown.error) === "scope_required") return scopeNotice;
-  const notFound = (
-    <StateNotice
-      title={t("notFoundTitle")}
-      body={t("notFoundBody")}
-      action={
-        <button type="button" className="btn btn-sm" aria-disabled={shown.busy || undefined} onClick={shown.busy ? undefined : shown.retry}>
-          {t("checkAgain")}
-        </button>
-      }
-    />
+  // Steps are recorded after the reply, without holding it up, so a fresh read may not hold them yet.
+  const checkAgain = (
+    <button type="button" className="btn btn-sm" aria-disabled={shown.busy || undefined} onClick={shown.busy ? undefined : shown.retry}>
+      {t("checkAgain")}
+    </button>
   );
+  const notFound = <StateNotice title={t("notFoundTitle")} body={t("notFoundBody")} action={checkAgain} />;
   return (
     <>
       <RunTimeline
@@ -105,8 +101,14 @@ function RunStepsBody({ runId }: { runId: string }) {
         busy={shown.busy}
         // The server answers not_found when no entry is visible, so an answer with none left
         // means every entry it sent was unreadable; with only the run's start and end, none
-        // of them is a step.
-        empty={timeline.data?.items.length === 0 ? t("unreadable") : t("empty")}
+        // of them is a step, and the rest may still be on their way.
+        empty={
+          timeline.data?.items.length === 0 ? (
+            t("unreadable")
+          ) : (
+            <StateNotice title={t("emptyTitle")} body={t("empty")} action={checkAgain} />
+          )
+        }
         notFound={notFound}
         more={timeline.data?.more}
       />
