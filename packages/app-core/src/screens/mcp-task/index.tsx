@@ -2,15 +2,7 @@ import { Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
-import {
-  canQuery,
-  RUN_TIMELINE_LIMIT,
-  useNativeTask,
-  useRunTimeline,
-  useTeamTask,
-  useWorkScope,
-  type WorkScope,
-} from "../../features/work/hooks";
+import { canQuery, useNativeTask, useRunTimeline, useTeamTask, useWorkScope, type WorkScope } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import { DisabledAction, GuardedButton, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
 import { useSamples, useWorkSamples } from "../../features/work/samples";
@@ -180,7 +172,7 @@ export default function McpTaskScreen() {
           busy={timelineShown.busy}
           next={backToTasks}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
-          cutOffAt={timeline.data?.more ? RUN_TIMELINE_LIMIT : undefined}
+          more={timeline.data?.more}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
         />
         <section

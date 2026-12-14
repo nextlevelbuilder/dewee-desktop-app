@@ -5,7 +5,7 @@ import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime"
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
-import { canQuery, RUN_TIMELINE_LIMIT, useRunTimeline } from "../work/hooks";
+import { canQuery, useRunTimeline } from "../work/hooks";
 import { workMessages } from "../work/messages";
 import { SignInAgain, TechDetails } from "../work/parts";
 import { useWorkSignedOut } from "../work/signed-out";
@@ -100,7 +100,7 @@ function RunStepsBody({ runId }: { runId: string }) {
         busy={shown.busy}
         empty={t("empty")}
         notFound={notFound}
-        cutOffAt={timeline.data?.more ? RUN_TIMELINE_LIMIT : undefined}
+        more={timeline.data?.more}
       />
       <TechDetails rows={[{ label: t("idRun"), value: runId }]} />
     </>

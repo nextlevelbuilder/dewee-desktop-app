@@ -463,15 +463,13 @@ describe("an agent reply's steps", () => {
     setup({ "run.timeline.get": () => ({ ...TIMELINE, more: true }) });
     await flush(50);
     await openSteps();
-    expect(
-      within(stepsPanel() as HTMLElement).getByText("Only the first 200 steps are shown. Dewee recorded more steps for this run."),
-    ).toBeTruthy();
+    expect(within(stepsPanel() as HTMLElement).getByText("Dewee recorded more steps for this run than are shown here.")).toBeTruthy();
     cleanup();
     discardUnsettled();
     setup({ "run.timeline.get": () => TIMELINE });
     await flush(50);
     await openSteps();
-    expect(within(stepsPanel() as HTMLElement).queryByText(/Only the first/)).toBeNull();
+    expect(within(stepsPanel() as HTMLElement).queryByText(/more steps for this run/)).toBeNull();
   });
 });
 
