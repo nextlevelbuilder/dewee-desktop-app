@@ -686,7 +686,7 @@ describe("transport", () => {
   it("refuses every method outside the relay allowlist without a request", async () => {
     const { parts, bff } = await boot({});
     const before = bff.calls.length;
-    for (const method of ["exec.approval.approve", "native_task.stop", "teams.list", "skills.list"] as const) {
+    for (const method of ["native_task.stop", "teams.get", "skills.list"] as const) {
       const err = await parts.parts.transport.request(method, {}).catch((e: unknown) => e);
       expect(classifyError(err).kind).toBe("unsupported");
     }
@@ -1146,6 +1146,123 @@ describe("transport", () => {
     const before = bff.calls.length;
     await expect(parts.parts.transport.request("connectors.reconnect", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(bff.calls.length).toBe(before);
+  });
+
+  const WS = "/bff/api/workspaces/ws_1";
+  const WIRE_APPROVAL = {
+    id: "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa",
+    external_id: "exec-1",
+    command_summary: "Deploy",
+    command: "deploy",
+    command_hash: "sha256:a",
+    status: "pending",
+    created_at: 1_765_000_000,
+    expires_at: 1_765_003_600,
+    expired: false,
+    actionable: true,
+    approve_allowed: true,
+  };
+
+  it("reads a decider's approvals workspace-wide, and falls back to the person's own, read only, when that is refused", async () => {
+    const forbidden = () => Response.json({ error: { code: "workspace_approvals_forbidden", message: "No." } }, { status: 403 });
+    let workspaceRead: () => Response = () => Response.json({ approvals: [WIRE_APPROVAL], total: 1 });
+    const { parts, bff } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => workspaceRead(),
+      [`GET ${WS}/approvals?scope=mine&status=pending&limit=100`]: () => Response.json({ approvals: [WIRE_APPROVAL], total: 1 }),
+    });
+    const t = parts.parts.transport;
+    const decider = await t.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(decider.pending).toEqual([expect.objectContaining({ id: "exec-1", canDecide: true, expiresAt: 1_765_003_600_000 })]);
+    workspaceRead = forbidden;
+    const member = await t.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {}, { fresh: true });
+    expect(member.pending).toEqual([expect.objectContaining({ id: "exec-1", canDecide: false })]);
+    expect(bff.calls.filter((c) => c.path.includes("/approvals")).map((c) => c.path)).toEqual([
+      `${WS}/approvals?scope=workspace&status=pending&limit=100`,
+      `${WS}/approvals?scope=workspace&status=pending&limit=100`,
+      `${WS}/approvals?scope=mine&status=pending&limit=100`,
+    ]);
+  });
+
+  it("says approvals may be cut off when the server answers a full page, whose total is the page's own length", async () => {
+    const page = (n: number) => Array.from({ length: n }, () => WIRE_APPROVAL);
+    let size = 100;
+    const { parts } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => Response.json({ approvals: page(size), total: size }),
+    });
+    const t = parts.parts.transport;
+    const full = await t.request<{ pending: unknown[]; more: boolean }>("exec.approval.list", {});
+    expect(full.pending).toHaveLength(100);
+    expect(full.more).toBe(true);
+    size = 99;
+    expect((await t.request<{ more: boolean }>("exec.approval.list", {}, { fresh: true })).more).toBe(false);
+  });
+
+  it("decides as one POST with the CSRF header, the person's key and the reviewed hash, and keeps a conflict's reason", async () => {
+    let answer = () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } });
+    const { parts, bff } = await boot({ [`POST ${WS}/approvals/exec-1/approve`]: () => answer() });
+    const t = parts.parts.transport;
+    const params = { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY };
+    expect(await t.request("exec.approval.approve", params)).toMatchObject({ resolved: true });
+    const sent = bff.calls.filter((c) => c.path.endsWith("/approve"));
+    expect(sent.map((c) => [c.method, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key"), c.signal ?? null])).toEqual([
+      ["POST", { command_hash: "sha256:a" }, CSRF, RECONNECT_KEY, null],
+    ]);
+    answer = () =>
+      Response.json(
+        { error: { code: "approval_conflict", message: "Taken.", details: { reason: "already_decided" } }, approval: {} },
+        { status: 409 },
+      );
+    await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
+      code: "FAILED_PRECONDITION",
+      details: { relayCode: "approval_conflict", reason: "already_decided" },
+    });
+    // The server's text is never a reason.
+    answer = () =>
+      Response.json({ error: { code: "approval_conflict", message: "", details: { reason: "Someone did" } } }, { status: 409 });
+    const unknown = (await t.request("exec.approval.approve", params).catch((e: unknown) => e)) as { details?: Record<string, unknown> };
+    expect(unknown.details).toEqual({ relayCode: "approval_conflict" });
+  });
+
+  it.each([
+    ["exec.approval.approve", { id: "exec-1", commandHash: "sha256:a" }],
+    ["exec.approval.approve", { id: "..", commandHash: "sha256:a", idempotencyKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7" }],
+    ["exec.approval.deny", { id: "exec-1", commandHash: "sha256:a", idempotencyKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7" }],
+    ["native_task.get", { taskId: "abc" }],
+    ["teams.tasks.list", { teamId: "../x" }],
+    ["run.timeline.get", { runId: "a/b" }],
+  ] as const)("refuses %s with %j before any request", async (method, params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("reads the person's own tasks, team tasks and run steps in the shapes the screens read", async () => {
+    const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
+    const { parts, bff } = await boot({
+      [`GET ${WS}/tasks?mine=true&limit=100`]: () => Response.json({ tasks: [task], has_more: true }),
+      [`GET ${WS}/tasks/${DOC}`]: () => Response.json({ task }),
+      [`GET ${WS}/teams`]: () => Response.json({ teams: [{ id: DOC, name: "Ops" }] }),
+      [`GET ${WS}/teams/${DOC}/tasks?filter=all&limit=100`]: () =>
+        Response.json({ tasks: [{ id: DOC, identifier: "T-1", status: "in_progress" }] }),
+      [`GET ${WS}/runs/run-1/timeline?limit=200`]: () =>
+        Response.json({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call" }] }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("native_task.list", { limit: 100 })).toEqual({
+      tasks: [expect.objectContaining({ task_id: DOC, parent_agent_key: "writer" })],
+      more: true,
+    });
+    expect(await t.request("native_task.get", { taskId: DOC })).toMatchObject({ task_id: DOC });
+    expect(await t.request("teams.list", {})).toEqual({ teams: [{ id: DOC, name: "Ops" }] });
+    expect(await t.request("teams.tasks.list", { teamId: DOC })).toEqual({
+      tasks: [expect.objectContaining({ id: DOC, team_id: DOC })],
+      more: false,
+    });
+    expect(await t.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
+      items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "" }],
+    });
+    expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });
 
   it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to a refused link", async () => {

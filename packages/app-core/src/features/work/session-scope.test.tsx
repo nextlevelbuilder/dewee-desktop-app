@@ -195,9 +195,9 @@ describe("task stop confirmation follows the session", () => {
 describe("clearOtherWorkScopes", () => {
   it("removes other sessions' work data and answered outcomes, and keeps the rest", async () => {
     const qc = new QueryClient();
-    qc.setQueryData(workKeys.approvals(SCOPE_A), [PREVIOUS]);
+    qc.setQueryData(workKeys.approvals(SCOPE_A), { items: [PREVIOUS], more: false });
     qc.setQueryData(workKeys.nativeOne(SCOPE_A, "t-1"), { id: "t-1" });
-    qc.setQueryData(workKeys.approvals(SCOPE_B), [CURRENT]);
+    qc.setQueryData(workKeys.approvals(SCOPE_B), { items: [CURRENT], more: false });
     // Other lanes' keys stay, even where an id happens to be "work".
     qc.setQueryData(["ws-a", "agents.list"], ["agents lane"]);
     qc.setQueryData(["ws-b", "agent.identity.get", "work"], { id: "work" });
@@ -214,7 +214,7 @@ describe("clearOtherWorkScopes", () => {
 
     expect(qc.getQueryData(workKeys.approvals(SCOPE_A))).toBeUndefined();
     expect(qc.getQueryData(workKeys.nativeOne(SCOPE_A, "t-1"))).toBeUndefined();
-    expect(qc.getQueryData(workKeys.approvals(SCOPE_B))).toEqual([CURRENT]);
+    expect(qc.getQueryData(workKeys.approvals(SCOPE_B))).toEqual({ items: [CURRENT], more: false });
     expect(qc.getQueryData(["ws-a", "agents.list"])).toEqual(["agents lane"]);
     expect(qc.getQueryData(["ws-b", "agent.identity.get", "work"])).toEqual({ id: "work" });
     expect(qc.getQueryData(["conversation", SCOPE_A, "sessions.list"])).toEqual(["conversation lane"]);

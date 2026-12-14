@@ -17,6 +17,22 @@ import {
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
+import {
+  APPROVAL_QUERY,
+  APPROVALS_QUERY,
+  approvalDecisionBody,
+  DECISION_BODY_MAX,
+  DECISION_KEY,
+  isApprovalId,
+  isRunId,
+  isWorkUuid,
+  type QueryRules,
+  TASKS_QUERY,
+  TEAM_TASKS_QUERY,
+  TEAMS_QUERY,
+  TIMELINE_QUERY,
+  workQuery,
+} from "@dewee/core/work-routes";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
@@ -27,7 +43,7 @@ export type RelayOperation = {
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
-  /** The connector reconnect only: the page's checked `Idempotency-Key`, sent upstream as that header. */
+  /** A connector reconnect or an approval decision only: the page's checked `Idempotency-Key`, sent upstream as that header. */
   idempotencyKey?: string;
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
@@ -521,6 +537,10 @@ export async function resolveOperation(request: Request, path: string, search: U
       stream: false,
     };
   }
+  // The work group: approvals, the person's own tasks, team tasks and run timelines.
+  const work = await workOperation(request, parts, base, search);
+  if (work) return work;
+
   // The installed skills or packages; the upstream also checks the asked kind's own permission.
   if (tail === "installed") {
     if (method !== "GET") return wrongMethod();
@@ -552,4 +572,87 @@ export async function resolveOperation(request: Request, path: string, search: U
   if (!body) return badRequest();
   if (tail === "chat/stream" && body.message === "" && body.setup_action_id === undefined) return badRequest();
   return { name: tail.replace("/", "."), method: "POST", upstreamPath: `${base}/${tail}`, body, stream: tail === "chat/stream" };
+}
+
+/** A path segment decoded once and checked, or null; it is encoded again where it is used. */
+function segment(raw: string | undefined, valid: (v: string) => boolean): string | null {
+  try {
+    const v = decodeURIComponent(raw ?? "");
+    return valid(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A read of the work group: GET only, its query rebuilt under `rules`. */
+function workRead(method: string, search: URLSearchParams, rules: QueryRules, name: string, path: string): RelayOperation | Response {
+  if (method !== "GET") return wrongMethod();
+  const q = workQuery(search.entries(), rules);
+  if (q === null) return badRequest();
+  return { name, method: "GET", upstreamPath: `${path}${q}`, stream: false };
+}
+
+/**
+ * The work group's routes (`@dewee/core/work-routes`), or undefined when `parts` names none of
+ * them. Every id is decoded once, checked (never trimmed) and encoded again, so it names one
+ * resource. A decision is the group's only write: its `Idempotency-Key` must be a UUID and is the
+ * only header passed on, and its body is rebuilt as `{command_hash, reason?}`; the session, origin
+ * and CSRF checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
+ */
+async function workOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  const method = request.method;
+  const [, , group, id, sub, subId] = parts;
+  if (group === "approvals") {
+    if (parts.length === 3) return workRead(method, search, APPROVALS_QUERY, "approvals", `${base}/approvals`);
+    const approval = segment(id, isApprovalId);
+    if (approval === null) return parts.length <= 5 ? badRequest() : undefined;
+    const path = `${base}/approvals/${encodeURIComponent(approval)}`;
+    if (parts.length === 4) return workRead(method, search, APPROVAL_QUERY, "approval", path);
+    if (parts.length !== 5 || (sub !== "approve" && sub !== "deny")) return undefined;
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !DECISION_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, DECISION_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = approvalDecisionBody(sub, raw);
+    if (!body) return badRequest();
+    return {
+      name: `approval.${sub}`,
+      method: "POST",
+      upstreamPath: `${path}/${sub}`,
+      body: { ...body },
+      idempotencyKey: key,
+      stream: false,
+    };
+  }
+  if (group === "tasks") {
+    if (parts.length === 3) return workRead(method, search, TASKS_QUERY, "tasks", `${base}/tasks`);
+    if (parts.length !== 4) return undefined;
+    const task = segment(id, isWorkUuid);
+    if (task === null) return badRequest();
+    return workRead(method, search, {}, "task", `${base}/tasks/${encodeURIComponent(task)}`);
+  }
+  if (group === "teams") {
+    if (parts.length === 3) return workRead(method, search, TEAMS_QUERY, "teams", `${base}/teams`);
+    if (sub !== "tasks" || parts.length > 6) return undefined;
+    const team = segment(id, isWorkUuid);
+    if (team === null) return badRequest();
+    const path = `${base}/teams/${encodeURIComponent(team)}/tasks`;
+    if (parts.length === 5) return workRead(method, search, TEAM_TASKS_QUERY, "team.tasks", path);
+    const task = segment(subId, isWorkUuid);
+    if (task === null) return badRequest();
+    return workRead(method, search, {}, "team.task", `${path}/${encodeURIComponent(task)}`);
+  }
+  if (group === "runs" && parts.length === 5 && sub === "timeline") {
+    const run = segment(id, isRunId);
+    if (run === null) return badRequest();
+    return workRead(method, search, TIMELINE_QUERY, "run.timeline", `${base}/runs/${encodeURIComponent(run)}/timeline`);
+  }
+  return undefined;
 }

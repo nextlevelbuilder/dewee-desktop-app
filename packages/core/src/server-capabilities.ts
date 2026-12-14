@@ -35,6 +35,15 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   chat: ["chat"],
   agents: ["chat"],
   sessions: ["chat"],
+  // The work group: approvals (what this person asked for; deciders also read the whole
+  // workspace's), the person's own tasks and their run timelines. The Inbox is made of the two.
+  // Every route re-checks its scope, permission and flag; deciding also needs task management
+  // and a workspace owner or admin, which the decision route checks.
+  approvals: ["work"],
+  tasks: ["work"],
+  inbox: ["work"],
+  // Team task reads need team management, reported as the work group's `teams` child.
+  "team-tasks": ["work.teams"],
   // The Usage & budget screen: the usage group (usage, quota and spend caps reads).
   usage: ["usage"],
   // The Knowledge screen: the knowledge group (document list and detail reads). The server

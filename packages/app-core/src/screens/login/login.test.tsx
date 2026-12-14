@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
-import { createTestRuntime, renderScreen, restoreDemoSession, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
+import type { SignInAdapter } from "../../features/start/sign-in-adapter";
+import { DEWEE_CLOUD_ORIGIN } from "../../features/start/sign-in-flow";
+import {
+  createFakeAdapter,
+  createTestRuntime,
+  renderScreen,
+  restoreDemoSession,
+  stubMatchMedia,
+  testServer,
+} from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import LoginScreen from "./index";
 
@@ -12,6 +21,124 @@ afterEach(async () => {
   vi.useRealTimers();
   useSession.getState().setSession(null, null);
   await restoreDemoSession();
+});
+
+const SELF_HOSTED = "Using a self-hosted server?";
+const toggle = () => screen.getByRole("button", { name: SELF_HOSTED });
+const openSelfHosted = () => fireEvent.click(toggle());
+
+describe("one sign-in action", () => {
+  for (const platform of ["desktop", "web"] as const) {
+    it(`offers Dewee Cloud as the only primary action, with the self-hosted server tucked away (${platform})`, () => {
+      const { runtime } = createTestRuntime({ demo: false, platform });
+      renderScreen(runtime, <LoginScreen />, "/login");
+      expect(screen.getByRole("button", { name: "Continue with Dewee" })).toBeTruthy();
+      expect(screen.queryByText("Continue with company SSO")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByText("Check")).toBeNull();
+      expect(screen.queryAllByRole("radio")).toEqual([]);
+      expect(toggle().getAttribute("aria-expanded")).toBe("false");
+      expect(toggle().getAttribute("type")).toBe("button");
+      expect(document.getElementById(toggle().getAttribute("aria-controls") ?? "")?.hidden).toBe(true);
+    });
+  }
+
+  it("opens the self-hosted address on request, focuses it, and closes back to Dewee Cloud", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    toggle().focus();
+    openSelfHosted();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    const region = document.getElementById(toggle().getAttribute("aria-controls") ?? "") as HTMLElement;
+    expect(region.hidden).toBe(false);
+    const field = screen.getByRole("textbox", { name: "Server address" });
+    expect(region.contains(field)).toBe(true);
+    expect(document.activeElement).toBe(field);
+    expect(screen.getByRole("button", { name: /Check/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Continue with company SSO/ })).toBeTruthy();
+    expect(screen.queryByText("Continue with Dewee")).toBeNull();
+    fireEvent.change(field, { target: { value: "dewee.acme.example" } });
+
+    toggle().focus();
+    openSelfHosted();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("button", { name: /Continue with Dewee/ })).toBeTruthy();
+
+    // The typed address is kept for when the person opens it again.
+    openSelfHosted();
+    expect((screen.getByRole("textbox", { name: "Server address" }) as HTMLInputElement).value).toBe("dewee.acme.example");
+  });
+
+  it("checks the typed self-hosted server, and closing returns to a fresh Dewee Cloud sign-in", async () => {
+    const discover = vi.fn<SignInAdapter["discover"]>(async (origin, kind) => testServer(origin, kind));
+    const begin = vi.fn<SignInAdapter["begin"]>(() => new Promise(() => {}));
+    const { adapter } = createFakeAdapter({ discover, begin });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    openSelfHosted();
+    const field = screen.getByRole("textbox", { name: "Server address" });
+    fireEvent.change(field, { target: { value: "dewee.acme.example" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    expect(await screen.findByText("found")).toBeTruthy();
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(discover.mock.calls[0]?.slice(0, 2)).toEqual(["https://dewee.acme.example", "self-hosted"]);
+
+    openSelfHosted();
+    expect(screen.queryByText("found")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Dewee" }));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(discover.mock.calls[1]?.slice(0, 2)).toEqual([DEWEE_CLOUD_ORIGIN, "cloud"]);
+    expect(begin.mock.calls[0]?.[0]).toMatchObject({ origin: DEWEE_CLOUD_ORIGIN, kind: "cloud" });
+  });
+
+  it("says how to go back to Dewee Cloud while the self-hosted server is open", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    expect(toggle().getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByText("Select again to go back to Dewee Cloud.")).toBeNull();
+    openSelfHosted();
+    expect(document.getElementById(toggle().getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Select again to go back to Dewee Cloud.",
+    );
+    openSelfHosted();
+    expect(toggle().getAttribute("aria-describedby")).toBeNull();
+    expect(screen.queryByText("Select again to go back to Dewee Cloud.")).toBeNull();
+  });
+
+  it("shows an incompatible Dewee Cloud after Continue without opening the self-hosted server", async () => {
+    const discover = vi.fn<SignInAdapter["discover"]>(async (origin, kind) =>
+      testServer(origin, kind, { version: "3.1", requiredVersion: "4.0", compatible: false }),
+    );
+    const begin = vi.fn<SignInAdapter["begin"]>(() => new Promise(() => {}));
+    const { adapter } = createFakeAdapter({ discover, begin });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Dewee" }));
+    expect(await screen.findByText("Dewee 3.1 · this app needs Dewee 4.0 or newer")).toBeTruthy();
+    expect(discover.mock.calls[0]?.slice(0, 2)).toEqual([DEWEE_CLOUD_ORIGIN, "cloud"]);
+    expect(begin).not.toHaveBeenCalled();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("lands open on a known self-hosted server without stealing focus", async () => {
+    const { runtime } = createTestRuntime({ demo: true });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    const field = await screen.findByDisplayValue("dewee.nhasachmay.example");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).not.toBe(field);
+  });
+
+  it("asks about a self-hosted server in Vietnamese", () => {
+    const { runtime } = createTestRuntime({ demo: false, locale: "vi" });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    expect(screen.getByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: "Tiếp tục với Dewee" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Bạn dùng máy chủ tự vận hành?" }));
+    expect(screen.getByText("Bấm lại để quay về Dewee Cloud.")).toBeTruthy();
+  });
 });
 
 describe("Dewee Cloud in this build", () => {
@@ -43,10 +170,19 @@ describe("login without a sign-in implementation", () => {
     expect(screen.getByText("No accounts yet. Accounts you sign in to appear here.")).toBeTruthy();
   });
 
+  it("points the Dewee Cloud action at the unavailable explanation", () => {
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login");
+    const control = screen.getByRole("button", { name: "Continue with Dewee" });
+    expect(document.getElementById(control.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+      "This version of Dewee Desktop and Dewee Chat can't sign in yet.",
+    );
+  });
+
   it("advertises no browser handoff, managed preset or version floor that this build lacks", () => {
     const { runtime } = createTestRuntime({ demo: false });
     renderScreen(runtime, <LoginScreen />, "/login");
-    fireEvent.click(screen.getByLabelText(/Self-hosted/));
+    openSelfHosted();
     fireEvent.change(screen.getByLabelText("Server address"), { target: { value: "dewee.acme.example" } });
     for (const claim of [
       /Opens your browser at/,
@@ -71,14 +207,14 @@ describe("login without a sign-in implementation", () => {
   it("names the address field without the Check button", () => {
     const { runtime } = createTestRuntime({ demo: false });
     renderScreen(runtime, <LoginScreen />, "/login");
-    fireEvent.click(screen.getByLabelText(/Self-hosted/));
+    openSelfHosted();
     expect(screen.getByRole("textbox", { name: "Server address" })).toBeTruthy();
   });
 
   it("offers one next action that opens only the validated server origin", () => {
     const { runtime, opened } = createTestRuntime({ demo: false });
     renderScreen(runtime, <LoginScreen />, "/login");
-    fireEvent.click(screen.getByLabelText(/Self-hosted/));
+    openSelfHosted();
     fireEvent.change(screen.getByLabelText(/Server address/), { target: { value: "dewee.acme.example/sso?next=x" } });
     fireEvent.click(screen.getByText("Open dewee.acme.example in your browser"));
     expect(opened).toEqual(["https://dewee.acme.example"]);

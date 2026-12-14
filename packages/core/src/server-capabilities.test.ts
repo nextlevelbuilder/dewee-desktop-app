@@ -223,10 +223,34 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("audit-export", features({ activity: "on" })).availability).toBe("gated");
   });
 
+  it("turns approvals, tasks and the Inbox on only when the work group is on, and team tasks only with its teams entry", () => {
+    for (const id of ["approvals", "tasks", "inbox"] as const) {
+      expect(resolveFeature(id, features({ chat: "on", work: "on" })), id).toEqual({ availability: "live" });
+      const cases: Array<[string, string]> = [
+        ["off", "off"],
+        ["forbidden", "forbidden"],
+        ["scope_required", "scope-required"],
+        ["unsupported", "unsupported"],
+      ];
+      for (const [state, reason] of cases)
+        expect(resolveFeature(id, features({ chat: "on", work: state })), `${id} ${state}`).toEqual({ availability: "gated", reason });
+      expect(resolveFeature(id, features({ chat: "on" })), id).toEqual({ availability: "gated", reason: "unsupported" });
+    }
+    // Team task reads need team management: a member without it sees the work group alone.
+    expect(resolveFeature("team-tasks", features({ work: "on", "work.teams": "forbidden" }))).toEqual({
+      availability: "gated",
+      reason: "forbidden",
+    });
+    expect(resolveFeature("team-tasks", features({ work: "on" })).availability).toBe("gated");
+    expect(resolveFeature("team-tasks", features({ work: "on", "work.teams": "on" }))).toEqual({ availability: "live" });
+    // The stop control has no client route: the served-false child never turns anything on.
+    expect(resolveFeature("task-pause", features({ work: "on", "work.task_stop": "unsupported" })).availability).toBe("gated");
+  });
+
   it("keeps every id without a wired client route gated whatever the server reports", () => {
     const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
     const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);
-    expect(unwired).toContain("approvals");
+    expect(unwired).toContain("rooms");
     for (const id of unwired) expect(resolveFeature(id, everything).availability, id).toBe("gated");
   });
 

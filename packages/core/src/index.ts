@@ -15,3 +15,5 @@ export * from "./server-capabilities";
 export * from "./session-key";
 export * from "./signed-out-transport";
 export * from "./transport";
+export * from "./work-relay";
+export * from "./work-routes";
