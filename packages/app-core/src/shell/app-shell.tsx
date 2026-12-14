@@ -254,14 +254,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   useDockPersistence();
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
+  const { platform } = useRuntime();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (bindingMatches(e, GLOBAL_SHORTCUTS.palette)) {
+      if (bindingMatches(e, GLOBAL_SHORTCUTS.palette, platform)) {
         e.preventDefault();
         setHelpOpen(false);
         setPaletteOpen((o) => !o);
-      } else if (bindingMatches(e, GLOBAL_SHORTCUTS.help)) {
+      } else if (bindingMatches(e, GLOBAL_SHORTCUTS.help, platform)) {
         e.preventDefault();
         setPaletteOpen(false);
         setHelpOpen(true);
@@ -269,7 +270,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [platform]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: close the palette whenever the route changes
   useEffect(() => setPaletteOpen(false), [location.pathname]);
 

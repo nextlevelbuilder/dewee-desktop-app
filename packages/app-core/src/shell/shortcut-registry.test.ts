@@ -32,10 +32,52 @@ describe("the global shortcut registry", () => {
     }
   });
 
-  it("allows the planned shortcuts that do not touch the stop chord", () => {
-    // From the conflict-free map planned for the shell (inspector, sidebar, room moves).
+  it("refuses browser-owned shifted, tab and navigation keys on every host they are taken on", () => {
+    const refused = [
+      "Mod+Shift+R",
+      "Mod+Shift+W",
+      "Ctrl+Shift+Tab",
+      "Mod+[",
+      "Mod+]",
+      "Mod+Shift+[",
+      "Alt+Left",
+      "Alt+ArrowRight",
+      "Mod+1",
+      "Mod+9",
+      "Mod+F",
+      "Mod+P",
+      "Mod+D",
+      "Mod+H",
+      "Mod+M",
+      "Mod+C",
+    ];
+    for (const keys of refused) {
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: bind(keys) }), keys).toThrow(/reserved/);
+    }
+  });
+
+  it("lets a desktop-only binding take the keys a browser owns only for its tabs and history", () => {
+    for (const keys of ["Mod+[", "Mod+]", "Mod+1", "Mod+9"]) {
+      const desktop: ShortcutBinding = { ...bind(keys), hosts: ["desktop"] };
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
+    }
+    // Reload, find and back stay taken on the desktop, whose WebView acts on them too.
+    for (const keys of ["Mod+R", "Mod+F", "Alt+Left"]) {
+      expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/\(desktop\)/);
+    }
+  });
+
+  it("checks two bindings against each other only on hosts they share", () => {
+    const web: ShortcutBinding = { ...bind("Mod+J"), hosts: ["web"] };
+    const desktop: ShortcutBinding = { ...bind("Mod+J"), hosts: ["desktop"] };
+    expect(findShortcutConflicts({ web, desktop })).toEqual([]);
+    expect(findShortcutConflicts({ web, both: bind("Mod+J") })).toHaveLength(1);
+  });
+
+  it("allows the planned shortcuts that no browser, menu or the stop chord owns", () => {
     for (const keys of ["Mod+Shift+\\", "Mod+\\", "Alt+Up", "Alt+Shift+Down", "Alt+Shift+I"]) {
-      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: bind(keys) })).not.toThrow();
+      expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: bind(keys) }), keys).not.toThrow();
     }
   });
 
@@ -60,7 +102,7 @@ describe("the global shortcut registry", () => {
     expect(() => defineShortcuts({ a: bind("Ctrl+R") })).toThrow(/on other/);
     expect(() => defineShortcuts({ a: bind("Esc"), b: bind("Escape") })).toThrow(/a \(Esc.*b \(Escape/);
     expect(findShortcutConflicts({ a: bind("Ctrl+K"), b: bind("Mod+K") })).toEqual([
-      { a: "a (Ctrl+K, test)", b: "b (Mod+K, test)", platform: "other" },
+      { a: "a (Ctrl+K, test)", b: "b (Mod+K, test)", platform: "other", host: "web" },
     ]);
     expect(RESERVED_SHORTCUTS.length).toBeGreaterThan(0);
   });
@@ -75,16 +117,22 @@ describe("bindingMatches", () => {
 
   it("opens help with ? only outside text entry and when nothing handled the key", () => {
     const input = document.createElement("input");
-    expect(bindingMatches(key({ key: "?", shiftKey: true }), GLOBAL_SHORTCUTS.help)).toBe(true);
-    expect(bindingMatches(key({ key: "?", shiftKey: true }, input), GLOBAL_SHORTCUTS.help)).toBe(false);
+    expect(bindingMatches(key({ key: "?", shiftKey: true }), GLOBAL_SHORTCUTS.help, "web")).toBe(true);
+    expect(bindingMatches(key({ key: "?", shiftKey: true }, input), GLOBAL_SHORTCUTS.help, "web")).toBe(false);
     const handled = key({ key: "?", shiftKey: true });
     handled.preventDefault();
-    expect(bindingMatches(handled, GLOBAL_SHORTCUTS.help)).toBe(false);
+    expect(bindingMatches(handled, GLOBAL_SHORTCUTS.help, "web")).toBe(false);
   });
 
   it("opens the palette even while typing, as it always has", () => {
     const textarea = document.createElement("textarea");
-    expect(bindingMatches(key({ key: "k", ctrlKey: true }, textarea), GLOBAL_SHORTCUTS.palette)).toBe(true);
+    expect(bindingMatches(key({ key: "k", ctrlKey: true }, textarea), GLOBAL_SHORTCUTS.palette, "desktop")).toBe(true);
+  });
+
+  it("does not run a binding on a host it is not registered for", () => {
+    const desktopOnly: ShortcutBinding = { ...bind("Ctrl+J"), hosts: ["desktop"] };
+    expect(bindingMatches(key({ key: "j", ctrlKey: true }), desktopOnly, "desktop")).toBe(true);
+    expect(bindingMatches(key({ key: "j", ctrlKey: true }), desktopOnly, "web")).toBe(false);
   });
 
   it("recognises text entry targets", () => {

@@ -75,6 +75,12 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut(ev("?", { ctrlKey: true, shiftKey: true }), "?", "other")).toBe(false);
     expect(matchesShortcut(ev("Escape"), "Esc", "mac")).toBe(true);
   });
+  it("matches arrow keys written as Up/Down/Left/Right or as their event names", () => {
+    expect(matchesShortcut(ev("ArrowUp", { altKey: true }), "Alt+Up", "other")).toBe(true);
+    expect(matchesShortcut(ev("ArrowLeft", { altKey: true }), "Alt+Left", "mac")).toBe(true);
+    expect(matchesShortcut(ev("ArrowLeft", { altKey: true }), "Alt+ArrowLeft", "other")).toBe(true);
+    expect(matchesShortcut(ev("ArrowRight", { altKey: true }), "Alt+Left", "other")).toBe(false);
+  });
 });
 
 describe("ariaKeyShortcut", () => {
@@ -138,6 +144,12 @@ describe("shortcutsCollide", () => {
   it("knows Mod is Control off macOS and Command on it", () => {
     expect(shortcutsCollide("Ctrl+X", "Mod+X", "other")).toBe(true);
     expect(shortcutsCollide("Ctrl+X", "Mod+X", "mac")).toBe(false);
+  });
+
+  it("treats the short and event names of a key as one key", () => {
+    expect(shortcutsCollide("Alt+Left", "Alt+ArrowLeft", "other")).toBe(true);
+    expect(shortcutsCollide("Esc", "Escape", "mac")).toBe(true);
+    expect(shortcutsCollide("Alt+Left", "Alt+Right", "other")).toBe(false);
   });
 
   it("follows matchesShortcut: Shift is ignored unless named, so Mod+K also fires on Mod+Shift+K", () => {
