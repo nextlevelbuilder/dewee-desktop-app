@@ -286,6 +286,31 @@ describe("AppShell navigation", () => {
     expect(work()).toEqual(expected);
   });
 
+  it("marks a sign-in-again entry apart from an off one, in the rail and the bottom bar", async () => {
+    useSession.setState({ inboxCount: 0 });
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    // Workbench ships dark in this runtime, so the rail carries both states side by side.
+    shell({ ...runtime({ workbench: "dark" }), capabilities: { ...caps, get: (f) => (f === "workbench" ? "dark" : caps.get(f)) } });
+    await act(async () => answer({ features: { chat: { state: "on" }, work: { state: "scope_required" } } }));
+    const link = (nav: string, href: string) =>
+      screen.getByRole("navigation", { name: nav }).querySelector<HTMLAnchorElement>(`a[href="${href}"]`)!;
+    const off = link("Main navigation", "/workbench");
+    expect(off.classList.contains("off")).toBe(true);
+    expect(off.querySelector(".off-mark")).toBeTruthy();
+    expect(off.querySelector(".reauth-mark")).toBeNull();
+    for (const nav of ["Main navigation", "Quick navigation"]) {
+      const inbox = link(nav, "/inbox");
+      expect(inbox.classList.contains("reauth")).toBe(true);
+      expect(inbox.classList.contains("off")).toBe(false);
+      expect(inbox.querySelector(".reauth-mark")).toBeTruthy();
+      expect(inbox.querySelector(".off-mark")).toBeNull();
+      // The status reaches sighted users as a tooltip too, not only the accessible name.
+      expect(inbox.getAttribute("title")).toBe("Inbox, sign in again to use");
+    }
+  });
+
   it("leads a work entry without its scope to the explanation and Sign in again", async () => {
     let answer: (v: unknown) => void = () => {};
     const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });

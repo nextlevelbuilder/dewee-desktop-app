@@ -75,8 +75,9 @@ function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; curr
       to={item.to}
       aria-label={label}
       aria-current={current ? "page" : undefined}
-      title={showLabelAsTitle ? label : undefined}
-      className={["ri", current ? "on" : "", item.off || item.signInAgain ? "off" : ""].filter(Boolean).join(" ")}
+      // An entry carrying a status always names it in its tooltip, in the bottom bar too.
+      title={showLabelAsTitle || item.off || item.signInAgain ? label : undefined}
+      className={["ri", current ? "on" : "", item.off ? "off" : "", item.signInAgain ? "reauth" : ""].filter(Boolean).join(" ")}
     >
       <Icon name={item.icon} />
       {/* Count is in the link's accessible name; the visual badge hides on the current page. */}
@@ -85,7 +86,13 @@ function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; curr
           {inboxCount > 99 ? "99+" : inboxCount}
         </span>
       )}
-      {(item.off || item.signInAgain) && <span className="off-mark" aria-hidden="true" />}
+      {item.off && <span className="off-mark" aria-hidden="true" />}
+      {/* A lock, not the off ring: this sign-in lacks access, the build has not switched it off. */}
+      {item.signInAgain && (
+        <span className="reauth-mark" aria-hidden="true">
+          <Icon name="lock" size={10} strokeWidth={2.4} />
+        </span>
+      )}
     </Link>
   );
 }
