@@ -196,6 +196,18 @@ describe("markdown safety", () => {
     expect(container.textContent).toContain("deep");
     expect(performance.now() - started).toBeLessThan(5000);
   });
+
+  it("renders a long line of unmatched brackets in time that grows with its length, not its square", () => {
+    // Quadratic matching took over 9 s for the second line alone; linear is milliseconds.
+    for (const line of ["[a ".repeat(130_000), "[".repeat(400_000)]) {
+      const started = performance.now();
+      const { container } = md(line);
+      expect(container.querySelector("a")).toBeNull();
+      expect(container.textContent).toHaveLength(line.length);
+      expect(performance.now() - started).toBeLessThan(2000);
+      cleanup();
+    }
+  });
 });
 
 describe("markdown blocks", () => {

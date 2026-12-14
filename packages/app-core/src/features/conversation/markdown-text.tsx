@@ -276,7 +276,7 @@ export function safeHref(raw: string): string | undefined {
 // before a letter or digit (D:\www\_tmp, \\server\share) keeps every backslash. A relative
 // path whose only backslashes come before a mark (logs\*.log) still loses them.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|(?<!\w)__(?!\s)([^_\n]+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<!\w)_(?!\s)([^_\n]+)(?<!\s)_(?!\w|[./-]\w)|(?<![A-Za-z]:\S{0,256}|\\[A-Za-z0-9]\S{0,256})\\([\\`*_~\[\]])(?!\S{0,256}\\[A-Za-z0-9])/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|(?<!\w)__(?!\s)([^_\n]+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<!\w)_(?!\s)([^_\n]+)(?<!\s)_(?!\w|[./-]\w)|(?<![A-Za-z]:\S{0,256}|\\[A-Za-z0-9]\S{0,256})\\([\\`*_~\[\]])(?!\S{0,256}\\[A-Za-z0-9])/;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
