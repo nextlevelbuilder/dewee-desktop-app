@@ -1,4 +1,4 @@
-import { formatTime } from "@dewee/core";
+import { formatTime, isRunId } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
@@ -7,7 +7,7 @@ import { useSecondsLeft } from "../start/countdown";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
 import { MarkdownText } from "./markdown-text";
-import { clientReasonMessages, convMessages } from "./messages";
+import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { splitMentions } from "./ui-helpers";
 import { WidgetView } from "./widgets/widget-view";
@@ -16,6 +16,11 @@ export interface MessageHandlers {
   onRetry?(id: string): void;
   onDiscard?(id: string): void;
   onOpenThread?(threadId: string): void;
+  /**
+   * Opens the steps of the run that wrote an agent reply; absent where they cannot be read.
+   * `opener` is the pressed control, where focus returns (a tap does not focus it everywhere).
+   */
+  onViewSteps?(runId: string, opener?: HTMLElement): void;
 }
 
 /** Stable person hue so the same colleague keeps the same avatar colour. */
@@ -156,6 +161,7 @@ export const MessageItem = memo(function MessageItem({
   handlers: MessageHandlers;
 }) {
   const t = useT(convMessages);
+  const ts = useT(runStepsMessages);
   const files = messageFiles(m);
   const locale = useLocale();
   const name =
@@ -228,6 +234,16 @@ export const MessageItem = memo(function MessageItem({
             </div>
           ))}
         {footer && <div className="small muted">{footer}</div>}
+        {m.author.kind === "agent" && handlers.onViewSteps && isRunId(m.runId) && (
+          <button
+            type="button"
+            className="btn-g small"
+            style={{ marginTop: 4, padding: "2px 4px", color: "var(--accent-ink)" }}
+            onClick={(e) => m.runId && handlers.onViewSteps?.(m.runId, e.currentTarget)}
+          >
+            {ts("viewSteps")}
+          </button>
+        )}
         <Delivery m={m} handlers={handlers} />
       </div>
     </li>

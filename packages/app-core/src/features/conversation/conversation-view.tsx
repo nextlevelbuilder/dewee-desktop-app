@@ -157,6 +157,7 @@ export function ConversationView({
   apps,
   onOpenApp,
   onOpenThread,
+  onViewSteps,
   draftKey,
   placeholder,
   emptyBody,
@@ -175,6 +176,8 @@ export function ConversationView({
   apps?: ComposerItem[];
   onOpenApp?(appId: string): void;
   onOpenThread?(threadId: string): void;
+  /** Offered on agent replies that carry their run id; absent where steps cannot be read. */
+  onViewSteps?(runId: string, opener?: HTMLElement): void;
   draftKey: string;
   placeholder: string;
   emptyBody: string;
@@ -184,8 +187,8 @@ export function ConversationView({
 }) {
   const t = useT(convMessages);
   const handlers = useMemo<MessageHandlers>(
-    () => ({ onRetry: model.retry, onDiscard: model.discard, onOpenThread }),
-    [model.retry, model.discard, onOpenThread],
+    () => ({ onRetry: model.retry, onDiscard: model.discard, onOpenThread, onViewSteps }),
+    [model.retry, model.discard, onOpenThread, onViewSteps],
   );
   const widgetActions = useMemo(() => ({ openApp: onOpenApp }), [onOpenApp]);
   const offline = model.connection !== "connected";

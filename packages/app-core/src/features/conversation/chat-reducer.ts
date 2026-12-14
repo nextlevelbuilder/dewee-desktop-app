@@ -1,4 +1,4 @@
-import type { AgentEvent, MediaRef } from "@dewee/core";
+import { type AgentEvent, isRunId, type MediaRef } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
@@ -61,6 +61,17 @@ export interface ChatState {
    * history copy still lists them (`visibleMessages`). Memory only; a reset forgets them.
    */
   sentFiles?: SentFiles[];
+  /**
+   * The run ids of agent replies streamed here that history took over, newest last, so the
+   * history copy still opens its steps (`visibleMessages`). Memory only; a reset forgets them.
+   */
+  replyRuns?: ReplyRun[];
+}
+
+/** The run of one streamed agent reply that history now holds, matched to it by its words. */
+export interface ReplyRun {
+  words: string;
+  runId: string;
 }
 
 /** The files of one own message that history now holds, matched to it by its words. */
@@ -108,8 +119,11 @@ const emptyRun = (runId?: string): RunState => ({ runId, status: "running", text
 
 function commit(state: ChatState, text: string, agentName: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage[] {
   if (!text.trim() && !extra.widget) return state.local;
-  const id = `${state.run?.runId ?? "run"}-${state.local.length}-${at}`;
-  return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...extra }];
+  const runId = state.run?.runId;
+  const id = `${runId ?? "run"}-${state.local.length}-${at}`;
+  // Only a run id the server named and every host would carry; never one made up here.
+  const run = isRunId(runId) ? { runId } : {};
+  return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...run, ...extra }];
 }
 
 function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): ChatState {
@@ -199,7 +213,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withSentFiles({ ...state, history: action.messages, local }, retired);
+      return withReplyRuns(withSentFiles({ ...state, history: action.messages, local }, retired), retired);
     }
     case "pin":
       return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
@@ -311,6 +325,32 @@ function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
   return added.length ? { ...state, sentFiles: [...(state.sentFiles ?? []), ...added] } : state;
 }
 
+/** `state` remembering the run ids of `retired` agent replies that history took over. */
+function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
+  const added = retired.flatMap((m) => (m.author.kind === "agent" && m.runId ? [{ words: sameWords(m.text), runId: m.runId }] : []));
+  return added.length ? { ...state, replyRuns: [...(state.replyRuns ?? []), ...added] } : state;
+}
+
+/**
+ * History with the run ids of agent replies streamed on this device: each remembered run goes
+ * to the newest agent copy of its words that has none yet, newest run first, so two replies
+ * with the same words keep their own runs. A reply history does not hold gets no run.
+ */
+function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
+  if (!runs?.length) return history;
+  const out = [...history];
+  for (const run of [...runs].reverse()) {
+    for (let i = out.length - 1; i >= 0; i--) {
+      const h = out[i];
+      if (h && !h.runId && h.author.kind === "agent" && sameWords(h.text) === run.words) {
+        out[i] = { ...h, runId: run.runId };
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * History with the file names of own messages sent from this device: each remembered list
  * goes to the newest own copy of its words that has none yet, newest list first, so two
@@ -334,7 +374,7 @@ function withFileNames(history: ChatMessage[], sent: SentFiles[] | undefined): C
 /** Messages in display order: earlier pages read on request, confirmed history, then this device's local tail. */
 export function visibleMessages(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
-  const history = withFileNames(state.history, state.sentFiles);
+  const history = withRunIds(withFileNames(state.history, state.sentFiles), state.replyRuns);
   const recent = shown.length ? [...history, ...shown] : history;
   if (!state.older?.messages.length) return recent;
   // A message the newest read also returned is shown once, where that read puts it.

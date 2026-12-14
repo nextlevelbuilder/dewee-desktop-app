@@ -1,0 +1,172 @@
+import { relayCodeOf } from "@dewee/core";
+import { ariaKeyShortcut, Dialog, formatShortcut, Icon, StateNotice } from "@dewee/ui";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useAvailability, useGateReason, useT } from "../../runtime";
+import { RunTimeline } from "../../screens/mcp-task/run-timeline";
+import { useRetryInPlace } from "../../shared/retry-action";
+import { laneMessages } from "../agents/messages";
+import { canQuery, useRunTimeline } from "../work/hooks";
+import { SignInAgain, TechDetails } from "../work/parts";
+import { useWorkSignedOut } from "../work/signed-out";
+import { buildRunView } from "../work/timeline";
+import { runStepsMessages } from "./messages";
+
+/**
+ * Whether an agent reply's steps can be offered: the work group is live (or a labelled demo),
+ * or this sign-in only lacks its scope, where opening explains signing in again and reads
+ * nothing. Switched off, forbidden or not served: no "View steps" at all.
+ */
+export function useRunStepsOffered(): boolean {
+  const on = canQuery(useAvailability("tasks"));
+  const reason = useGateReason("tasks");
+  return on || reason === "scope-required";
+}
+
+/** The run's served steps, or the state that explains why they cannot be shown. */
+function RunStepsBody({ runId }: { runId: string }) {
+  const t = useT(runStepsMessages);
+  const tl = useT(laneMessages);
+  const on = canQuery(useAvailability("tasks"));
+  const reason = useGateReason("tasks");
+  const signedOut = useWorkSignedOut();
+  const timeline = useRunTimeline(runId, on && !signedOut);
+  const shown = useRetryInPlace(timeline);
+  const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
+  const scopeNotice = <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />;
+
+  if (signedOut) return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInAgain />} />;
+  if (!on) return reason === "scope-required" ? scopeNotice : <StateNotice title={t("offTitle")} body={t("offBody")} />;
+  // The work scope missing from this sign-in, reported by the read itself rather than the map.
+  if (shown.failed && relayCodeOf(shown.error) === "scope_required") return scopeNotice;
+  const notFound = (
+    <StateNotice
+      title={t("notFoundTitle")}
+      body={t("notFoundBody")}
+      action={
+        <button type="button" className="btn btn-sm" aria-disabled={shown.busy || undefined} onClick={shown.busy ? undefined : shown.retry}>
+          {t("checkAgain")}
+        </button>
+      }
+    />
+  );
+  return (
+    <>
+      <RunTimeline
+        framed={false}
+        steps={view.steps}
+        loading={timeline.isPending && !shown.failed}
+        failed={shown.failed}
+        error={shown.error}
+        onRetry={shown.retry}
+        busy={shown.busy}
+        empty={t("empty")}
+        notFound={notFound}
+      />
+      <TechDetails rows={[{ label: t("idRun"), value: runId }]} />
+    </>
+  );
+}
+
+/** A text field that already holds something; Escape there must not throw the panel away. */
+function holdsText(target: EventTarget | null): boolean {
+  return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
+}
+
+/**
+ * The steps of the run that wrote an agent reply, read from the served run timeline: a side
+ * panel beside the conversation on wide windows, a dialog on narrow ones. Escape from inside
+ * closes it, and focus returns to the control that opened it.
+ */
+export function RunStepsPanel({
+  runId,
+  opener,
+  onClose,
+  variant = "panel",
+}: {
+  runId: string;
+  /** The control that opened the steps, where focus returns; else the focused element. */
+  opener?: RefObject<HTMLElement | null>;
+  onClose(): void;
+  variant?: "panel" | "sheet";
+}) {
+  const t = useT(runStepsMessages);
+  const titleId = useId();
+  const closeLabel = t("close", { key: formatShortcut("Esc") });
+  const ref = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef(opener);
+  openerRef.current = opener;
+
+  // The side panel takes focus when it opens and, if it still held focus when it closes, gives
+  // it back to the control that opened it, or to the composer once that control is gone (the
+  // reply re-rendered as its history copy, say). The dialog does both on its own.
+  useLayoutEffect(() => {
+    if (variant !== "panel") return;
+    const active = document.activeElement;
+    const back = openerRef.current?.current ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+    closeRef.current?.focus();
+    const panel = ref.current;
+    return () => {
+      const now = document.activeElement;
+      if (now && now !== document.body && !panel?.contains(now)) return;
+      for (const el of [back, document.querySelector<HTMLElement>(".cv-room .cv-main textarea")]) {
+        if (el?.isConnected && !panel?.contains(el)) {
+          el.focus();
+          if (document.activeElement === el) return;
+        }
+      }
+    };
+  }, [variant]);
+
+  const content: ReactNode = (
+    <div className="col" style={{ padding: 12, gap: 12, flex: 1, overflow: "auto" }}>
+      <p className="small muted" style={{ margin: 0 }}>
+        {t("intro")}
+      </p>
+      <RunStepsBody runId={runId} />
+    </div>
+  );
+
+  if (variant === "sheet") {
+    return (
+      <Dialog open onClose={onClose} title={t("title")}>
+        <div className="row">
+          <h2 className="h3 grow" style={{ margin: 0 }}>
+            {t("title")}
+          </h2>
+          <button type="button" className="btn-g" aria-label={closeLabel} title={closeLabel} onClick={onClose}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+        {content}
+      </Dialog>
+    );
+  }
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || holdsText(e.target)) return;
+    e.preventDefault();
+    onClose();
+  };
+  return (
+    <aside ref={ref} className="apppanel" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+      <div className="apphead">
+        <h2 id={titleId} className="s13 grow" style={{ margin: 0 }}>
+          {t("title")}
+        </h2>
+        <button
+          ref={closeRef}
+          type="button"
+          className="btn-g"
+          aria-label={closeLabel}
+          aria-keyshortcuts={ariaKeyShortcut("Esc")}
+          title={closeLabel}
+          onClick={onClose}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+      {content}
+    </aside>
+  );
+}

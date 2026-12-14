@@ -1,5 +1,5 @@
 import { Skeleton } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { LoadError } from "../../features/work/parts";
 import type { RunStep, StepState } from "../../features/work/timeline";
 import { useT } from "../../runtime";
@@ -32,11 +32,32 @@ export interface TimelineProps {
   next?: ReactNode;
   note?: string;
   empty: string;
+  /** Shown instead of the failure notice when the read answers that the run is not there. */
+  notFound?: ReactNode;
+  /**
+   * False where a host already frames and titles the steps (the conversation's steps panel):
+   * the list renders without its own side column and heading.
+   */
+  framed?: boolean;
 }
 
 /** Run steps: done = success, current = accent and bold, pending = dashed and muted. Each carries a text state. */
-export function RunTimeline({ steps, planned = [], loading, failed, error, onRetry, busy, next, note, empty }: TimelineProps) {
+export function RunTimeline({
+  steps,
+  planned = [],
+  loading,
+  failed,
+  error,
+  onRetry,
+  busy,
+  next,
+  note,
+  empty,
+  notFound,
+  framed = true,
+}: TimelineProps) {
   const t = useT(mcpTaskMessages);
+  const titleId = useId();
   const typeLabel = (type: string) => {
     const k = TYPE_KEYS.find((x) => x === type);
     return k ? t(`type.${k}`) : t("type.other");
@@ -45,18 +66,15 @@ export function RunTimeline({ steps, planned = [], loading, failed, error, onRet
     ...steps.map((s) => ({ key: s.key, title: s.title ?? typeLabel(s.type), detail: s.detail, state: s.state as ViewState })),
     ...planned.map((p, i) => ({ key: `planned-${i}`, title: p.title, detail: p.detail, state: "pending" as const })),
   ];
-  return (
-    <aside className="side" aria-labelledby="run-title" style={{ flex: "1 1 240px", maxWidth: 320, padding: 22 }}>
-      <h2 id="run-title" className="eyebrow" style={{ margin: 0 }}>
-        {t("run")}
-      </h2>
+  const body = (
+    <>
       {loading ? (
         <div style={{ marginTop: 14 }}>
           <Skeleton lines={4} />
         </div>
       ) : failed ? (
         <div style={{ marginTop: 14 }}>
-          <LoadError error={error} onRetry={onRetry} busy={busy} next={next} />
+          <LoadError error={error} onRetry={onRetry} busy={busy} next={next} notFound={notFound} />
         </div>
       ) : rows.length === 0 ? (
         <p className="small muted">{empty}</p>
@@ -98,6 +116,15 @@ export function RunTimeline({ steps, planned = [], loading, failed, error, onRet
         </ol>
       )}
       {note && <p className="small muted">{note}</p>}
+    </>
+  );
+  if (!framed) return body;
+  return (
+    <aside className="side" aria-labelledby={titleId} style={{ flex: "1 1 240px", maxWidth: 320, padding: 22 }}>
+      <h2 id={titleId} className="eyebrow" style={{ margin: 0 }}>
+        {t("run")}
+      </h2>
+      {body}
     </aside>
   );
 }
