@@ -6,7 +6,8 @@ import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
-import { expectBlocked, renderScreen } from "./test-utils";
+import { useSession } from "../../shell/session";
+import { expectBlocked, renderScreen, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
 const APPROVAL = {
   id: "apv-1",
@@ -52,6 +53,8 @@ function approveOnce() {
 afterEach(() => {
   cleanup();
   onlineManager.setOnline(true);
+  // Holds are kept on the device; each test starts without them.
+  window.localStorage.clear();
 });
 
 describe("approval detail for deciders and requesters", () => {
@@ -468,6 +471,46 @@ describe("approval decision flow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
     expect(await screen.findByText("Denied")).toBeTruthy();
     expect(deny).toHaveBeenCalledTimes(1);
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps offering only Deny after a reload and a workspace switch and back, for that person and workspace only", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({
+        code: "FAILED_PRECONDITION",
+        message: "",
+        details: { relayCode: "approval_conflict", reason: "approval_prior_outcome_unknown" },
+      });
+    });
+    const handlers = { "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve };
+    const HELD = "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.";
+    useSession.getState().setSession(WORK_TEST_USER, WORK_TEST_WORKSPACE);
+    renderInbox(handlers);
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/This app won't approve it again/)).toBeTruthy();
+    // A reload: a new app, nothing of the earlier answer in memory.
+    cleanup();
+    const reloaded = renderInbox(handlers);
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), HELD, reloaded.request);
+    // Another workspace, then another person, never inherit the hold.
+    for (const [user, workspace] of [
+      [WORK_TEST_USER, { id: "ws-other", name: "Other" }],
+      [{ id: "u-other", name: "Minh" }, WORK_TEST_WORKSPACE],
+    ] as const) {
+      cleanup();
+      useSession.getState().setSession(user, workspace);
+      renderInbox(handlers);
+      await openApproval();
+      expect(screen.getByRole("button", { name: "Approve once…" }).getAttribute("aria-disabled")).not.toBe("true");
+    }
+    // Back in the first workspace as the first person, it is still held.
+    cleanup();
+    useSession.getState().setSession(WORK_TEST_USER, WORK_TEST_WORKSPACE);
+    const back = renderInbox(handlers);
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), HELD, back.request);
     expect(approve).toHaveBeenCalledTimes(1);
   });
 

@@ -7,6 +7,7 @@ import { useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
+import { holdApprove, useApproveHoldKey } from "./approve-holds";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
 import {
   isResolved,
@@ -361,13 +362,15 @@ export function useDecision() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
   const scope = useWorkScope();
+  // The scope the decision is sent in: a refusal over an earlier attempt is remembered there.
+  const holdKey = useApproveHoldKey();
   return useMutation({
     mutationKey: workKeys.decide(scope),
     retry: false,
     // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
     networkMode: "always",
-    mutationFn: (d: Decision): Promise<SideEffectOutcome> =>
-      sendAttempt(
+    mutationFn: async (d: Decision): Promise<SideEffectOutcome> => {
+      const outcome = await sendAttempt(
         qc,
         transport,
         scope,
@@ -385,7 +388,11 @@ export function useDecision() {
           return isResolved(res) ? { kind: "confirmed" } : { kind: "unknown" };
         },
         () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),
-      ),
+      );
+      // An earlier approval may already have run: this app never approves the request again.
+      if (d.kind === "approve" && outcome.kind === "prior-unknown") holdApprove(holdKey, d.id);
+      return outcome;
+    },
   });
 }
 

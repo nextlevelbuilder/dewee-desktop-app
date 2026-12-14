@@ -3,6 +3,7 @@ import { Button, Chip, Dialog, Icon } from "@dewee/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { ApprovalOutcome } from "./approval-outcome";
+import { useApproveHeld } from "./approve-holds";
 import { useIsPast } from "./clock";
 import { type Decision, useApprovals, useDecision, useLastDecision, usePendingDecisions } from "./hooks";
 import { workMessages } from "./messages";
@@ -66,7 +67,10 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   const settled = last && last.at > dismissedAt ? last : undefined;
   // Dewee said an earlier approval of this request may already have run. This app never sends the
   // override that would approve it again, so once that answer is reviewed only Deny is offered.
-  const [approveHeld, setApproveHeld] = useState(false);
+  // The refusal is kept on the device (`approve-holds.ts`), so a reload or a switch back keeps it;
+  // the local flag covers a device that cannot store it.
+  const [approveHeldHere, setApproveHeld] = useState(false);
+  const approveHeld = useApproveHeld(approval.id) || approveHeldHere;
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = (d: Decision) => {
