@@ -12,6 +12,7 @@ const LINE: Record<ViewState, { color: string; dashed?: boolean }> = {
   current: { color: "var(--accent)" },
   failed: { color: "var(--danger)" },
   stopped: { color: "var(--rule-strong)" },
+  unknown: { color: "var(--rule-strong)" },
   pending: { color: "var(--rule-strong)", dashed: true },
 };
 
@@ -104,7 +105,7 @@ export function RunTimeline({
                     width: 12,
                     height: 12,
                     borderRadius: "50%",
-                    background: r.state === "pending" || r.state === "stopped" ? "var(--paper)" : line.color,
+                    background: r.state === "pending" || r.state === "stopped" || r.state === "unknown" ? "var(--paper)" : line.color,
                     border: `1.5px solid ${line.color}`,
                   }}
                 />

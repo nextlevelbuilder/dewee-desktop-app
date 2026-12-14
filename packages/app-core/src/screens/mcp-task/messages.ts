@@ -38,6 +38,7 @@ export const mcpTaskMessages = defineMessages({
     "step.stopped": "stopped",
     "step.current": "in progress",
     "step.pending": "not started",
+    "step.unknown": "outcome in the steps not shown",
     // MCP form
     formRegion: "MCP form",
     formNotApproval: "Not a Dewee approval",
@@ -135,6 +136,7 @@ export const mcpTaskMessages = defineMessages({
     "step.stopped": "đã dừng",
     "step.current": "đang làm",
     "step.pending": "chưa bắt đầu",
+    "step.unknown": "kết quả nằm ở các bước chưa hiển thị",
     formRegion: "Biểu mẫu MCP",
     formNotApproval: "Không phải phê duyệt Dewee",
     decline: "Từ chối",

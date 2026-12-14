@@ -466,6 +466,16 @@ describe("an agent reply's steps", () => {
     expect(within(stepsPanel() as HTMLElement).getByText("Dewee recorded more steps for this run than are shown here.")).toBeTruthy();
     cleanup();
     discardUnsettled();
+    // The run's end lies past the page: its open tool call is not called in progress.
+    const cut = { items: TIMELINE.items.filter((i) => i.item_type === "tool.call"), more: true };
+    setup({ "run.timeline.get": () => cut });
+    await flush(50);
+    await openSteps();
+    const panel = stepsPanel() as HTMLElement;
+    expect(within(panel).getByText(/outcome in the steps not shown/)).toBeTruthy();
+    expect(within(panel).queryByText(/in progress/)).toBeNull();
+    cleanup();
+    discardUnsettled();
     setup({ "run.timeline.get": () => TIMELINE });
     await flush(50);
     await openSteps();

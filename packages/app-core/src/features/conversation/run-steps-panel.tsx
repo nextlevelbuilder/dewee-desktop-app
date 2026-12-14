@@ -70,7 +70,7 @@ function RunStepsBody({ runId }: { runId: string }) {
   const signedOut = useWorkSignedOut();
   const timeline = useRunTimeline(runId, on && !signedOut);
   const shown = useRetryInPlace(timeline);
-  const view = useMemo(() => buildRunView(timeline.data?.items ?? []), [timeline.data]);
+  const view = useMemo(() => buildRunView(timeline.data?.items ?? [], timeline.data?.more), [timeline.data]);
   const scopeNotice = <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />;
 
   if (signedOut) return <StateNotice title={tl("signedOutTitle")} body={tl("signedOutBody")} action={<SignInAgain />} />;
