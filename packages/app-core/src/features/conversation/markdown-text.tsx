@@ -1,5 +1,5 @@
 import { Button, Icon } from "@dewee/ui";
-import { createContext, Fragment, type ReactNode, useContext, useEffect, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
@@ -13,8 +13,10 @@ import { splitMentions } from "./ui-helpers";
  * host, with no user name or password in them, are links at all: the same rule the desktop
  * host applies before it opens one. Any other link shows its label as plain text and never its
  * target: the server signs file links (`/v1/files/...?ft=...`) as it delivers a message, so a
- * target can hold a token and a server path. A file the message holds is shown as an
- * attachment under it, by name; a file link here opens nothing.
+ * target can hold a token and a server path. The token is taken off every file URL before the
+ * text is parsed, and no link ever gets it back: a link opens exactly the URL it shows, so a
+ * link to any host, from anyone in the room, never carries a reader's token. A file the message
+ * holds is shown as an attachment under it, by name; a file link here opens no signed URL.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
@@ -315,12 +317,12 @@ export function safeHref(raw: string): string | undefined {
 
 /**
  * A server file URL as the server finds one to sign (its own pattern, which runs on past a
- * closing ` or ** and puts the token after it), with the http(s) origin before it, if any.
+ * closing ` or ** and puts the token after it, whatever host comes before the path).
  * The server's `\s` is Go's, which is ASCII only (tab, newline, form feed, carriage return
  * and space), so the path runs on past a no-break space, an ideographic space or a vertical
  * tab, and so must this: JS `\s` would stop there and leave the token after it.
  */
-const FILE_URL = /(https?:\/\/[^\t\n\f\r /()[\]]+)?\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
+const FILE_URL = /\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
 /** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
 const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
 
@@ -336,20 +338,6 @@ const stripToken = (url: string) => url.replace(FILE_TOKEN, (_, sep: string, amp
 export function withoutFileTokens(s: string): string {
   return s.includes("ft=") ? s.replace(FILE_URL, stripToken) : s;
 }
-
-/**
- * The signed form of each absolute http(s) file URL in a message, by its form without the token.
- * A link to one opens in the browser with its token, which the file needs; the token goes only
- * to the browser, never into the text, the tooltip or a copy.
- */
-function signedUrls(s: string): ReadonlyMap<string, string> {
-  const out = new Map<string, string>();
-  if (!s.includes("ft=")) return out;
-  for (const m of s.matchAll(FILE_URL)) if (m[1] && m[0].includes("ft=")) out.set(stripToken(m[0]), m[0]);
-  return out;
-}
-
-const SignedUrls = createContext<ReadonlyMap<string, string>>(new Map());
 
 /**
  * What a link that is not a link here shows: its label, never its target. A label that only
@@ -388,7 +376,6 @@ const INLINE =
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
-  const signed = useContext(SignedUrls);
   const render = (s: string, depth: number): ReactNode[] => {
     const out: ReactNode[] = [];
     let rest = s;
@@ -407,11 +394,11 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
       if (m[1]) out.push(<code key={key}>{m[2]}</code>);
       else if (m[4] !== undefined) {
         const label = m[3] || m[4];
+        // Already without a file token, and it opens as shown: no link gets a token back, as the
+        // client knows no gateway origin to trust and anyone in the room may have written the link.
         const href = safeHref(m[4]);
-        // A signed file link opens with its token; the page itself only ever holds the URL without it.
-        const opens = (href && safeHref(signed.get(m[4].trim()) ?? "")) || href;
         out.push(
-          href && opens ? (
+          href ? (
             <a
               key={key}
               href={href}
@@ -421,13 +408,13 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                openExternal(opens);
+                openExternal(href);
               }}
               // A middle click goes the same way as a click, not to the web view's own new-window handling.
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
-                openExternal(opens);
+                openExternal(href);
               }}
             >
               {render(label, depth + 1)}
@@ -626,10 +613,8 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
 export function MarkdownText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
   return (
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
-      {/* No file token reaches a block, what Copy returns included; only a link's click carries one. */}
-      <SignedUrls.Provider value={signedUrls(text)}>
-        <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
-      </SignedUrls.Provider>
+      {/* No file token reaches a block: not the text, a link, its tooltip, what it opens or what Copy returns. */}
+      <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
     </div>
   );
 }

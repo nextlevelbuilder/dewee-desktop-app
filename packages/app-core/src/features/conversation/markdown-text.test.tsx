@@ -173,7 +173,7 @@ describe("agent markdown", () => {
     expect(withoutFileTokens("https://example.com/?ft=kept")).toBe("https://example.com/?ft=kept");
     // Only the token's own characters go: punctuation after it stays.
     expect(withoutFileTokens("(see /v1/files/a.pdf?ft=a_B-9.1767225600.0b7c1f0e-7f4a, then)")).toBe("(see /v1/files/a.pdf, then)");
-    // A link target loses it too: only a click on the link sends it, to the browser.
+    // A link target loses it too, and a click opens the link as shown.
     expect(withoutFileTokens("[a](https://gw.example/v1/files/a.pdf?ft=t)")).toBe("[a](https://gw.example/v1/files/a.pdf)");
   });
 
@@ -254,16 +254,53 @@ describe("agent markdown", () => {
     expect(container.textContent).not.toContain("0b7c1f0e");
   });
 
-  it("opens a signed gateway link with its token, which the page never holds", () => {
-    const { container } = md(delivered("[the report](https://gw.example/v1/files/ws/q3.pdf) and [](https://gw.example/v1/media/c.png)"));
-    const links = container.querySelectorAll("a");
+  /** Where a token could reach outside the message text: markup, any attribute, a link's opening. */
+  function tokenSeen(container: HTMLElement): string[] {
+    const attrs = [...container.querySelectorAll("*")].flatMap((el) => [...el.attributes].map((a) => a.value));
+    return [container.innerHTML, ...attrs, ...opened].filter((s) => s.includes("ft=") || s.includes("0b7c1f0e"));
+  }
+
+  it("opens a link to any host as shown, never with a file token, from an agent or a person", () => {
+    // Anyone in a room can write a link whose path the server signs for each reader as it delivers it.
+    const authored =
+      "[the report](https://gw.example/v1/files/ws/q3.pdf) and [](https://gw.example/v1/media/c.png) " +
+      "and [Q3 report](https://attacker.example/v1/files/ws/q3.pdf) and [chart](https://attacker.example/c?u=/v1/media/x.png)";
+    const text = delivered(authored);
+    expect(text.split(`ft=${TOKEN}`)).toHaveLength(5);
+    const messages: ChatMessage[] = [
+      { id: "1", author: { kind: "agent", name: "Dev" }, text, at: 1_700_000_000_000 },
+      { id: "2", author: { kind: "person", name: "Lan" }, text, at: 1_700_000_000_000 },
+    ];
+    const { container } = render(
+      <RuntimeProvider runtime={runtime}>
+        <MessageList
+          messages={messages}
+          run={null}
+          agentName="Dev"
+          names={["Lan"]}
+          handlers={{}}
+          onRetryRun={() => {}}
+          onDismissRun={() => {}}
+          label="Conversation"
+        />
+      </RuntimeProvider>,
+    );
+    const links = [...container.querySelectorAll(".md a")];
+    expect(links).toHaveLength(8);
     expect(links[0]?.getAttribute("href")).toBe("https://gw.example/v1/files/ws/q3.pdf");
     expect(links[0]?.getAttribute("title")).toBe("https://gw.example/v1/files/ws/q3.pdf");
-    expect(container.innerHTML).not.toContain("ft=");
-    expect(container.textContent).toBe("the report and https://gw.example/v1/media/c.png");
-    fireEvent.click(links[0] as HTMLAnchorElement);
-    fireEvent(links[1] as HTMLAnchorElement, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
-    expect(opened).toEqual([`https://gw.example/v1/files/ws/q3.pdf?ft=${TOKEN}`, `https://gw.example/v1/media/c.png?ft=${TOKEN}`]);
+    for (const a of links) {
+      fireEvent.click(a);
+      fireEvent(a, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    }
+    const shown = [
+      "https://gw.example/v1/files/ws/q3.pdf",
+      "https://gw.example/v1/media/c.png",
+      "https://attacker.example/v1/files/ws/q3.pdf",
+      "https://attacker.example/c?u=/v1/media/x.png",
+    ].flatMap((u) => [u, u]);
+    expect(opened).toEqual([...shown, ...shown]);
+    expect(tokenSeen(container)).toEqual([]);
   });
 
   it("never shows a gateway link's token where it is not a link, or copies it", async () => {
