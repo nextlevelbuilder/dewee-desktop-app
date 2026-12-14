@@ -1,8 +1,10 @@
-import { Skeleton } from "@dewee/ui";
+import { formatNumber } from "@dewee/core";
+import { Chip, Skeleton } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
+import type { CapPolicy, CapScope } from "../../features/agents/usage-model";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
@@ -19,6 +21,76 @@ const ORIGIN_LABELS: ReadonlyMap<string, "originInteractive" | "originProactive"
     ["event", "originEvent"],
   ]);
 
+const WINDOW_LABELS: ReadonlyMap<string, "windowHour" | "windowDay" | "windowWeek" | "windowMonth"> = new Map([
+  ["hour", "windowHour"],
+  ["day", "windowDay"],
+  ["week", "windowWeek"],
+  ["month", "windowMonth"],
+]);
+
+/** Text the server named, less control and direction characters, which could hide or reorder the text around it. */
+const shownText = (v: string) => v.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
+
+/**
+ * Every cap the server lists, read-only: its window, what it applies to, its limit and the
+ * current window's use as reported. Nothing is added up or derived: used and held for runs in
+ * progress are shown apart, and a cap without a reported window says so.
+ */
+function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origin: string | null) => string }) {
+  const t = useT(usageMessages);
+  const locale = useLocale();
+  const usd = (n: number) => formatMoney(n, "USD", locale);
+  const tokens = (n: number) => t("capTokens", { n: formatNumber(n, locale) });
+  const scopeLabel = (s: CapScope) =>
+    s.kind === "agent"
+      ? t("scopeAgent")
+      : s.kind === "provider"
+        ? t("scopeProvider")
+        : t(s.kind === "model" ? "scopeModel" : "scopeProviderType", { name: shownText(s.name) });
+  const label = (c: CapPolicy) => {
+    const known = WINDOW_LABELS.get(c.window);
+    const parts = [known ? t(known) : t("windowOther", { window: shownText(c.window) })];
+    parts.push(c.scope.length ? c.scope.map(scopeLabel).join(", ") : t("scopeWorkspace"));
+    if (c.origin !== undefined) parts.push(originLabel(c.origin));
+    return parts.join(" · ");
+  };
+  const limit = (c: CapPolicy) =>
+    [c.costLimit !== undefined && usd(c.costLimit), c.tokenLimit !== undefined && tokens(c.tokenLimit)].filter(Boolean).join(" · ");
+  const use = (c: CapPolicy) => {
+    if (!c.use) return t("capUseNotReported");
+    const used = [c.use.usedCost !== undefined && usd(c.use.usedCost), c.use.usedTokens !== undefined && tokens(c.use.usedTokens)].filter(
+      Boolean,
+    );
+    const held = [c.use.heldCost ? usd(c.use.heldCost) : false, c.use.heldTokens ? tokens(c.use.heldTokens) : false].filter(Boolean);
+    const lines = [used.length ? t("capUsed", { used: used.join(" · ") }) : t("capUseNotReported")];
+    if (held.length) lines.push(t("capHeld", { held: held.join(" · ") }));
+    return lines.join(" ");
+  };
+  return (
+    <div className="col" style={{ gap: 6, flexBasis: "100%" }}>
+      <b className="s13">{t("capsAll")}</b>
+      {caps.length === 0 ? (
+        <span className="small muted">{t("capsNone")}</span>
+      ) : (
+        <ul className="col" style={{ gap: 6, listStyle: "none", margin: 0, padding: 0 }}>
+          {caps.map((c, i) => (
+            // The server gives no stable key the screen may show; the order is the server's.
+            // biome-ignore lint/suspicious/noArrayIndexKey: rows have no other identity on screen
+            <li key={i} className="col" style={{ gap: 2 }}>
+              <div className="row wrap s13" style={{ gap: 6 }}>
+                <span className="grow">{label(c)}</span>
+                {!c.enabled && <Chip>{t("capOff")}</Chip>}
+                <span className="mono">{limit(c)}</span>
+              </div>
+              <span className="small muted">{use(c)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /**
  * Budget caps from `quota.usage`. Editing is a policy write and stays off in
  * this build. A failure here is a quiet inline line: the page-level notice
@@ -26,6 +98,7 @@ const ORIGIN_LABELS: ReadonlyMap<string, "originInteractive" | "originProactive"
  * server saying none is set, which is not the same as not reporting one.
  * A cap scoped to one run origin is its own row, labelled with that origin
  * (in label order), and never stands in for the workspace monthly cap.
+ * Below them, every cap the server lists, with its current window (`CapList`).
  */
 export function LimitsCard() {
   const t = useT(usageMessages);
@@ -37,9 +110,8 @@ export function LimitsCard() {
   const originLabel = (origin: string | null) => {
     const known = origin === null ? undefined : ORIGIN_LABELS.get(origin);
     if (known) return t(known);
-    // An origin the app does not know is shown as sent, less control and direction characters,
-    // which could hide or reorder the text around it.
-    const shown = origin?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
+    // An origin the app does not know is shown as sent (`shownText`).
+    const shown = origin === null ? undefined : shownText(origin);
     return shown ? t("originOther", { origin: shown }) : t("originUnknown");
   };
   const originRows = (q?.originCaps ?? [])
@@ -93,6 +165,7 @@ export function LimitsCard() {
                   <span>{q.atLimit === "pause-agents" ? t("pauseAgents") : t("notifyOnly")}</span>
                 </div>
               )}
+              {q?.caps && <CapList caps={q.caps} originLabel={originLabel} />}
             </div>
           )}
         </ActionsOff>

@@ -27,14 +27,15 @@ function capFor(s: UsageSummary, limits: QuotaLimits | undefined): number | unde
 }
 
 /**
- * The period's numbers. Spend is read against the monthly cap only for the current month: the
- * caps' utilization is the current window, so last month or chosen days never say "Cap reached".
+ * The period's numbers. The monthly cap from the limits is the current window's, so spend is
+ * read against it only for the current month: last month or chosen days never say "Cap reached"
+ * against today's cap. A cap the period's own summary carries is that period's.
  */
 function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
   const t = useT(usageMessages);
   const locale = useLocale();
   const limits = useQuotaUsage();
-  const s = { ...summary, cap: current ? capFor(summary, limits.data) : undefined };
+  const s = { ...summary, cap: current ? capFor(summary, limits.data) : summary.cap };
   const n = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatNumber(v, locale));
   const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
@@ -44,7 +45,7 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
       <StatCard label={t("acceptedTasks")} value={n(s.acceptedTasks)} />
       <StatCard label={t("costPerAccepted")} value={money(s.costPerAccepted)} />
       <StatCard
-        label={current ? t("spentCap") : t("spent")}
+        label={current || s.cap !== undefined ? t("spentCap") : t("spent")}
         value={money(s.spent)}
         note={
           s.cap !== undefined && (
@@ -69,6 +70,7 @@ const utcToday = () => new Date().toISOString().slice(0, 10);
  */
 function PeriodPicker({ period, onChange }: { period: UsagePeriod; onChange: (p: UsagePeriod) => void }) {
   const t = useT(usageMessages);
+  const { demo } = useRuntime();
   const id = useId();
   const choose = (kind: string) => {
     if (kind === "custom") {
@@ -84,7 +86,8 @@ function PeriodPicker({ period, onChange }: { period: UsagePeriod; onChange: (p:
       <select id={id} className="input" style={{ width: "auto" }} value={period.kind} onChange={(e) => choose(e.target.value)}>
         <option value="this-month">{t("thisMonth")}</option>
         <option value="last-month">{t("lastMonth")}</option>
-        <option value="custom">{t("customDays")}</option>
+        {/* The demo fixtures know only the two months, so they offer no chosen dates. */}
+        {!demo && <option value="custom">{t("customDays")}</option>}
       </select>
       {period.kind === "custom" && (
         <fieldset className="row wrap" style={{ gap: 8, border: 0, padding: 0, margin: 0 }} aria-describedby={`${id}-utc`}>

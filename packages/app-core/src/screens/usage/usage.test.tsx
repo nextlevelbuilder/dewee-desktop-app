@@ -314,6 +314,68 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText(/^Data through/)).toBeNull();
   });
 
+  describe("caps list", () => {
+    const caps = [
+      { window: "month", enabled: true, scope: [], costLimit: 80, use: { usedCost: 12.34, heldCost: 0.5, usedTokens: 10, heldTokens: 0 } },
+      { window: "day", enabled: true, scope: [{ kind: "agent" }], origin: "cron", costLimit: 2.5 },
+      {
+        window: "hour",
+        enabled: false,
+        scope: [
+          { kind: "provider-type", name: "openai" },
+          { kind: "model", name: "gpt-x" },
+        ],
+        tokenLimit: 1000,
+        use: { usedTokens: 400, heldTokens: 25 },
+      },
+      { window: "fortnight", enabled: true, scope: [{ kind: "provider" }], origin: null, costLimit: 3 },
+      // A scope the screen cannot read is never shown as the whole workspace.
+      { window: "month", enabled: true, scope: [{ kind: "tenant" }], costLimit: 1 },
+    ];
+
+    it("shows each cap's window, scope, limit and the window's use as reported, never summed", async () => {
+      show({ "usage.summary": () => ({ spent: 9, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 80, caps }) });
+      expect(await screen.findByText("Every spend cap, this window")).toBeTruthy();
+      expect(screen.getByText("Monthly · whole workspace")).toBeTruthy();
+      expect(screen.getByText("Used: $12.34 · 10 tokens. Held for runs in progress: $0.50.")).toBeTruthy();
+      expect(screen.getByText("Daily · one agent · scheduled runs")).toBeTruthy();
+      expect(screen.getByText("Hourly · openai models, model gpt-x")).toBeTruthy();
+      expect(screen.getByText("1,000 tokens")).toBeTruthy();
+      expect(screen.getByText("Used: 400 tokens. Held for runs in progress: 25 tokens.")).toBeTruthy();
+      expect(screen.getByText("Off")).toBeTruthy();
+      expect(screen.getByText("Per fortnight · one provider connection · runs of an origin this app can't name")).toBeTruthy();
+      expect(screen.getAllByText("Use in this window isn't reported.")).toHaveLength(2);
+      expect(screen.getAllByRole("listitem")).toHaveLength(4);
+      // Nothing derived: no remaining amount and no added-up total.
+      expect(document.body.textContent).not.toMatch(/remaining|\$12\.84|\$67/);
+    });
+
+    it("says no caps are set, and shows no list when the server does not list them", async () => {
+      show({
+        "usage.summary": () => ({ spent: 9, currency: "USD" }),
+        "quota.usage": () => ({ currency: "USD", monthlyCap: null, caps: [] }),
+      });
+      expect(await screen.findByText("No spend caps are set.")).toBeTruthy();
+      cleanup();
+      show({ "usage.summary": () => ({ spent: 9, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: null }) });
+      await screen.findByText("No monthly cap set");
+      expect(screen.queryByText("Every spend cap, this window")).toBeNull();
+    });
+
+    it("words the caps list in Vietnamese", async () => {
+      renderScreen(<UsageScreen />, {
+        locale: "vi",
+        handlers: {
+          "usage.summary": () => ({ spent: 1, currency: "USD" }),
+          "quota.usage": () => ({ currency: "USD", monthlyCap: 80, caps }),
+        },
+      });
+      expect(await screen.findByText("Mọi hạn mức chi tiêu, kỳ hiện tại")).toBeTruthy();
+      expect(screen.getByText("Theo ngày · một agent · lượt chạy theo lịch")).toBeTruthy();
+      expect(screen.getByText("Đang tắt")).toBeTruthy();
+    });
+  });
+
   it("keeps budget edits switched off", async () => {
     const { request } = show({ "usage.summary": () => ({ spent: 10, currency: "VND" }), "quota.usage": quota });
     const edit = await screen.findByRole("button", { name: "Edit: Monthly cap" });

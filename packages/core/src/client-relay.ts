@@ -459,8 +459,9 @@ function capRunOrigin(policy: Record<string, unknown>): string | null {
  * verbatim, or `null` for an origin it cannot read, so the screen can label each one (the key
  * is left out when there is none). Agent-scoped and daily caps differ per agent, provider or
  * model, so no single "per agent per day" figure is derived, and nothing is said about what
- * happens at the limit (the Gateway enforces it). An answer without a policy list maps to an
- * empty record, which the screen reports as unreadable.
+ * happens at the limit (the Gateway enforces it). `caps` lists every policy with its current
+ * window (see `capList`). An answer without a policy list maps to an empty record, which the
+ * screen reports as unreadable.
  */
 export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
@@ -479,7 +480,60 @@ export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (byOrigin.size) {
     out.originCaps = [...byOrigin].map(([origin, micros]) => ({ origin: origin === "" ? null : origin, monthlyCap: micros / CAP_MICROS }));
   }
+  out.caps = capList(raw.policies, Array.isArray(raw.utilization) ? raw.utilization : []);
   return out;
+}
+
+/**
+ * Every cap policy as the server reports it, in its order, for the caps list: the window as
+ * named (`hour`, `day`, `week`, `month` or a later one), whether it is on, what it is scoped to
+ * (an agent or provider connection by kind only, never its id; a provider type or model by
+ * name), its run origin (left out for every origin, `null` for one that cannot be read), its
+ * limits (cost in USD, tokens) and, from the utilization row with its id, the current window's
+ * use: used, and held for runs in progress, each as sent and never added together. A policy
+ * without an id, a window or any limit is left out; one without a utilization row has no `use`.
+ */
+function capList(policies: unknown[], utilization: unknown[]): Record<string, unknown>[] {
+  const windows = new Map<string, Record<string, unknown>>();
+  for (const row of utilization) {
+    const id = isRec(row) ? str(row.policy_id) : undefined;
+    if (id && isRec(row) && !windows.has(id)) windows.set(id, row);
+  }
+  return policies.flatMap((p) => {
+    const id = isRec(p) ? str(p.id) : undefined;
+    const window = isRec(p) ? str(p.window)?.trim() : undefined;
+    if (!isRec(p) || !id || !window) return [];
+    const costMicros = amount(p.max_cost_micros);
+    const tokens = count(p.max_tokens);
+    if (costMicros === undefined && tokens === undefined) return [];
+    const scope: Record<string, string>[] = [];
+    if (p.agent_id) scope.push({ kind: "agent" });
+    if (p.provider_id) scope.push({ kind: "provider" });
+    const providerType = str(p.provider_type)?.trim();
+    if (providerType) scope.push({ kind: "provider-type", name: providerType });
+    const model = str(p.model_id)?.trim();
+    if (model) scope.push({ kind: "model", name: model });
+    const origin = capRunOrigin(p);
+    const cap: Record<string, unknown> = { window, enabled: p.enabled === true, scope };
+    if (origin !== null) cap.origin = origin === "" ? null : origin;
+    if (costMicros !== undefined) cap.costLimit = costMicros / CAP_MICROS;
+    if (tokens !== undefined) cap.tokenLimit = tokens;
+    const w = windows.get(id);
+    if (w) {
+      const use: Record<string, unknown> = {};
+      const usedCost = amount(w.used_cost_micros);
+      const heldCost = amount(w.reserved_cost_micros);
+      if (usedCost !== undefined) use.usedCost = usedCost / CAP_MICROS;
+      if (heldCost !== undefined) use.heldCost = heldCost / CAP_MICROS;
+      const usedTokens = count(w.used_tokens);
+      const heldTokens = count(w.reserved_tokens);
+      if (usedTokens !== undefined) use.usedTokens = usedTokens;
+      if (heldTokens !== undefined) use.heldTokens = heldTokens;
+      if (str(w.window_end)) use.windowEnd = w.window_end;
+      cap.use = use;
+    }
+    return [cap];
+  });
 }
 
 /** How long the agent list may take, once the usage answer is in, to label its rows. */

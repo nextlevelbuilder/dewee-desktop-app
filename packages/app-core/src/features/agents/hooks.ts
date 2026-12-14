@@ -65,10 +65,10 @@ export type UsagePeriod = { kind: "this-month" } | { kind: "last-month" } | { ki
  * The `usage.summary` params of a period. This month sends none, so the transport asks for the
  * current UTC month up to now; last month and chosen days send `{from, to}` as the relay takes
  * them (`to` exclusive). Chosen days that name no range give `null`: nothing is read. The demo
- * fixtures take `{period}` and know only the two months.
+ * fixtures take `{period}` and know only the two months, so chosen days read nothing there.
  */
 export function usagePeriodParams(period: UsagePeriod, demo: boolean, now: Date = new Date()): Record<string, string> | undefined | null {
-  if (period.kind === "custom") return demo ? { period: "custom" } : (usageDaysRange(period.first, period.last) ?? null);
+  if (period.kind === "custom") return demo ? null : (usageDaysRange(period.first, period.last) ?? null);
   if (demo) return { period: period.kind };
   return period.kind === "last-month" ? lastMonthUsageRange(now) : undefined;
 }

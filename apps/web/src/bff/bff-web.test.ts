@@ -783,7 +783,8 @@ describe("transport", () => {
           { id: "a2", kind: "agent", amount: 0.25 },
         ],
       });
-      expect(await t.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: 20 });
+      // The policy carries no id, so it is not listed on its own.
+      expect(await t.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: 20, caps: [] });
       const sent = bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage"));
       expect(sent.map((c) => [c.method, c.path])).toEqual([
         ["GET", usage],
@@ -814,6 +815,22 @@ describe("transport", () => {
     await expect(t.request("usage.summary", { from: "2026-11-01T00:00:00Z" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(bff.calls.length).toBe(before);
     expect(bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage")).map((c) => c.path)).toEqual([usage]);
+  });
+
+  it("hands the relay's refusal of a range to the screen as an invalid request", async () => {
+    const usage = "/bff/api/workspaces/ws_1/usage?from=2024-01-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&group_by=agent";
+    const { parts } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      [`GET ${usage}`]: () =>
+        Response.json({ error: { code: "invalid_request", message: "The usage range or a filter is not valid." } }, { status: 400 }),
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("usage")).toBe("live"));
+    const err = await parts.parts.transport
+      .request("usage.summary", { from: "2024-01-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "INVALID_REQUEST" });
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind: "invalid", retryable: false });
   });
 
   it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {

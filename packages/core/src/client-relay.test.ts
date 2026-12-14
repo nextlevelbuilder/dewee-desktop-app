@@ -631,6 +631,12 @@ describe("usage reads", () => {
     ...extra,
   });
 
+  // The limits the screen reads beside the caps list, which has tests of its own below.
+  const limitsOf = (raw: unknown) => {
+    const { caps: _caps, ...limits } = mapUsageCaps(raw);
+    return limits;
+  };
+
   it("reads the tightest enabled workspace-wide monthly cost cap, in USD", () => {
     const caps = {
       policies: [
@@ -644,11 +650,11 @@ describe("usage reads", () => {
       ],
       utilization: [],
     };
-    expect(mapUsageCaps(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
+    expect(limitsOf(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
   });
 
   it("counts a cap whose run origin is null as the workspace cap", () => {
-    expect(mapUsageCaps({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
+    expect(limitsOf({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
       currency: "USD",
       monthlyCap: 30,
     });
@@ -657,7 +663,7 @@ describe("usage reads", () => {
   it("counts a cap without the run origin field (an older server) as the workspace cap", () => {
     const old = policy({ max_cost_micros: 30_000_000 });
     expect(old).not.toHaveProperty("run_origin");
-    expect(mapUsageCaps({ policies: [old] })).toEqual({ currency: "USD", monthlyCap: 30 });
+    expect(limitsOf({ policies: [old] })).toEqual({ currency: "USD", monthlyCap: 30 });
   });
 
   it("never reads a cap scoped to a run origin as the workspace cap, and lists it under its origin verbatim", () => {
@@ -671,7 +677,7 @@ describe("usage reads", () => {
         policy({ id: "off", run_origin: "event", enabled: false, max_cost_micros: 1_000_000 }),
       ],
     };
-    expect(mapUsageCaps(caps)).toEqual({
+    expect(limitsOf(caps)).toEqual({
       currency: "USD",
       monthlyCap: 80,
       // In the server's order; the screen orders rows by their label.
@@ -681,7 +687,7 @@ describe("usage reads", () => {
       ],
     });
     // Only scoped caps: no workspace cap is set.
-    expect(mapUsageCaps({ policies: [policy({ run_origin: "proactive" })] })).toEqual({
+    expect(limitsOf({ policies: [policy({ run_origin: "proactive" })] })).toEqual({
       currency: "USD",
       monthlyCap: null,
       originCaps: [{ origin: "proactive", monthlyCap: 50 }],
@@ -690,7 +696,7 @@ describe("usage reads", () => {
 
   it("keeps a cap whose run origin it cannot read as a scoped cap without a name, never as the workspace cap", () => {
     for (const run_origin of ["", "  ", 7, true, { name: "cron" }]) {
-      expect(mapUsageCaps({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({
+      expect(limitsOf({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({
         currency: "USD",
         monthlyCap: null,
         originCaps: [{ origin: null, monthlyCap: 50 }],
@@ -699,9 +705,71 @@ describe("usage reads", () => {
   });
 
   it("says no monthly cap is set as null, and maps an unreadable answer to an empty record", () => {
-    expect(mapUsageCaps({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
-    expect(mapUsageCaps({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
-    for (const raw of [null, {}, { policies: "x" }]) expect(mapUsageCaps(raw)).toEqual({});
+    expect(limitsOf({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(limitsOf({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
+    for (const raw of [null, {}, { policies: "x" }]) expect(limitsOf(raw)).toEqual({});
+  });
+
+  it("lists every cap as reported, with its window's use joined by policy id, never summed or derived", () => {
+    const caps = {
+      policies: [
+        policy({ id: "ws", max_cost_micros: 80_000_000 }),
+        policy({ id: "agent-day", window: "day", agent_id: "0b6f6a4e", run_origin: "cron", max_cost_micros: 2_500_000 }),
+        policy({
+          id: "model-tokens",
+          window: "hour",
+          model_id: " gpt-x ",
+          provider_type: "openai",
+          max_cost_micros: null,
+          max_tokens: 1000,
+        }),
+        policy({ id: "conn", window: "week", provider_id: "9c0d", enabled: false, run_origin: 7 }),
+        policy({ id: "no-limit", max_cost_micros: null, max_tokens: null }),
+        policy({ id: "", max_cost_micros: 1 }),
+        "policy",
+      ],
+      utilization: [
+        {
+          policy_id: "ws",
+          window_start: "2026-12-01T00:00:00Z",
+          window_end: "2027-01-01T00:00:00Z",
+          used_tokens: 10,
+          reserved_tokens: 0,
+          used_cost_micros: 12_340_000,
+          reserved_cost_micros: 500_000,
+        },
+        { policy_id: "model-tokens", used_tokens: 400, reserved_tokens: 25, used_cost_micros: "x", reserved_cost_micros: -1 },
+        { policy_id: "ws", used_cost_micros: 99_000_000 },
+      ],
+    };
+    expect(mapUsageCaps(caps).caps).toEqual([
+      {
+        window: "month",
+        enabled: true,
+        scope: [],
+        costLimit: 80,
+        use: { usedCost: 12.34, heldCost: 0.5, usedTokens: 10, heldTokens: 0, windowEnd: "2027-01-01T00:00:00Z" },
+      },
+      // An agent or provider connection is named by kind, never by its id.
+      { window: "day", enabled: true, scope: [{ kind: "agent" }], origin: "cron", costLimit: 2.5 },
+      {
+        window: "hour",
+        enabled: true,
+        scope: [
+          { kind: "provider-type", name: "openai" },
+          { kind: "model", name: "gpt-x" },
+        ],
+        tokenLimit: 1000,
+        use: { usedTokens: 400, heldTokens: 25 },
+      },
+      { window: "week", enabled: false, scope: [{ kind: "provider" }], origin: null, costLimit: 50 },
+    ]);
+    expect(JSON.stringify(mapUsageCaps(caps).caps)).not.toMatch(/0b6f6a4e|9c0d/);
+  });
+
+  it("lists no caps when none are set, and lists them without use when the answer has no windows", () => {
+    expect(mapUsageCaps({ policies: [], utilization: [] }).caps).toEqual([]);
+    expect(mapUsageCaps({ policies: [policy({})] }).caps).toEqual([{ window: "month", enabled: true, scope: [], costLimit: 50 }]);
   });
 });
 
