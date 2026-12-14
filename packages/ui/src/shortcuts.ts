@@ -222,9 +222,57 @@ export function matchesShortcut(event: KeyEventLike, shortcut: string, platform:
   const wantCtrl = modifiers.has("ctrl") || (platform === "other" && modifiers.has("mod"));
   if (event.metaKey !== wantMeta || event.ctrlKey !== wantCtrl || event.altKey !== modifiers.has("alt")) return false;
   if (modifiers.has("shift") && !event.shiftKey) return false;
-  const k = key.toLowerCase();
+  const k = eventKeyName(key);
   const ek = event.key.toLowerCase();
-  if (k === "esc" || k === "escape") return ek === "escape";
   const code = PUNCTUATION_CODE[k];
   return ek === k || (code !== undefined && event.code === code);
+}
+
+/**
+ * Shortcut key names that differ from the `KeyboardEvent.key` value they stand for, lowercased:
+ * "Esc" is "Escape" and "Up" is "ArrowUp", so both spellings match the same key press.
+ */
+const KEY_EVENT_NAME: Record<string, string> = {
+  esc: "escape",
+  up: "arrowup",
+  down: "arrowdown",
+  left: "arrowleft",
+  right: "arrowright",
+};
+
+/** The lowercased `KeyboardEvent.key` a shortcut's key stands for. */
+function eventKeyName(key: string): string {
+  const k = key.toLowerCase();
+  return KEY_EVENT_NAME[k] ?? k;
+}
+
+/** The Command, Control and Alt state a shortcut demands on this platform, as `matchesShortcut` reads it. */
+function chordShape(shortcut: string, platform: ShortcutPlatform) {
+  const { modifiers, key } = parseShortcut(shortcut);
+  return {
+    meta: platform === "mac" && modifiers.has("mod"),
+    ctrl: modifiers.has("ctrl") || (platform === "other" && modifiers.has("mod")),
+    alt: modifiers.has("alt"),
+    key: eventKeyName(key),
+  };
+}
+
+/**
+ * True when one key press on this platform would fire both shortcuts under `matchesShortcut`.
+ * That is stricter than comparing strings: Shift is only checked when a shortcut names it,
+ * so "Mod+K" also fires on Mod+Shift+K; punctuation also matches by physical key, so
+ * "Mod+>" fires on the "Mod+Shift+." chord; "Ctrl+X" and "Mod+X" are the same keys off
+ * macOS; "Esc" and "Escape", "Left" and "ArrowLeft" are one key.
+ */
+export function shortcutsCollide(a: string, b: string, platform: ShortcutPlatform): boolean {
+  const x = chordShape(a, platform);
+  const y = chordShape(b, platform);
+  if (x.meta !== y.meta || x.ctrl !== y.ctrl || x.alt !== y.alt) return false;
+  if (x.key === y.key) return true;
+  // A shortcut on unshifted punctuation also matches its physical key, which types the
+  // shifted character too: "." matches a key event of ">" on the Period key.
+  const base = (k: string) => SHIFTED[k] ?? k;
+  if (base(x.key) !== base(y.key)) return false;
+  const plain = x.key === base(x.key) ? x.key : y.key;
+  return PUNCTUATION_CODE[plain] !== undefined;
 }

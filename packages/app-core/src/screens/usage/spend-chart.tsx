@@ -7,7 +7,7 @@ import { useLocale, useT } from "../../runtime";
 import { usageMessages } from "./messages";
 
 /** A UTC time as "12 Dec, 14:00" in the UI language; undefined when it is not a time. */
-function formatThrough(value: string, locale: Locale): string | undefined {
+export function formatUtcTime(value: string, locale: Locale): string | undefined {
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return undefined;
   return new Intl.DateTimeFormat(locale === "vi" ? "vi-VN" : "en-GB", {
@@ -31,7 +31,7 @@ export function SpendChart({ lines, currency, dataThrough }: { lines?: SpendLine
   const tl = useT(laneMessages);
   const locale = useLocale();
   const titleId = useId();
-  const through = dataThrough ? formatThrough(dataThrough, locale) : undefined;
+  const through = dataThrough ? formatUtcTime(dataThrough, locale) : undefined;
   return (
     <section className="card pad col" aria-labelledby={titleId}>
       <b id={titleId} className="sr">

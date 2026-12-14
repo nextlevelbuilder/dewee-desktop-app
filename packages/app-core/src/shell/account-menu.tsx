@@ -12,6 +12,7 @@ import { stopDeviceControl, useDeviceControl } from "./device-control";
 import { shellMessages } from "./messages";
 import { usePwa } from "./pwa";
 import { signOut, useClearWorkspaceData, useSession } from "./session";
+import { GLOBAL_SHORTCUTS } from "./shortcut-registry";
 
 const THEMES: { value: ThemePref; key: "themeLight" | "themeDark" | "themeSystem" }[] = [
   { value: "light", key: "themeLight" },
@@ -160,7 +161,7 @@ export function AccountMenu({ onShowShortcuts, onInstall }: { onShowShortcuts():
         <MenuItem keepFocus onSelect={() => navigate("/settings")}>
           {t("settings")}
         </MenuItem>
-        <MenuItem hint={formatShortcut("?")} onSelect={onShowShortcuts}>
+        <MenuItem hint={formatShortcut(GLOBAL_SHORTCUTS.help.keys)} onSelect={onShowShortcuts}>
           {t("shortcuts")}
         </MenuItem>
         {canInstall && <MenuItem onSelect={onInstall}>{t("installApp")}</MenuItem>}

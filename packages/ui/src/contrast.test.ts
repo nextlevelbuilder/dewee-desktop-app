@@ -126,3 +126,47 @@ describe("the radio form of the segmented control shows keyboard focus", () => {
     expect(block(".sr")).toContain("overflow: hidden");
   });
 });
+
+describe("the AI-presence accent is its own token set, readable in both themes", () => {
+  const themes: [string, string][] = [
+    ["light", LIGHT],
+    ["dark", DARK],
+  ];
+  const grounds = ["paper", "paper-2", "surface", "accent-ai-soft"];
+
+  describe.each(themes)("%s", (_theme, scope) => {
+    it.each(grounds)("--accent-ai-ink text keeps 4.5:1 on --%s", (ground) => {
+      expect(contrast(token(scope, "accent-ai-ink"), token(scope, ground))).toBeGreaterThanOrEqual(4.5);
+    });
+    it.each(grounds)("--accent-ai indicator keeps 3:1 on --%s", (ground) => {
+      expect(contrast(token(scope, "accent-ai"), token(scope, ground))).toBeGreaterThanOrEqual(3);
+    });
+    it("is a colour of its own, not an alias of the generic --accent", () => {
+      expect(block(scope)).not.toMatch(/--accent-ai[a-z-]*: var\(/);
+      expect(token(scope, "accent-ai")).not.toEqual(token(scope, "accent"));
+    });
+  });
+
+  // An agent avatar may also carry a hue (`.av-a.av-g`, `.av-a.av-o`): the hue's fill and
+  // ink win, and the --accent-ai ring sits on that fill, so the ring must stand out from it.
+  const fill = (selector: string) => {
+    const m = /background: ([^;]+);/.exec(block(selector));
+    if (!m?.[1]) throw new Error(`No fill in ${selector}`);
+    return parseOklch(m[1]);
+  };
+  it.each([
+    ["light .av-g", LIGHT, ".av-g"],
+    ["light .av-o", LIGHT, ".av-o"],
+    ["dark .av-g", DARK, '[data-theme="dark"] .av-g'],
+    ["dark .av-o", DARK, '[data-theme="dark"] .av-o'],
+  ])("%s: the --accent-ai ring keeps 3:1 on the fill", (_label, scope, selector) => {
+    expect(contrast(token(scope, "accent-ai"), fill(selector))).toBeGreaterThanOrEqual(3);
+  });
+  it("draws agent avatars in the AI-presence tokens, not the generic accent", () => {
+    const rule = block(".av-a");
+    expect(rule).toContain("background: var(--accent-ai-soft)");
+    expect(rule).toContain("color: var(--accent-ai-ink)");
+    expect(rule).toContain("var(--accent-ai)");
+    expect(rule).not.toMatch(/var\(--accent(-ink|-soft|-contrast)?\)/);
+  });
+});
