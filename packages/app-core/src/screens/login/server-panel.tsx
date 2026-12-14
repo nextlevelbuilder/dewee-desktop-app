@@ -220,7 +220,6 @@ export function ServerPanel({
       ) : (
         <>
           {cloud}
-          {!selfHosted && server && form}
           {otherServers && (
             <div className="row wrap" style={{ gap: 8 }}>
               <Button
@@ -244,6 +243,9 @@ export function ServerPanel({
               </Button>
             </div>
           )}
+          {/* What a Dewee Cloud attempt found sits below the toggle: opening the self-hosted server
+              clears it, and nothing above the toggle may change when the person presses it. */}
+          {!selfHosted && server && form}
           {otherServers ? (
             <div id={regionId} className="col" style={{ gap: 14 }} hidden={!selfHosted}>
               {selfHosted && (

@@ -184,6 +184,28 @@ describe("one sign-in action", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
+  it("keeps what a Dewee Cloud attempt found below the toggle, so opening it moves nothing above", async () => {
+    const discover = vi.fn<SignInAdapter["discover"]>(async (origin, kind) =>
+      testServer(origin, kind, { version: "3.1", requiredVersion: "4.0", compatible: false }),
+    );
+    const { adapter } = createFakeAdapter({ discover });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    const before = toggle();
+    const above = aboveToggle();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Dewee" }));
+    const found = await screen.findByText("Dewee 3.1 · this app needs Dewee 4.0 or newer");
+    expect(toggle()).toBe(before);
+    expect(follows(before, found)).toBe(true);
+    // The attempt adds nothing above the toggle, and opening it then removes nothing above it.
+    expect(aboveToggle()).toEqual(above);
+    openSelfHosted();
+    expect(toggle()).toBe(before);
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByText("Dewee 3.1 · this app needs Dewee 4.0 or newer")).toBeNull();
+    expect(aboveToggle()).toEqual(above);
+  });
+
   it("lands open on a known self-hosted server without stealing focus", async () => {
     const { runtime } = createTestRuntime({ demo: true });
     renderScreen(runtime, <LoginScreen />, "/login");
