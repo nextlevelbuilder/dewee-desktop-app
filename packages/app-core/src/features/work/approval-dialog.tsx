@@ -153,7 +153,8 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
           { label: t("idApproval"), value: approval.id },
           { label: t("idAgent"), value: approval.agentId },
           { label: t("idRisk"), value: approval.riskClass },
-          { label: t("idRequester"), value: approval.requesterUserId },
+          // A read-only request is this person's own, already shown above as "You".
+          { label: t("idRequester"), value: approval.canDecide ? approval.requesterUserId : undefined },
         ]}
       />
 

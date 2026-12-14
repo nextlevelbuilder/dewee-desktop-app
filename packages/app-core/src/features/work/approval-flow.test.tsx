@@ -81,12 +81,25 @@ describe("approval detail for deciders and requesters", () => {
     // What the agent said it needs and changes, and who asked, as the person reads them.
     expect(within(dialog).getByText("The supplier asked for a quote today")).toBeTruthy();
     expect(within(dialog).getByText("Emails quote 142 to the supplier")).toBeTruthy();
+    // The effects are the agent's own claim, and labelled so.
+    expect(within(dialog).getByText("What the agent says it changes")).toBeTruthy();
+    // The requester is this person, named once as "You" and not again by raw id.
     expect(within(dialog).getByText("You")).toBeTruthy();
-    expect(within(dialog).getByText("user-7")).toBeTruthy();
+    expect(within(dialog).getAllByText("Requested by")).toHaveLength(1);
+    expect(within(dialog).queryByText("user-7")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Approve once…" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Deny…" })).toBeNull();
     expect(approve).not.toHaveBeenCalled();
     expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("names a decider's requester once, by a copyable id under Technical details", async () => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, requesterUserId: "user-7" }] }) });
+    const dialog = await openApproval();
+    expect(within(dialog).getAllByText("Requested by")).toHaveLength(1);
+    expect(within(dialog).getByText("user-7")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Copy Requested by" })).toBeTruthy();
+    expect(within(dialog).queryByText("You")).toBeNull();
   });
 
   it("says the server expired a request, whatever this device's clock says", async () => {
