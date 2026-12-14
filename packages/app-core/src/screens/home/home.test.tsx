@@ -78,6 +78,9 @@ describe("home screen", () => {
       await answer();
       expect(await screen.findByText(SCOPE)).toBeTruthy();
       expect(screen.queryByText(VERSION)).toBeNull();
+      // A fresh sign-in may still lack the scope, so the copy hedges rather than promising a fix.
+      expect(screen.getByText(/If this message stays, this version of Dewee can't show approvals and tasks yet/)).toBeTruthy();
+      expect(screen.queryByText(/nothing is lost/)).toBeNull();
       const links = screen.getAllByRole("link", { name: "Sign in again" });
       expect(links).toHaveLength(1);
       fireEvent.click(links[0]!);

@@ -46,7 +46,7 @@ export const homeMessages = defineMessages({
     openChat: "Open Chat",
     scopeTitle: "This sign-in doesn't include approvals and tasks",
     scopeBody:
-      "You signed in before Dewee asked for access to approvals and tasks, so Home and the Inbox can't show them. Sign in again to grant it; you come back here and nothing is lost.",
+      "Signing in again renews your sign-in and brings you back here. If this message stays, this version of Dewee can't show approvals and tasks yet. Your rooms and messages are still in Chat.",
   },
   vi: {
     morning: "Chào buổi sáng, {name}.",
@@ -93,6 +93,6 @@ export const homeMessages = defineMessages({
     openChat: "Mở Trò chuyện",
     scopeTitle: "Lần đăng nhập này chưa có quyền xem phê duyệt và công việc",
     scopeBody:
-      "Bạn đã đăng nhập trước khi Dewee xin quyền xem phê duyệt và công việc, nên Trang chủ và Hộp thư chưa hiển thị được. Hãy đăng nhập lại để cấp quyền; bạn sẽ quay lại đây và không mất dữ liệu nào.",
+      "Đăng nhập lại sẽ làm mới phiên đăng nhập và đưa bạn quay lại đây. Nếu thông báo này vẫn còn, phiên bản Dewee này chưa hiển thị được phê duyệt và công việc. Phòng và tin nhắn của bạn vẫn ở mục Trò chuyện.",
   },
 });
