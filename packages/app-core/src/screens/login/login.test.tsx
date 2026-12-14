@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startDemo } from "../../features/start/demo-registry";
-import { createTestRuntime, renderScreen, restoreDemoSession, stubMatchMedia } from "../../features/start/test-runtime.test-utils";
+import type { SignInAdapter } from "../../features/start/sign-in-adapter";
+import { DEWEE_CLOUD_ORIGIN } from "../../features/start/sign-in-flow";
+import {
+  createFakeAdapter,
+  createTestRuntime,
+  renderScreen,
+  restoreDemoSession,
+  stubMatchMedia,
+  testServer,
+} from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import LoginScreen from "./index";
 
@@ -60,6 +69,28 @@ describe("one sign-in action", () => {
     // The typed address is kept for when the person opens it again.
     openSelfHosted();
     expect((screen.getByRole("textbox", { name: "Server address" }) as HTMLInputElement).value).toBe("dewee.acme.example");
+  });
+
+  it("checks the typed self-hosted server, and closing returns to a fresh Dewee Cloud sign-in", async () => {
+    const discover = vi.fn<SignInAdapter["discover"]>(async (origin, kind) => testServer(origin, kind));
+    const begin = vi.fn<SignInAdapter["begin"]>(() => new Promise(() => {}));
+    const { adapter } = createFakeAdapter({ discover, begin });
+    const { runtime } = createTestRuntime({ demo: false });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    openSelfHosted();
+    const field = screen.getByRole("textbox", { name: "Server address" });
+    fireEvent.change(field, { target: { value: "dewee.acme.example" } });
+    fireEvent.submit(field.closest("form") as HTMLFormElement);
+    expect(await screen.findByText("found")).toBeTruthy();
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(discover.mock.calls[0]?.slice(0, 2)).toEqual(["https://dewee.acme.example", "self-hosted"]);
+
+    openSelfHosted();
+    expect(screen.queryByText("found")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue with Dewee" }));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(discover.mock.calls[1]?.slice(0, 2)).toEqual([DEWEE_CLOUD_ORIGIN, "cloud"]);
+    expect(begin.mock.calls[0]?.[0]).toMatchObject({ origin: DEWEE_CLOUD_ORIGIN, kind: "cloud" });
   });
 
   it("lands open on a known self-hosted server without stealing focus", async () => {

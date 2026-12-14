@@ -53,7 +53,7 @@ export function ServerPanel({
   const addressError = signIn.error === "invalid-address" || signIn.error === "not-https" ? errorText(signIn.error, host) : null;
   const server = signIn.server;
   // The self-hosted address is behind a disclosure: open exactly while that server is the choice,
-  // so a preset or remembered self-hosted server lands open on its address.
+  // so an organization's (or the demo's) self-hosted server lands open on its address.
   const selfHosted = kind === "self-hosted" && !locked;
   const openedByPerson = useRef(false);
   useEffect(() => {
