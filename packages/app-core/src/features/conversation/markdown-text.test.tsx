@@ -173,8 +173,8 @@ describe("agent markdown", () => {
     expect(withoutFileTokens("https://example.com/?ft=kept")).toBe("https://example.com/?ft=kept");
     // Only the token's own characters go: punctuation after it stays.
     expect(withoutFileTokens("(see /v1/files/a.pdf?ft=a_B-9.1767225600.0b7c1f0e-7f4a, then)")).toBe("(see /v1/files/a.pdf, then)");
-    // An http(s) link opens in the browser as it is, so its target keeps the token; it shows only as its label.
-    expect(withoutFileTokens("[a](https://gw.example/v1/files/a.pdf?ft=t)")).toBe("[a](https://gw.example/v1/files/a.pdf?ft=t)");
+    // A link target loses it too: only a click on the link sends it, to the browser.
+    expect(withoutFileTokens("[a](https://gw.example/v1/files/a.pdf?ft=t)")).toBe("[a](https://gw.example/v1/files/a.pdf)");
   });
 
   // What the server delivers for a message as its author wrote it: upstream SignFileURLs adds a
@@ -200,11 +200,40 @@ describe("agent markdown", () => {
     expect(container.textContent).not.toContain("0b7c1f0e");
   });
 
-  it("opens a signed gateway link as it is, and shows only its label", () => {
-    const { container } = md(delivered("[the report](https://gw.example/v1/files/ws/q3.pdf)"));
-    const link = container.querySelector("a");
-    expect(link?.getAttribute("href")).toBe(`https://gw.example/v1/files/ws/q3.pdf?ft=${TOKEN}`);
-    expect(container.textContent).toBe("the report");
+  it("opens a signed gateway link with its token, which the page never holds", () => {
+    const { container } = md(delivered("[the report](https://gw.example/v1/files/ws/q3.pdf) and [](https://gw.example/v1/media/c.png)"));
+    const links = container.querySelectorAll("a");
+    expect(links[0]?.getAttribute("href")).toBe("https://gw.example/v1/files/ws/q3.pdf");
+    expect(links[0]?.getAttribute("title")).toBe("https://gw.example/v1/files/ws/q3.pdf");
+    expect(container.innerHTML).not.toContain("ft=");
+    expect(container.textContent).toBe("the report and https://gw.example/v1/media/c.png");
+    fireEvent.click(links[0] as HTMLAnchorElement);
+    fireEvent(links[1] as HTMLAnchorElement, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    expect(opened).toEqual([`https://gw.example/v1/files/ws/q3.pdf?ft=${TOKEN}`, `https://gw.example/v1/media/c.png?ft=${TOKEN}`]);
+  });
+
+  it("never shows a gateway link's token where it is not a link, or copies it", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const link = "[r](https://gw.example/v1/files/ws/q3.pdf)";
+    const authored = [
+      `\`${link}\` and [t](https://gw.example/v1/files/ws/q3.pdf "Q3") and \\${link}`,
+      `# ${link.replace("[r]", "[]")}`,
+      "```md",
+      link,
+      "```",
+    ].join("\n");
+    const text = delivered(authored);
+    for (let n = 1; n <= text.length; n++) {
+      const { container } = md(text.slice(0, n));
+      expect(container.innerHTML, `prefix ${n}`).not.toContain("ft=");
+      cleanup();
+    }
+    md(text);
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith("[r](https://gw.example/v1/files/ws/q3.pdf)");
+    vi.unstubAllGlobals();
   });
 
   it("keeps parentheses that belong to a link target", () => {

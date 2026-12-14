@@ -1,5 +1,5 @@
 import { Button, Icon } from "@dewee/ui";
-import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
@@ -315,26 +315,38 @@ export function safeHref(raw: string): string | undefined {
 
 /**
  * A server file URL as the server finds one to sign (its own pattern, which runs on past a
- * closing ` or ** and puts the token after it), optionally as the target of an http(s) link.
+ * closing ` or ** and puts the token after it), with the http(s) origin before it, if any.
  */
-const FILE_URL = /(\]\(https?:\/\/[^\s/()[\]]+)?\/v1\/(?:files|media)\/[^\s)"'<>]+/g;
+const FILE_URL = /(https?:\/\/[^\s/()[\]]+)?\/v1\/(?:files|media)\/[^\s)"'<>]+/g;
 /** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
 const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
+
+const stripToken = (url: string) => url.replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
 
 /**
  * Text with the `ft` token taken off every server file URL in it. The server signs each such URL
  * in a message as it delivers it, wherever it is (prose, code, a link); the token opens the file
  * for whoever holds it, so it is never shown or copied. The rest of the URL stays as written.
  * Run on the whole message before it is parsed, as the token can sit outside the mark that holds
- * its path (`` `/v1/files/a.pdf`?ft=... ``). The one URL that keeps its token is an http(s) link
- * target, which the app opens in the browser as it is, and which shows only as its label.
+ * its path (`` `/v1/files/a.pdf`?ft=... ``).
  */
 export function withoutFileTokens(s: string): string {
-  if (!s.includes("ft=")) return s;
-  return s.replace(FILE_URL, (url, linkTarget?: string) =>
-    linkTarget ? url : url.replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : "")),
-  );
+  return s.includes("ft=") ? s.replace(FILE_URL, stripToken) : s;
 }
+
+/**
+ * The signed form of each absolute http(s) file URL in a message, by its form without the token.
+ * A link to one opens in the browser with its token, which the file needs; the token goes only
+ * to the browser, never into the text, the tooltip or a copy.
+ */
+function signedUrls(s: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  if (!s.includes("ft=")) return out;
+  for (const m of s.matchAll(FILE_URL)) if (m[1] && m[0].includes("ft=")) out.set(stripToken(m[0]), m[0]);
+  return out;
+}
+
+const SignedUrls = createContext<ReadonlyMap<string, string>>(new Map());
 
 /**
  * What a link that is not a link here shows: its label, never its target. A label that only
@@ -373,6 +385,7 @@ const INLINE =
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
+  const signed = useContext(SignedUrls);
   const render = (s: string, depth: number): ReactNode[] => {
     const out: ReactNode[] = [];
     let rest = s;
@@ -392,8 +405,10 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
       else if (m[4] !== undefined) {
         const label = m[3] || m[4];
         const href = safeHref(m[4]);
+        // A signed file link opens with its token; the page itself only ever holds the URL without it.
+        const opens = (href && safeHref(signed.get(m[4].trim()) ?? "")) || href;
         out.push(
-          href ? (
+          href && opens ? (
             <a
               key={key}
               href={href}
@@ -403,13 +418,13 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                openExternal(href);
+                openExternal(opens);
               }}
               // A middle click goes the same way as a click, not to the web view's own new-window handling.
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
-                openExternal(href);
+                openExternal(opens);
               }}
             >
               {render(label, depth + 1)}
@@ -608,8 +623,10 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
 export function MarkdownText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
   return (
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
-      {/* No file token reaches a block, what Copy returns included. */}
-      <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+      {/* No file token reaches a block, what Copy returns included; only a link's click carries one. */}
+      <SignedUrls.Provider value={signedUrls(text)}>
+        <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+      </SignedUrls.Provider>
     </div>
   );
 }
