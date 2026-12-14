@@ -310,9 +310,17 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
             <a
               key={key}
               href={href}
+              // The label is whatever the author typed: hovering shows where the link really goes.
+              title={href}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
+                e.preventDefault();
+                openExternal(href);
+              }}
+              // A middle click opens it outside the app too, never in a new app window.
+              onAuxClick={(e) => {
+                if (e.button !== 1) return;
                 e.preventDefault();
                 openExternal(href);
               }}

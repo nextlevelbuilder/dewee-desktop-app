@@ -59,6 +59,11 @@ describe("agent markdown", () => {
     fireEvent.click(links[0] as HTMLAnchorElement);
     expect(opened).toEqual(["https://dewee.sh/docs"]);
     expect(container.textContent).toContain("bad");
+    fireEvent(links[0] as HTMLAnchorElement, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    expect(opened).toEqual(["https://dewee.sh/docs", "https://dewee.sh/docs"]);
+    fireEvent(links[0] as HTMLAnchorElement, new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 2 }));
+    expect(opened).toHaveLength(2);
+    expect(links[0]?.getAttribute("title")).toBe("https://dewee.sh/docs");
     expect(safeHref("javascript:alert(1)")).toBeUndefined();
     expect(safeHref("/v1/files/x.png")).toBeUndefined();
   });
