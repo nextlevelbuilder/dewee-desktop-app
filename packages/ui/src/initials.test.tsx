@@ -72,6 +72,22 @@ describe("firstGrapheme", () => {
     expect(firstGrapheme("e\u0301x")).toBe("e\u0301");
   });
 
+  it("builds one segmenter and reuses it across calls", () => {
+    const Real = Intl.Segmenter;
+    const made = vi.fn();
+    class Counting extends Real {
+      constructor(...args: ConstructorParameters<typeof Real>) {
+        super(...args);
+        made();
+      }
+    }
+    vi.stubGlobal("Intl", Object.assign(Object.create(Intl), { Segmenter: Counting }));
+    expect(firstGrapheme("Lan")).toBe("L");
+    expect(firstGrapheme("\u0110\u1eb7ng")).toBe("\u0110");
+    expect(firstGrapheme("\ud83d\udc69\u200d\ud83d\udcbb x")).toBe("\ud83d\udc69\u200d\ud83d\udcbb");
+    expect(made).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back without splitting a combining mark when Intl.Segmenter is missing", () => {
     removeSegmenter();
     expect((globalThis.Intl as { Segmenter?: unknown }).Segmenter).toBeUndefined();

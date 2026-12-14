@@ -49,11 +49,18 @@ interface SegmenterLike {
 }
 type SegmenterCtor = new (locale?: string, options?: { granularity: "grapheme" }) => SegmenterLike;
 
-/** First grapheme cluster of a non-empty string. Read at call time so tests can remove Segmenter. */
+/** One segmenter per constructor, since avatars compute initials on every render. */
+let cached: { ctor: SegmenterCtor; segmenter: SegmenterLike } | undefined;
+
+/**
+ * First grapheme cluster of a non-empty string. `Intl.Segmenter` is looked up at call
+ * time so tests can remove it; the instance is reused while the constructor is the same.
+ */
 export function firstGrapheme(text: string): string {
   const Segmenter = (globalThis.Intl as { Segmenter?: SegmenterCtor } | undefined)?.Segmenter;
   if (typeof Segmenter === "function") {
-    for (const { segment } of new Segmenter(undefined, { granularity: "grapheme" }).segment(text)) return segment;
+    if (cached?.ctor !== Segmenter) cached = { ctor: Segmenter, segmenter: new Segmenter(undefined, { granularity: "grapheme" }) };
+    for (const { segment } of cached.segmenter.segment(text)) return segment;
     return "";
   }
   return CLUSTER.exec(text)?.[0] ?? Array.from(text)[0] ?? "";
