@@ -1,38 +1,199 @@
-import { Fragment, type ReactNode } from "react";
-import { useRuntime } from "../../runtime";
+import { Button, Icon } from "@dewee/ui";
+import { createContext, Fragment, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { useRuntime, useT } from "../../runtime";
+import { useServerOrigin } from "../start/sign-in-adapter";
+import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
 
 /**
- * Agent message text as a safe subset of GitHub-flavoured markdown: paragraphs, headings,
- * bold/italic/strike, inline and fenced code, bullet and numbered lists, block quotes, tables
- * and links. It builds React elements only: raw HTML in the text stays text, nothing is
- * injected as markup, and no remote resource loads (an image is shown as a link to it).
- * Links open outside the app, and only http, https and mailto links are links at all.
+ * Message text as a safe subset of GitHub-flavoured markdown: paragraphs, headings,
+ * bold/italic/strike, inline and fenced code, bullet, numbered and task lists (nested by
+ * indentation), block quotes, tables and links. It builds React elements only: raw HTML in
+ * the text stays text, nothing is injected as markup, and no remote resource loads (an image
+ * is shown as a link to it). Links open outside the app, and only http and https links to a
+ * host, with no user name or password in them, are links at all: the same rule the desktop
+ * host applies before it opens one. Any other link shows its label as plain text and never its
+ * target: the server signs file links (`/v1/files/...?ft=...`) as it delivers a message, so a
+ * target can hold a token and a server path. The token is taken off every file URL before the
+ * text is parsed, so it is never shown, put in an attribute or copied. A link opens the URL it
+ * shows, with one exception: in text an agent's run delivered (never a person's), a link to the
+ * signed-in server's own file routes (`/v1/files/`, `/v1/media/`), on exactly the origin the
+ * host's verified session names, opens with the token the server signed into it, which only
+ * the click handler holds (`signedFileOpening`). Any other link, to any host, from anyone in
+ * the room, never carries a reader's token. A file the message holds is shown as an attachment
+ * under it, by name.
+ *
+ * Text may still be arriving: every prefix of a message renders. A fence that has not closed
+ * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
  */
 
 type Block =
   | { t: "p"; text: string }
   | { t: "h"; level: number; text: string }
-  | { t: "code"; text: string }
-  | { t: "quote"; text: string }
-  | { t: "list"; ordered: boolean; start: number; items: string[] }
+  | { t: "code"; lang: string; text: string }
+  | { t: "quote"; blocks: Block[] }
+  | { t: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { t: "table"; head: string[]; rows: string[][] }
   | { t: "hr" };
 
-const FENCE = /^\s*(```|~~~)/;
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-const BULLET = /^\s*[-*+]\s+(.*)$/;
-const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+interface ListItem {
+  /** A GitHub task item: `- [x] done` or `- [ ] open`. */
+  task?: "done" | "open";
+  blocks: Block[];
+}
+
+/** Only the prefix: the closing # run comes off in code (`headingText`), so matching stays linear. */
+const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
+const BULLET = /^(\s*)([-*+])(\s+)([\s\S]*)$/;
+const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)([\s\S]*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
-const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+/** One cell of a table's delimiter row, already trimmed: `---`, `:--`, `--:` or `:-:`. */
+const SEP_CELL = /^:?-+:?$/;
+const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
+const QUOTE = /^\s*>/;
+/** A language name is only ever shown as a label, and only when it looks like one. */
+const LANG = /^[\w#+.-]{1,24}$/;
+/** Quotes and lists inside quotes and lists: deeper than this is shown as plain text. */
+const MAX_DEPTH = 6;
+
+interface Fence {
+  char: string;
+  len: number;
+  lang: string;
+}
+
+function fenceStart(line: string): Fence | null {
+  const m = /^\s*(`{3,}|~{3,})([\s\S]*)$/.exec(line);
+  if (!m) return null;
+  const run = m[1] ?? "";
+  const info = (m[2] ?? "").trim();
+  // A backtick fence's info string has no backtick: "```x```" is inline code, not a fence.
+  if (run[0] === "`" && info.includes("`")) return null;
+  const word = info.split(/\s+/)[0] ?? "";
+  return { char: run[0] ?? "`", len: run.length, lang: LANG.test(word) ? word : "" };
+}
+
+/** Only a bare fence of the same character, at least as long, closes a block. */
+function closesFence(line: string, f: Fence): boolean {
+  const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+  return !!m && (m[1] ?? "")[0] === f.char && (m[1] ?? "").length >= f.len;
+}
+
+/** Width of a line's leading whitespace, a tab counting as four columns. */
+function indentOf(line: string): number {
+  let n = 0;
+  for (const c of line) {
+    if (c === " ") n++;
+    else if (c === "\t") n += 4;
+    else break;
+  }
+  return n;
+}
+
+/** Removes up to `cols` columns of leading whitespace; a tab wider than what is left keeps the rest as spaces. */
+function dedent(line: string, cols: number): string {
+  let n = 0;
+  let i = 0;
+  while (i < line.length && n < cols) {
+    const c = line[i];
+    if (c === " ") n++;
+    else if (c === "\t") {
+      if (n + 4 > cols) return " ".repeat(n + 4 - cols) + line.slice(i + 1);
+      n += 4;
+    } else break;
+    i++;
+  }
+  return line.slice(i);
+}
+
+interface Marker {
+  ordered: boolean;
+  indent: number;
+  /** Column where the item's text starts; continuation lines are dedented to it. */
+  col: number;
+  start: number;
+  text: string;
+}
+
+/** A list item as typed: its first line's text, then the lines under it. */
+interface RawItem {
+  text: string;
+  rest: string[];
+  col: number;
+  /** The least indentation among the lines under it, code inside a fence aside. */
+  least: number;
+}
+
+function marker(line: string): Marker | null {
+  const b = BULLET.exec(line);
+  if (b) {
+    const indent = indentOf(b[1] ?? "");
+    return { ordered: false, indent, col: indent + 1 + (b[3] ?? " ").length, start: 1, text: b[4] ?? "" };
+  }
+  const n = NUMBERED.exec(line);
+  if (n) {
+    const indent = indentOf(n[1] ?? "");
+    const num = n[2] ?? "1";
+    return { ordered: true, indent, col: indent + num.length + 1 + (n[4] ?? " ").length, start: Number(num), text: n[5] ?? "" };
+  }
+  return null;
+}
 
 function cells(line: string): string[] {
   const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
+/** A heading's text: trimmed, without a closing run of # that stands apart from it ("# C#" keeps its #). */
+function headingText(raw: string): string {
+  const s = raw.trim();
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "#") end--;
+  if (end === s.length || (end > 0 && s[end - 1] !== " " && s[end - 1] !== "\t")) return s;
+  return s.slice(0, end).trim();
+}
+
+/**
+ * Whether a line and the one under it start a table: the line has a pipe, and the next is a
+ * delimiter row with a pipe and as many cells as the line, as on GitHub. Checked cell by cell
+ * rather than with one pattern, so a line full of spaces costs its length, not its square.
+ */
+function tableStart(line: string, next: string | undefined): boolean {
+  if (!line.includes("|") || !next?.includes("|")) return false;
+  const sep = cells(next);
+  return sep.length === cells(line).length && sep.every((c) => SEP_CELL.test(c));
+}
+
+/**
+ * A line that ends the paragraph above it. A rule right under text is a rule: setext
+ * headings (text underlined with --- or ===) are not supported, unlike on GitHub. A numbered
+ * line ends a paragraph only when it counts from 1, as in CommonMark: "born in\n1990. Then"
+ * stays one paragraph.
+ */
+function startsBlock(line: string, next: string | undefined): boolean {
+  const m = marker(line);
+  return (
+    !!fenceStart(line) ||
+    HEADING.test(line) ||
+    RULE.test(line) ||
+    QUOTE.test(line) ||
+    (!!m && (!m.ordered || m.start === 1)) ||
+    tableStart(line, next)
+  );
+}
+
+function listItem(lines: string[], depth: number): ListItem {
+  const first = lines[0] ?? "";
+  const task = TASK.exec(first);
+  const body = task ? [task[2] ?? "", ...lines.slice(1)] : lines;
+  const blocks = parseBlocks(body.join("\n"), depth + 1);
+  if (!task) return { blocks };
+  return { task: task[1] === " " ? "open" : "done", blocks };
+}
+
 /** Splits text into blocks. Exported for tests. */
-export function parseBlocks(src: string): Block[] {
+export function parseBlocks(src: string, depth = 0): Block[] {
+  if (depth >= MAX_DEPTH) return src.trim() ? [{ t: "p", text: src }] : [];
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const out: Block[] = [];
   let i = 0;
@@ -42,18 +203,23 @@ export function parseBlocks(src: string): Block[] {
       i++;
       continue;
     }
-    const fence = FENCE.exec(line);
+    const fence = fenceStart(line);
     if (fence) {
       const body: string[] = [];
+      // The code keeps its own indentation: only as much as the opening fence was indented goes.
+      const indent = indentOf(line);
       i++;
-      while (i < lines.length && !(lines[i] ?? "").trim().startsWith(fence[1] ?? "```")) body.push(lines[i++] ?? "");
+      // An unclosed fence runs to the end: while a reply streams, its code is code already.
+      while (i < lines.length && !closesFence(lines[i] ?? "", fence)) body.push(dedent(lines[i++] ?? "", indent));
       i++;
-      out.push({ t: "code", text: body.join("\n") });
+      out.push({ t: "code", lang: fence.lang, text: body.join("\n") });
       continue;
     }
     const h = HEADING.exec(line);
     if (h) {
-      out.push({ t: "h", level: (h[1] ?? "#").length, text: h[2] ?? "" });
+      const text = headingText(h[2] ?? "");
+      // A heading with no text ("# ", "## ##", or one whose text has not arrived yet) shows nothing.
+      if (text) out.push({ t: "h", level: (h[1] ?? "#").length, text });
       i++;
       continue;
     }
@@ -62,7 +228,7 @@ export function parseBlocks(src: string): Block[] {
       i++;
       continue;
     }
-    if (line.includes("|") && TABLE_SEP.test(lines[i + 1] ?? "")) {
+    if (tableStart(line, lines[i + 1])) {
       const head = cells(line);
       const rows: string[][] = [];
       i += 2;
@@ -70,58 +236,196 @@ export function parseBlocks(src: string): Block[] {
       out.push({ t: "table", head, rows });
       continue;
     }
-    if (/^\s*>/.test(line)) {
+    if (QUOTE.test(line)) {
       const body: string[] = [];
-      while (i < lines.length && /^\s*>/.test(lines[i] ?? "")) body.push((lines[i++] ?? "").replace(/^\s*>\s?/, ""));
-      out.push({ t: "quote", text: body.join("\n") });
+      while (i < lines.length && QUOTE.test(lines[i] ?? "")) body.push((lines[i++] ?? "").replace(/^\s*>\s?/, ""));
+      out.push({ t: "quote", blocks: parseBlocks(body.join("\n"), depth + 1) });
       continue;
     }
-    const bullet = BULLET.exec(line);
-    const numbered = NUMBERED.exec(line);
-    if (bullet || numbered) {
-      const ordered = !bullet;
-      const re = ordered ? NUMBERED : BULLET;
-      const items: string[] = [];
+    const first = marker(line);
+    if (first) {
+      const base = first.indent;
+      const rawItem = (m: Marker): RawItem => ({ text: m.text, rest: [], col: m.col, least: Number.POSITIVE_INFINITY });
+      const items: RawItem[] = [rawItem(first)];
+      // A fence open inside the current item: every line is its code until the fence closes.
+      let fence: Fence | null = fenceStart(first.text);
+      i++;
       while (i < lines.length) {
         const l = lines[i] ?? "";
-        const m = re.exec(l);
-        if (m) items.push((ordered ? m[2] : m[1]) ?? "");
-        else if (l.trim() && /^\s{2,}/.test(l) && items.length) items[items.length - 1] += `\n${l.trim()}`;
-        else break;
+        const item = items[items.length - 1] as RawItem;
+        if (fence) {
+          // Blank or less indented lines in the fence are code too; an unclosed fence runs to the end.
+          item.rest.push(l);
+          if (closesFence(l, fence)) fence = null;
+          i++;
+          continue;
+        }
+        if (!l.trim()) break;
+        const m = marker(l);
+        const indent = indentOf(l);
+        if (m && indent < base + 2) {
+          // A marker at this list's own level: another item, or the end of this list.
+          if (m.ordered !== first.ordered) break;
+          items.push(rawItem(m));
+          fence = fenceStart(m.text);
+        } else if (indent >= base + 2) {
+          // Indented under the item: its next line, or a list nested in it.
+          item.rest.push(l);
+          item.least = Math.min(item.least, indent);
+          fence = fenceStart(l) ?? (m ? fenceStart(m.text) : null);
+        } else break;
         i++;
       }
-      out.push({ t: "list", ordered, start: ordered ? Number(numbered?.[1] ?? 1) : 1, items });
+      out.push({
+        t: "list",
+        ordered: first.ordered,
+        start: first.ordered ? first.start : 1,
+        items: items.map((it) => {
+          // One cut for the whole item, so its lines keep their indentation relative to each other
+          // (code in a fence above all): the item's text column, or less where its lines sit left of it.
+          const cut = Math.min(it.col, it.least);
+          return listItem([it.text, ...it.rest.map((l) => dedent(l, cut))], depth);
+        }),
+      });
       continue;
     }
     const body: string[] = [];
     while (i < lines.length) {
       const l = lines[i] ?? "";
-      if (!l.trim() || FENCE.test(l) || HEADING.test(l) || /^\s*>/.test(l) || BULLET.test(l) || NUMBERED.test(l)) break;
-      if (l.includes("|") && TABLE_SEP.test(lines[i + 1] ?? "")) break;
+      if (!l.trim() || startsBlock(l, lines[i + 1])) break;
       body.push(l);
       i++;
     }
+    // A line no block takes (it cannot happen today) still moves on, so parsing always ends.
+    if (body.length === 0) body.push(lines[i++] ?? "");
     out.push({ t: "p", text: body.join("\n") });
   }
   return out;
 }
 
-/** Only these link targets become links; anything else (javascript:, data:, relative paths) stays text. */
+/**
+ * Only these link targets become links: http(s) with a host and no user info, which is what
+ * the desktop host's `open_external` accepts too, so a link that looks clickable opens on every
+ * surface. Anything else (mailto:, javascript:, data:, relative paths, `https://dewee.sh@evil.example`)
+ * shows its label only (`refusedLabel`).
+ */
 export function safeHref(raw: string): string | undefined {
   try {
     const url = new URL(raw.trim());
-    return url.protocol === "https:" || url.protocol === "http:" || url.protocol === "mailto:" ? url.href : undefined;
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    if (!url.hostname || url.username || url.password) return undefined;
+    return url.href;
   } catch {
     return undefined;
   }
 }
 
-// Order matters: code first so nothing inside it is formatted.
+/**
+ * A server file URL as the server finds one to sign (its own pattern, which runs on past a
+ * closing ` or ** and puts the token after it, whatever host comes before the path).
+ * The server's `\s` is Go's, which is ASCII only (tab, newline, form feed, carriage return
+ * and space), so the path runs on past a no-break space, an ideographic space or a vertical
+ * tab, and so must this: JS `\s` would stop there and leave the token after it.
+ */
+const FILE_URL = /\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
+/** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
+const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
+
+const stripToken = (url: string) => url.replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
+
+/**
+ * Text with the `ft` token taken off every server file URL in it. The server signs each such URL
+ * in a message as it delivers it, wherever it is (prose, code, a link); the token opens the file
+ * for whoever holds it, so it is never shown or copied. The rest of the URL stays as written.
+ * Run on the whole message before it is parsed, as the token can sit outside the mark that holds
+ * its path (`` `/v1/files/a.pdf`?ft=... ``).
+ */
+export function withoutFileTokens(s: string): string {
+  return s.includes("ft=") ? s.replace(FILE_URL, stripToken) : s;
+}
+
+/**
+ * An absolute server file URL with the origin in front of its path, as the server signs it: its
+ * own path pattern (`FILE_URL`), so the match ends where the server put the token. The scheme may
+ * be written in any case, as a URL allows; the path may not, as the server matches it as written.
+ */
+const ABSOLUTE_FILE_URL = /[hH][tT][tT][pP][sS]?:\/\/[^\t\n\f\r /()[\]<>"']+\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
+
+/** The signed form of each absolute file URL in `text`, by the form without its token. */
+function signedFileUrls(text: string): ReadonlyMap<string, string> {
+  const out = new Map<string, string>();
+  if (!text.includes("ft=")) return out;
+  for (const [url] of text.matchAll(ABSOLUTE_FILE_URL)) if (url.includes("ft=")) out.set(stripToken(url), url);
+  return out;
+}
+
+const FILE_ROUTE = /^\/v1\/(?:files|media)\//;
+
+/**
+ * What a click on a link opens: `href`, or the signed URL `signed` when all of these hold (the
+ * caller has already checked that the text came from an agent's run, not a person):
+ * - `server` is the exact origin of the server the active account signed in to, from the host's
+ *   verified session; never from the message;
+ * - the link and the signed URL are both on exactly that origin (scheme, host and port), with no
+ *   user name or password;
+ * - both name the same server file route (`/v1/files/` or `/v1/media/`), as the URL standard
+ *   resolves the path, so `..` or a path inside the query never counts.
+ * The signed URL goes only to `openExternal`, never into the page.
+ */
+export function signedFileOpening(href: string, signed: string | undefined, server: string | null): string {
+  if (!signed || !server) return href;
+  const shown = new URL(href);
+  const opens = safeHref(signed);
+  if (!opens) return href;
+  const url = new URL(opens);
+  const sameOrigin = shown.origin === server && url.origin === server;
+  const sameRoute = FILE_ROUTE.test(shown.pathname) && url.pathname === shown.pathname && url.hash === shown.hash;
+  return sameOrigin && sameRoute ? url.href : href;
+}
+
+/** What a link's click opens, given its target as the text holds it and its checked `href`. */
+type Opening = (target: string, href: string) => string;
+const asShown: Opening = (_, href) => href;
+const LinkOpening = createContext<Opening>(asShown);
+
+/**
+ * What a link that is not a link here shows: its label, never its target. A label that only
+ * repeats a path (a file link, say) shows the file name the path ends in, as an attachment is
+ * named, and so does a link with no label. A data: target shows nothing beyond a label of its own.
+ */
+function refusedLabel(label: string, target: string): string {
+  const t = target.trim();
+  const scheme = /^[a-z][a-z\d+.-]*:/i.test(t);
+  const shown = label.trim();
+  if (shown && (shown !== t || (scheme && !/^data:/i.test(t)))) return label;
+  if (scheme) return "";
+  const path = t.split(/[?#]/)[0] ?? "";
+  return (path.split("/").pop() ?? "").slice(0, 255);
+}
+
+/** A link, as `INLINE` matches one: used past the nesting limit, where nothing else is formatted. */
+const LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
+
+// Order matters: code first so nothing inside it is formatted. Emphasis hugs its text, so
+// "2 * 3 * 4" and "*.ts and *.tsx" in what a person typed stay as typed. Underscores also
+// never open or close inside a word or a file name, in any script: foo__bar__baz, snake_case,
+// __init__.py and hồ_sơ_đã_ký.pdf stay as typed (GitHub would bold "init" in __init__.py).
+// A bare __init__ in prose is still bold, as on GitHub. Bold may hold italic made with
+// single stars (**bold *nested* text**); a run of three stars opens no bold, as before.
+// A backslash keeps the mark after it as typed (\*not italic\*, and an escaped mark never
+// closes emphasis), for the marks this grammar acts on only, and not inside a Windows path:
+// after a drive (C:\Program Files\_x) on the same line, or in a word with a backslash before
+// a letter or digit of any script (D:\www\_tmp, \\server\share, \\đĩa\ảnh\_x), every
+// backslash stays. A relative path whose only backslashes come before a mark (logs\*.log)
+// still loses them. A link target ends at whitespace, "[" or the ")" that closes it, and may
+// hold one level of balanced parentheses (https://en.wikipedia.org/wiki/Rust_(lang)), so
+// matching stays linear.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<![\w])_([^_\n]+)_(?![\w])/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)|\*\*(?![\s*])((?:\\.|[^*\n\\]|\*(?!\*))+)(?<!\s)\*\*|(?<![\p{L}\p{M}\p{N}_])__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<![\p{L}\p{M}\p{N}_])_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/u;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
+  const opening = useContext(LinkOpening);
   const render = (s: string, depth: number): ReactNode[] => {
     const out: ReactNode[] = [];
     let rest = s;
@@ -129,7 +433,10 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
     while (rest) {
       const m = depth < 4 ? INLINE.exec(rest) : null;
       if (!m) {
-        out.push(...plain(rest, k));
+        // Past the nesting limit nothing is formatted, but a link still shows only its label.
+        const flat =
+          depth < 4 ? rest : rest.replace(LINK, (_, label: string, to: string) => (safeHref(to) ? label || to : refusedLabel(label, to)));
+        out.push(...plain(flat, k));
         break;
       }
       if (m.index > 0) out.push(...plain(rest.slice(0, m.index), k++));
@@ -137,27 +444,40 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
       if (m[1]) out.push(<code key={key}>{m[2]}</code>);
       else if (m[4] !== undefined) {
         const label = m[3] || m[4];
+        // Already without a file token. What it opens is the same, except a signed link to the
+        // signed-in server's own file routes in an agent's text (`signedFileOpening`).
         const href = safeHref(m[4]);
+        const opens = href && opening(m[4].trim(), href);
         out.push(
-          href ? (
+          href && opens ? (
             <a
               key={key}
               href={href}
+              // The label is whatever the author typed: hovering shows where the link really goes.
+              title={href}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
                 e.preventDefault();
-                openExternal(href);
+                openExternal(opens);
+              }}
+              // A middle click goes the same way as a click, not to the web view's own new-window handling.
+              onAuxClick={(e) => {
+                if (e.button !== 1) return;
+                e.preventDefault();
+                openExternal(opens);
               }}
             >
               {render(label, depth + 1)}
             </a>
           ) : (
-            <Fragment key={key}>{label}</Fragment>
+            // Not a link here: its label, formatted as any text is, never its target (it may hold a file token).
+            <Fragment key={key}>{render(refusedLabel(m[3] ?? "", m[4]), depth + 1)}</Fragment>
           ),
         );
       } else if (m[5] ?? m[6]) out.push(<strong key={key}>{render((m[5] ?? m[6]) as string, depth + 1)}</strong>);
       else if (m[7]) out.push(<s key={key}>{render(m[7], depth + 1)}</s>);
+      else if (m[10]) out.push(<Fragment key={key}>{m[10]}</Fragment>);
       else out.push(<em key={key}>{render((m[8] ?? m[9]) as string, depth + 1)}</em>);
       rest = rest.slice(m.index + m[0].length);
     }
@@ -178,12 +498,104 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   return <>{render(text, 0)}</>;
 }
 
-/** Blocks with stable ids: their position, as a message's text never changes once shown. */
+/** Blocks with stable ids: their position, as a block only ever grows at the end while text streams. */
 function withIds<T>(items: readonly T[], prefix: string): { id: string; item: T }[] {
   return items.map((item, n) => ({ id: `${prefix}${n}`, item }));
 }
 
-function BlockView({ b, names }: { b: Block; names: string[] }) {
+/** The outcome of the last copy; `n` counts copies, so each one shows for its own full 2 s. */
+type CopyState = { kind: "idle" | "copied" | "failed"; n: number };
+
+/**
+ * Copies a code block's text. Absent where this host gives the page no clipboard. The button
+ * keeps its name; the outcome shows beside it in one status line, so it is said once.
+ */
+function CopyCode({ text }: { text: string }) {
+  const t = useT(markdownMessages);
+  const [state, setState] = useState<CopyState>({ kind: "idle", n: 0 });
+  useEffect(() => {
+    if (state.kind === "idle") return;
+    const id = setTimeout(() => setState((s) => ({ kind: "idle", n: s.n })), 2000);
+    return () => clearTimeout(id);
+  }, [state]);
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (!clipboard?.writeText) return null;
+  const copy = () => {
+    clipboard.writeText(text).then(
+      () => setState((s) => ({ kind: "copied", n: s.n + 1 })),
+      () => setState((s) => ({ kind: "failed", n: s.n + 1 })),
+    );
+  };
+  const said = state.kind === "copied" ? t("copied") : state.kind === "failed" ? t("copyFailed") : "";
+  return (
+    <span className="md-copybox">
+      <span role="status" className="md-copied">
+        {said}
+      </span>
+      <Button variant="ghost" small className="md-copy" onClick={copy}>
+        {t("copy")}
+      </Button>
+    </span>
+  );
+}
+
+function CodeBlock({ lang, text }: { lang: string; text: string }) {
+  const t = useT(markdownMessages);
+  return (
+    <figure className="md-codeblock" aria-label={lang ? t("codeIn", { lang }) : t("code")}>
+      <div className="md-codebar">
+        <span className="md-lang">{lang}</span>
+        <CopyCode text={text} />
+      </div>
+      <pre className="md-code">
+        <code>{text}</code>
+      </pre>
+    </figure>
+  );
+}
+
+function Blocks({ blocks, names, prefix }: { blocks: Block[]; names: string[]; prefix: string }) {
+  return (
+    <>
+      {withIds(blocks, prefix).map(({ id, item }) => (
+        <BlockView key={id} b={item} names={names} id={id} />
+      ))}
+    </>
+  );
+}
+
+function ItemView({ item, names, id }: { item: ListItem; names: string[]; id: string }) {
+  const t = useT(markdownMessages);
+  const only = item.blocks.length === 1 ? item.blocks[0] : undefined;
+  // A one-line item is its text; an item with more lines or a nested list holds blocks.
+  const body =
+    only?.t === "p" ? <Inline text={only.text} names={names} /> : <Blocks blocks={item.blocks} names={names} prefix={`${id}.`} />;
+  if (!item.task) return <li style={{ whiteSpace: "pre-wrap" }}>{body}</li>;
+  const done = item.task === "done";
+  // The label sits on the mark's line; anything under it (a nested list, code) follows below.
+  const [lead, ...rest] = item.blocks;
+  const label =
+    lead?.t === "p" ? (
+      <>
+        <Inline text={lead.text} names={names} />
+        {rest.length > 0 && <Blocks blocks={rest} names={names} prefix={`${id}.`} />}
+      </>
+    ) : (
+      body
+    );
+  // A read-only mark, not a checkbox: ticking it here would change nothing anywhere.
+  return (
+    <li className="md-task" style={{ whiteSpace: "pre-wrap" }}>
+      <span className={done ? "md-check md-check-done" : "md-check"} aria-hidden="true">
+        {done && <Icon name="check" size={12} strokeWidth={2.4} />}
+      </span>
+      <span className="sr">{done ? t("taskDone") : t("taskOpen")} </span>
+      {label}
+    </li>
+  );
+}
+
+function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) {
   switch (b.t) {
     case "p":
       return (
@@ -194,31 +606,25 @@ function BlockView({ b, names }: { b: Block; names: string[] }) {
     case "h":
       // Message headings are emphasis, not page structure: no heading level in the outline.
       return (
-        <p className="md-h">
+        <p className={`md-h md-h${Math.min(b.level, 3)}`}>
           <strong>
             <Inline text={b.text} names={names} />
           </strong>
         </p>
       );
     case "code":
-      return (
-        <pre className="md-code">
-          <code>{b.text}</code>
-        </pre>
-      );
+      return <CodeBlock lang={b.lang} text={b.text} />;
     case "quote":
       return (
-        <blockquote className="md-quote" style={{ whiteSpace: "pre-wrap" }}>
-          <Inline text={b.text} names={names} />
+        <blockquote className="md-quote">
+          <Blocks blocks={b.blocks} names={names} prefix={`${id}.`} />
         </blockquote>
       );
     case "hr":
       return <hr />;
     case "list": {
-      const items = withIds(b.items, "li").map(({ id, item }) => (
-        <li key={id} style={{ whiteSpace: "pre-wrap" }}>
-          <Inline text={item} names={names} />
-        </li>
+      const items = withIds(b.items, `${id}.li`).map(({ id: itemId, item }) => (
+        <ItemView key={itemId} item={item} names={names} id={itemId} />
       ));
       return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
     }
@@ -229,19 +635,19 @@ function BlockView({ b, names }: { b: Block; names: string[] }) {
           <table>
             <thead>
               <tr>
-                {cols.map(({ id, item }) => (
-                  <th key={id} scope="col">
+                {cols.map(({ id: col, item }) => (
+                  <th key={col} scope="col">
                     <Inline text={item} names={names} />
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {withIds(b.rows, "r").map(({ id, item: row }) => (
-                <tr key={id}>
+              {withIds(b.rows, "r").map(({ id: row, item: cellsOfRow }) => (
+                <tr key={row}>
                   {cols.map(({ id: col }, c) => (
                     <td key={col}>
-                      <Inline text={row[c] ?? ""} names={names} />
+                      <Inline text={cellsOfRow[c] ?? ""} names={names} />
                     </td>
                   ))}
                 </tr>
@@ -254,13 +660,24 @@ function BlockView({ b, names }: { b: Block; names: string[] }) {
   }
 }
 
-/** An agent's message as formatted text. */
-export function MarkdownText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
+/**
+ * A message's text, from an agent or a person, as formatted text. `fromAgent` is true only for
+ * text an agent's run delivered (an agent's message, a run's streaming text), as the server's
+ * history or stream says who wrote it; never for a person's own or anyone else's message.
+ */
+export function MarkdownText({ text, names, small, fromAgent }: { text: string; names: string[]; small?: boolean; fromAgent?: boolean }) {
+  const server = useServerOrigin();
+  const opening = useMemo((): Opening => {
+    if (!fromAgent || !server) return asShown;
+    const signed = signedFileUrls(text);
+    return signed.size ? (target, href) => signedFileOpening(href, signed.get(target), server) : asShown;
+  }, [text, fromAgent, server]);
   return (
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
-      {withIds(parseBlocks(text), "b").map(({ id, item }) => (
-        <BlockView key={id} b={item} names={names} />
-      ))}
+      {/* No file token reaches a block: not the text, a link, its tooltip or what Copy returns. Only a click may open one. */}
+      <LinkOpening.Provider value={opening}>
+        <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+      </LinkOpening.Provider>
     </div>
   );
 }

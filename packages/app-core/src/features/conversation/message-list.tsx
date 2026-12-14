@@ -49,7 +49,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         <div className="who">
           <b>{agentName}</b> <span className="tag">{t("agentTag")}</span>
         </div>
-        {run.text && <MarkdownText text={run.text} names={names} small={compact} />}
+        {run.text && <MarkdownText text={run.text} names={names} small={compact} fromAgent />}
         {status && (
           <div className="row small muted" style={{ gap: 6 }}>
             <span className="cv-dots" aria-hidden="true">

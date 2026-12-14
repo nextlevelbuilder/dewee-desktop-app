@@ -9,7 +9,6 @@ import { turnRefusalCopy } from "./file-problem-copy";
 import { MarkdownText } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
-import { splitMentions } from "./ui-helpers";
 import { WidgetView } from "./widgets/widget-view";
 
 export interface MessageHandlers {
@@ -36,23 +35,6 @@ export function AuthorAvatar({ author, small, name }: { author: Author; small?: 
   if (author.kind === "agent") return <Avatar name={shown} kind="agent" small={small} />;
   if (author.kind === "me") return <Avatar name={shown} small={small} />;
   return <Avatar name={shown} hue={hue(shown)} small={small} />;
-}
-
-export function MessageText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
-  return (
-    <p className={small ? "s13" : undefined} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-      {splitMentions(text, names).map((part, i) =>
-        part.mention ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: text segments are positional and immutable
-          <span key={i} style={{ color: "var(--accent-ink)", fontWeight: 500 }}>
-            {part.text}
-          </span>
-        ) : (
-          part.text
-        ),
-      )}
-    </p>
-  );
 }
 
 /** Why the server refused a message, in the app's words: never the server's own. */
@@ -189,12 +171,7 @@ export const MessageItem = memo(function MessageItem({
         <div id={whoId} className={continued ? "who sr" : "who"}>
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
-        {m.text &&
-          (m.author.kind === "agent" ? (
-            <MarkdownText text={m.text} names={names} small={compact} />
-          ) : (
-            <MessageText text={m.text} names={names} small={compact} />
-          ))}
+        {m.text && <MarkdownText text={m.text} names={names} small={compact} fromAgent={m.author.kind === "agent"} />}
         {files.length > 0 && (
           <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
             {files.map((name, i) => (

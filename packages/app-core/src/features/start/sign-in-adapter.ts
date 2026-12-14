@@ -197,3 +197,30 @@ export function useSignInSession(): { session: SessionView; adapter: SignInAdapt
   const session = useSyncExternalStore(subscribe, snapshot, snapshot);
   return { session, adapter, simulated };
 }
+
+/** `raw` when it is exactly an http(s) origin as the URL standard writes it, else null. */
+export function exactServerOrigin(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const url = new URL(raw);
+    return (url.protocol === "https:" || url.protocol === "http:") && url.origin === raw ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The exact origin of the server the active account signed in to, as the host's sign-in adapter
+ * reports it, or null: signed out, no host adapter (a demo's simulated one included, which this
+ * never loads), or an origin that is not exact. It follows account switches, so a link is never
+ * judged against a previous account's server.
+ */
+export function useServerOrigin(): string | null {
+  const adapter = useContext(SignInAdapterContext);
+  const subscribe = useCallback((listener: () => void) => (adapter ? adapter.subscribe(listener) : noSubscription()), [adapter]);
+  const snapshot = useCallback(() => {
+    const session = adapter?.getSession();
+    return session?.status === "signed-in" ? exactServerOrigin(session.account.origin) : null;
+  }, [adapter]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
