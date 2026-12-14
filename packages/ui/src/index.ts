@@ -16,6 +16,7 @@ export { default as mascotLostAccessUrl } from "./assets/mascot-lost-access.svg"
 export { default as mascotQuietUrl } from "./assets/mascot-quiet.svg";
 export { default as mascotWorkingUrl } from "./assets/mascot-working.svg";
 export { Icon, type IconName } from "./icons";
+export { avatarInitials } from "./initials";
 export { Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "./menu";
 export { OverflowText } from "./overflow-text";
 export * from "./primitives";
@@ -27,6 +28,7 @@ export {
   matchesShortcut,
   parseShortcut,
   type ShortcutPlatform,
+  shortcutsCollide,
   spokenShortcut,
 } from "./shortcuts";
 export { panelId, type TabItem, Tabs, tabId, tabPanelProps } from "./tabs";

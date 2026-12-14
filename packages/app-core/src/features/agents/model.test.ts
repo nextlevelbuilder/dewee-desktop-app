@@ -224,12 +224,15 @@ describe("relay usage answers", () => {
       monthlyCap: 25,
       perAgentDaily: undefined,
       atLimit: undefined,
+      // These policies carry no id, so none is listed on its own.
+      caps: [],
     });
     expect(parseQuota(mapUsageCaps({ policies: [], utilization: [] }))).toEqual({
       currency: "USD",
       monthlyCap: null,
       perAgentDaily: undefined,
       atLimit: undefined,
+      caps: [],
     });
     expect(() => parseQuota(mapUsageCaps({ caps: [] }))).toThrow(PayloadShapeError);
   });
@@ -244,7 +247,7 @@ describe("relay usage answers", () => {
       enabled: true,
       max_cost_micros: 25_000_000,
     };
-    const workspace = { currency: "USD", monthlyCap: 25, perAgentDaily: undefined, atLimit: undefined };
+    const workspace = { currency: "USD", monthlyCap: 25, perAgentDaily: undefined, atLimit: undefined, caps: [] };
     expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, run_origin: null }] }))).toEqual(workspace);
     expect(parseQuota(mapUsageCaps({ policies: [cap] }))).toEqual(workspace);
     expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, run_origin: "cron" }] }))).toEqual({
@@ -253,7 +256,37 @@ describe("relay usage answers", () => {
       originCaps: [{ origin: "cron", monthlyCap: 25 }],
       perAgentDaily: undefined,
       atLimit: undefined,
+      caps: [],
     });
+  });
+
+  it("list every cap with its window's use through the same parser, dropping one it cannot read", () => {
+    const policy = {
+      id: "p1",
+      agent_id: "0b6f",
+      provider_id: null,
+      provider_type: null,
+      model_id: null,
+      window: "day",
+      enabled: true,
+      max_cost_micros: 2_000_000,
+    };
+    const quota = parseQuota(
+      mapUsageCaps({
+        policies: [policy, { ...policy, id: "p2", window: 3 }],
+        utilization: [{ policy_id: "p1", used_cost_micros: 1_500_000, reserved_cost_micros: 0, used_tokens: 7, reserved_tokens: 0 }],
+      }),
+    );
+    expect(quota.caps).toEqual([
+      {
+        window: "day",
+        enabled: true,
+        scope: [{ kind: "agent" }],
+        costLimit: 2,
+        use: { usedCost: 1.5, heldCost: 0, usedTokens: 7, heldTokens: 0 },
+      },
+    ]);
+    expect(() => parseQuota({ monthlyCap: null, caps: "x" })).toThrow(PayloadShapeError);
   });
 
   it("reject an origin cap list that is not a list, and never let one bad entry hide the workspace cap", () => {
@@ -267,6 +300,21 @@ describe("relay usage answers", () => {
       { origin: "cron", monthlyCap: 5 },
       { origin: null, monthlyCap: 3 },
     ]);
+  });
+
+  it("keeps a $0 cap as a cap, workspace-wide or for one origin, and leaves out a negative origin cap", () => {
+    expect(
+      parseQuota({
+        monthlyCap: 0,
+        originCaps: [
+          { origin: "cron", monthlyCap: 0 },
+          { origin: "event", monthlyCap: -1 },
+        ],
+      }),
+    ).toMatchObject({
+      monthlyCap: 0,
+      originCaps: [{ origin: "cron", monthlyCap: 0 }],
+    });
   });
 });
 

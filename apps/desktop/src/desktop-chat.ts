@@ -14,7 +14,6 @@ import {
   type ClientMethod,
   chatErrorShape,
   connectorReconnectOf,
-  currentMonthUsageQuery,
   defineMessages,
   Emitter,
   type HistoryPage,
@@ -61,6 +60,7 @@ import {
   traceIdOf,
   translate,
   uploadOfParams,
+  usageSummaryQuery,
   workTaskIdOf,
   workTeamIdOf,
 } from "@dewee/core";
@@ -351,11 +351,12 @@ export function createDesktopChat(
           if (!sessionKey || sessionKeySegment(sessionKey) === null) throw invalid("A conversation is required.");
           return (await relay.runStatus({ workspaceId: await workspace(signal), sessionKey }, { signal })) as T;
         }
-        // The Usage screen: this month's usage, and its limits from the spend caps (an owner or
-        // admin read; anyone else gets the server's refusal, which the screen explains).
+        // The Usage screen: the chosen period's usage (this month unless the screen sends a
+        // range), and its limits from the spend caps (an owner or admin read; anyone else gets the
+        // server's refusal, which the screen explains). The host checks the range's shape again.
         case "usage.summary": {
+          const { from, to, group_by: groupBy } = usageSummaryQuery(raw);
           const workspaceId = await workspace(signal);
-          const { from, to, group_by: groupBy } = currentMonthUsageQuery();
           // The agent list only labels rows, under its own bound (`readUsageSummary`).
           return (await readUsageSummary(
             () => relay.usage({ workspaceId, from, to, groupBy }, { signal }),

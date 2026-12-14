@@ -319,6 +319,96 @@ export function currentMonthUsageQuery(now: Date = new Date()): UsageQuery {
   return { from: rfc3339(start), to: rfc3339(end), group_by: "agent" };
 }
 
+/** An instant as the relay takes it: RFC 3339 UTC in whole seconds. */
+const usageInstant = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/**
+ * The range of the previous UTC calendar month, from its first instant up to the first instant
+ * of the current one (`to` is exclusive, so nothing of this month is counted).
+ */
+export function lastMonthUsageRange(now: Date = new Date()): { from: string; to: string } {
+  const year = now.getUTCFullYear();
+  const month = now.getUTCMonth();
+  return { from: usageInstant(Date.UTC(year, month - 1, 1)), to: usageInstant(Date.UTC(year, month, 1)) };
+}
+
+/** One UTC day (UTC has no daylight-saving shifts). */
+const DAY_MS = 86_400_000;
+
+/** A calendar date as a date input gives it (`YYYY-MM-DD`). */
+const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/**
+ * A `YYYY-MM-DD` date as the first instant of that UTC day, or undefined when it names no real
+ * day or no year given in full. A date field passes through years below 1000 (`0202`) while a
+ * year is typed; such a year is read as not given in full, never as a range nobody meant.
+ */
+function utcDay(day: string): number | undefined {
+  const m = CALENDAR_DAY.exec(day);
+  if (!m || Number(m[1]) < 1000) return undefined;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  // Date.UTC rolls an impossible day (02-30) into the next month; such a date names no day.
+  return usageInstant(ms).startsWith(day) ? ms : undefined;
+}
+
+/**
+ * The most days a usage range may cover, both chosen days included. The Gateway refuses a range
+ * whose `to` is more than 366 days after its `from`; chosen days send `to` as the day after the
+ * last, so 366 chosen days is the longest it reads.
+ */
+export const USAGE_MAX_DAYS = 366;
+
+/** Why chosen days name no range the Gateway would read: a day not given in full, the end before the start, or too many days. */
+export type UsageDaysRefusal = "incomplete" | "reversed" | "too-long";
+
+type DaysRange = { from: string; to: string } | { refused: UsageDaysRefusal };
+
+function daysRange(first: string, last: string): DaysRange {
+  const start = utcDay(first);
+  const end = utcDay(last);
+  if (start === undefined || end === undefined) return { refused: "incomplete" };
+  if (end < start) return { refused: "reversed" };
+  const to = end + DAY_MS;
+  if (to - start > USAGE_MAX_DAYS * DAY_MS) return { refused: "too-long" };
+  return { from: usageInstant(start), to: usageInstant(to) };
+}
+
+/**
+ * The range covering the UTC days `first` through `last`, both included (`YYYY-MM-DD`): from the
+ * start of `first` to the start of the day after `last`, because `to` is exclusive. Undefined
+ * when `usageDaysRefusal` names a reason, so a range the Gateway would refuse is never sent.
+ */
+export function usageDaysRange(first: string, last: string): { from: string; to: string } | undefined {
+  const r = daysRange(first, last);
+  return "refused" in r ? undefined : r;
+}
+
+/** Why `usageDaysRange` gives no range for these days, or undefined when it gives one. */
+export function usageDaysRefusal(first: string, last: string): UsageDaysRefusal | undefined {
+  const r = daysRange(first, last);
+  return "refused" in r ? r.refused : undefined;
+}
+
+/** A UTC date or RFC 3339 time in the relay's shape; whether it is a valid one is the Gateway's rule. */
+const USAGE_TIME = /^[0-9][0-9T:.+\-Z]{0,39}$/;
+
+const invalidUsage = () => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "The usage period is not valid." });
+
+/**
+ * The usage query for `usage.summary` params. `{from, to}` (both, each a UTC date or RFC 3339
+ * time) asks for that range, broken down by agent; with neither, the current UTC month
+ * (`currentMonthUsageQuery`). Only one of them, or a value not in the relay's shape, is refused
+ * before any request, as the relay would refuse it. Other params (the demo's `period`) are not
+ * sent on.
+ */
+export function usageSummaryQuery(raw: unknown, now: Date = new Date()): UsageQuery {
+  const p = isRec(raw) ? raw : {};
+  if (p.from === undefined && p.to === undefined) return currentMonthUsageQuery(now);
+  const { from, to } = p;
+  if (typeof from !== "string" || typeof to !== "string" || !USAGE_TIME.test(from) || !USAGE_TIME.test(to)) throw invalidUsage();
+  return { from, to, group_by: "agent" };
+}
+
 /** The breakdown id of usage recorded outside any agent (a workflow run, say): the relay's empty key. */
 export const UNATTRIBUTED_USAGE = "unattributed";
 
@@ -398,8 +488,9 @@ function capRunOrigin(policy: Record<string, unknown>): string | null {
  * verbatim, or `null` for an origin it cannot read, so the screen can label each one (the key
  * is left out when there is none). Agent-scoped and daily caps differ per agent, provider or
  * model, so no single "per agent per day" figure is derived, and nothing is said about what
- * happens at the limit (the Gateway enforces it). An answer without a policy list maps to an
- * empty record, which the screen reports as unreadable.
+ * happens at the limit (the Gateway enforces it). `caps` lists every policy with its current
+ * window (see `capList`). An answer without a policy list maps to an empty record, which the
+ * screen reports as unreadable.
  */
 export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.policies)) return {};
@@ -409,7 +500,9 @@ export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   for (const p of raw.policies) {
     if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) continue;
     const micros = amount(p.max_cost_micros);
-    if (micros === undefined || micros <= 0) continue;
+    // A $0 cap is a cap (the Gateway allows it and refuses every run that would cost money);
+    // only a missing or negative limit, which `amount` drops, is no cap.
+    if (micros === undefined) continue;
     const origin = capRunOrigin(p);
     if (origin === null) workspace.push(micros);
     else byOrigin.set(origin, Math.min(micros, byOrigin.get(origin) ?? micros));
@@ -418,7 +511,65 @@ export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   if (byOrigin.size) {
     out.originCaps = [...byOrigin].map(([origin, micros]) => ({ origin: origin === "" ? null : origin, monthlyCap: micros / CAP_MICROS }));
   }
+  out.caps = capList(raw.policies, Array.isArray(raw.utilization) ? raw.utilization : []);
   return out;
+}
+
+/**
+ * Every cap policy as the server reports it, in its order, for the caps list: the window as
+ * named (`hour`, `day`, `week`, `month` or a later one), whether it is on, what it is scoped to
+ * (an agent or provider connection by kind only, never its id; a provider type or model by
+ * name), its run origin (left out for every origin, `null` for one that cannot be read), its
+ * limits (cost in USD, tokens) and, from the utilization row with its id, the current window's
+ * use: used, and held for runs in progress, each as sent and never added together. A policy
+ * without an id, a window or any limit, or with a provider type or model it cannot read, is left
+ * out; one without a utilization row has no `use`. The window end is when the current window
+ * closes (exclusive), as sent.
+ */
+function capList(policies: unknown[], utilization: unknown[]): Record<string, unknown>[] {
+  const windows = new Map<string, Record<string, unknown>>();
+  for (const row of utilization) {
+    const id = isRec(row) ? str(row.policy_id) : undefined;
+    if (id && isRec(row) && !windows.has(id)) windows.set(id, row);
+  }
+  return policies.flatMap((p) => {
+    const id = isRec(p) ? str(p.id) : undefined;
+    const window = isRec(p) ? str(p.window)?.trim() : undefined;
+    if (!isRec(p) || !id || !window) return [];
+    const costMicros = amount(p.max_cost_micros);
+    const tokens = count(p.max_tokens);
+    if (costMicros === undefined && tokens === undefined) return [];
+    const scope: Record<string, string>[] = [];
+    if (p.agent_id) scope.push({ kind: "agent" });
+    if (p.provider_id) scope.push({ kind: "provider" });
+    // A provider type or model that is set but names nothing readable (blank, say) still scopes
+    // the cap, as `mapUsageCaps` reads it: the row is left out, never shown as workspace-wide.
+    const providerType = str(p.provider_type)?.trim();
+    const model = str(p.model_id)?.trim();
+    if ((p.provider_type && !providerType) || (p.model_id && !model)) return [];
+    if (providerType) scope.push({ kind: "provider-type", name: providerType });
+    if (model) scope.push({ kind: "model", name: model });
+    const origin = capRunOrigin(p);
+    const cap: Record<string, unknown> = { window, enabled: p.enabled === true, scope };
+    if (origin !== null) cap.origin = origin === "" ? null : origin;
+    if (costMicros !== undefined) cap.costLimit = costMicros / CAP_MICROS;
+    if (tokens !== undefined) cap.tokenLimit = tokens;
+    const w = windows.get(id);
+    if (w) {
+      const use: Record<string, unknown> = {};
+      const usedCost = amount(w.used_cost_micros);
+      const heldCost = amount(w.reserved_cost_micros);
+      if (usedCost !== undefined) use.usedCost = usedCost / CAP_MICROS;
+      if (heldCost !== undefined) use.heldCost = heldCost / CAP_MICROS;
+      const usedTokens = count(w.used_tokens);
+      const heldTokens = count(w.reserved_tokens);
+      if (usedTokens !== undefined) use.usedTokens = usedTokens;
+      if (heldTokens !== undefined) use.heldTokens = heldTokens;
+      if (str(w.window_end)) use.windowEnd = w.window_end;
+      cap.use = use;
+    }
+    return [cap];
+  });
 }
 
 /** How long the agent list may take, once the usage answer is in, to label its rows. */
