@@ -6,6 +6,7 @@ import { demoHandlers } from "../../features/agents/demo";
 import { usagePeriodParams } from "../../features/agents/hooks";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
+import { usageMessages } from "./messages";
 
 afterEach(cleanup);
 
@@ -477,6 +478,59 @@ describe("Usage screen outside demo builds", () => {
     expectSwitchedOff(edit, request);
     expectSwitchedOff(screen.getByRole("button", { name: "Edit: Per agent per day" }), request);
     expect(request.mock.calls.every(([method]) => method === "usage.summary" || method === "quota.usage")).toBe(true);
+  });
+});
+
+describe("Usage screen pricing line", () => {
+  const EN = "One license per workspace. AI model costs go through your own provider.";
+  const VI = "Một giấy phép cho mỗi workspace. Chi phí mô hình AI trả qua nhà cung cấp của bạn.";
+
+  it("states the owner's neutral line in both catalogs, and the old headline in neither", () => {
+    expect(usageMessages.en.licenseLine).toBe(EN);
+    expect(usageMessages.vi.licenseLine).toBe(VI);
+    for (const catalog of [usageMessages.en, usageMessages.vi]) {
+      const text = Object.values(catalog).join("\n");
+      expect(text).not.toMatch(/pay for accepted work/i);
+      expect(text).not.toMatch(/not tokens/i);
+    }
+  });
+
+  it("shows the line directly under the page title in each language", async () => {
+    show({ "usage.summary": () => ({ spent: 10, currency: "USD" }), "quota.usage": quota });
+    const en = await screen.findByText(EN);
+    expect(screen.getByRole("heading", { level: 1, name: usageMessages.en.title }).nextElementSibling).toBe(en);
+    cleanup();
+    renderScreen(<UsageScreen />, {
+      locale: "vi",
+      handlers: { "usage.summary": () => ({ spent: 1, currency: "USD" }), "quota.usage": quota },
+    });
+    const vi = await screen.findByText(VI);
+    expect(screen.getByRole("heading", { level: 1, name: usageMessages.vi.title }).nextElementSibling).toBe(vi);
+  });
+
+  it("shows the line even when the usage read fails, since it comes from no server number", async () => {
+    show({ "usage.summary": () => ({ data: "x" }), "quota.usage": quota });
+    await screen.findByText("Couldn't load this");
+    expect(screen.getByText(EN)).toBeTruthy();
+  });
+});
+
+describe("Old pricing headline", () => {
+  // Application sources in every app and package; this file is excluded with the other tests.
+  const sources = import.meta.glob(
+    ["../../../../../{apps,packages}/*/src/**/*.{ts,tsx,js,jsx,mjs}", "!**/*.test.{ts,tsx}", "!**/node_modules/**"],
+    { query: "?raw", import: "default", eager: true },
+  ) as Record<string, string>;
+
+  it("appears in no application source", () => {
+    const paths = Object.keys(sources);
+    expect(paths).toContain("./messages.ts");
+    expect(paths.some((path) => path.startsWith("../../../../../apps/web/src/"))).toBe(true);
+    expect(paths.some((path) => path.startsWith("../../../../../apps/desktop/src/"))).toBe(true);
+    const hits = Object.entries(sources)
+      .filter(([, text]) => /pay for accepted work|not tokens/i.test(text))
+      .map(([path]) => path);
+    expect(hits).toEqual([]);
   });
 });
 

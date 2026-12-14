@@ -214,6 +214,10 @@ export default function UsageScreen() {
             <h1 className="h1" style={{ marginTop: 6 }}>
               {t("title")}
             </h1>
+            {/* The pricing line the owner chose: it names no price, so it never goes stale. */}
+            <p className="small muted" style={{ marginTop: 4 }}>
+              {t("licenseLine")}
+            </p>
           </div>
           <PeriodPicker period={period} onChange={setPeriod} />
         </div>
