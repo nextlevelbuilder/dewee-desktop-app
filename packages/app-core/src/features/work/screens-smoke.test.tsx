@@ -34,7 +34,11 @@ function renderAt(path: string, pattern: string, Screen: ComponentType, demo: bo
     platform: "web",
     demo,
     transport: createFixtureTransport(demo ? demoHandlers : {}),
-    capabilities: createCapabilities(demo ? { ...DEMO_CAPABILITIES, workbench } : { tasks: "live", "team-tasks": "live", "task-stop": "live", approvals: "live", inbox: "live" }),
+    capabilities: createCapabilities(
+      demo
+        ? { ...DEMO_CAPABILITIES, workbench }
+        : { tasks: "live", "team-tasks": "live", "task-stop": "live", approvals: "live", inbox: "live" },
+    ),
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},
   };

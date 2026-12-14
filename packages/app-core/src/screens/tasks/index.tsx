@@ -29,7 +29,8 @@ export default function TasksScreen() {
   const tasksOn = canQuery(useAvailability("tasks"));
   const approvalsOn = canQuery(useAvailability("approvals"));
   // Team tasks need team management (`work.teams`): a member without it reads only their own.
-  const teamsOn = tasksOn && canQuery(useAvailability("team-tasks"));
+  const teamTasksOn = canQuery(useAvailability("team-tasks"));
+  const teamsOn = tasksOn && teamTasksOn;
   const approvals = useApprovals(approvalsOn);
   const native = useNativeTasks(tasksOn);
   const teams = useTeams(teamsOn);

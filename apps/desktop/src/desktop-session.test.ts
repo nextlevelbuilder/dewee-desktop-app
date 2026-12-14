@@ -452,6 +452,34 @@ describe("desktop session", () => {
       (relay, signal) => relay.connector({ workspaceId: "ws_acme", connectorId: "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
     ],
     ["installed", "client_installed", (relay, signal) => relay.installed({ workspaceId: "ws_acme", kind: "skill" }, { signal })],
+    ["approvals", "client_approvals", (relay, signal) => relay.approvals({ workspaceId: "ws_acme", scope: "mine" }, { signal })],
+    [
+      "approval",
+      "client_approval",
+      (relay, signal) => relay.approval({ workspaceId: "ws_acme", approvalId: "exec-1", scope: "mine" }, { signal }),
+    ],
+    ["work tasks", "client_work_tasks", (relay, signal) => relay.workTasks("ws_acme", { signal })],
+    [
+      "work task",
+      "client_work_task",
+      (relay, signal) => relay.workTask({ workspaceId: "ws_acme", taskId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    ["teams", "client_teams", (relay, signal) => relay.teams("ws_acme", { signal })],
+    [
+      "team tasks",
+      "client_team_tasks",
+      (relay, signal) => relay.teamTasks({ workspaceId: "ws_acme", teamId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    [
+      "team task",
+      "client_team_task",
+      (relay, signal) =>
+        relay.teamTask(
+          { workspaceId: "ws_acme", teamId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", taskId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" },
+          { signal },
+        ),
+    ],
+    ["run timeline", "client_run_timeline", (relay, signal) => relay.runTimeline({ workspaceId: "ws_acme", runId: "run-1" }, { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -960,6 +988,132 @@ describe("desktop chat over the relay", () => {
   });
 
   const RECONNECT_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+  const APPROVAL = {
+    id: "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa",
+    external_id: "exec-1",
+    command_summary: "Deploy",
+    command: "deploy",
+    command_hash: "sha256:a",
+    status: "pending",
+    created_at: 1_765_000_000,
+    expires_at: 1_765_003_600,
+    expired: false,
+    actionable: true,
+    approve_allowed: true,
+  };
+
+  it("reads a decider's approvals workspace-wide, and a member's own read only after the server refuses the wider read", async () => {
+    const forbidden = reject({
+      code: "PERMISSION_DENIED",
+      message: "",
+      details: { relay_code: "workspace_approvals_forbidden", status: 403 },
+    });
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: (args) =>
+        (args?.request as { scope?: string } | undefined)?.scope === "workspace" ? forbidden() : { approvals: [APPROVAL], total: 1 },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const { pending } = await transport.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending).toEqual([
+      expect.objectContaining({ id: "exec-1", commandHash: "sha256:a", canDecide: false, expiresAt: 1_765_003_600_000 }),
+    ]);
+    expect(host.calls.filter((c) => c.command === "client_approvals").map((c) => c.args?.request)).toEqual([
+      { workspaceId: "ws_acme", scope: "workspace" },
+      { workspaceId: "ws_acme", scope: "mine" },
+    ]);
+  });
+
+  it("decides through the host as a side effect: one command, the reviewed hash, the key, no request id", async () => {
+    const host = fakeHost({ auth_session: ready(), client_approval_decide: () => ({ approval: { ...APPROVAL, status: "denied" } }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const answer = await transport.request("exec.approval.deny", {
+      id: "exec-1",
+      commandHash: "sha256:a",
+      reason: " not now ",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    expect(answer).toMatchObject({ resolved: true });
+    expect(host.calls.filter((c) => c.command === "client_approval_decide")).toEqual([
+      {
+        command: "client_approval_decide",
+        args: {
+          request: {
+            workspaceId: "ws_acme",
+            approvalId: "exec-1",
+            decision: "deny",
+            commandHash: "sha256:a",
+            reason: "not now",
+            idempotencyKey: RECONNECT_KEY,
+          },
+        },
+      },
+    ]);
+    for (const params of [
+      { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY },
+      { id: "..", commandHash: "sha256:a", reason: "x", idempotencyKey: RECONNECT_KEY },
+      { id: "exec-1", reason: "x", idempotencyKey: RECONNECT_KEY },
+      { id: "exec-1", commandHash: "sha256:a", reason: "x", idempotencyKey: "retry-1" },
+    ]) {
+      await expect(transport.request("exec.approval.deny", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_approval_decide")).toHaveLength(1);
+  });
+
+  it("hands a decision conflict on with its reason code", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approval_decide: reject({
+        code: "FAILED_PRECONDITION",
+        message: "",
+        details: { relay_code: "approval_conflict", status: 409, reason: "already_decided" },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const refused = await transport
+      .request("exec.approval.approve", { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY })
+      .catch((e: unknown) => e);
+    expect(refused).toMatchObject({ details: { relay_code: "approval_conflict", reason: "already_decided" } });
+  });
+
+  it("maps the person's tasks, team tasks and run steps, and checks ids before asking the host", async () => {
+    const task = { id: DOC, subject: "Report", status: "running", display_state: "working", agent_key: "writer", progress_percent: 10 };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_work_tasks: () => ({ tasks: [task], has_more: false }),
+      client_team_tasks: () => ({ tasks: [{ id: DOC, identifier: "T-1", subject: "x", status: "in_progress" }] }),
+      client_run_timeline: () => ({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call", created_at: "t" }], has_more: false }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("native_task.list", { limit: 100 })).toEqual({
+      tasks: [expect.objectContaining({ task_id: DOC, parent_agent_key: "writer" })],
+    });
+    expect(await transport.request("teams.tasks.list", { teamId: DOC })).toEqual({
+      tasks: [expect.objectContaining({ id: DOC, team_id: DOC })],
+    });
+    expect(await transport.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
+      items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "t" }],
+    });
+    expect(host.calls.find((c) => c.command === "client_run_timeline")?.args?.request).toEqual({
+      workspaceId: "ws_acme",
+      runId: "run-1",
+      limit: 200,
+    });
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["native_task.get", { taskId: "abc" }],
+      ["teams.tasks.list", { teamId: "../x" }],
+      ["run.timeline.get", { runId: ".." }],
+    ] as const) {
+      await expect(transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.length).toBe(before);
+    // Stopping a task is not relayed.
+    await expect(transport.request("native_task.stop", { taskId: DOC })).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
+  });
 
   it("reconnects a connector through the host as a side effect: one command, the key, no request id", async () => {
     const link = `https://dewee.acme.example/workspaces/ws_acme/mcp/${DOC}?tab=credentials`;

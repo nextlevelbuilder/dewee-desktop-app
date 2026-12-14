@@ -82,7 +82,12 @@ async function stopTask() {
 }
 
 function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
-  return renderScreen(McpTaskScreen, { path: "/tasks/task-1", pattern: "/tasks/:taskId", capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" }, handlers });
+  return renderScreen(McpTaskScreen, {
+    path: "/tasks/task-1",
+    pattern: "/tasks/:taskId",
+    capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
+    handlers,
+  });
 }
 
 /**

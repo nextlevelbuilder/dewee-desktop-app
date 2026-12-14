@@ -2605,7 +2605,8 @@ describe("sign-out", () => {
 describe("work group relay (approvals, own tasks, team tasks, run timelines)", () => {
   const W = "/api/client/v1/workspaces/ws_1";
   const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
-  const get = (c: { session: string }, path: string) => req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const get = (c: { session: string }, path: string) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
   const decide = (c: { session: string; csrf: string }, path: string, raw: string, headers: Record<string, string> = {}) =>
     req(`/bff/api/workspaces/ws_1/${path}`, {
       method: "POST",
@@ -2681,7 +2682,10 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
 
   it("passes a conflict through as the upstream answered it", async () => {
     const h = createHarness();
-    const conflict = { error: { code: "approval_conflict", message: "Already decided.", details: { reason: "already_decided" } }, approval: {} };
+    const conflict = {
+      error: { code: "approval_conflict", message: "Already decided.", details: { reason: "already_decided" } },
+      approval: {},
+    };
     h.upstream.routes.set(`POST ${W}/approvals/exec-abc/approve`, () => Response.json(conflict, { status: 409 }));
     const c = await signIn(h);
     const res = await handle(decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" })), h.deps);

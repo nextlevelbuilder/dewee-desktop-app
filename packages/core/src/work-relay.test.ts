@@ -50,10 +50,26 @@ describe("work route rules", () => {
   });
 
   it("rebuilds only known, single, well-formed query keys", () => {
-    expect(workQuery([["scope", "workspace"], ["status", "pending"]], APPROVALS_QUERY)).toBe("?scope=workspace&status=pending");
+    expect(
+      workQuery(
+        [
+          ["scope", "workspace"],
+          ["status", "pending"],
+        ],
+        APPROVALS_QUERY,
+      ),
+    ).toBe("?scope=workspace&status=pending");
     expect(workQuery([], APPROVALS_QUERY)).toBe("");
     expect(workQuery([["scope", "all"]], APPROVALS_QUERY)).toBeNull();
-    expect(workQuery([["scope", "mine"], ["scope", "mine"]], APPROVALS_QUERY)).toBeNull();
+    expect(
+      workQuery(
+        [
+          ["scope", "mine"],
+          ["scope", "mine"],
+        ],
+        APPROVALS_QUERY,
+      ),
+    ).toBeNull();
     expect(workQuery([["limit", "101"]], APPROVALS_QUERY)).toBeNull();
     expect(workQuery([["mine", "false"]], TASKS_QUERY)).toBeNull();
     expect(workQuery([["__proto__", "x"]], TASKS_QUERY)).toBeNull();
@@ -115,16 +131,25 @@ describe("work answers", () => {
   });
 
   it("maps the person's tasks, team tasks and run steps to the shapes the screens read", () => {
-    const task = { id: TASK, subject: "Weekly report", status: "running", display_state: "working", agent_key: "writer", progress_percent: 40 };
+    const task = {
+      id: TASK,
+      subject: "Weekly report",
+      status: "running",
+      display_state: "working",
+      agent_key: "writer",
+      progress_percent: 40,
+    };
     expect(mapNativeTaskList({ tasks: [task, { id: "nope" }], has_more: false }).tasks).toEqual([
       expect.objectContaining({ task_id: TASK, parent_agent_key: "writer", progress_percent: 40 }),
     ]);
     expect(mapNativeTaskOne({ task })).toMatchObject({ task_id: TASK });
     expect(mapNativeTaskOne({})).toEqual({});
-    expect(mapWorkTeamTasks({ tasks: [{ id: TASK, identifier: "T-1", subject: "x", status: "in_progress" }] }, KEY).tasks[0]).toMatchObject({
-      id: TASK,
-      team_id: KEY,
-    });
+    expect(mapWorkTeamTasks({ tasks: [{ id: TASK, identifier: "T-1", subject: "x", status: "in_progress" }] }, KEY).tasks[0]).toMatchObject(
+      {
+        id: TASK,
+        team_id: KEY,
+      },
+    );
     expect(mapRunTimeline({ items: [{ id: "i1", seq: 1, type: "tool_call", tool_name: "search", created_at: "t" }, { seq: 2 }] })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", tool_name: "search", created_at: "t" }],
     });

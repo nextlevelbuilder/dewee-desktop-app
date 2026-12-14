@@ -622,7 +622,14 @@ async function workOperation(
     if (raw instanceof Response) return raw;
     const body = approvalDecisionBody(sub, raw);
     if (!body) return badRequest();
-    return { name: `approval.${sub}`, method: "POST", upstreamPath: `${path}/${sub}`, body: { ...body }, idempotencyKey: key, stream: false };
+    return {
+      name: `approval.${sub}`,
+      method: "POST",
+      upstreamPath: `${path}/${sub}`,
+      body: { ...body },
+      idempotencyKey: key,
+      stream: false,
+    };
   }
   if (group === "tasks") {
     if (parts.length === 3) return workRead(method, search, TASKS_QUERY, "tasks", `${base}/tasks`);

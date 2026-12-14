@@ -110,6 +110,16 @@ pub struct State {
     pub reconnect_link: Option<String>,
     /// Each reconnect as it arrived: its route, its `Idempotency-Key` and its body.
     pub reconnects: Vec<(String, Option<String>, String)>,
+    /// The route and query of each work group read (approvals, tasks, teams, timelines).
+    pub work_reads: Vec<String>,
+    /// The person decides approvals (a workspace owner or admin who manages tasks); otherwise
+    /// the workspace-wide approvals read and every decision answer 403
+    /// `workspace_approvals_forbidden`.
+    pub approvals_decider: bool,
+    /// A decision answers 409 `approval_conflict` with this `details.reason` when set.
+    pub approval_conflict: Option<String>,
+    /// Each decision as it arrived: its route, its `Idempotency-Key` and its body.
+    pub decisions: Vec<(String, Option<String>, String)>,
     /// The server check's answer (`GET /api/client/v1/meta`); None answers 404, as a server
     /// without it.
     pub meta: Option<Value>,
@@ -280,6 +290,10 @@ impl FakeServer {
                 reconnect_admin: true,
                 reconnect_link: None,
                 reconnects: Vec::new(),
+                work_reads: Vec::new(),
+                approvals_decider: true,
+                approval_conflict: None,
+                decisions: Vec::new(),
                 meta: None,
                 meta_page: None,
                 meta_reads: Vec::new(),
@@ -353,7 +367,7 @@ impl FakeServer {
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").map(String::as_str)
-                == Some("workspaces chat computer usage knowledge activity connectors");
+                == Some("workspaces chat computer work usage knowledge activity connectors");
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -808,6 +822,78 @@ impl FakeServer {
                     }
                     _ => respond(stream, 404, &error("not_found", "Not found.")).await,
                 }
+            }
+            // The work group, shaped as the server answers: a decider reads the workspace's
+            // approvals and decides (403 `workspace_approvals_forbidden` otherwise); a decision
+            // needs an `Idempotency-Key` and `command_hash`, and answers the decided approval or
+            // the set conflict. The other reads answer an empty page.
+            ("POST", Some(t))
+                if t.starts_with("approvals/")
+                    && (t.ends_with("/approve") || t.ends_with("/deny")) =>
+            {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                if !self.with(|s| s.approvals_decider) {
+                    let only = "Only a workspace owner or admin can decide approvals.";
+                    return respond(stream, 403, &error("workspace_approvals_forbidden", only))
+                        .await;
+                }
+                let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                if key.is_none() || !asked["command_hash"].is_string() {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                if let Some(reason) = self.with(|s| s.approval_conflict.clone()) {
+                    let conflict = json!({ "error": { "code": "approval_conflict", "message": "Someone else decided it.", "details": { "reason": reason } }, "approval": { "id": "apv-1", "status": "approved" } });
+                    return respond(stream, 409, &conflict).await;
+                }
+                let status = if t.ends_with("/approve") {
+                    "approved"
+                } else {
+                    "denied"
+                };
+                respond(
+                    stream,
+                    200,
+                    &json!({ "approval": { "id": "apv-1", "status": status } }),
+                )
+                .await
+            }
+            ("GET", Some(t))
+                if t == "approvals"
+                    || t.starts_with("approvals/")
+                    || t == "tasks"
+                    || t.starts_with("tasks/")
+                    || t == "teams"
+                    || t.starts_with("teams/")
+                    || t.starts_with("runs/") =>
+            {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                if t.starts_with("approvals")
+                    && query.contains("scope=workspace")
+                    && !self.with(|s| s.approvals_decider)
+                {
+                    let only =
+                        "Only a workspace owner or admin can read the workspace's approvals.";
+                    return respond(stream, 403, &error("workspace_approvals_forbidden", only))
+                        .await;
+                }
+                let approval = json!({ "id": "apv-1", "external_id": "exec-1", "command_summary": "Deploy", "command_hash": "sha256:a", "status": "pending", "created_at": 1_765_000_000, "expires_at": 1_765_003_600, "expired": false, "actionable": true });
+                let answer = match t {
+                    "approvals" => json!({ "approvals": [approval], "total": 1 }),
+                    _ if t.starts_with("approvals/") => json!({ "approval": approval }),
+                    "tasks" => json!({ "tasks": [], "has_more": false }),
+                    "teams" => json!({ "teams": [] }),
+                    _ if t.starts_with("runs/") => {
+                        json!({ "run_id": "run-1", "items": [], "has_more": false })
+                    }
+                    _ => json!({ "tasks": [] }),
+                };
+                respond(stream, 200, &answer).await
             }
             // The reconnect, shaped as the server answers: a workspace owner or admin only (403
             // `forbidden` otherwise), an `Idempotency-Key` of 1 to 128 printable characters and

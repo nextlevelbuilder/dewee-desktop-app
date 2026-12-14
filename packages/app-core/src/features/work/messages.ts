@@ -82,8 +82,7 @@ export const workMessages = defineMessages({
     "staleWhy.expired": "It expired before your decision arrived.",
     "staleWhy.changed": "The command changed after you reviewed it. Check it again before deciding.",
     readOnlyTitle: "Waiting for a decision",
-    readOnlyBody:
-      "You asked for this. A workspace owner or admin who manages tasks decides it, and you'll see the outcome here.",
+    readOnlyBody: "You asked for this. A workspace owner or admin who manages tasks decides it, and you'll see the outcome here.",
     "refusedWhy.membership": "Reason: your access to this workspace was removed.",
     "refusedWhy.invalid": "Reason: Dewee couldn't take the decision as sent. The request may have changed.",
     "refusedWhy.unsupported": "Reason: this Dewee server doesn't offer deciding requests from this app.",

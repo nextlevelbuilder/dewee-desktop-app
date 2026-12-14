@@ -177,6 +177,29 @@ export interface ClientRelay {
   connectorReconnect(request: { workspaceId: string; connectorId: string; idempotencyKey: string }): Promise<unknown>;
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
+   * The work group, each id checked by the host as one path segment: approvals read as `scope`
+   * says (`workspace` for a decider, otherwise `mine`), always the pending ones; one approval;
+   * a decision (a side effect under the person's one key, `decision` `approve` or `deny`); this
+   * person's own tasks; teams and team tasks (team management only); and one run's steps. The
+   * server's JSON is returned unchanged.
+   */
+  approvals(request: { workspaceId: string; scope: string }, options?: ReadOptions): Promise<unknown>;
+  approval(request: { workspaceId: string; approvalId: string; scope: string }, options?: ReadOptions): Promise<unknown>;
+  approvalDecide(request: {
+    workspaceId: string;
+    approvalId: string;
+    decision: "approve" | "deny";
+    commandHash: string;
+    reason?: string;
+    idempotencyKey: string;
+  }): Promise<unknown>;
+  workTasks(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  workTask(request: { workspaceId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
+  teams(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  teamTasks(request: { workspaceId: string; teamId: string }, options?: ReadOptions): Promise<unknown>;
+  teamTask(request: { workspaceId: string; teamId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
+  runTimeline(request: { workspaceId: string; runId: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
    */
@@ -554,6 +577,15 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     connector: (request, options) => read("client_connector", { request }, options?.signal),
     connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
+    approvals: (request, options) => read("client_approvals", { request }, options?.signal),
+    approval: (request, options) => read("client_approval", { request }, options?.signal),
+    approvalDecide: (request) => relay("client_approval_decide", { request }),
+    workTasks: (workspaceId, options) => read("client_work_tasks", { workspaceId }, options?.signal),
+    workTask: (request, options) => read("client_work_task", { request }, options?.signal),
+    teams: (workspaceId, options) => read("client_teams", { workspaceId }, options?.signal),
+    teamTasks: (request, options) => read("client_team_tasks", { request }, options?.signal),
+    teamTask: (request, options) => read("client_team_task", { request }, options?.signal),
+    runTimeline: (request, options) => read("client_run_timeline", { request }, options?.signal),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,

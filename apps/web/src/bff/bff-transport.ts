@@ -46,9 +46,9 @@ import {
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
+  mapWorkTeams,
   mapWorkTeamTask,
   mapWorkTeamTasks,
-  mapWorkTeams,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
@@ -347,7 +347,8 @@ export class BffTransport implements Transport {
       // workspace's pending approvals for a decider, otherwise the ones they asked for, read only.
       case "exec.approval.list": {
         const ws = await this.workspacePath(fresh);
-        const read = (scope: string) => this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=100`, undefined, signal);
+        const read = (scope: string) =>
+          this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=100`, undefined, signal);
         return (await readApprovalsAs(read, mapApprovalList)) as T;
       }
       case "exec.approval.get": {

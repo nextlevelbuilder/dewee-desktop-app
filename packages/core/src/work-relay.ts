@@ -22,6 +22,7 @@ const list = (v: unknown, key: string): unknown[] => (isRec(v) && Array.isArray(
 /** The relay's times are epoch seconds; the screens read epoch milliseconds. 0 (unset) stays 0. */
 const ms = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v * 1000 : 0);
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const nonNull = <T>(v: T | null): T[] => (v === null ? [] : [v]);
 
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
@@ -128,7 +129,7 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
 
 /** An approvals page as the Gateway's `{pending}` list the screens read. */
 export function mapApprovalList(raw: unknown, canDecide: boolean): { pending: Record<string, unknown>[] } {
-  return { pending: list(raw, "approvals").flatMap((a) => mapApproval(a, canDecide) ?? []) };
+  return { pending: list(raw, "approvals").flatMap((a) => nonNull(mapApproval(a, canDecide))) };
 }
 
 /** One approval (`{approval}`), or null when the answer is not one. */
@@ -152,7 +153,10 @@ export function mapApprovalDecision(kind: ApprovalDecisionKind, raw: unknown): {
  * refuses it with `workspace_approvals_forbidden`, and the approvals they asked for are read
  * instead, marked as not theirs to decide. Any other failure is the caller's.
  */
-export async function readApprovalsAs<T>(read: (scope: ApprovalScope) => Promise<unknown>, map: (raw: unknown, canDecide: boolean) => T): Promise<T> {
+export async function readApprovalsAs<T>(
+  read: (scope: ApprovalScope) => Promise<unknown>,
+  map: (raw: unknown, canDecide: boolean) => T,
+): Promise<T> {
   try {
     return map(await read("workspace"), true);
   } catch (error) {
@@ -179,7 +183,7 @@ function mapNativeTask(raw: unknown): Record<string, unknown> | null {
 }
 
 export function mapNativeTaskList(raw: unknown): { tasks: Record<string, unknown>[] } {
-  return { tasks: list(raw, "tasks").flatMap((t) => mapNativeTask(t) ?? []) };
+  return { tasks: list(raw, "tasks").flatMap((t) => nonNull(mapNativeTask(t))) };
 }
 
 /** One task (`{task}`) as the native task itself, or an empty object the screen reads as unreadable. */
@@ -212,7 +216,7 @@ function mapTeamTask(raw: unknown, teamId: string): Record<string, unknown> | nu
 }
 
 export function mapWorkTeamTasks(raw: unknown, teamId: string): { tasks: Record<string, unknown>[] } {
-  return { tasks: list(raw, "tasks").flatMap((t) => mapTeamTask(t, teamId) ?? []) };
+  return { tasks: list(raw, "tasks").flatMap((t) => nonNull(mapTeamTask(t, teamId))) };
 }
 
 export function mapWorkTeamTask(raw: unknown, teamId: string): { task: Record<string, unknown> | null } {

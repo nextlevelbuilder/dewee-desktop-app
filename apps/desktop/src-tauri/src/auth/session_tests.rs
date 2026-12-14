@@ -25,12 +25,14 @@ use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
     console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
-    unless_cancelled, AbortRequest, AccountView, ActivityRequest, AuthError, AuthFailure,
-    ClientError, ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host,
-    InstalledRequest, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
-    KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView, RunStatusRequest,
+    unless_cancelled, AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest,
+    ApprovalRequest, ApprovalsRequest, AuthError, AuthFailure, ClientError,
+    ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
     SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
-    TraceRequest, UsageRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -4435,4 +4437,228 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
     assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+}
+
+const DECISION_KEY: &str = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";
+const WORK_UUID: &str = "5d0c2a9e-7b1f-4e3a-8c6d-0f9e8d7c6b5a";
+
+fn decision(id: &str, kind: &str, reason: Option<&str>) -> ApprovalDecisionRequest {
+    ApprovalDecisionRequest {
+        workspace_id: "ws_acme".into(),
+        approval_id: id.into(),
+        decision: kind.into(),
+        command_hash: "sha256:a".into(),
+        reason: reason.map(str::to_owned),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let ws = |scope: &str| ApprovalsRequest {
+        workspace_id: "ws_acme".into(),
+        scope: scope.into(),
+    };
+    let list = h.manager.approvals(&ws("workspace"), None).await.unwrap();
+    assert_eq!(list["approvals"][0]["external_id"], json!("exec-1"));
+    let one = ApprovalRequest {
+        workspace_id: "ws_acme".into(),
+        approval_id: "exec-1".into(),
+        scope: "mine".into(),
+    };
+    h.manager.approval(&one, None).await.unwrap();
+    h.manager.work_tasks("ws_acme", None).await.unwrap();
+    let task = WorkTaskRequest {
+        workspace_id: "ws_acme".into(),
+        task_id: WORK_UUID.into(),
+    };
+    h.manager.work_task(&task, None).await.unwrap();
+    h.manager.teams("ws_acme", None).await.unwrap();
+    let team_tasks = TeamTasksRequest {
+        workspace_id: "ws_acme".into(),
+        team_id: WORK_UUID.into(),
+    };
+    h.manager.team_tasks(&team_tasks, None).await.unwrap();
+    let team_task = TeamTaskRequest {
+        workspace_id: "ws_acme".into(),
+        team_id: WORK_UUID.into(),
+        task_id: WORK_UUID.into(),
+    };
+    h.manager.team_task(&team_task, None).await.unwrap();
+    let timeline = RunTimelineRequest {
+        workspace_id: "ws_acme".into(),
+        run_id: "run-1".into(),
+        limit: Some(200),
+    };
+    h.manager.run_timeline(&timeline, None).await.unwrap();
+    let base = "/api/client/v1/workspaces/ws_acme";
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![
+            format!("{base}/approvals?scope=workspace&status=pending&limit=100"),
+            format!("{base}/approvals/exec-1?scope=mine"),
+            format!("{base}/tasks?mine=true&limit=100"),
+            format!("{base}/tasks/{WORK_UUID}"),
+            format!("{base}/teams"),
+            format!("{base}/teams/{WORK_UUID}/tasks?filter=all&limit=100"),
+            format!("{base}/teams/{WORK_UUID}/tasks/{WORK_UUID}"),
+            format!("{base}/runs/run-1/timeline?limit=200"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    assert_eq!(
+        code(h.manager.approvals(&ws("all"), None).await),
+        "INVALID_REQUEST"
+    );
+    for id in ["", ".", "..", "a/b", "a b", " exec-1", &"x".repeat(101)] {
+        let bad = ApprovalRequest {
+            approval_id: id.into(),
+            ..ApprovalRequest {
+                workspace_id: "ws_acme".into(),
+                approval_id: String::new(),
+                scope: "mine".into(),
+            }
+        };
+        assert_eq!(
+            code(h.manager.approval(&bad, None).await),
+            "INVALID_REQUEST",
+            "{id:?}"
+        );
+    }
+    for id in ["abc", "../teams", &format!(" {WORK_UUID}")] {
+        let bad = WorkTaskRequest {
+            workspace_id: "ws_acme".into(),
+            task_id: id.into(),
+        };
+        assert_eq!(
+            code(h.manager.work_task(&bad, None).await),
+            "INVALID_REQUEST",
+            "{id:?}"
+        );
+    }
+    for (run, limit) in [
+        ("..", None),
+        ("a/b", None),
+        ("run-1", Some(0)),
+        ("run-1", Some(500)),
+    ] {
+        let bad = RunTimelineRequest {
+            workspace_id: "ws_acme".into(),
+            run_id: run.into(),
+            limit,
+        };
+        assert_eq!(
+            code(h.manager.run_timeline(&bad, None).await),
+            "INVALID_REQUEST",
+            "{run:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_may_not_decide_gets_the_servers_refusal_code_for_the_workspace_read() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.approvals_decider = false);
+    let read = ApprovalsRequest {
+        workspace_id: "ws_acme".into(),
+        scope: "workspace".into(),
+    };
+    let refused = h.manager.approvals(&read, None).await.unwrap_err();
+    assert_eq!(refused.code, "PERMISSION_DENIED");
+    assert_eq!(
+        refused.details.as_ref().unwrap()["relay_code"],
+        json!("workspace_approvals_forbidden")
+    );
+    // A decision is refused the same way, sent once.
+    let denied = h
+        .manager
+        .approval_decide(&decision("exec-1", "approve", None))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_reason() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h
+        .manager
+        .approval_decide(&decision("exec-1", "deny", Some("  not now  ")))
+        .await
+        .unwrap();
+    assert_eq!(answer["approval"]["status"], json!("denied"));
+    let route = "/api/client/v1/workspaces/ws_acme/approvals/exec-1/deny".to_string();
+    let sent = h.server.with(|s| s.decisions.clone());
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, route);
+    assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+    let body: Value = serde_json::from_str(&sent[0].2).unwrap();
+    assert_eq!(
+        body,
+        json!({ "command_hash": "sha256:a", "reason": "not now" })
+    );
+
+    // Someone else decided first: the conflict keeps its reason code, and is not sent again.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.approval_conflict = Some("already_decided".into());
+    });
+    let conflict = h
+        .manager
+        .approval_decide(&decision("exec-1", "approve", None))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, "FAILED_PRECONDITION");
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("approval_conflict"));
+    assert_eq!(details["reason"], json!("already_decided"));
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+
+    // A reason code the client does not know is dropped, never the server's text passed on.
+    h.server
+        .with(|s| s.approval_conflict = Some("Someone else did it".into()));
+    let unknown = h
+        .manager
+        .approval_decide(&decision("exec-1", "approve", None))
+        .await
+        .unwrap_err();
+    assert!(unknown.details.unwrap().get("reason").is_none());
+
+    // A value outside the shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        decision("exec-1", "deny", None),
+        decision("exec-1", "deny", Some("   ")),
+        decision("exec-1", "always", None),
+        decision("..", "approve", None),
+        decision("exec-1", "deny", Some("bad\u{0}")),
+        decision("exec-1", "deny", Some(&"x".repeat(1001))),
+        ApprovalDecisionRequest {
+            command_hash: String::new(),
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            command_hash: "has space".into(),
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            idempotency_key: "retry-1".into(),
+            ..decision("exec-1", "approve", None)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.approval_decide(&bad).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
 }

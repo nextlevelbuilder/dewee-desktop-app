@@ -323,7 +323,11 @@ describe("task stop flow", () => {
     const second = parseNativeTask({ ...TASK, task_id: "task-2", subject: "Price check" });
     if (!first || !second) throw new Error("test tasks must parse");
     openStopHarness.task = first;
-    renderScreen(OpenStopDialog, { path: "/tasks/task-1", capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" }, handlers: { "native_task.stop": stop } });
+    renderScreen(OpenStopDialog, {
+      path: "/tasks/task-1",
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
+      handlers: { "native_task.stop": stop },
+    });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel task" }));
     expect(await screen.findByText("Waiting for Dewee to confirm…")).toBeTruthy();
     act(() => openStopHarness.handOver(second));

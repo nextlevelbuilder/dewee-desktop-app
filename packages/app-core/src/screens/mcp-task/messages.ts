@@ -13,7 +13,8 @@ export const mcpTaskMessages = defineMessages({
     notFound: "Task not found",
     notFoundBody: "It may have been removed, or you may not have access to it.",
     cancelOffNotRunning: "Only a running task can be cancelled.",
-    cancelOffUnserved: "Cancelling a task from this app isn't available on this Dewee server yet. Ask the agent in its conversation to stop.",
+    cancelOffUnserved:
+      "Cancelling a task from this app isn't available on this Dewee server yet. Ask the agent in its conversation to stop.",
     tasksOffTitle: "Task details aren't available yet",
     tasksOffBody: "Your Dewee server doesn't share task status with this app yet. Ask about the task in its room.",
     openChat: "Open Chat",

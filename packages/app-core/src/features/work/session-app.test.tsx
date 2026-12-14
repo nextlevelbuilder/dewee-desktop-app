@@ -77,7 +77,10 @@ function renderApp(adapter: SignInAdapter, entries: Entry[], extra: Partial<Reco
     platform: "web",
     demo: false,
     transport,
-    capabilities: createCapabilities({ inbox: "live", approvals: "live", tasks: "live", "team-tasks": "live", "task-stop": "live" }, "gated"),
+    capabilities: createCapabilities(
+      { inbox: "live", approvals: "live", tasks: "live", "team-tasks": "live", "task-stop": "live" },
+      "gated",
+    ),
     preferences: createPreferences(memoryStorage(), "en"),
     openExternal: () => {},
   };
