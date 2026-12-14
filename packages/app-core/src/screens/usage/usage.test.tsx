@@ -4,6 +4,7 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
+import { usageMessages } from "./messages";
 
 afterEach(cleanup);
 
@@ -245,5 +246,37 @@ describe("Usage screen outside demo builds", () => {
     expectSwitchedOff(edit, request);
     expectSwitchedOff(screen.getByRole("button", { name: "Edit: Per agent per day" }), request);
     expect(request.mock.calls.every(([method]) => method === "usage.summary" || method === "quota.usage")).toBe(true);
+  });
+});
+
+describe("Usage screen pricing line", () => {
+  const EN = "One license per workspace. AI model costs go through your own provider.";
+  const VI = "Một giấy phép cho mỗi workspace. Chi phí mô hình AI trả qua nhà cung cấp của bạn.";
+
+  it("states the owner's neutral line in both catalogs, and the old headline in neither", () => {
+    expect(usageMessages.en.licenseLine).toBe(EN);
+    expect(usageMessages.vi.licenseLine).toBe(VI);
+    for (const catalog of [usageMessages.en, usageMessages.vi]) {
+      const text = Object.values(catalog).join("\n");
+      expect(text).not.toMatch(/pay for accepted work/i);
+      expect(text).not.toMatch(/not tokens/i);
+    }
+  });
+
+  it("shows the line under the title in each language, beside the period's numbers", async () => {
+    show({ "usage.summary": () => ({ spent: 10, currency: "USD" }), "quota.usage": quota });
+    expect(await screen.findByText(EN)).toBeTruthy();
+    cleanup();
+    renderScreen(<UsageScreen />, {
+      locale: "vi",
+      handlers: { "usage.summary": () => ({ spent: 1, currency: "USD" }), "quota.usage": quota },
+    });
+    expect(await screen.findByText(VI)).toBeTruthy();
+  });
+
+  it("shows the line even when the usage read fails, since it comes from no server number", async () => {
+    show({ "usage.summary": () => ({ data: "x" }), "quota.usage": quota });
+    await screen.findByText("Couldn't load this");
+    expect(screen.getByText(EN)).toBeTruthy();
   });
 });
