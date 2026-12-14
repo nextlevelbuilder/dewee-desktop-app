@@ -683,7 +683,7 @@ describe("desktop chat over the relay", () => {
         periodStart: "2026-12-01T00:00:00Z",
         breakdown: [{ id: "a1", kind: "agent", amount: 4, label: "Lan Bot" }],
       });
-      expect(await transport.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: null });
+      expect(await transport.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: null, caps: [] });
       expect(host.calls.find((c) => c.command === "client_usage")?.args).toEqual({
         request: { workspaceId: "ws_acme", from: "2026-12-01T00:00:00Z", to: "2026-12-12T15:04:05Z", groupBy: "agent" },
       });
@@ -691,6 +691,43 @@ describe("desktop chat over the relay", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reads a chosen period's usage through the host with the range the screen sends, and refuses half a range first", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: () => ({ from: "2026-11-01T00:00:00Z", currency: "USD", breakdown_group_by: "agent", total_cost: 7, breakdown: [] }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    expect(await transport.request("usage.summary", { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })).toEqual({
+      spent: 7,
+      currency: "USD",
+      periodStart: "2026-11-01T00:00:00Z",
+      breakdown: [],
+    });
+    expect(host.calls.filter((c) => c.command === "client_usage").map((c) => c.args)).toEqual([
+      { request: { workspaceId: "ws_acme", from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z", groupBy: "agent" } },
+    ]);
+    await expect(transport.request("usage.summary", { to: "2026-12-01T00:00:00Z" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.filter((c) => c.command === "client_usage")).toHaveLength(1);
+  });
+
+  it("hands the host's refusal of a range to the screen as an invalid request", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: reject({ code: "INVALID_REQUEST", message: "Not valid.", details: { relay_code: "invalid_request" } }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    const err = await transport
+      .request("usage.summary", { from: "2024-01-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })
+      .catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind: "invalid", retryable: false });
   });
 
   it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
