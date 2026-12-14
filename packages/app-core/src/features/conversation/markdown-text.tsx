@@ -401,8 +401,8 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
               {render(label, depth + 1)}
             </a>
           ) : (
-            // Not a link here: its label as plain text, never its target (it may hold a file token).
-            <Fragment key={key}>{plain(refusedLabel(m[3] ?? "", m[4]), k++)}</Fragment>
+            // Not a link here: its label, formatted as any text is, never its target (it may hold a file token).
+            <Fragment key={key}>{render(refusedLabel(m[3] ?? "", m[4]), depth + 1)}</Fragment>
           ),
         );
       } else if (m[5] ?? m[6]) out.push(<strong key={key}>{render((m[5] ?? m[6]) as string, depth + 1)}</strong>);

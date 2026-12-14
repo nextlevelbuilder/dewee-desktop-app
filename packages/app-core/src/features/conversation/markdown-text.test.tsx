@@ -140,6 +140,16 @@ describe("agent markdown", () => {
     }
   });
 
+  it("keeps a refused link's label formatted, mentions included", () => {
+    const { container } = md(`[**Q3** report for @Lan](${signed}) and [\`q3.pdf\`](mailto:lan@example.com)`);
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("strong")?.textContent).toBe("Q3");
+    expect(container.querySelector("code")?.textContent).toBe("q3.pdf");
+    const mention = [...container.querySelectorAll("span")].find((s) => s.textContent === "@Lan");
+    expect(mention?.style.color).toBe("var(--accent-ink)");
+    expect(container.textContent).toBe("Q3 report for @Lan and q3.pdf");
+  });
+
   it("shows a data: image or link by its alt text or label only, never its payload", () => {
     const payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
     const { container } = md(
