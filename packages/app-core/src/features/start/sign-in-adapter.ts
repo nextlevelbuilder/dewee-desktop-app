@@ -25,6 +25,17 @@ export type LocalCopyNotice = Extract<SignedOutNotice, "local-copy-pending" | "l
 /** Which OS secure store keeps a native app's sign-in, so messages can name it. */
 export type SecureStoreKind = "keychain" | "credential-manager" | "secret-service";
 
+/**
+ * The one server a host that signs in only to its own server (`servers: "own"`) signs in to,
+ * as that host's server reports it. `kind` says who runs it: Dewee Cloud, or a self-hosted
+ * server. Display only; the host's server stays the authority on where sign-in goes.
+ */
+export interface OwnServer {
+  origin: string;
+  host: string;
+  kind: ServerChoice["kind"];
+}
+
 /** The host's view of the session. Display identity only, never a token. */
 export type SignInSession = { status: "signed-out"; notice?: SignedOutNotice } | { status: "signed-in"; account: SignedInAccount };
 
@@ -47,6 +58,11 @@ export interface SignInAdapter {
    * refuses any other server; this only keeps the screen from offering one.
    */
   readonly servers?: "any" | "own";
+  /**
+   * With `servers: "own"`, the server that is, so the sign-in screen names it instead of the
+   * Dewee Cloud this build was made for. Unset: the screen describes this build's Dewee Cloud.
+   */
+  readonly ownServer?: OwnServer;
   /** Check a server: reachable, version and the minimum this app needs, supported sign-in method. */
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**

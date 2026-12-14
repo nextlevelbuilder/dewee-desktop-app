@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DESKTOP_RELEASES_URL } from "../../features/start/build-info";
 import { startDemo } from "../../features/start/demo-registry";
-import type { SignInAdapter } from "../../features/start/sign-in-adapter";
+import type { OwnServer, SignInAdapter } from "../../features/start/sign-in-adapter";
 import { DEWEE_CLOUD_ORIGIN } from "../../features/start/sign-in-flow";
 import {
   createFakeAdapter,
@@ -302,6 +302,88 @@ describe("a host that signs in only to its own server", () => {
         expect(screen.getByRole("textbox", { name: "Server address" })).toBeTruthy();
       });
     }
+  }
+});
+
+describe("a host that names its own server", () => {
+  const SELF: OwnServer = { origin: "https://dewee.acme.example", host: "dewee.acme.example", kind: "self-hosted" };
+  const CLOUD: OwnServer = { origin: "https://app.dewee.sh", host: "app.dewee.sh", kind: "cloud" };
+  const OWN_ONLY_EN =
+    "Using a self-hosted Dewee server? This web app signs in only to its own server. Open your server's own web address, or use Dewee Desktop.";
+  const ownOnlyNote = (text: string) => screen.queryByText((_, el) => el?.tagName === "P" && el.textContent === text);
+
+  it("names a self-hosted server and sends the person nowhere else", async () => {
+    const begin = vi.fn<SignInAdapter["begin"]>((_server, { onWaiting }) => {
+      onWaiting(Date.now() + 60_000);
+      return new Promise(() => {});
+    });
+    const { adapter } = createFakeAdapter({ servers: "own", ownServer: SELF, begin });
+    const { runtime } = createTestRuntime({ demo: false, platform: "web" });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    expect(primaryLabels()).toEqual(["Sign in to dewee.acme.example"]);
+    expect(screen.getByText("dewee.acme.example · self-hosted Dewee server")).toBeTruthy();
+    expect(screen.getByText("Continues on the dewee.acme.example sign-in page. Dewee never sees your password.")).toBeTruthy();
+    expect(screen.queryByText(/managed by dewee/)).toBeNull();
+    expect(screen.queryByText(/Dewee Cloud/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continue with Dewee" })).toBeNull();
+    expect(ownOnlyNote(OWN_ONLY_EN)).toBeNull();
+    expect(screen.queryByRole("link", { name: "use Dewee Desktop" })).toBeNull();
+    expect(screen.queryByRole("button", { name: SELF_HOSTED })).toBeNull();
+    expect(screen.getByText("Sign in with your Dewee account.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in to dewee.acme.example" }));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Approve on the sign-in page for dewee.acme.example. This tab continues on its own.")).toBeTruthy();
+  });
+
+  it("says so in Vietnamese", () => {
+    const { adapter } = createFakeAdapter({ servers: "own", ownServer: SELF });
+    const { runtime } = createTestRuntime({ demo: false, platform: "web", locale: "vi" });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    expect(primaryLabels()).toEqual(["Đăng nhập vào dewee.acme.example"]);
+    expect(screen.getByText("dewee.acme.example · máy chủ Dewee tự vận hành")).toBeTruthy();
+    expect(screen.getByText("Chuyển sang trang đăng nhập của dewee.acme.example. Dewee không bao giờ thấy mật khẩu của bạn.")).toBeTruthy();
+    expect(screen.queryByText(/do dewee quản lý/)).toBeNull();
+    expect(screen.queryByText(/Dewee Cloud/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "dùng Dewee Desktop" })).toBeNull();
+  });
+
+  it("keeps the Dewee Cloud copy, with the host the server reports, when that server is Dewee Cloud", () => {
+    const { adapter } = createFakeAdapter({ servers: "own", ownServer: CLOUD });
+    const { runtime } = createTestRuntime({ demo: false, platform: "web" });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    expect(primaryLabels()).toEqual(["Continue with Dewee"]);
+    expect(screen.getByText("app.dewee.sh · managed by dewee")).toBeTruthy();
+    expect(screen.getByText("Continues on the app.dewee.sh sign-in page. Dewee never sees your password.")).toBeTruthy();
+    expect(ownOnlyNote(OWN_ONLY_EN)).toBeTruthy();
+  });
+
+  it("keeps the Dewee Cloud copy in Vietnamese", () => {
+    const { adapter } = createFakeAdapter({ servers: "own", ownServer: CLOUD });
+    const { runtime } = createTestRuntime({ demo: false, platform: "web", locale: "vi" });
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    expect(primaryLabels()).toEqual(["Tiếp tục với Dewee"]);
+    expect(screen.getByText("app.dewee.sh · do dewee quản lý")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "dùng Dewee Desktop" })).toBeTruthy();
+  });
+
+  // The copy follows the adapter's capability, never the platform.
+  for (const platform of ["web", "desktop"] as const) {
+    it(`names the self-hosted own server on ${platform} too`, () => {
+      const { adapter } = createFakeAdapter({ servers: "own", ownServer: SELF });
+      const { runtime } = createTestRuntime({ demo: false, platform });
+      renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+      expect(screen.getByText("dewee.acme.example · self-hosted Dewee server")).toBeTruthy();
+      expect(ownOnlyNote(OWN_ONLY_EN)).toBeNull();
+    });
+
+    it(`ignores an own server from an adapter that can sign in to any server (${platform})`, () => {
+      const { adapter } = createFakeAdapter({ servers: "any", ownServer: SELF });
+      const { runtime } = createTestRuntime({ demo: false, platform });
+      renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+      expect(primaryLabels()).toEqual(["Continue with Dewee"]);
+      expect(screen.queryByText(/dewee\.acme\.example/)).toBeNull();
+      expect(toggle()).toBeTruthy();
+    });
   }
 });
 
