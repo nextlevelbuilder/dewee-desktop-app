@@ -238,8 +238,8 @@ export const MessageItem = memo(function MessageItem({
         {m.author.kind === "agent" && handlers.onViewSteps && isRunId(m.runId) && (
           <button
             type="button"
-            className="btn-g small"
-            style={{ marginTop: 4, padding: "2px 4px", color: "var(--accent-ink)" }}
+            className="btn-g small cv-msg-act"
+            style={{ marginTop: 4 }}
             // Every reply's button reads "View steps": its author and time tell them apart.
             aria-describedby={whoId}
             onClick={(e) => m.runId && handlers.onViewSteps?.(m.runId, e.currentTarget)}
