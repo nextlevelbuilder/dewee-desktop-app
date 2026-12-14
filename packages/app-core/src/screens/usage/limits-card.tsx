@@ -10,6 +10,7 @@ import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { usageMessages } from "./messages";
+import { formatUtcTime } from "./spend-chart";
 
 /** The run origins the server names today, by their label; any other is shown as sent. */
 const ORIGIN_LABELS: ReadonlyMap<string, "originInteractive" | "originProactive" | "originCron" | "originWorkflow" | "originEvent"> =
@@ -34,7 +35,8 @@ const shownText = (v: string) => v.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
 /**
  * Every cap the server lists, read-only: its window, what it applies to, its limit and the
  * current window's use as reported. Nothing is added up or derived: used and held for runs in
- * progress are shown apart, and a cap without a reported window says so.
+ * progress are shown apart, with when the window ends as sent, and a cap without a reported
+ * window says so.
  */
 function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origin: string | null) => string }) {
   const t = useT(usageMessages);
@@ -64,6 +66,9 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
     const held = [c.use.heldCost ? usd(c.use.heldCost) : false, c.use.heldTokens ? tokens(c.use.heldTokens) : false].filter(Boolean);
     const lines = [used.length ? t("capUsed", { used: used.join(" · ") }) : t("capUseNotReported")];
     if (held.length) lines.push(t("capHeld", { held: held.join(" · ") }));
+    // When the current window closes (exclusive), as the server sent it: the use above is this window's.
+    const ends = c.use.windowEnd ? formatUtcTime(c.use.windowEnd, locale) : undefined;
+    if (ends) lines.push(t("capResets", { time: ends }));
     return lines.join(" ");
   };
   return (

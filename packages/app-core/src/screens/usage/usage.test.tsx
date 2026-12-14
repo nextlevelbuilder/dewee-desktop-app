@@ -316,7 +316,13 @@ describe("Usage screen outside demo builds", () => {
 
   describe("caps list", () => {
     const caps = [
-      { window: "month", enabled: true, scope: [], costLimit: 80, use: { usedCost: 12.34, heldCost: 0.5, usedTokens: 10, heldTokens: 0 } },
+      {
+        window: "month",
+        enabled: true,
+        scope: [],
+        costLimit: 80,
+        use: { usedCost: 12.34, heldCost: 0.5, usedTokens: 10, heldTokens: 0, windowEnd: "2027-01-01T00:00:00Z" },
+      },
       { window: "day", enabled: true, scope: [{ kind: "agent" }], origin: "cron", costLimit: 2.5 },
       {
         window: "hour",
@@ -337,7 +343,9 @@ describe("Usage screen outside demo builds", () => {
       show({ "usage.summary": () => ({ spent: 9, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 80, caps }) });
       expect(await screen.findByText("Every spend cap, this window")).toBeTruthy();
       expect(screen.getByText("Monthly · whole workspace")).toBeTruthy();
-      expect(screen.getByText("Used: $12.34 · 10 tokens. Held for runs in progress: $0.50.")).toBeTruthy();
+      expect(
+        screen.getByText("Used: $12.34 · 10 tokens. Held for runs in progress: $0.50. This window ends 1 Jan, 00:00 UTC."),
+      ).toBeTruthy();
       expect(screen.getByText("Daily · one agent · scheduled runs")).toBeTruthy();
       expect(screen.getByText("Hourly · openai models, model gpt-x")).toBeTruthy();
       expect(screen.getByText("1,000 tokens")).toBeTruthy();
@@ -371,6 +379,7 @@ describe("Usage screen outside demo builds", () => {
         },
       });
       expect(await screen.findByText("Mọi hạn mức chi tiêu, kỳ hiện tại")).toBeTruthy();
+      expect(document.body.textContent).toContain("Kỳ này kết thúc lúc");
       expect(screen.getByText("Theo ngày · một agent · lượt chạy theo lịch")).toBeTruthy();
       expect(screen.getByText("Đang tắt")).toBeTruthy();
     });
