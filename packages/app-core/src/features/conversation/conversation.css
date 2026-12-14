@@ -388,6 +388,13 @@ label.cv-off {
   font-family: "JetBrains Mono", monospace;
   overflow-wrap: anywhere;
 }
+/* The copy outcome sits just left of the button, which keeps its name. */
+.md .md-copybox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .md pre.md-code {
   margin: 0;
   padding: 8px 10px;

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
-import { MarkdownText, safeHref } from "./markdown-text";
+import { MarkdownText, parseBlocks, safeHref } from "./markdown-text";
 import { MessageList } from "./message-list";
 import type { ChatMessage } from "./types";
 
@@ -52,7 +52,7 @@ describe("agent markdown", () => {
     expect(container.textContent).toContain("<script>alert(1)</script>");
   });
 
-  it("links only http, https and mailto, and opens them outside the app", () => {
+  it("links only http and https, and opens them outside the app", () => {
     const { container } = md("[docs](https://dewee.sh/docs) [bad](javascript:alert(1)) [data](data:text/html,x)");
     const links = container.querySelectorAll("a");
     expect(links).toHaveLength(1);
@@ -66,6 +66,35 @@ describe("agent markdown", () => {
     expect(links[0]?.getAttribute("title")).toBe("https://dewee.sh/docs");
     expect(safeHref("javascript:alert(1)")).toBeUndefined();
     expect(safeHref("/v1/files/x.png")).toBeUndefined();
+  });
+
+  it("links only what the desktop host will open: no user info and no mailto", () => {
+    // The desktop host's open_external refuses these, so a clickable link would do nothing.
+    expect(safeHref("https://user:pass@dewee.sh/x")).toBeUndefined();
+    expect(safeHref("https://dewee.sh@evil.example/")).toBeUndefined();
+    expect(safeHref("mailto:lan@example.com")).toBeUndefined();
+    expect(safeHref("https://dewee.sh/x")).toBe("https://dewee.sh/x");
+    const { container } = md("[mail Lan](mailto:lan@example.com) and [login](https://dewee.sh@evil.example/)");
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toBe("mail Lan (mailto:lan@example.com) and login (https://dewee.sh@evil.example/)");
+  });
+
+  it("shows where a refused link pointed instead of dropping it", () => {
+    const { container } = md("[file](/v1/files/report.pdf), [/tmp/a.txt](/tmp/a.txt) and [](relative/x)");
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toBe("file (/v1/files/report.pdf), /tmp/a.txt and relative/x");
+  });
+
+  it("keeps parentheses that belong to a link target", () => {
+    const { container } = md("[wiki](https://en.wikipedia.org/wiki/Rust_(lang)) next (aside)");
+    const link = container.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("https://en.wikipedia.org/wiki/Rust_(lang)");
+    expect(link?.getAttribute("title")).toBe("https://en.wikipedia.org/wiki/Rust_(lang)");
+    expect(container.textContent).toBe("wiki next (aside)");
+    cleanup();
+    const { container: plain } = md("([docs](https://dewee.sh/docs))");
+    expect(plain.querySelector("a")?.getAttribute("href")).toBe("https://dewee.sh/docs");
+    expect(plain.textContent).toBe("(docs)");
   });
 
   it("never loads a remote image: it is shown as a link", () => {
@@ -82,14 +111,14 @@ describe("agent markdown", () => {
   });
 });
 
-/** Nothing executable or remote in the output, and every link is http, https or mailto. */
+/** Nothing executable or remote in the output, and every link is http or https. */
 function expectInert(container: HTMLElement) {
   // The only SVG allowed is the app's own hidden icon (a done task's mark).
   expect(container.querySelector('script, img, iframe, object, embed, style, form, input, svg:not([aria-hidden="true"])')).toBeNull();
   for (const el of container.querySelectorAll("*")) {
     for (const attr of el.attributes) expect(attr.name.startsWith("on")).toBe(false);
   }
-  for (const a of container.querySelectorAll("a")) expect(a.getAttribute("href") ?? "").toMatch(/^(https?:|mailto:)/);
+  for (const a of container.querySelectorAll("a")) expect(a.getAttribute("href") ?? "").toMatch(/^https?:\/\/[^/@]+\//);
 }
 
 describe("markdown safety", () => {
@@ -183,8 +212,9 @@ describe("markdown safety", () => {
     expect(open.textContent).toBe("[");
   });
 
-  it("finishes quickly on long unmatched marks", () => {
-    const started = performance.now();
+  // The time bounds below are each test's own timeout, far above what linear matching needs
+  // even on a slow runner; the inputs are sized so that quadratic matching would take minutes.
+  it("finishes on long unmatched marks", { timeout: 30_000 }, () => {
     for (const ch of ["`", "*", "[", "_", "~", ">", "- ", "|", "```\n"]) {
       const { container } = md(`${ch}a`.repeat(3000));
       expectInert(container);
@@ -199,19 +229,28 @@ describe("markdown safety", () => {
     const { container } = md(`${">".repeat(500)} deep`);
     expect(container.querySelectorAll("blockquote").length).toBeLessThanOrEqual(6);
     expect(container.textContent).toContain("deep");
-    expect(performance.now() - started).toBeLessThan(5000);
   });
 
-  it("renders a long line of unmatched brackets in time that grows with its length, not its square", () => {
-    // Quadratic matching took 9 s for the second line and 40 s for the third; linear is milliseconds.
-    for (const line of ["[a ".repeat(130_000), "[".repeat(400_000), "[a](".repeat(100_000)]) {
-      const started = performance.now();
+  it("renders a long line of unmatched brackets in time that grows with its length, not its square", { timeout: 30_000 }, () => {
+    // Quadratic matching took 9 s for a third of the second line and 40 s for a third of the
+    // fourth; linear matching takes well under a second for all of them.
+    for (const line of ["[a ".repeat(400_000), "[".repeat(1_200_000), "[a](x(".repeat(200_000), "[a](".repeat(300_000)]) {
       const { container } = md(line);
       expect(container.querySelector("a")).toBeNull();
       expect(container.textContent).toHaveLength(line.length);
-      expect(performance.now() - started).toBeLessThan(2000);
       cleanup();
     }
+  });
+
+  it("parses a long heading or table line in time that grows with its length", { timeout: 30_000 }, () => {
+    // The old heading pattern took 5 s on a 4 KB line and the old delimiter-row pattern 3 s on
+    // 80 KB of spaces; these lines are 25 and 5 times longer.
+    const spaces = " ".repeat(100_000);
+    expect(parseBlocks(`# a${spaces}b`)).toEqual([{ t: "h", level: 1, text: `a${spaces}b` }]);
+    expect(parseBlocks(`# a${spaces}`)).toEqual([{ t: "h", level: 1, text: "a" }]);
+    expect(parseBlocks(`a|b\n${" ".repeat(400_000)}x`)).toEqual([{ t: "p", text: `a|b\n${" ".repeat(400_000)}x` }]);
+    const wide = " ".repeat(400_000);
+    expect(parseBlocks(`a|b\n|${wide}---|---${wide}|`)).toEqual([{ t: "table", head: ["a", "b"], rows: [] }]);
   });
 });
 
@@ -254,6 +293,52 @@ describe("markdown blocks", () => {
     const { container: marked } = md("This is __bold__. And _this_, too.");
     expect(marked.querySelector("strong")?.textContent).toBe("bold");
     expect(marked.querySelector("em")?.textContent).toBe("this");
+  });
+
+  it("leaves underscores inside a Vietnamese word or file name as typed", () => {
+    // The second line types "hồ" with combining marks (NFD), as some keyboards do.
+    const typed = ["hồ_sơ_đã_ký.pdf", "hồ_sơ_đã", "giá_trị_đẹp", "giá__trị__đẹp", "bảng_lương_2024_tháng_1.xlsx"];
+    const { container } = md(typed.join("\n\n"));
+    expect(container.querySelector("em, strong")).toBeNull();
+    expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual(typed);
+    cleanup();
+    const { container: marked } = md("Đây là __đậm__ và _nghiêng_.");
+    expect(marked.querySelector("strong")?.textContent).toBe("đậm");
+    expect(marked.querySelector("em")?.textContent).toBe("nghiêng");
+  });
+
+  it("keeps italic made with single stars inside bold", () => {
+    const { container } = md("**bold *nested* text** and **a * b**");
+    const strong = container.querySelectorAll("strong");
+    expect(strong[0]?.textContent).toBe("bold nested text");
+    expect(strong[0]?.querySelector("em")?.textContent).toBe("nested");
+    expect(strong[1]?.textContent).toBe("a * b");
+    expect(container.textContent).not.toContain("**");
+  });
+
+  it("makes a table only when the delimiter row has a pipe and as many cells as the header", () => {
+    const { container } = md("x | y\n---\n\na|b\n-\n\n| one |\n|---|\n| 1 |");
+    expect(container.querySelectorAll("table")).toHaveLength(1);
+    expect(screen.getByRole("columnheader", { name: "one" })).toBeTruthy();
+    expect(container.querySelectorAll("hr")).toHaveLength(1);
+    expect([...container.querySelectorAll(".md > p")].map((p) => p.textContent)).toEqual(["x | y", "a|b\n-"]);
+  });
+
+  it("lets only a list counting from 1 interrupt a paragraph", () => {
+    const { container } = md("I was born in\n1990. Then I moved\n\nSteps:\n1. one\n2. two\n\nWait\n- bullet");
+    expect(container.querySelectorAll("ol")).toHaveLength(1);
+    expect(container.querySelector("ol")?.getAttribute("start")).toBe("1");
+    expect(container.querySelector("p")?.textContent).toBe("I was born in\n1990. Then I moved");
+    expect(container.querySelectorAll("ul > li")).toHaveLength(1);
+  });
+
+  it("drops a heading's closing # run only when it stands apart", () => {
+    expect(parseBlocks("## Title ##\n# C#\n### ###\n#hashtag")).toEqual([
+      { t: "h", level: 2, text: "Title" },
+      { t: "h", level: 1, text: "C#" },
+      { t: "h", level: 3, text: "" },
+      { t: "p", text: "#hashtag" },
+    ]);
   });
 
   it("keeps an escaped mark as typed without its backslash, and every backslash in a Windows path", () => {
@@ -305,8 +390,33 @@ describe("markdown blocks", () => {
     md("```sh\nls -la\n```");
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     expect(writeText).toHaveBeenCalledWith("ls -la");
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(await screen.findByText("Copied")).toBeTruthy();
+    // Said once: in the status line, while the button keeps its name.
     expect(screen.getByRole("status").textContent).toBe("Copied");
+    expect(screen.getByRole("button").textContent).toBe("Copy");
+  });
+
+  it("shows a second copy's outcome for its own full two seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+      md("```\nx\n```");
+      const click = async () => {
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+        });
+      };
+      await click();
+      expect(screen.getByRole("status").textContent).toBe("Copied");
+      act(() => vi.advanceTimersByTime(1500));
+      await click();
+      act(() => vi.advanceTimersByTime(1500));
+      expect(screen.getByRole("status").textContent).toBe("Copied");
+      act(() => vi.advanceTimersByTime(600));
+      expect(screen.getByRole("status").textContent).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says a copy failed instead of claiming it worked, in Vietnamese too", async () => {
@@ -318,7 +428,8 @@ describe("markdown blocks", () => {
     );
     expect(screen.getByRole("figure", { name: "Mã" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Sao chép" }));
-    expect(await screen.findByRole("button", { name: "Không sao chép được" })).toBeTruthy();
+    expect(await screen.findByText("Không sao chép được")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Không sao chép được");
   });
 
   it("offers no copy button where the page has no clipboard", () => {

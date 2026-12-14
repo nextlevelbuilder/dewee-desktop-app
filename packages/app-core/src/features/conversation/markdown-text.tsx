@@ -9,8 +9,9 @@ import { splitMentions } from "./ui-helpers";
  * bold/italic/strike, inline and fenced code, bullet, numbered and task lists (nested by
  * indentation), block quotes, tables and links. It builds React elements only: raw HTML in
  * the text stays text, nothing is injected as markup, and no remote resource loads (an image
- * is shown as a link to it). Links open outside the app, and only http, https and mailto
- * links are links at all.
+ * is shown as a link to it). Links open outside the app, and only http and https links to a
+ * host, with no user name or password in them, are links at all: the same rule the desktop
+ * host applies before it opens one. Any other target is shown as text after its label.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
@@ -31,11 +32,13 @@ interface ListItem {
   blocks: Block[];
 }
 
-const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
+/** Only the prefix: the closing # run comes off in code (`headingText`), so matching stays linear. */
+const HEADING = /^(#{1,6})[ \t]+(.*)$/;
 const BULLET = /^(\s*)([-*+])(\s+)(.*)$/;
 const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)(.*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
-const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+/** One cell of a table's delimiter row, already trimmed: `---`, `:--`, `--:` or `:-:`. */
+const SEP_CELL = /^:?-+:?$/;
 const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
 const QUOTE = /^\s*>/;
 /** A language name is only ever shown as a label, and only when it looks like one. */
@@ -131,18 +134,41 @@ function cells(line: string): string[] {
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
+/** A heading's text: trimmed, without a closing run of # that stands apart from it ("# C#" keeps its #). */
+function headingText(raw: string): string {
+  const s = raw.trim();
+  let end = s.length;
+  while (end > 0 && s[end - 1] === "#") end--;
+  if (end === s.length || (end > 0 && s[end - 1] !== " " && s[end - 1] !== "\t")) return s;
+  return s.slice(0, end).trim();
+}
+
+/**
+ * Whether a line and the one under it start a table: the line has a pipe, and the next is a
+ * delimiter row with a pipe and as many cells as the line, as on GitHub. Checked cell by cell
+ * rather than with one pattern, so a line full of spaces costs its length, not its square.
+ */
+function tableStart(line: string, next: string | undefined): boolean {
+  if (!line.includes("|") || !next?.includes("|")) return false;
+  const sep = cells(next);
+  return sep.length === cells(line).length && sep.every((c) => SEP_CELL.test(c));
+}
+
 /**
  * A line that ends the paragraph above it. A rule right under text is a rule: setext
- * headings (text underlined with --- or ===) are not supported, unlike on GitHub.
+ * headings (text underlined with --- or ===) are not supported, unlike on GitHub. A numbered
+ * line ends a paragraph only when it counts from 1, as in CommonMark: "born in\n1990. Then"
+ * stays one paragraph.
  */
 function startsBlock(line: string, next: string | undefined): boolean {
+  const m = marker(line);
   return (
     !!fenceStart(line) ||
     HEADING.test(line) ||
     RULE.test(line) ||
     QUOTE.test(line) ||
-    !!marker(line) ||
-    (line.includes("|") && TABLE_SEP.test(next ?? ""))
+    (!!m && (!m.ordered || m.start === 1)) ||
+    tableStart(line, next)
   );
 }
 
@@ -181,7 +207,7 @@ export function parseBlocks(src: string, depth = 0): Block[] {
     }
     const h = HEADING.exec(line);
     if (h) {
-      out.push({ t: "h", level: (h[1] ?? "#").length, text: h[2] ?? "" });
+      out.push({ t: "h", level: (h[1] ?? "#").length, text: headingText(h[2] ?? "") });
       i++;
       continue;
     }
@@ -190,7 +216,7 @@ export function parseBlocks(src: string, depth = 0): Block[] {
       i++;
       continue;
     }
-    if (line.includes("|") && TABLE_SEP.test(lines[i + 1] ?? "")) {
+    if (tableStart(line, lines[i + 1])) {
       const head = cells(line);
       const rows: string[][] = [];
       i += 2;
@@ -265,11 +291,18 @@ export function parseBlocks(src: string, depth = 0): Block[] {
   return out;
 }
 
-/** Only these link targets become links; anything else (javascript:, data:, relative paths) stays text. */
+/**
+ * Only these link targets become links: http(s) with a host and no user info, which is what
+ * the desktop host's `open_external` accepts too, so a link that looks clickable opens on every
+ * surface. Anything else (mailto:, javascript:, data:, relative paths, `https://dewee.sh@evil.example`)
+ * stays text.
+ */
 export function safeHref(raw: string): string | undefined {
   try {
     const url = new URL(raw.trim());
-    return url.protocol === "https:" || url.protocol === "http:" || url.protocol === "mailto:" ? url.href : undefined;
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    if (!url.hostname || url.username || url.password) return undefined;
+    return url.href;
   } catch {
     return undefined;
   }
@@ -277,17 +310,20 @@ export function safeHref(raw: string): string | undefined {
 
 // Order matters: code first so nothing inside it is formatted. Emphasis hugs its text, so
 // "2 * 3 * 4" and "*.ts and *.tsx" in what a person typed stay as typed. Underscores also
-// never open or close inside a word or a file name: foo__bar__baz, snake_case and
-// __init__.py stay as typed (GitHub would bold "init" in the last). A bare __init__ in
-// prose is still bold, as on GitHub.
+// never open or close inside a word or a file name, in any script: foo__bar__baz, snake_case,
+// __init__.py and hồ_sơ_đã_ký.pdf stay as typed (GitHub would bold "init" in __init__.py).
+// A bare __init__ in prose is still bold, as on GitHub. Bold may hold italic made with
+// single stars (**bold *nested* text**); a run of three stars opens no bold, as before.
 // A backslash keeps the mark after it as typed (\*not italic\*, and an escaped mark never
 // closes emphasis), for the marks this grammar acts on only, and not inside a Windows path:
 // after a drive (C:\Program Files\_x) on the same line, or in a word with a backslash before
 // a letter or digit of any script (D:\www\_tmp, \\server\share, \\đĩa\ảnh\_x), every
 // backslash stays. A relative path whose only backslashes come before a mark (logs\*.log)
-// still loses them. A link target ends at whitespace, ")" or "[", so matching stays linear.
+// still loses them. A link target ends at whitespace, "[" or the ")" that closes it, and may
+// hold one level of balanced parentheses (https://en.wikipedia.org/wiki/Rust_(lang)), so
+// matching stays linear.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(([^)\s[]+)\)|\*\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*\*|(?<!\w)__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<!\w)_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?!\w|[./-]\w)|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)|\*\*(?![\s*])((?:\\.|[^*\n\\]|\*(?!\*))+)(?<!\s)\*\*|(?<![\p{L}\p{M}\p{N}_])__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<![\p{L}\p{M}\p{N}_])_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/u;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
@@ -330,7 +366,8 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
               {render(label, depth + 1)}
             </a>
           ) : (
-            <Fragment key={key}>{label}</Fragment>
+            // Not a link here: the label and where it pointed both stay readable, as text.
+            <Fragment key={key}>{m[3] && m[3] !== m[4] ? `${m[3]} (${m[4]})` : m[4]}</Fragment>
           ),
         );
       } else if (m[5] ?? m[6]) out.push(<strong key={key}>{render((m[5] ?? m[6]) as string, depth + 1)}</strong>);
@@ -361,35 +398,39 @@ function withIds<T>(items: readonly T[], prefix: string): { id: string; item: T 
   return items.map((item, n) => ({ id: `${prefix}${n}`, item }));
 }
 
-type CopyState = "idle" | "copied" | "failed";
+/** The outcome of the last copy; `n` counts copies, so each one shows for its own full 2 s. */
+type CopyState = { kind: "idle" | "copied" | "failed"; n: number };
 
-/** Copies a code block's text. Absent where this host gives the page no clipboard. */
+/**
+ * Copies a code block's text. Absent where this host gives the page no clipboard. The button
+ * keeps its name; the outcome shows beside it in one status line, so it is said once.
+ */
 function CopyCode({ text }: { text: string }) {
   const t = useT(markdownMessages);
-  const [state, setState] = useState<CopyState>("idle");
+  const [state, setState] = useState<CopyState>({ kind: "idle", n: 0 });
   useEffect(() => {
-    if (state === "idle") return;
-    const id = setTimeout(() => setState("idle"), 2000);
+    if (state.kind === "idle") return;
+    const id = setTimeout(() => setState((s) => ({ kind: "idle", n: s.n })), 2000);
     return () => clearTimeout(id);
   }, [state]);
   const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
   if (!clipboard?.writeText) return null;
   const copy = () => {
     clipboard.writeText(text).then(
-      () => setState("copied"),
-      () => setState("failed"),
+      () => setState((s) => ({ kind: "copied", n: s.n + 1 })),
+      () => setState((s) => ({ kind: "failed", n: s.n + 1 })),
     );
   };
-  const said = state === "copied" ? t("copied") : state === "failed" ? t("copyFailed") : "";
+  const said = state.kind === "copied" ? t("copied") : state.kind === "failed" ? t("copyFailed") : "";
   return (
-    <>
-      <Button variant="ghost" small className="md-copy" onClick={copy}>
-        {said || t("copy")}
-      </Button>
-      <span role="status" className="sr">
+    <span className="md-copybox">
+      <span role="status" className="md-copied">
         {said}
       </span>
-    </>
+      <Button variant="ghost" small className="md-copy" onClick={copy}>
+        {t("copy")}
+      </Button>
+    </span>
   );
 }
 
