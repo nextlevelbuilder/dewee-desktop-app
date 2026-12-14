@@ -26,13 +26,12 @@ use super::secret::Secret;
 use super::session::{
     console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
     unless_cancelled, AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest,
-    ApprovalRequest, ApprovalsRequest, AuthError, AuthFailure, ClientError,
-    ConnectorReconnectRequest, ConnectorRequest, HistoryRequest, Host, InstalledRequest,
-    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
-    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
-    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
-    TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER,
-    SECURE_STORE, UNEXPECTED_ANSWER,
+    ApprovalsRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
+    RunStatusRequest, RunTimelineRequest, SessionManager, SessionSnapshot, SessionView,
+    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
+    TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -4463,12 +4462,6 @@ async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape(
     };
     let list = h.manager.approvals(&ws("workspace"), None).await.unwrap();
     assert_eq!(list["approvals"][0]["external_id"], json!("exec-1"));
-    let one = ApprovalRequest {
-        workspace_id: "ws_acme".into(),
-        approval_id: "exec-1".into(),
-        scope: "mine".into(),
-    };
-    h.manager.approval(&one, None).await.unwrap();
     h.manager.work_tasks("ws_acme", None).await.unwrap();
     let task = WorkTaskRequest {
         workspace_id: "ws_acme".into(),
@@ -4498,7 +4491,6 @@ async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape(
         h.server.with(|s| s.work_reads.clone()),
         vec![
             format!("{base}/approvals?scope=workspace&status=pending&limit=100"),
-            format!("{base}/approvals/exec-1?scope=mine"),
             format!("{base}/tasks?mine=true&limit=100"),
             format!("{base}/tasks/{WORK_UUID}"),
             format!("{base}/teams"),
@@ -4514,21 +4506,6 @@ async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape(
         code(h.manager.approvals(&ws("all"), None).await),
         "INVALID_REQUEST"
     );
-    for id in ["", ".", "..", "a/b", "a b", " exec-1", &"x".repeat(101)] {
-        let bad = ApprovalRequest {
-            approval_id: id.into(),
-            ..ApprovalRequest {
-                workspace_id: "ws_acme".into(),
-                approval_id: String::new(),
-                scope: "mine".into(),
-            }
-        };
-        assert_eq!(
-            code(h.manager.approval(&bad, None).await),
-            "INVALID_REQUEST",
-            "{id:?}"
-        );
-    }
     for id in ["abc", "../teams", &format!(" {WORK_UUID}")] {
         let bad = WorkTaskRequest {
             workspace_id: "ws_acme".into(),

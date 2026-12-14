@@ -453,11 +453,6 @@ describe("desktop session", () => {
     ],
     ["installed", "client_installed", (relay, signal) => relay.installed({ workspaceId: "ws_acme", kind: "skill" }, { signal })],
     ["approvals", "client_approvals", (relay, signal) => relay.approvals({ workspaceId: "ws_acme", scope: "mine" }, { signal })],
-    [
-      "approval",
-      "client_approval",
-      (relay, signal) => relay.approval({ workspaceId: "ws_acme", approvalId: "exec-1", scope: "mine" }, { signal }),
-    ],
     ["work tasks", "client_work_tasks", (relay, signal) => relay.workTasks("ws_acme", { signal })],
     [
       "work task",
@@ -1080,7 +1075,7 @@ describe("desktop chat over the relay", () => {
   });
 
   it("maps the person's tasks, team tasks and run steps, and checks ids before asking the host", async () => {
-    const task = { id: DOC, subject: "Report", status: "running", display_state: "working", agent_key: "writer", progress_percent: 10 };
+    const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
     const host = fakeHost({
       auth_session: ready(),
       client_work_tasks: () => ({ tasks: [task], has_more: false }),

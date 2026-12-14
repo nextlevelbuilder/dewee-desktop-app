@@ -1873,22 +1873,6 @@ impl SessionManager {
         self.get_read(path, query, id).await
     }
 
-    /// One approval (`GET …/approvals/{id}?scope=`). The id is the row UUID or the external id
-    /// a chat card carries (`valid_approval_id`).
-    pub async fn approval(
-        &self,
-        request: &ApprovalRequest,
-        id: Option<&str>,
-    ) -> Result<Value, ClientError> {
-        let scope = approval_scope(&request.scope)?;
-        if !valid_approval_id(&request.approval_id) {
-            return Err(ClientError::invalid("invalid approval id"));
-        }
-        let tail = format!("approvals/{}", request.approval_id);
-        let path = workspace_path(&request.workspace_id, &tail)?;
-        self.get_read(path, vec![("scope", scope)], id).await
-    }
-
     /// Approve or deny one approval (`POST …/approvals/{id}/approve|deny`): a side effect the
     /// server takes only from a workspace owner or admin who manages tasks. The body is
     /// `{command_hash, reason?}` (`approval_decision_body`: a deny needs a reason), never
@@ -2714,15 +2698,6 @@ pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApprovalsRequest {
     pub workspace_id: String,
-    /// `mine` or `workspace`.
-    pub scope: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ApprovalRequest {
-    pub workspace_id: String,
-    pub approval_id: String,
     /// `mine` or `workspace`.
     pub scope: String,
 }

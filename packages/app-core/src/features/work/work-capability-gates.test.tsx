@@ -1,0 +1,50 @@
+// @vitest-environment jsdom
+import type { ClientMethod } from "@dewee/core";
+import { cleanup, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import McpTaskScreen from "../../screens/mcp-task";
+import TasksScreen from "../../screens/tasks";
+import { expectBlocked, renderScreen } from "./test-utils";
+
+const calls = (request: { mock: { calls: unknown[][] } }, method: ClientMethod) => request.mock.calls.filter(([m]) => m === method).length;
+
+const TASK = {
+  task_id: "task-1",
+  subject: "Restock report",
+  status: "running",
+  parent_agent_key: "agent-key-9f2",
+  created_at: new Date(Date.now() - 60_000).toISOString(),
+};
+
+afterEach(() => cleanup());
+
+describe("work features the server does not offer", () => {
+  it("reads no team tasks while the work group's teams entry is off", async () => {
+    const { request } = renderScreen(TasksScreen, {
+      path: "/tasks",
+      capabilities: { tasks: "live", "team-tasks": "gated", approvals: "live" },
+      handlers: {
+        "exec.approval.list": () => ({ pending: [] }),
+        "native_task.list": () => ({ tasks: [TASK], count: 1 }),
+        "teams.list": () => ({ teams: [] }),
+      },
+    });
+    expect(await screen.findByText("Restock report")).toBeTruthy();
+    expect(calls(request, "native_task.list")).toBeGreaterThan(0);
+    expect(calls(request, "teams.list")).toBe(0);
+    expect(screen.queryByText("Team tasks couldn't load")).toBeNull();
+  });
+
+  it("offers no live cancel while the server does not serve stopping a task, and sends no stop", async () => {
+    const { request } = renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "gated" },
+      handlers: { "native_task.get": () => TASK, "native_task.stop": () => ({ stopped: true }) },
+    });
+    const cancel = await screen.findByRole("button", { name: "Cancel task" });
+    expectBlocked(cancel, "isn't available on this Dewee server yet", request);
+    expect(screen.queryByRole("dialog", { name: "Cancel this task?" })).toBeNull();
+    expect(calls(request, "native_task.stop")).toBe(0);
+  });
+});

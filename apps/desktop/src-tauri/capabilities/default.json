@@ -35,7 +35,6 @@
     "allow-client-connector-reconnect",
     "allow-client-installed",
     "allow-client-approvals",
-    "allow-client-approval",
     "allow-client-approval-decide",
     "allow-client-work-tasks",
     "allow-client-work-task",

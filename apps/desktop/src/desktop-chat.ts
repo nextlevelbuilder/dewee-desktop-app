@@ -10,7 +10,6 @@ import {
   AGENT_KEY,
   activityQuery,
   approvalDecisionOf,
-  approvalIdOf,
   ClientError,
   type ClientMethod,
   chatErrorShape,
@@ -29,7 +28,6 @@ import {
   mapAgents,
   mapApprovalDecision,
   mapApprovalList,
-  mapApprovalOne,
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
@@ -87,7 +85,6 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "installed.list",
   "activity.trace.get",
   "exec.approval.list",
-  "exec.approval.get",
   "exec.approval.approve",
   "exec.approval.deny",
   "native_task.list",
@@ -417,12 +414,6 @@ export function createDesktopChat(
         case "exec.approval.list": {
           const workspaceId = await workspace(signal);
           return (await readApprovalsAs((scope) => relay.approvals({ workspaceId, scope }, { signal }), mapApprovalList)) as T;
-        }
-        case "exec.approval.get": {
-          const approvalId = approvalIdOf(raw);
-          const workspaceId = await workspace(signal);
-          const one = await readApprovalsAs((scope) => relay.approval({ workspaceId, approvalId, scope }, { signal }), mapApprovalOne);
-          return (one ?? {}) as T;
         }
         // A decision: a side effect, sent once to the workspace the person acted in, under the
         // key of their one confirmed decision. Never a standing grant or an unknown-outcome override.

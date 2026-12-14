@@ -39,8 +39,12 @@ type Step = "review" | "approve" | "deny";
 /** Risk classes with a reviewed label; anything else gets a neutral one. */
 const RISK_LABEL: Record<string, "risk.external_send"> = { external_send: "risk.external_send" };
 
-function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval; onClose: () => void; returnAction?: ReactNode }) {
+function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: Approval; onClose: () => void; returnAction?: ReactNode }) {
   const t = useT(workMessages);
+  // What the person reviews, and what a decision sends (its command hash), is this snapshot. It
+  // follows the server's list only when they review again, so a command that changed since is
+  // shown before they decide on it, never swapped in under a confirmation.
+  const [approval, setApproval] = useState(opened);
   const locale = useLocale();
   const ctx = useWorkSamples()?.DEMO_APPROVAL_CONTEXT[approval.id];
   const [step, setStep] = useState<Step>("review");
@@ -71,6 +75,8 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
   };
   const reviewAgain = () => {
     if (settled) setDismissedAt(settled.at);
+    const latest = list.data?.find((a) => a.id === approval.id);
+    if (latest) setApproval(latest);
     sending.current = false;
     decision.reset();
     setReason("");

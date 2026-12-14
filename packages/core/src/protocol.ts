@@ -68,7 +68,6 @@ export const CLIENT_METHODS = [
   "chat.feedback",
   "tenants.mine",
   "exec.approval.list",
-  "exec.approval.get",
   "exec.approval.approve",
   "exec.approval.deny",
   "teams.list",

@@ -1224,7 +1224,7 @@ describe("transport", () => {
   });
 
   it("reads the person's own tasks, team tasks and run steps in the shapes the screens read", async () => {
-    const task = { id: DOC, subject: "Report", status: "running", display_state: "working", agent_key: "writer", progress_percent: 10 };
+    const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
     const { parts, bff } = await boot({
       [`GET ${WS}/tasks?mine=true&limit=100`]: () => Response.json({ tasks: [task], has_more: false }),
       [`GET ${WS}/tasks/${DOC}`]: () => Response.json({ task }),

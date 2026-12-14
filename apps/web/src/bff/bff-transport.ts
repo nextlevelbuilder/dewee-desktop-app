@@ -14,7 +14,6 @@ import {
   activityQuery,
   activitySearch,
   approvalDecisionOf,
-  approvalIdOf,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -33,7 +32,6 @@ import {
   mapAgents,
   mapApprovalDecision,
   mapApprovalList,
-  mapApprovalOne,
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
@@ -350,12 +348,6 @@ export class BffTransport implements Transport {
         const read = (scope: string) =>
           this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=100`, undefined, signal);
         return (await readApprovalsAs(read, mapApprovalList)) as T;
-      }
-      case "exec.approval.get": {
-        const id = encodeURIComponent(approvalIdOf(raw));
-        const ws = await this.workspacePath(fresh);
-        const read = (scope: string) => this.client.json("GET", `${ws}/approvals/${id}?scope=${scope}`, undefined, signal);
-        return ((await readApprovalsAs(read, mapApprovalOne)) ?? {}) as T;
       }
       // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
       // POST, under the key of the person's one confirmed action.

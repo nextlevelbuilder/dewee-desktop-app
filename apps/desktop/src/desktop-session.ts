@@ -184,7 +184,6 @@ export interface ClientRelay {
    * server's JSON is returned unchanged.
    */
   approvals(request: { workspaceId: string; scope: string }, options?: ReadOptions): Promise<unknown>;
-  approval(request: { workspaceId: string; approvalId: string; scope: string }, options?: ReadOptions): Promise<unknown>;
   approvalDecide(request: {
     workspaceId: string;
     approvalId: string;
@@ -578,7 +577,6 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
     approvals: (request, options) => read("client_approvals", { request }, options?.signal),
-    approval: (request, options) => read("client_approval", { request }, options?.signal),
     approvalDecide: (request) => relay("client_approval_decide", { request }),
     workTasks: (workspaceId, options) => read("client_work_tasks", { workspaceId }, options?.signal),
     workTask: (request, options) => read("client_work_task", { request }, options?.signal),

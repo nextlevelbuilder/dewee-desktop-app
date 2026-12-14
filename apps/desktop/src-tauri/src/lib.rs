@@ -268,7 +268,6 @@ pub fn run() {
             auth_commands::client_connector_reconnect,
             auth_commands::client_installed,
             auth_commands::client_approvals,
-            auth_commands::client_approval,
             auth_commands::client_approval_decide,
             auth_commands::client_work_tasks,
             auth_commands::client_work_task,

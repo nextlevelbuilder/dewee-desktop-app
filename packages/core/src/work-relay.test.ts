@@ -29,7 +29,7 @@ const wireApproval = (over: Record<string, unknown> = {}) => ({
   command_hash: "sha256:abc",
   risk_class: "high",
   status: "pending",
-  display_state: "needs_approval",
+  display_state: "needs_human",
   requester_user_id: "usr-1",
   resolver_user_id: "",
   created_at: 1_765_000_000,
@@ -135,7 +135,7 @@ describe("work answers", () => {
       id: TASK,
       subject: "Weekly report",
       status: "running",
-      display_state: "working",
+      display_state: "running",
       agent_key: "writer",
       progress_percent: 40,
     };

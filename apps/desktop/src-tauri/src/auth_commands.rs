@@ -19,13 +19,13 @@ use crate::auth::managed;
 use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
-    AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalRequest,
-    ApprovalsRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
-    RunStatusRequest, RunTimelineRequest, ServerView, SessionManager, SessionSnapshot,
-    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
-    TraceRequest, UsageRequest, WorkTaskRequest, CALLBACK_TIMEOUT,
+    AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
+    AuthError, AuthFailure, ClientError, ConnectorReconnectRequest, ConnectorRequest,
+    HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
+    KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView, RunStatusRequest,
+    RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionsRequest,
+    SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest,
+    WorkTaskRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -536,18 +536,6 @@ pub async fn client_approvals(
     session
         .relay()?
         .approvals(&request, request_id.as_deref())
-        .await
-}
-
-#[tauri::command]
-pub async fn client_approval(
-    session: State<'_, Session>,
-    request: ApprovalRequest,
-    request_id: Option<String>,
-) -> Result<Value, ClientError> {
-    session
-        .relay()?
-        .approval(&request, request_id.as_deref())
         .await
 }
 

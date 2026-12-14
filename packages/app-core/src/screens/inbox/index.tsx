@@ -217,8 +217,7 @@ export default function InboxScreen() {
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
-  // Requests this person asked for but may not decide are listed, not counted as needing them.
-  const needsCount = (approvals.data?.filter((a) => a.canDecide).length ?? 0) + split.needsMe.length + extra;
+  const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   // A source whose failure is held on screen during a retry is failed, not loading.
   const approvalsLoading = approvalsOn && approvals.isPending && !approvalsShown.failed;
