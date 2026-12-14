@@ -140,6 +140,17 @@ describe("agent markdown", () => {
     }
   });
 
+  it("shows a data: image or link by its alt text or label only, never its payload", () => {
+    const payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const { container } = md(
+      `A ![pie chart](data:image/png;base64,${payload}) B ![](data:image/png;base64,${payload}) C [page](data:text/html,<b>x</b>) D [](javascript:alert(1)) E`,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toBe("A pie chart B  C page D  E");
+    expect(container.textContent).not.toContain("base64");
+  });
+
   it("takes only the file token off a URL", () => {
     expect(withoutFileTokens("/v1/files/a.pdf?ft=x")).toBe("/v1/files/a.pdf");
     expect(withoutFileTokens("/v1/files/a.pdf?ft=x&dl=1")).toBe("/v1/files/a.pdf?dl=1");
