@@ -43,7 +43,7 @@ function renderTask(handlers: Partial<Record<ClientMethod, FixtureHandler>>, str
     path: "/tasks/task-1",
     pattern: "/tasks/:taskId",
     handlers,
-    capabilities: { tasks: "live" },
+    capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
     strict,
   });
 }
@@ -264,7 +264,7 @@ describe("task stop flow", () => {
     const { router } = renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
       pattern: "/tasks/:taskId",
-      capabilities: { tasks: "live" },
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
       strict,
       handlers: {
         "native_task.get": (params) => tasks[(params as { taskId: string }).taskId],
@@ -295,7 +295,7 @@ describe("task stop flow", () => {
     const { router } = renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
       pattern: "/tasks/:taskId",
-      capabilities: { tasks: "live" },
+      capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" },
       handlers: { "native_task.get": (params) => tasks[(params as { taskId: string }).taskId], "native_task.stop": vi.fn() },
     });
     await screen.findByText("Restock report");
@@ -323,7 +323,7 @@ describe("task stop flow", () => {
     const second = parseNativeTask({ ...TASK, task_id: "task-2", subject: "Price check" });
     if (!first || !second) throw new Error("test tasks must parse");
     openStopHarness.task = first;
-    renderScreen(OpenStopDialog, { path: "/tasks/task-1", capabilities: { tasks: "live" }, handlers: { "native_task.stop": stop } });
+    renderScreen(OpenStopDialog, { path: "/tasks/task-1", capabilities: { tasks: "live", "team-tasks": "live", "task-stop": "live" }, handlers: { "native_task.stop": stop } });
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel task" }));
     expect(await screen.findByText("Waiting for Dewee to confirm…")).toBeTruthy();
     act(() => openStopHarness.handOver(second));

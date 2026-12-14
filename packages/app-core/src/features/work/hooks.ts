@@ -209,7 +209,16 @@ export function useWorkScope(): WorkScope {
  */
 const useSignedIn = () => useSession((s) => s.user !== null);
 
-export type Decision = { id: string; kind: "approve"; reason?: string } | { id: string; kind: "deny"; reason: string };
+/**
+ * One decision as the person confirmed it. `commandHash` is the reviewed command's, so the server
+ * refuses the decision when the command changed since.
+ */
+export type Decision =
+  | { id: string; kind: "approve"; commandHash: string; reason?: string }
+  | { id: string; kind: "deny"; commandHash: string; reason: string };
+
+/** A fresh key for one confirmed decision: the server takes the same decision once per key. */
+const decisionKey = (): string => globalThis.crypto.randomUUID();
 
 export interface StopRequest {
   taskId: string;
@@ -342,10 +351,13 @@ export function useDecision() {
         d.id,
         d,
         async (): Promise<SideEffectOutcome> => {
+          // One key per confirmed decision: a host sends it again only when it resends this same
+          // request after a refreshed sign-in, never for a later decision on the same request.
+          const sent = { id: d.id, commandHash: d.commandHash, idempotencyKey: decisionKey() };
           const res =
             d.kind === "approve"
-              ? await transport.request("exec.approval.approve", { id: d.id, always: false, ...(d.reason ? { reason: d.reason } : {}) })
-              : await transport.request("exec.approval.deny", { id: d.id, reason: d.reason });
+              ? await transport.request("exec.approval.approve", { ...sent, ...(d.reason ? { reason: d.reason } : {}) })
+              : await transport.request("exec.approval.deny", { ...sent, reason: d.reason });
           return isResolved(res) ? { kind: "confirmed" } : { kind: "unknown" };
         },
         () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),

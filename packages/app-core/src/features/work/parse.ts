@@ -23,6 +23,19 @@ export interface Approval {
   cwd?: string;
   rule?: string;
   durable: boolean;
+  /**
+   * The command as the person reviewed it, sent back with a decision so the server refuses it
+   * when the command changed since. Empty when the server sent none.
+   */
+  commandHash: string;
+  /**
+   * False when this person may follow the request but not decide it: the server listed it as one
+   * they asked for, not among the workspace's requests a decider reads. The server still checks
+   * every decision.
+   */
+  canDecide: boolean;
+  /** The server says the request expired (its own clock, not this device's). */
+  expired: boolean;
 }
 
 export function parseApproval(v: unknown): Approval | null {
@@ -43,6 +56,9 @@ export function parseApproval(v: unknown): Approval | null {
     cwd: opt(r.workingDirectory),
     rule: opt(r.matchedRule),
     durable: r.durable === true,
+    commandHash: str(r.commandHash),
+    canDecide: r.canDecide !== false,
+    expired: r.expired === true || r.status === "expired",
   };
 }
 

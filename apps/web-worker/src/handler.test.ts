@@ -327,7 +327,7 @@ describe("sign-in", () => {
     expect(target.searchParams.get("client_id")).toBe("dewee-chat-web");
     expect(target.searchParams.get("redirect_uri")).toBe(`${APP}/bff/auth/callback`);
     expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(target.searchParams.get("scope")).toBe("workspaces chat usage knowledge activity connectors");
+    expect(target.searchParams.get("scope")).toBe("workspaces chat work usage knowledge activity connectors");
     expect(target.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(target.searchParams.has("client_secret")).toBe(false);
     const login = setCookies(res).find((c) => c.startsWith(`${LOGIN_COOKIE}=`))!;
@@ -2599,5 +2599,120 @@ describe("sign-out", () => {
     const res = await handle(postJson("/bff/auth/logout", {}, c, { [CSRF_HEADER]: "nope" }), h.deps);
     expect(res.status).toBe(403);
     expect(h.upstream.callsTo("/api/client/v1/auth/revoke")).toHaveLength(0);
+  });
+});
+
+describe("work group relay (approvals, own tasks, team tasks, run timelines)", () => {
+  const W = "/api/client/v1/workspaces/ws_1";
+  const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const get = (c: { session: string }, path: string) => req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const decide = (c: { session: string; csrf: string }, path: string, raw: string, headers: Record<string, string> = {}) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: APP,
+        [CSRF_HEADER]: c.csrf,
+        [ACCOUNT_HEADER]: ACCOUNT,
+        "idempotency-key": KEY,
+        ...headers,
+      },
+      body: raw,
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it.each([
+    ["approvals?scope=workspace&status=pending", `${W}/approvals?scope=workspace&status=pending`],
+    ["approvals", `${W}/approvals`],
+    ["approvals/exec-abc?scope=mine", `${W}/approvals/exec-abc?scope=mine`],
+    ["tasks?mine=true&limit=100", `${W}/tasks?mine=true&limit=100`],
+    [`tasks/${DOC}`, `${W}/tasks/${DOC}`],
+    ["teams", `${W}/teams`],
+    [`teams/${DOC}/tasks?filter=all`, `${W}/teams/${DOC}/tasks?filter=all`],
+    [`teams/${DOC}/tasks/${DOC}`, `${W}/teams/${DOC}/tasks/${DOC}`],
+    ["runs/run-1/timeline?limit=200", `${W}/runs/run-1/timeline?limit=200`],
+  ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${upstream.split("?")[0]}`, () => Response.json({}));
+    const c = await signIn(h);
+    const res = await handle(get(c, path), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.calls.at(-1)?.path).toBe(upstream);
+    expect(h.upstream.calls.at(-1)?.headers.get("idempotency-key")).toBeNull();
+  });
+
+  it.each([
+    ["approvals?scope=all", 400],
+    ["approvals?scope=mine&scope=mine", 400],
+    ["approvals?limit=101", 400],
+    ["approvals?include=command", 400],
+    ["approvals/..", 404],
+    ["approvals/.../approve", 400],
+    ["approvals/a%2Fb", 400],
+    ["approvals/exec-abc/history", 404],
+    ["tasks?mine=false", 400],
+    ["tasks/not-a-uuid", 400],
+    [`tasks/${DOC}/stop`, 404],
+    [`teams/${DOC}`, 404],
+    ["teams/x/tasks", 400],
+    [`teams/${DOC}/tasks?filter=open`, 400],
+    ["runs/..%2Fx/timeline", 400],
+    ["runs/r1/timeline?limit=500", 400],
+    ["interactions", 404],
+  ])("refuses %s with %i before any upstream call", async (path, status) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(get(c, path), h.deps)).status).toBe(status);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("forwards a decision once under the page's key, with the body rebuilt", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${W}/approvals/exec-abc/deny`, () => Response.json({ approval: { id: "x", status: "denied" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, "approvals/exec-abc/deny", JSON.stringify({ command_hash: "sha256:a", reason: " no " })), h.deps);
+    expect(res.status).toBe(200);
+    const calls = h.upstream.callsTo(`${W}/approvals/exec-abc/deny`);
+    expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([
+      ["POST", KEY, { command_hash: "sha256:a", reason: "no" }],
+    ]);
+  });
+
+  it("passes a conflict through as the upstream answered it", async () => {
+    const h = createHarness();
+    const conflict = { error: { code: "approval_conflict", message: "Already decided.", details: { reason: "already_decided" } }, approval: {} };
+    h.upstream.routes.set(`POST ${W}/approvals/exec-abc/approve`, () => Response.json(conflict, { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" })), h.deps);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: { code: "approval_conflict", details: { reason: "already_decided" } } });
+  });
+
+  it.each([
+    ["no key", JSON.stringify({ command_hash: "h", reason: "x" }), { "idempotency-key": "" }],
+    ["a key that is not a UUID", JSON.stringify({ command_hash: "h", reason: "x" }), { "idempotency-key": "retry-1" }],
+    ["a deny without a reason", JSON.stringify({ command_hash: "h" }), {}],
+    ["no command hash", JSON.stringify({ reason: "x" }), {}],
+    ["an unknown field", JSON.stringify({ command_hash: "h", reason: "x", confirm_unknown_outcome: true }), {}],
+  ])("refuses a decision with %s before any upstream call", async (_what, raw, headers: Record<string, string>) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const asked = decide(c, "approvals/exec-abc/deny", raw, headers);
+    if (headers["idempotency-key"] === "") asked.headers.delete("idempotency-key");
+    expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("takes decisions as POST only and reads as GET only, under the CSRF check of every POST", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(get(c, "approvals/exec-abc/approve"), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, "approvals", "{}"), h.deps)).status).toBe(405);
+    const forged = decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" }), { [CSRF_HEADER]: "wrong" });
+    expect((await handle(forged, h.deps)).status).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
   });
 });

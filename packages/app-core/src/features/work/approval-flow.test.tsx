@@ -20,7 +20,10 @@ const APPROVAL = {
   expiresAt: Date.now() + 3_600_000,
   workingDirectory: "workspace/quotes",
   durable: true,
+  commandHash: "sha256:quote-142",
 };
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -51,12 +54,81 @@ afterEach(() => {
   onlineManager.setOnline(true);
 });
 
+describe("approval detail for deciders and requesters", () => {
+  it("shows a request this person may not decide read only, with no decision control", async () => {
+    const approve = vi.fn();
+    const deny = vi.fn();
+    renderInbox({
+      "exec.approval.list": () => ({ pending: [{ ...APPROVAL, canDecide: false }] }),
+      "exec.approval.approve": approve,
+      "exec.approval.deny": deny,
+    });
+    const dialog = await openApproval();
+    expect(within(dialog).getByText("Waiting for a decision")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Approve once…" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Deny…" })).toBeNull();
+    expect(approve).not.toHaveBeenCalled();
+    expect(deny).not.toHaveBeenCalled();
+  });
+
+  it("says the server expired a request, whatever this device's clock says", async () => {
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expired: true }] }) });
+    const dialog = await openApproval();
+    expect(within(dialog).getAllByText("expired").length).toBeGreaterThan(0);
+    expect(within(dialog).getByRole("button", { name: "Approve once…" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it.each([
+    ["already_decided", "Someone else decided it first."],
+    ["command_changed", "The command changed after you reviewed it. Check it again before deciding."],
+    ["expired", "It expired before your decision arrived."],
+  ])("explains a conflict (%s) and re-reads the list, never resending", async (reason, text) => {
+    const list = vi.fn(() => ({ pending: [APPROVAL] }));
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict", reason } });
+    });
+    renderInbox({ "exec.approval.list": list, "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(text, { exact: false })).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it("says authority was taken away when the server refuses a decider's decision", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "PERMISSION_DENIED", message: "", details: { relayCode: "workspace_approvals_forbidden" } });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText("Blocked")).toBeTruthy();
+    expect(screen.getByText(/you may not be the person who can decide it/)).toBeTruthy();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a new key for each confirmed decision", async () => {
+    const keys: string[] = [];
+    const approve = vi.fn((params: unknown) => {
+      keys.push((params as { idempotencyKey: string }).idempotencyKey);
+      throw new RpcError({ code: "UNAVAILABLE", message: "", retryable: true });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    approveOnce();
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+});
+
 describe("approval decision flow", () => {
   it("shows pending until the server confirms, never optimistically", async () => {
     let pending = [APPROVAL];
     const answer = deferred<unknown>();
     const approve = vi.fn((params: unknown) => {
-      expect(params).toEqual({ id: "apv-1", always: false });
+      expect(params).toEqual({ id: "apv-1", commandHash: "sha256:quote-142", idempotencyKey: expect.stringMatching(UUID) });
       return answer.promise;
     });
     renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": approve });
@@ -102,7 +174,11 @@ describe("approval decision flow", () => {
     expect(screen.queryByText("Add a reason to deny this request.")).toBeNull();
     fireEvent.click(confirm);
     expect(await screen.findByText("Denied")).toBeTruthy();
-    expect(deny).toHaveBeenCalledWith({ id: "apv-1", reason: "Use the other supplier" }, expect.any(Function), {});
+    expect(deny).toHaveBeenCalledWith(
+      { id: "apv-1", commandHash: "sha256:quote-142", idempotencyKey: expect.stringMatching(UUID), reason: "Use the other supplier" },
+      expect.any(Function),
+      {},
+    );
   });
 
   it("reconciles an unknown outcome by refetching, without resending", async () => {

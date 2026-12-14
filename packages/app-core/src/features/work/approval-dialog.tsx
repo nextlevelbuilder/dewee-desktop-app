@@ -50,7 +50,9 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
   const denyHintId = useId();
   const decision = useDecision();
   const list = useApprovals(false);
-  const expired = useIsPast(approval.expiresAt);
+  // The server's own word first; this device's clock only stops a send it would refuse anyway.
+  const pastLocally = useIsPast(approval.expiresAt);
+  const expired = approval.expired || pastLocally;
   const agent = ctx?.agent ?? t("agent");
   // Includes a decision sent from an earlier, closed dialog for this id.
   const pendingIds = usePendingDecisions();
@@ -63,7 +65,7 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
   const send = (d: Decision) => {
     if (sending.current || busy) return;
     // The expiry timer can trail the clock slightly; never send an approval past its expiry.
-    if (d.kind === "approve" && approval.expiresAt && approval.expiresAt.getTime() <= Date.now()) return;
+    if (d.kind === "approve" && (approval.expired || (approval.expiresAt && approval.expiresAt.getTime() <= Date.now()))) return;
     sending.current = true;
     decision.mutate(d);
   };
@@ -143,6 +145,18 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
           onReviewAgain={reviewAgain}
           returnAction={returnAction}
         />
+      ) : !approval.canDecide ? (
+        // Read only: this person asked for it, and an owner or admin of the workspace decides it.
+        <section role="status" className="card pad col" aria-label={t("readOnlyTitle")}>
+          <b>{t("readOnlyTitle")}</b>
+          <p className="s13 sub" style={{ margin: 0 }}>
+            {expired ? t("expiredNote") : t("readOnlyBody")}
+          </p>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("close")}</Button>
+            {returnAction}
+          </div>
+        </section>
       ) : step === "review" ? (
         <div className="col" style={{ gap: 6 }}>
           <div className="row wrap">
@@ -180,7 +194,7 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
           </p>
           <div className="row wrap">
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
-            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve" })}>
+            <Button variant="primary" onClick={() => send({ id: approval.id, kind: "approve", commandHash: approval.commandHash })}>
               {t("confirmApproveBtn")}
             </Button>
           </div>
@@ -210,7 +224,7 @@ function ApprovalFlow({ approval, onClose, returnAction }: { approval: Approval;
               variant="danger"
               blocked={reason.trim() === ""}
               describedBy={denyHintId}
-              onClick={() => send({ id: approval.id, kind: "deny", reason: reason.trim() })}
+              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, reason: reason.trim() })}
             >
               {t("confirmDenyBtn")}
             </GuardedButton>
