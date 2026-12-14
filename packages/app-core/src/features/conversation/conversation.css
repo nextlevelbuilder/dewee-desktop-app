@@ -402,3 +402,21 @@ label.cv-off {
   padding: 4px 8px;
   background: var(--paper-2);
 }
+/*
+ * A small text action under a message (View steps): compact padding, but a target of at least
+ * 24px (WCAG 2.5.8), and 44px on touch screens, the touch target used here. Paired with
+ * `.btn-g` so it outranks that padding whichever sheet loads first.
+ */
+.btn-g.cv-msg-act {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: 24px;
+  padding: 2px 4px;
+  color: var(--accent-ink);
+}
+@media (pointer: coarse) {
+  .btn-g.cv-msg-act {
+    min-height: 44px;
+  }
+}

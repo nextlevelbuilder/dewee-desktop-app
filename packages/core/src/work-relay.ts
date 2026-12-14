@@ -244,9 +244,13 @@ export function mapWorkTeamTask(raw: unknown, teamId: string): { task: Record<st
   return { task: mapTeamTask(isRec(raw) ? raw.task : undefined, teamId) };
 }
 
-/** A run's steps; the relay sends no previews, content or metadata. */
-export function mapRunTimeline(raw: unknown): { items: Record<string, unknown>[] } {
+/**
+ * A run's steps; the relay sends no previews, content or metadata. `more` is the server's
+ * `has_more`: the run has steps past this page.
+ */
+export function mapRunTimeline(raw: unknown): { items: Record<string, unknown>[]; more: boolean } {
   return {
+    more: isRec(raw) && raw.has_more === true,
     items: list(raw, "items").flatMap((i) =>
       isRec(i) && typeof i.id === "string" && i.id !== ""
         ? [

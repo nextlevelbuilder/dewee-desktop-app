@@ -161,6 +161,15 @@ describe("run timeline", () => {
     expect(buildRunView([...items, ...cancelled]).steps[1]?.state).toBe("stopped");
   });
 
+  it("leaves open steps unknown, not in progress, when the run's end lies past the steps read", () => {
+    const view = buildRunView(items, true);
+    expect(view.run).toBe("unknown");
+    expect(view.steps.map((s) => s.state)).toEqual(["done", "unknown", "unknown"]);
+    // An end on the page still closes them, whatever lies past it.
+    const completed = parseTimeline({ items: [{ id: "9", seq: 9, item_type: "run.status", status: "completed" }] });
+    expect(buildRunView([...items, ...completed], true).steps.map((s) => s.state)).toEqual(["done", "done", "done"]);
+  });
+
   it("marks failed tool results", () => {
     const failed = parseTimeline({ items: [{ id: "6", seq: 6, item_type: "tool.result", tool_call_id: "c2", status: "failed" }] });
     expect(buildRunView([...items, ...failed]).steps[1]?.state).toBe("failed");

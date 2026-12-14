@@ -1,6 +1,6 @@
 import type { MediaRef } from "@dewee/core";
 import { StateNotice } from "@dewee/ui";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
@@ -15,6 +15,7 @@ import { convMessages, roomMessages } from "./messages";
 import { MiniAppPanel, markPanelOpener } from "./mini-app-panel";
 import { RoomHeader } from "./room-header";
 import { type ConversationEntry, ListFailure, RoomSidebar } from "./room-sidebar";
+import { RunStepsPanel, useRunStepsOffered } from "./run-steps-panel";
 import { useConversationSamples } from "./samples";
 import { useConversationScope } from "./scope";
 import { COMPACT_QUERY, mentionedAgent, SamplesNotice, useMediaQuery } from "./ui-helpers";
@@ -102,17 +103,54 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   // Every view of this screen asks before leaving messages this device cannot keep.
   const guard = <LeaveGuard count={chat.unkept} onDiscard={chat.discardUnkept} />;
 
+  // The steps of one agent reply, open beside the conversation. They belong to the conversation
+  // and the account they were opened in: a switch to another conversation, account or
+  // workspace closes them, so coming back does not bring them back either. This screen stays
+  // mounted across those switches, so they are closed here, while rendering, before anything
+  // of the new conversation shows beside them.
+  const stepsOffered = useRunStepsOffered();
+  const [stepsFor, setStepsFor] = useState<{ runId: string; roomId?: string; sessionKey: string; scope: string } | null>(null);
+  if (stepsFor && (stepsFor.roomId !== selectedId || stepsFor.scope !== scope)) setStepsFor(null);
   const appId = safeAppId(search.get("app"));
+  // One side panel at a time: an app that opens by any route (a link, Back or Forward) closes
+  // the steps for good, so closing the app does not bring them back.
+  const [appSeen, setAppSeen] = useState(appId);
+  if (appSeen !== appId) {
+    setAppSeen(appId);
+    if (appId) setStepsFor(null);
+  }
+  // Steps already open stay open if the work group goes off meanwhile, and say so.
+  const stepsRunId = stepsFor && stepsFor.sessionKey === target?.sessionKey && stepsFor.scope === scope ? stepsFor.runId : null;
+  const closeSteps = useCallback(() => setStepsFor(null), []);
+
   const openApp = useCallback(
     (id: string) => {
       // Called from the click that opens the panel: focus returns to that control on close.
       markPanelOpener(id);
+      // One side panel at a time: an app takes the place of an open reply's steps.
+      setStepsFor(null);
       setSearch((p) => {
         p.set("app", id);
         return p;
       });
     },
     [setSearch],
+  );
+  const sessionKeyOpen = target?.sessionKey;
+  const stepsOpener = useRef<HTMLElement | null>(null);
+  const openSteps = useCallback(
+    (runId: string, opener?: HTMLElement) => {
+      if (!sessionKeyOpen) return;
+      stepsOpener.current = opener ?? null;
+      setStepsFor({ runId, roomId: selectedId, sessionKey: sessionKeyOpen, scope });
+      // One side panel at a time: the steps take the place of an open app.
+      if (appId)
+        setSearch((p) => {
+          p.delete("app");
+          return p;
+        });
+    },
+    [sessionKeyOpen, selectedId, scope, appId, setSearch],
   );
   const closeApp = useCallback(
     () =>
@@ -195,7 +233,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
   };
 
   return (
-    <div className={appId && !compact ? "cv-room has-panel" : "cv-room"}>
+    <div className={(appId || stepsRunId) && !compact ? "cv-room has-panel" : "cv-room"}>
       {guard}
       {!compact && sidebar()}
       {missing || !target ? (
@@ -247,6 +285,7 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
           agents={room ? agents.map((a) => ({ id: a.id, label: a.name })) : undefined}
           apps={dockApps.map((a) => ({ id: a.id, label: a.name }))}
           onOpenApp={openApp}
+          onViewSteps={stepsOffered ? openSteps : undefined}
           draftKey={`room:${target.sessionKey}`}
           placeholder={room ? tc("placeholder", { name: title }) : tc("placeholderDm", { name: title })}
           emptyBody={room ? tc("emptyRoomBody") : tc("emptyAgent", { agent: target.agentName })}
@@ -254,6 +293,16 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
         />
       )}
       {appId && <MiniAppPanel appId={appId} onClose={closeApp} variant={compact ? "sheet" : "panel"} />}
+      {!appId && stepsRunId && target && (
+        // Keyed by its run: another reply's steps take focus and return it to that reply's control.
+        <RunStepsPanel
+          key={stepsRunId}
+          runId={stepsRunId}
+          opener={stepsOpener}
+          onClose={closeSteps}
+          variant={compact ? "sheet" : "panel"}
+        />
+      )}
     </div>
   );
 }

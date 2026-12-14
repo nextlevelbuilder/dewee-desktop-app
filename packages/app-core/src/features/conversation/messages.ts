@@ -465,3 +465,54 @@ export const clientReasonMessages = defineMessages({
     "files-used": "Các tệp đính kèm đã được dùng cho một tin nhắn hoặc đã hết hạn. Hãy đính kèm lại trong tin nhắn mới.",
   },
 });
+
+/** An agent reply's steps: the footer action and the panel that shows the run's served timeline. */
+export const runStepsMessages = defineMessages({
+  en: {
+    viewSteps: "View steps",
+    title: "Steps of this reply",
+    intro: "What the agent did for this reply, as Dewee recorded it. Tool results and message content aren't shown here.",
+    close: "Close steps ({key})",
+    emptyTitle: "No steps yet",
+    empty:
+      "So far Dewee has recorded only the start and end of this reply. Steps are saved shortly after a reply, so some may still be on their way.",
+    unreadable: "Dewee answered, but none of the steps it sent could be read here.",
+    notFoundTitle: "No steps to show",
+    notFoundBody: "Dewee has no recorded steps for this reply that you can see. They may still be saving, so check again in a moment.",
+    checkAgain: "Check again",
+    scopeTitle: "Sign in again to see steps",
+    scopeBody:
+      "Your current sign-in doesn't include agent work, so the steps of this reply can't be read. Signing in again renews it and brings you back here.",
+    offTitle: "Steps aren't available",
+    offBody:
+      "Agent work isn't turned on for this workspace, or this Dewee server doesn't offer it yet, so the steps of this reply can't be shown.",
+    uncheckedTitle: "Couldn't check whether steps are available",
+    uncheckedBody: "Dewee didn't answer. Check your connection, then try again.",
+    tryAgain: "Try again",
+    idRun: "Run",
+  },
+  vi: {
+    viewSteps: "Xem các bước",
+    title: "Các bước của câu trả lời này",
+    intro: "Những gì agent đã làm cho câu trả lời này, theo ghi nhận của Dewee. Kết quả công cụ và nội dung tin nhắn không hiển thị ở đây.",
+    close: "Đóng các bước ({key})",
+    emptyTitle: "Chưa có bước nào",
+    empty:
+      "Đến lúc này Dewee mới ghi nhận lúc bắt đầu và kết thúc của câu trả lời này. Các bước được lưu ngay sau câu trả lời nên có thể vẫn đang được gửi về.",
+    unreadable: "Dewee đã phản hồi, nhưng không đọc được bước nào trong số các bước được gửi về.",
+    notFoundTitle: "Chưa có bước nào để hiển thị",
+    notFoundBody:
+      "Dewee chưa có bước nào được ghi nhận cho câu trả lời này mà bạn có thể xem. Có thể các bước vẫn đang được lưu, hãy kiểm tra lại sau giây lát.",
+    checkAgain: "Kiểm tra lại",
+    scopeTitle: "Đăng nhập lại để xem các bước",
+    scopeBody:
+      "Lần đăng nhập hiện tại chưa bao gồm công việc của agent, nên chưa đọc được các bước của câu trả lời này. Đăng nhập lại sẽ làm mới quyền và đưa bạn quay lại đây.",
+    offTitle: "Không xem được các bước",
+    offBody:
+      "Công việc của agent chưa được bật trong không gian làm việc này, hoặc máy chủ Dewee này chưa hỗ trợ, nên không hiển thị được các bước của câu trả lời này.",
+    uncheckedTitle: "Không kiểm tra được các bước có sẵn hay không",
+    uncheckedBody: "Dewee không phản hồi. Hãy kiểm tra kết nối rồi thử lại.",
+    tryAgain: "Thử lại",
+    idRun: "Lượt chạy",
+  },
+});

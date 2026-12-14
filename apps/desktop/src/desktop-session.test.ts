@@ -1131,7 +1131,7 @@ describe("desktop chat over the relay", () => {
       auth_session: ready(),
       client_work_tasks: () => ({ tasks: [task], has_more: true }),
       client_team_tasks: () => ({ tasks: [{ id: DOC, identifier: "T-1", subject: "x", status: "in_progress" }] }),
-      client_run_timeline: () => ({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call", created_at: "t" }], has_more: false }),
+      client_run_timeline: () => ({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call", created_at: "t" }], has_more: true }),
     });
     const { transport } = await createDesktopSession(host.bridge);
     expect(await transport.request("native_task.list", { limit: 100 })).toEqual({
@@ -1144,6 +1144,7 @@ describe("desktop chat over the relay", () => {
     });
     expect(await transport.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
       items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "t" }],
+      more: true,
     });
     expect(host.calls.find((c) => c.command === "client_run_timeline")?.args?.request).toEqual({
       workspaceId: "ws_acme",

@@ -41,7 +41,7 @@ export default function McpTaskScreen() {
   // instead of a skeleton replacing it.
   const shown = useRetryInPlace(query);
   const timelineShown = useRetryInPlace(timeline);
-  const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
+  const view = useMemo(() => buildRunView(timeline.data?.items ?? [], timeline.data?.more), [timeline.data]);
   const scope = useWorkScope();
   // The stop confirmation belongs to the session and the task it was opened for. It never
   // reopens for the next account, and Back or Forward to another task closes it rather
@@ -172,6 +172,7 @@ export default function McpTaskScreen() {
           busy={timelineShown.busy}
           next={backToTasks}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
+          more={timeline.data?.more}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
         />
         <section

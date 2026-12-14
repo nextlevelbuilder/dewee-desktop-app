@@ -94,6 +94,17 @@ export interface ChatMessage {
   edited?: boolean;
   /** Agent reply that ended early (stopped or failed) with partial content. */
   interrupted?: "stopped" | "failed";
+  /**
+   * The run that wrote this agent reply, as the server named it when the run started on this
+   * device's stream (`chat.started` `run_id`). History rows carry no run id, so only replies
+   * streamed here have one (carried onto their history copy while this state lasts). Memory only.
+   */
+  runId?: string;
+  /**
+   * The agent rows with the same words history held when this streamed reply was written here
+   * (id and stored time), so its own copy is told apart from them later. Memory only.
+   */
+  heldCopies?: string[];
 }
 
 /* ---------- Typed widgets: agents answer with structured data, never HTML. ---------- */
