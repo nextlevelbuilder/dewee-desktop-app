@@ -178,10 +178,64 @@ describe("agent markdown", () => {
   });
 
   // What the server delivers for a message as its author wrote it: upstream SignFileURLs adds a
-  // token after every match of its file URL pattern, which runs on past a closing mark.
+  // token after every match of its file URL pattern, which runs on past a closing mark. Its `\s`
+  // is Go's (internal/http/file_token.go, fileURLRe), which is ASCII only: tab, newline, form
+  // feed, carriage return and space. Written out here, not taken from the renderer.
   const TOKEN = "Sig_-9a.1767225600.0b7c1f0e-7f4a-4d5e-9c11-2a3b4c5d6e7f";
   const delivered = (authored: string) =>
-    authored.replace(/\/v1\/(?:files|media)\/[^\s)"'<>]+/g, (u) => `${u}${u.includes("?") ? "&" : "?"}ft=${TOKEN}`);
+    authored.replace(/\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g, (u) => `${u}${u.includes("?") ? "&" : "?"}ft=${TOKEN}`);
+
+  // Every character JS counts as white space and Go's `\s` does not: the server's file URL runs
+  // on past each one, so its token comes after it.
+  const SPACES: [string, string][] = [
+    ["a vertical tab", "\v"],
+    ["a no-break space", " "],
+    ["an ogham space", " "],
+    ["an en quad", " "],
+    ["a hair space", " "],
+    ["a line separator", " "],
+    ["a paragraph separator", " "],
+    ["a narrow no-break space", " "],
+    ["a medium mathematical space", " "],
+    ["an ideographic space", "　"],
+    ["a byte order mark", "﻿"],
+  ];
+
+  it.each(SPACES)("never shows or copies a token after %s in a file path, in prose, code or a link", async (_, sp) => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const authored = [
+      `Saved /v1/files/ws/q3${sp}final.pdf and \`/v1/media/c${sp}1.png\` here.`,
+      `See [r](/v1/files/ws/q3${sp}final.pdf) and [m](https://gw.example/v1/media/c${sp}1.png).`,
+      "```",
+      `open /v1/files/ws/q3${sp}final.pdf /v1/media/c${sp}1.png`,
+      "```",
+    ].join("\n");
+    const text = delivered(authored);
+    expect(text.split(`ft=${TOKEN}`)).toHaveLength(7);
+    const { container } = md(text);
+    expect(container.innerHTML).not.toContain("ft=");
+    expect(container.innerHTML).not.toContain("0b7c1f0e");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await act(async () => {});
+    expect(writeText).toHaveBeenCalledWith(`open /v1/files/ws/q3${sp}final.pdf /v1/media/c${sp}1.png`);
+    for (const a of container.querySelectorAll("a")) fireEvent.click(a);
+    for (const url of opened) expect(url).not.toContain("0b7c1f0e");
+    vi.unstubAllGlobals();
+  });
+
+  it("never shows a token after a Unicode space or a vertical tab in a file path while the message streams in", () => {
+    const authored = ["\v", " ", " ", "　"]
+      .map((sp, i) => `${i}: /v1/files/ws/q${sp}${i}.pdf, \`/v1/media/c${sp}${i}.png\` [r](/v1/files/ws/r${sp}${i}.pdf)`)
+      .join("\n");
+    const text = `${delivered(authored)}\n\`\`\`\n${delivered(`/v1/files/ws/q3 final.pdf`)}\n\`\`\``;
+    for (let n = 1; n <= text.length; n++) {
+      const { container } = md(text.slice(0, n));
+      expect(container.innerHTML, `prefix ${n}`).not.toContain("ft=");
+      expect(container.innerHTML, `prefix ${n}`).not.toContain("1767225600");
+      cleanup();
+    }
+  });
 
   it.each([
     ["a code span", "Saved `/v1/files/ws/q3.pdf` for you.", "Saved /v1/files/ws/q3.pdf for you."],

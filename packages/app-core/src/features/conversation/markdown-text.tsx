@@ -316,8 +316,11 @@ export function safeHref(raw: string): string | undefined {
 /**
  * A server file URL as the server finds one to sign (its own pattern, which runs on past a
  * closing ` or ** and puts the token after it), with the http(s) origin before it, if any.
+ * The server's `\s` is Go's, which is ASCII only (tab, newline, form feed, carriage return
+ * and space), so the path runs on past a no-break space, an ideographic space or a vertical
+ * tab, and so must this: JS `\s` would stop there and leave the token after it.
  */
-const FILE_URL = /(https?:\/\/[^\s/()[\]]+)?\/v1\/(?:files|media)\/[^\s)"'<>]+/g;
+const FILE_URL = /(https?:\/\/[^\t\n\f\r /()[\]]+)?\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
 /** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
 const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
 
