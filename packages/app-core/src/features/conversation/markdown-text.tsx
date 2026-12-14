@@ -267,9 +267,12 @@ export function safeHref(raw: string): string | undefined {
 }
 
 // Order matters: code first so nothing inside it is formatted. Emphasis hugs its text, so
-// "2 * 3 * 4" and "*.ts and *.tsx" in what a person typed stay as typed.
+// "2 * 3 * 4" and "*.ts and *.tsx" in what a person typed stay as typed. Underscores also
+// never open or close inside a word or a file name: foo__bar__baz, snake_case and
+// __init__.py stay as typed (GitHub would bold "init" in the last). A bare __init__ in
+// prose is still bold, as on GitHub.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|__(?!\s)([^_\n]+)(?<!\s)__|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<![\w])_(?!\s)([^_\n]+)(?<!\s)_(?![\w])/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|(?<!\w)__(?!\s)([^_\n]+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<!\w)_(?!\s)([^_\n]+)(?<!\s)_(?!\w|[./-]\w)/;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();

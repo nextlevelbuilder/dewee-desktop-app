@@ -228,6 +228,17 @@ describe("markdown blocks", () => {
     expect(marked.textContent).toContain("snake_case_name");
   });
 
+  it("leaves double underscores inside a word or a file name as typed", () => {
+    const typed = ["__init__.py", "foo__bar__baz", "run my_module_test.py", "see __main__.py-style files"];
+    const { container } = md(typed.join("\n\n"));
+    expect(container.querySelector("em, strong")).toBeNull();
+    expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual(typed);
+    cleanup();
+    const { container: marked } = md("This is __bold__. And _this_, too.");
+    expect(marked.querySelector("strong")?.textContent).toBe("bold");
+    expect(marked.querySelector("em")?.textContent).toBe("this");
+  });
+
   it("keeps tab indentation inside code", () => {
     const { container } = md("```go\nfunc f() {\n\treturn\n}\n```");
     expect(container.querySelector("pre")?.textContent).toBe("func f() {\n\treturn\n}");
