@@ -1,4 +1,4 @@
-import { Button, Chip } from "@dewee/ui";
+import { Button, Chip, Icon } from "@dewee/ui";
 import { useEffect, useId, useRef } from "react";
 import type { ManagedServerPreset } from "../../features/start/managed-server";
 import { OFF_STYLE } from "../../features/start/off-control";
@@ -45,6 +45,7 @@ export function ServerPanel({
   const addressId = useId();
   const presetId = useId();
   const regionId = useId();
+  const backId = useId();
   const addressRef = useRef<HTMLInputElement>(null);
   const choice: ServerChoice = kind === "cloud" ? { kind } : { kind, address };
   const unavailable = signIn.status === "unavailable";
@@ -181,21 +182,32 @@ export function ServerPanel({
         <>
           {!selfHosted && primary}
           {!selfHosted && server && form}
-          <div>
+          <div className="row wrap" style={{ gap: 8 }}>
             <Button
               type="button"
               variant="ghost"
               small
               aria-expanded={selfHosted}
               aria-controls={regionId}
+              aria-describedby={selfHosted ? backId : undefined}
               disabled={busy}
               onClick={() => {
                 openedByPerson.current = !selfHosted;
                 onKind(selfHosted ? "cloud" : "self-hosted");
               }}
             >
+              <Icon
+                name="chevron"
+                size={14}
+                style={{ transform: selfHosted ? "rotate(90deg)" : undefined, transition: "transform 120ms ease" }}
+              />
               {t("selfHostedToggle")}
             </Button>
+            {selfHosted && (
+              <span id={backId} className="small muted">
+                {t("selfHostedBack")}
+              </span>
+            )}
           </div>
           <div id={regionId} className="col" style={{ gap: 14 }} hidden={!selfHosted}>
             {selfHosted && (
