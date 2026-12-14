@@ -591,6 +591,44 @@ describe("a streamed reply's run id", () => {
     ]);
   });
 
+  it("goes to no copy when history's window dropped an earlier identical reply and two new ones landed", () => {
+    // History held an earlier "Done." when this reply was streamed.
+    const streamed = stream("run-aaa", "Done.", opened([agentRow("c0", "Done.")]));
+    // A later read no longer holds c0 (the window moved on), but holds this reply's copy and
+    // another identical reply after it: which one is this reply's cannot be told.
+    expect(runs(read(streamed, [agentRow("c1", "Done."), agentRow("other", "Done.")]))).toEqual([
+      ["c1", undefined],
+      ["other", undefined],
+    ]);
+  });
+
+  it("still finds its own copy when history's window dropped an earlier identical reply", () => {
+    const streamed = stream("run-aaa", "Done.", opened([agentRow("c0", "Done.")]));
+    expect(runs(read(streamed, [agentRow("c1", "Done.")]))).toEqual([["c1", "run-aaa"]]);
+  });
+
+  it("takes a row at a held position for a new copy when its stored time differs (the log started over)", () => {
+    const streamed = stream("run-aaa", "Done.", opened([{ ...agentRow("m0", "Done."), at: 1 }]));
+    expect(runs(read(streamed, [{ ...agentRow("m0", "Done."), at: 1 }]))).toEqual([["m0", undefined]]);
+    expect(runs(read(streamed, [{ ...agentRow("m0", "Done."), at: 2 }]))).toEqual([["m0", "run-aaa"]]);
+  });
+
+  it("keeps each of two identical consecutive replies on its own run", () => {
+    const rows = [agentRow("m1", "Done."), agentRow("m2", "Done.")];
+    // Both streamed before history held either copy.
+    const both = stream("run-b", "Done.", stream("run-a", "Done."));
+    expect(runs(read(both, rows))).toEqual([
+      ["m1", "run-a"],
+      ["m2", "run-b"],
+    ]);
+    // History read between them, holding the first copy when the second was streamed.
+    const between = stream("run-b", "Done.", read(stream("run-a", "Done."), [rows[0] as ChatMessage]));
+    expect(runs(read(between, rows))).toEqual([
+      ["m1", "run-a"],
+      ["m2", "run-b"],
+    ]);
+  });
+
   it("gives a stopped reply that was never stored no earlier copy, while a later identical reply keeps its own", () => {
     const base = opened([agentRow("m0", "Done.")]);
     // Stopped before it was stored: its run is remembered, its copy never comes.
