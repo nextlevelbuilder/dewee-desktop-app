@@ -40,6 +40,8 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
   const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
   const capLabel = { under: t("capUnder"), near: t("capNear"), reached: t("capReached") };
+  // A $0 cap has no share to be near or past: it allows no spend at all.
+  const chip = s.cap === 0 ? <Chip tone="bad">{t("capZero")}</Chip> : status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>;
   return (
     <div className="ak-grid-stats">
       <StatCard label={t("acceptedTasks")} value={n(s.acceptedTasks)} />
@@ -51,7 +53,7 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
           s.cap !== undefined && (
             <span className="row wrap" style={{ gap: 6 }}>
               {t("ofCap", { cap: formatMoney(s.cap, s.currency, locale) })}
-              {status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>}
+              {chip}
             </span>
           )
         }

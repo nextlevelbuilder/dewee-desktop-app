@@ -283,6 +283,23 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.queryByText("Budget limits aren't reported by your server yet.")).toBeNull();
   });
 
+  it("shows a $0 monthly cap as a $0 cap that allows no spend, never as no cap", async () => {
+    show({ "usage.summary": () => ({ spent: 0, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) });
+    expect(await screen.findByText("This cap is 0, so runs that would cost money are refused.")).toBeTruthy();
+    expect(screen.getByText("of $0.00")).toBeTruthy();
+    expect(screen.getByText("No spend allowed")).toBeTruthy();
+    expect(screen.queryByText("No monthly cap set")).toBeNull();
+    expect(screen.queryByText("Under cap")).toBeNull();
+    expect(screen.queryByText("Cap reached")).toBeNull();
+    cleanup();
+    renderScreen(<UsageScreen />, {
+      locale: "vi",
+      handlers: { "usage.summary": () => ({ spent: 0, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) },
+    });
+    expect(await screen.findByText("Hạn mức này bằng 0, nên các lượt chạy tốn chi phí đều bị từ chối.")).toBeTruthy();
+    expect(screen.getByText("Không cho phép chi tiêu")).toBeTruthy();
+  });
+
   it("labels each origin-scoped cap with its origin and never shows it as the workspace monthly cap", async () => {
     const originCaps = [
       { origin: "cron", monthlyCap: 5 },

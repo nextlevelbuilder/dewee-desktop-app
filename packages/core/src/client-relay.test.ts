@@ -675,6 +675,24 @@ describe("usage reads", () => {
     expect(limitsOf(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
   });
 
+  it("reads an enabled $0 cap as a $0 cap, the tightest there is, and never a negative limit", () => {
+    expect(limitsOf({ policies: [policy({ max_cost_micros: 0 })] })).toEqual({ currency: "USD", monthlyCap: 0 });
+    expect(limitsOf({ policies: [policy({ id: "a", max_cost_micros: 50_000_000 }), policy({ id: "b", max_cost_micros: 0 })] })).toEqual({
+      currency: "USD",
+      monthlyCap: 0,
+    });
+    expect(limitsOf({ policies: [policy({ max_cost_micros: 0, enabled: false })] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(limitsOf({ policies: [policy({ max_cost_micros: -1 })] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(limitsOf({ policies: [policy({ run_origin: "cron", max_cost_micros: 0 })] })).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      originCaps: [{ origin: "cron", monthlyCap: 0 }],
+    });
+    expect(mapUsageCaps({ policies: [policy({ max_cost_micros: 0 })] }).caps).toEqual([
+      { window: "month", enabled: true, scope: [], costLimit: 0 },
+    ]);
+  });
+
   it("counts a cap whose run origin is null as the workspace cap", () => {
     expect(limitsOf({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
       currency: "USD",

@@ -151,6 +151,7 @@ export function LimitsCard() {
                   {t("edit")}
                 </OffButton>
               </div>
+              {q?.monthlyCap === 0 && <span className="small muted">{t("zeroMonthlyCap")}</span>}
               {originRows.map((r) => (
                 <div key={r.key} className="row s13">
                   <span className="grow">{r.label}</span>

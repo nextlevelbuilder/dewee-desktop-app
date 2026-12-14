@@ -176,7 +176,8 @@ function toCapPolicy(item: unknown): CapPolicy | undefined {
 function toOriginCap(item: unknown): OriginCap | undefined {
   if (!isRec(item)) return undefined;
   const monthlyCap = num(item, "monthlyCap");
-  if (monthlyCap === undefined || monthlyCap <= 0) return undefined;
+  // A $0 cap is a cap (it allows no spend); only a negative one names no limit.
+  if (monthlyCap === undefined || monthlyCap < 0) return undefined;
   // Verbatim, untrimmed: the origin is the server's name for it, shown as sent when unknown. Any
   // other value still scopes the cap, to an origin the screen cannot name.
   const origin = typeof item.origin === "string" && item.origin.trim() !== "" ? item.origin : null;

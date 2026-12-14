@@ -301,6 +301,21 @@ describe("relay usage answers", () => {
       { origin: null, monthlyCap: 3 },
     ]);
   });
+
+  it("keeps a $0 cap as a cap, workspace-wide or for one origin, and leaves out a negative origin cap", () => {
+    expect(
+      parseQuota({
+        monthlyCap: 0,
+        originCaps: [
+          { origin: "cron", monthlyCap: 0 },
+          { origin: "event", monthlyCap: -1 },
+        ],
+      }),
+    ).toMatchObject({
+      monthlyCap: 0,
+      originCaps: [{ origin: "cron", monthlyCap: 0 }],
+    });
+  });
 });
 
 describe("relativeTime", () => {

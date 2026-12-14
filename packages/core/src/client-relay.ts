@@ -500,7 +500,9 @@ export function mapUsageCaps(raw: unknown): Record<string, unknown> {
   for (const p of raw.policies) {
     if (!isRec(p) || p.enabled !== true || p.window !== "month" || !unscoped(p)) continue;
     const micros = amount(p.max_cost_micros);
-    if (micros === undefined || micros <= 0) continue;
+    // A $0 cap is a cap (the Gateway allows it and refuses every run that would cost money);
+    // only a missing or negative limit, which `amount` drops, is no cap.
+    if (micros === undefined) continue;
     const origin = capRunOrigin(p);
     if (origin === null) workspace.push(micros);
     else byOrigin.set(origin, Math.min(micros, byOrigin.get(origin) ?? micros));
