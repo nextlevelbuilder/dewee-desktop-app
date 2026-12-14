@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { ariaKeyShortcut, detectShortcutPlatform, formatShortcut, matchesShortcut, parseShortcut, spokenShortcut } from "./shortcuts";
+import {
+  ariaKeyShortcut,
+  detectShortcutPlatform,
+  formatShortcut,
+  matchesShortcut,
+  parseShortcut,
+  shortcutsCollide,
+  spokenShortcut,
+} from "./shortcuts";
 
 const ev = (key: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({
   key,
@@ -67,6 +75,12 @@ describe("matchesShortcut", () => {
     expect(matchesShortcut(ev("?", { ctrlKey: true, shiftKey: true }), "?", "other")).toBe(false);
     expect(matchesShortcut(ev("Escape"), "Esc", "mac")).toBe(true);
   });
+  it("matches arrow keys written as Up/Down/Left/Right or as their event names", () => {
+    expect(matchesShortcut(ev("ArrowUp", { altKey: true }), "Alt+Up", "other")).toBe(true);
+    expect(matchesShortcut(ev("ArrowLeft", { altKey: true }), "Alt+Left", "mac")).toBe(true);
+    expect(matchesShortcut(ev("ArrowLeft", { altKey: true }), "Alt+ArrowLeft", "other")).toBe(true);
+    expect(matchesShortcut(ev("ArrowRight", { altKey: true }), "Alt+Left", "other")).toBe(false);
+  });
 });
 
 describe("ariaKeyShortcut", () => {
@@ -116,5 +130,55 @@ describe("spokenShortcut", () => {
     expect(spokenShortcut("Ctrl+Mod+K", "other")).toBe("Ctrl+K");
     expect(spokenShortcut("Down", "other")).toBe("Down Arrow");
     expect(spokenShortcut("Esc", "other")).toBe("Esc");
+  });
+});
+
+describe("shortcutsCollide", () => {
+  it("treats the same keys written differently as one shortcut", () => {
+    expect(shortcutsCollide("Mod+K", "mod+k", "mac")).toBe(true);
+    expect(shortcutsCollide("Cmd+K", "Mod+K", "mac")).toBe(true);
+    expect(shortcutsCollide("Esc", "Escape", "other")).toBe(true);
+    expect(shortcutsCollide("Option+Up", "Alt+Up", "mac")).toBe(true);
+  });
+
+  it("knows Mod is Control off macOS and Command on it", () => {
+    expect(shortcutsCollide("Ctrl+X", "Mod+X", "other")).toBe(true);
+    expect(shortcutsCollide("Ctrl+X", "Mod+X", "mac")).toBe(false);
+  });
+
+  it("treats the short and event names of a key as one key", () => {
+    expect(shortcutsCollide("Alt+Left", "Alt+ArrowLeft", "other")).toBe(true);
+    expect(shortcutsCollide("Esc", "Escape", "mac")).toBe(true);
+    expect(shortcutsCollide("Alt+Left", "Alt+Right", "other")).toBe(false);
+  });
+
+  it("follows matchesShortcut: Shift is ignored unless named, so Mod+K also fires on Mod+Shift+K", () => {
+    expect(shortcutsCollide("Mod+K", "Mod+Shift+K", "other")).toBe(true);
+    expect(matchesShortcut(ev("K", { ctrlKey: true, shiftKey: true }), "Mod+K", "other")).toBe(true);
+    expect(shortcutsCollide("Mod+Shift+K", "Mod+Alt+K", "other")).toBe(false);
+  });
+
+  it("catches shortcuts that land on the stop chord through the shifted character or the bare key", () => {
+    for (const other of ["Mod+Shift+.", "Mod+.", "Mod+>", "Mod+Shift+>"]) {
+      expect(shortcutsCollide("Mod+Shift+.", other, "mac")).toBe(true);
+      expect(shortcutsCollide("Mod+Shift+.", other, "other")).toBe(true);
+    }
+    const stopOnMac = { ...ev(">", { metaKey: true, shiftKey: true }), code: "Period" };
+    expect(matchesShortcut(stopOnMac, "Mod+>", "mac")).toBe(true);
+    expect(matchesShortcut(stopOnMac, "Mod+.", "mac")).toBe(true);
+  });
+
+  it("keeps different keys and modifiers apart", () => {
+    expect(shortcutsCollide("Mod+Shift+.", "Mod+Shift+,", "other")).toBe(false);
+    expect(shortcutsCollide("Mod+Shift+.", "Alt+Shift+.", "other")).toBe(false);
+    expect(shortcutsCollide("Mod+Shift+.", "Mod+Shift+\\", "mac")).toBe(false);
+    expect(shortcutsCollide("?", "Mod+K", "other")).toBe(false);
+    // "1" has no physical-key fallback in matchesShortcut, so "!" does not fire it.
+    expect(shortcutsCollide("!", "1", "other")).toBe(false);
+  });
+
+  it("matches a bare symbol to the punctuation key that types it", () => {
+    expect(shortcutsCollide("?", "/", "other")).toBe(true);
+    expect(shortcutsCollide("?", "Shift+/", "mac")).toBe(true);
   });
 });

@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 import { useRuntime, useT } from "../runtime";
 import { shellMessages } from "./messages";
 import { RAIL_ITEMS, SETTINGS_ITEM } from "./nav";
+import { GLOBAL_SHORTCUTS } from "./shortcut-registry";
 
 interface Command {
   id: string;
@@ -40,7 +41,7 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
         run: () => prefs.setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"),
       },
       { id: "lang", label: t("toggleLanguage"), run: () => prefs.setLocale(prefs.locale === "vi" ? "en" : "vi") },
-      { id: "shortcuts", label: t("shortcuts"), hint: formatShortcut("?"), run: onShowShortcuts },
+      { id: "shortcuts", label: t("shortcuts"), hint: formatShortcut(GLOBAL_SHORTCUTS.help.keys), run: onShowShortcuts },
     ];
   }, [t, navigate, preferences, onShowShortcuts]);
 

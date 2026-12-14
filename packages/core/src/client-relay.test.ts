@@ -15,6 +15,7 @@ import {
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
+  lastMonthUsageRange,
   mapActivityPage,
   mapAgents,
   mapConnectors,
@@ -39,6 +40,10 @@ import {
   toAgentEvent,
   traceIdOf,
   UNATTRIBUTED_USAGE,
+  USAGE_MAX_DAYS,
+  usageDaysRange,
+  usageDaysRefusal,
+  usageSummaryQuery,
 } from "./client-relay";
 import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
 import { clientReasonOf, RpcError } from "./transport";
@@ -461,6 +466,75 @@ describe("usage reads", () => {
     ],
   };
 
+  it("asks for the previous UTC calendar month up to the start of this one", () => {
+    expect(lastMonthUsageRange(new Date("2026-12-12T15:04:05.678Z"))).toEqual({
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-12-01T00:00:00Z",
+    });
+    // January's previous month is December of the year before, in UTC whatever the viewer's zone.
+    expect(lastMonthUsageRange(new Date("2027-01-01T00:00:00.400Z"))).toEqual({
+      from: "2026-12-01T00:00:00Z",
+      to: "2027-01-01T00:00:00Z",
+    });
+  });
+
+  it("covers chosen UTC days end to end, the last day included, and refuses a range that names no days", () => {
+    expect(usageDaysRange("2026-11-03", "2026-11-17")).toEqual({ from: "2026-11-03T00:00:00Z", to: "2026-11-18T00:00:00Z" });
+    expect(usageDaysRange("2026-12-31", "2026-12-31")).toEqual({ from: "2026-12-31T00:00:00Z", to: "2027-01-01T00:00:00Z" });
+    expect(usageDaysRange("2028-02-28", "2028-02-29")).toEqual({ from: "2028-02-28T00:00:00Z", to: "2028-03-01T00:00:00Z" });
+    expect(usageDaysRange("2026-11-17", "2026-11-03")).toBeUndefined();
+    expect(usageDaysRange("2026-02-30", "2026-03-02")).toBeUndefined();
+    expect(usageDaysRange("", "2026-03-02")).toBeUndefined();
+    expect(usageDaysRange("2026-3-1", "2026-03-02")).toBeUndefined();
+  });
+
+  it("says why chosen days give no range, and never sends a range the Gateway would refuse as too long", () => {
+    // 366 days, both included: `to` is exactly 366 days after `from`, which the Gateway reads.
+    expect(usageDaysRange("2024-01-01", "2024-12-31")).toEqual({ from: "2024-01-01T00:00:00Z", to: "2025-01-01T00:00:00Z" });
+    expect(usageDaysRefusal("2024-01-01", "2024-12-31")).toBeUndefined();
+    // 367 days: `to` would be 2025-01-02, more than 366 days after `from`.
+    expect(usageDaysRange("2024-01-01", "2025-01-01")).toBeUndefined();
+    expect(usageDaysRefusal("2024-01-01", "2025-01-01")).toBe("too-long");
+    expect(usageDaysRefusal("2026-11-17", "2026-11-03")).toBe("reversed");
+    // A cleared field, an impossible day, and a year still being typed (Date.UTC reads 0020 as 1920).
+    for (const first of ["", "2026-02-30", "0020-10-05", "2026-3-1"])
+      expect(usageDaysRefusal(first, "2026-12-01"), first).toBe("incomplete");
+    // A year below 1000 is one still being typed, not a range to read.
+    for (const day of ["0202-10-05", "0999-12-31"]) {
+      expect(usageDaysRefusal(day, "2026-12-01"), day).toBe("incomplete");
+      expect(usageDaysRefusal("2026-12-01", day), day).toBe("incomplete");
+    }
+    expect(usageDaysRange("1000-01-01", "1000-01-02")).toEqual({ from: "1000-01-01T00:00:00Z", to: "1000-01-03T00:00:00Z" });
+    expect(USAGE_MAX_DAYS).toBe(366);
+  });
+
+  it("reads the screen's period params: a range as sent, nothing as this month, anything else refused", () => {
+    const now = new Date("2026-12-12T15:04:05.678Z");
+    expect(usageSummaryQuery({ from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" }, now)).toEqual({
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-12-01T00:00:00Z",
+      group_by: "agent",
+    });
+    expect(usageSummaryQuery(undefined, now)).toEqual(currentMonthUsageQuery(now));
+    // The demo's own param is never sent on.
+    expect(usageSummaryQuery({ period: "last-month" }, now)).toEqual(currentMonthUsageQuery(now));
+    for (const bad of [
+      { from: "2026-11-01T00:00:00Z" },
+      { to: "2026-12-01T00:00:00Z" },
+      { from: "2026-11-01", to: 5 },
+      { from: "last month", to: "2026-12-01" },
+      { from: "2026-11-01&group_by=model", to: "2026-12-01" },
+    ]) {
+      let err: unknown;
+      try {
+        usageSummaryQuery(bad, now);
+      } catch (e) {
+        err = e;
+      }
+      expect(classifyError(err), JSON.stringify(bad)).toMatchObject({ kind: "invalid" });
+    }
+  });
+
   it("carries the total cost, currency, period start and each agent's cost, nothing derived", () => {
     expect(mapUsageSummary(usage)).toEqual({
       spent: 12.5,
@@ -579,6 +653,12 @@ describe("usage reads", () => {
     ...extra,
   });
 
+  // The limits the screen reads beside the caps list, which has tests of its own below.
+  const limitsOf = (raw: unknown) => {
+    const { caps: _caps, ...limits } = mapUsageCaps(raw);
+    return limits;
+  };
+
   it("reads the tightest enabled workspace-wide monthly cost cap, in USD", () => {
     const caps = {
       policies: [
@@ -592,11 +672,29 @@ describe("usage reads", () => {
       ],
       utilization: [],
     };
-    expect(mapUsageCaps(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
+    expect(limitsOf(caps)).toEqual({ currency: "USD", monthlyCap: 50 });
+  });
+
+  it("reads an enabled $0 cap as a $0 cap, the tightest there is, and never a negative limit", () => {
+    expect(limitsOf({ policies: [policy({ max_cost_micros: 0 })] })).toEqual({ currency: "USD", monthlyCap: 0 });
+    expect(limitsOf({ policies: [policy({ id: "a", max_cost_micros: 50_000_000 }), policy({ id: "b", max_cost_micros: 0 })] })).toEqual({
+      currency: "USD",
+      monthlyCap: 0,
+    });
+    expect(limitsOf({ policies: [policy({ max_cost_micros: 0, enabled: false })] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(limitsOf({ policies: [policy({ max_cost_micros: -1 })] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(limitsOf({ policies: [policy({ run_origin: "cron", max_cost_micros: 0 })] })).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      originCaps: [{ origin: "cron", monthlyCap: 0 }],
+    });
+    expect(mapUsageCaps({ policies: [policy({ max_cost_micros: 0 })] }).caps).toEqual([
+      { window: "month", enabled: true, scope: [], costLimit: 0 },
+    ]);
   });
 
   it("counts a cap whose run origin is null as the workspace cap", () => {
-    expect(mapUsageCaps({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
+    expect(limitsOf({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
       currency: "USD",
       monthlyCap: 30,
     });
@@ -605,7 +703,7 @@ describe("usage reads", () => {
   it("counts a cap without the run origin field (an older server) as the workspace cap", () => {
     const old = policy({ max_cost_micros: 30_000_000 });
     expect(old).not.toHaveProperty("run_origin");
-    expect(mapUsageCaps({ policies: [old] })).toEqual({ currency: "USD", monthlyCap: 30 });
+    expect(limitsOf({ policies: [old] })).toEqual({ currency: "USD", monthlyCap: 30 });
   });
 
   it("never reads a cap scoped to a run origin as the workspace cap, and lists it under its origin verbatim", () => {
@@ -619,7 +717,7 @@ describe("usage reads", () => {
         policy({ id: "off", run_origin: "event", enabled: false, max_cost_micros: 1_000_000 }),
       ],
     };
-    expect(mapUsageCaps(caps)).toEqual({
+    expect(limitsOf(caps)).toEqual({
       currency: "USD",
       monthlyCap: 80,
       // In the server's order; the screen orders rows by their label.
@@ -629,7 +727,7 @@ describe("usage reads", () => {
       ],
     });
     // Only scoped caps: no workspace cap is set.
-    expect(mapUsageCaps({ policies: [policy({ run_origin: "proactive" })] })).toEqual({
+    expect(limitsOf({ policies: [policy({ run_origin: "proactive" })] })).toEqual({
       currency: "USD",
       monthlyCap: null,
       originCaps: [{ origin: "proactive", monthlyCap: 50 }],
@@ -638,7 +736,7 @@ describe("usage reads", () => {
 
   it("keeps a cap whose run origin it cannot read as a scoped cap without a name, never as the workspace cap", () => {
     for (const run_origin of ["", "  ", 7, true, { name: "cron" }]) {
-      expect(mapUsageCaps({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({
+      expect(limitsOf({ policies: [policy({ run_origin })] }), String(run_origin)).toEqual({
         currency: "USD",
         monthlyCap: null,
         originCaps: [{ origin: null, monthlyCap: 50 }],
@@ -647,9 +745,79 @@ describe("usage reads", () => {
   });
 
   it("says no monthly cap is set as null, and maps an unreadable answer to an empty record", () => {
-    expect(mapUsageCaps({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
-    expect(mapUsageCaps({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
-    for (const raw of [null, {}, { policies: "x" }]) expect(mapUsageCaps(raw)).toEqual({});
+    expect(limitsOf({ policies: [], utilization: [] })).toEqual({ currency: "USD", monthlyCap: null });
+    expect(limitsOf({ policies: [policy({ window: "week" })] })).toEqual({ currency: "USD", monthlyCap: null });
+    for (const raw of [null, {}, { policies: "x" }]) expect(limitsOf(raw)).toEqual({});
+  });
+
+  it("lists every cap as reported, with its window's use joined by policy id, never summed or derived", () => {
+    const caps = {
+      policies: [
+        policy({ id: "ws", max_cost_micros: 80_000_000 }),
+        policy({ id: "agent-day", window: "day", agent_id: "0b6f6a4e", run_origin: "cron", max_cost_micros: 2_500_000 }),
+        policy({
+          id: "model-tokens",
+          window: "hour",
+          model_id: " gpt-x ",
+          provider_type: "openai",
+          max_cost_micros: null,
+          max_tokens: 1000,
+        }),
+        policy({ id: "conn", window: "week", provider_id: "9c0d", enabled: false, run_origin: 7 }),
+        policy({ id: "no-limit", max_cost_micros: null, max_tokens: null }),
+        policy({ id: "", max_cost_micros: 1 }),
+        "policy",
+      ],
+      utilization: [
+        {
+          policy_id: "ws",
+          window_start: "2026-12-01T00:00:00Z",
+          window_end: "2027-01-01T00:00:00Z",
+          used_tokens: 10,
+          reserved_tokens: 0,
+          used_cost_micros: 12_340_000,
+          reserved_cost_micros: 500_000,
+        },
+        { policy_id: "model-tokens", used_tokens: 400, reserved_tokens: 25, used_cost_micros: "x", reserved_cost_micros: -1 },
+        { policy_id: "ws", used_cost_micros: 99_000_000 },
+      ],
+    };
+    expect(mapUsageCaps(caps).caps).toEqual([
+      {
+        window: "month",
+        enabled: true,
+        scope: [],
+        costLimit: 80,
+        use: { usedCost: 12.34, heldCost: 0.5, usedTokens: 10, heldTokens: 0, windowEnd: "2027-01-01T00:00:00Z" },
+      },
+      // An agent or provider connection is named by kind, never by its id.
+      { window: "day", enabled: true, scope: [{ kind: "agent" }], origin: "cron", costLimit: 2.5 },
+      {
+        window: "hour",
+        enabled: true,
+        scope: [
+          { kind: "provider-type", name: "openai" },
+          { kind: "model", name: "gpt-x" },
+        ],
+        tokenLimit: 1000,
+        use: { usedTokens: 400, heldTokens: 25 },
+      },
+      { window: "week", enabled: false, scope: [{ kind: "provider" }], origin: null, costLimit: 50 },
+    ]);
+    expect(JSON.stringify(mapUsageCaps(caps).caps)).not.toMatch(/0b6f6a4e|9c0d/);
+  });
+
+  it("lists no caps when none are set, and lists them without use when the answer has no windows", () => {
+    expect(mapUsageCaps({ policies: [], utilization: [] }).caps).toEqual([]);
+    expect(mapUsageCaps({ policies: [policy({})] }).caps).toEqual([{ window: "month", enabled: true, scope: [], costLimit: 50 }]);
+  });
+
+  it("leaves out a cap whose provider type or model names nothing readable, never listing it as workspace-wide", () => {
+    for (const extra of [{ provider_type: "  " }, { model_id: " \t" }, { provider_type: 7 }, { model_id: { name: "m" } }]) {
+      const mapped = mapUsageCaps({ policies: [policy(extra)] });
+      // The same policy is a scope for the monthly cap too: neither read calls it the workspace's.
+      expect(mapped, JSON.stringify(extra)).toEqual({ currency: "USD", monthlyCap: null, caps: [] });
+    }
   });
 });
 
