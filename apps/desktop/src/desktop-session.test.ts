@@ -18,6 +18,8 @@ const LAN = {
   workspace: null,
   server: "self-hosted",
   where: "dewee.acme.example",
+  // As the host serializes it (`AccountView::origin`): exactly the origin, no trailing slash.
+  origin: "https://dewee.acme.example",
 };
 /** Lan with the workspace the host opened at sign-in, for tests where the capability read must not list workspaces. */
 const LAN_WS = { ...LAN, workspace: { id: "ws_acme", name: "Acme" } };
@@ -98,6 +100,8 @@ describe("desktop session", () => {
     const host = fakeHost({ auth_session: () => signedIn(1) });
     const { adapter, transport } = await createDesktopSession(host.bridge);
     expect(adapter.getSession()).toEqual({ status: "signed-in", account: LAN });
+    // The server's origin reaches the app as the host sent it, for the file-link check.
+    expect(adapter.getSession()).toMatchObject({ account: { origin: "https://dewee.acme.example" } });
     expect(adapter.getSession()).toBe(adapter.getSession());
     expect(transport.state()).toBe("connected");
   });

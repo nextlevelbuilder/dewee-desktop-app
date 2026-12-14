@@ -188,6 +188,9 @@ export class BffSignInAdapter implements SignInAdapter {
         workspace,
         server: "cloud",
         where: this.issuer.host,
+        // The issuer the Worker is configured for (`/bff/session`), which also serves the
+        // server's file routes: the only origin an agent's file link may take its token to.
+        origin: this.issuer.origin,
       },
     });
     // Another account may have signed in while start-up read the workspaces.

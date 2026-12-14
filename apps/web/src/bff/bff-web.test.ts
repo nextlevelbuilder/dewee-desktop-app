@@ -172,6 +172,8 @@ describe("capability gating", () => {
     expect(session.account.user.name).toBe("An");
     expect(session.account.workspace).toEqual({ id: "ws_1", name: "Acme" });
     expect(session.account.where).toBe("issuer.example");
+    // The issuer `/bff/session` names, exactly: the one origin an agent's file link may take its token to.
+    expect(session.account.origin).toBe(ISSUER);
     expect(parts.parts.transport.state()).toBe("connected");
     // Nothing is on until the workspace's capability read answers.
     expect(parts.parts.capabilities.reason?.("chat")).toBe("pending");

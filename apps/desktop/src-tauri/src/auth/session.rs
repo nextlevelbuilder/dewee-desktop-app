@@ -135,6 +135,11 @@ pub struct AccountView {
     pub server: &'static str,
     #[serde(rename = "where")]
     pub location: String,
+    /// The exact origin of the server the account signed in to (scheme, host and port, no
+    /// trailing slash), from the stored sign-in. The app trusts only this origin to receive the
+    /// file token the server signs into an agent's file link. None when it cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -2895,6 +2900,11 @@ fn account_view(record: &AccountRecord) -> AccountView {
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_default(),
+        origin: url::Url::parse(&record.issuer)
+            .ok()
+            .map(|u| u.origin())
+            .filter(url::Origin::is_tuple)
+            .map(|o| o.ascii_serialization()),
     }
 }
 

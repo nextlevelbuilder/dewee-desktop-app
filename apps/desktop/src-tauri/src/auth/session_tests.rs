@@ -377,6 +377,12 @@ async fn signs_in_through_the_loopback_and_restores_on_the_next_start() {
     let account = h.sign_in().await;
     assert_eq!(h.manager.snapshot().secure_store_entry, entry);
     assert_eq!(account.user.name, "lan");
+    // The server's exact origin, as the app compares a link's origin with it: no trailing slash.
+    assert_eq!(account.origin.as_deref(), Some(h.origin().as_str()));
+    assert_eq!(
+        serde_json::to_value(&account).unwrap()["origin"],
+        format!("http://127.0.0.1:{}", h.server.port)
+    );
     // The first workspace open now, not one still being set up.
     assert_eq!(
         account.workspace.as_ref().map(|w| w.id.as_str()),
