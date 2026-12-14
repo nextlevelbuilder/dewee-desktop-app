@@ -267,6 +267,12 @@ describe("markdown blocks", () => {
     expect([...typed.querySelectorAll("p")].map((p) => p.textContent)).toEqual(paths);
   });
 
+  it("draws a rule for --- right under a line of text", () => {
+    const { container } = md("Summary\n---\nDetails\n***\nEnd\n--\nstill text");
+    expect(container.querySelectorAll("hr")).toHaveLength(2);
+    expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Summary", "Details", "End\n--\nstill text"]);
+  });
+
   it("keeps tab indentation inside code", () => {
     const { container } = md("```go\nfunc f() {\n\treturn\n}\n```");
     expect(container.querySelector("pre")?.textContent).toBe("func f() {\n\treturn\n}");

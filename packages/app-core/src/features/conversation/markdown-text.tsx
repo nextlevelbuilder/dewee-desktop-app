@@ -131,9 +131,18 @@ function cells(line: string): string[] {
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
+/**
+ * A line that ends the paragraph above it. A rule right under text is a rule: setext
+ * headings (text underlined with --- or ===) are not supported, unlike on GitHub.
+ */
 function startsBlock(line: string, next: string | undefined): boolean {
   return (
-    !!fenceStart(line) || HEADING.test(line) || QUOTE.test(line) || !!marker(line) || (line.includes("|") && TABLE_SEP.test(next ?? ""))
+    !!fenceStart(line) ||
+    HEADING.test(line) ||
+    RULE.test(line) ||
+    QUOTE.test(line) ||
+    !!marker(line) ||
+    (line.includes("|") && TABLE_SEP.test(next ?? ""))
   );
 }
 
