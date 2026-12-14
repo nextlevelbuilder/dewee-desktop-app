@@ -86,9 +86,7 @@ describe("Usage screen outside demo builds", () => {
       await screen.findByText("$3.00");
       pick("custom");
       fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-01-01" } });
-      expect(
-        await screen.findByText("Your server can't read this range. Choose a range of at most 366 days, both days included."),
-      ).toBeTruthy();
+      expect(await screen.findByText("Your server can't read this range. Try other dates.")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
       // The caps do not depend on the period: a refused range does not hide them.
       expect(screen.getByText("Monthly cap")).toBeTruthy();

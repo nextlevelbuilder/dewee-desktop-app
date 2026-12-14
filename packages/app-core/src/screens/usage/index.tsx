@@ -168,11 +168,12 @@ function PeriodBody({ period, summary }: { period: UsagePeriod; summary: ReturnT
     );
   if (summary.isPending) return <Skeleton lines={4} />;
   if (summary.isError) {
+    // The range already meets the Gateway's rule checked above, so its refusal names no rule.
     if (period.kind === "custom" && failure.kind === "invalid")
       return (
         <>
           <p className="small" role="alert">
-            {t("rangeRefused", { days })}
+            {t("rangeRefused")}
           </p>
           <LimitsCard />
         </>
