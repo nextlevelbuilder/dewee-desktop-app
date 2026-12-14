@@ -1,4 +1,4 @@
-import { formatTime, formatVnd } from "@dewee/core";
+import { DECISION_REASON_MAX, formatTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
@@ -97,6 +97,14 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
           ? t("approveOffNotAllowed")
           : null;
   const riskKey = RISK_LABEL[approval.riskClass];
+  // The server's rule for a reason: required to deny, at most DECISION_REASON_MAX characters once trimmed.
+  const trimmedReason = reason.trim();
+  const denyBlock =
+    trimmedReason === ""
+      ? t("addReason")
+      : [...trimmedReason].length > DECISION_REASON_MAX
+        ? t("reasonTooLong", { max: DECISION_REASON_MAX })
+        : null;
 
   return (
     <div className="col drum-corner" style={{ gap: 14, padding: 20 }}>
@@ -225,7 +233,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
               className="input"
               rows={3}
               required
-              maxLength={2000}
+              maxLength={DECISION_REASON_MAX}
               placeholder={t("reasonPlaceholder")}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -235,16 +243,16 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
             <GuardedButton
               variant="danger"
-              blocked={reason.trim() === ""}
+              blocked={denyBlock !== null}
               describedBy={denyHintId}
-              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, reason: reason.trim() })}
+              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, reason: trimmedReason })}
             >
               {t("confirmDenyBtn")}
             </GuardedButton>
           </div>
-          {reason.trim() === "" && (
+          {denyBlock && (
             <span id={denyHintId} className="small muted">
-              {t("addReason")}
+              {denyBlock}
             </span>
           )}
         </section>

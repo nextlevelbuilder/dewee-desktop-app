@@ -209,6 +209,24 @@ describe("approval decision flow", () => {
     );
   });
 
+  it("holds a deny reason longer than the server takes in the form, and sends one at the limit", async () => {
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.deny": deny });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    const field = screen.getByLabelText("Reason (required)");
+    expect(field.getAttribute("maxlength")).toBe("1000");
+    const confirm = screen.getByRole("button", { name: "Deny request" });
+    fireEvent.change(field, { target: { value: `  ${"x".repeat(1001)}  ` } });
+    expectBlocked(confirm, "Shorten the reason to 1000 characters or fewer.", request);
+    expect(deny).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: `  ${"x".repeat(1000)}  ` } });
+    expect(confirm.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(confirm);
+    expect(await screen.findByText("Denied")).toBeTruthy();
+    expect(deny).toHaveBeenCalledTimes(1);
+  });
+
   it("reconciles an unknown outcome by refetching, without resending", async () => {
     const list = vi.fn(() => ({ pending: [APPROVAL] }));
     const approve = vi.fn(() => {
