@@ -1,7 +1,7 @@
 import { avatarInitials, StateNotice, Tag } from "@dewee/ui";
 import { Link } from "react-router";
 import type { DemoSamples } from "../../features/agents/samples";
-import { useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { workbenchMessages } from "./messages";
 
@@ -9,6 +9,7 @@ import { workbenchMessages } from "./messages";
 export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demoRoom"]; onFocusTerminal: () => void }) {
   const t = useT(workbenchMessages);
   const user = useSession((s) => s.user?.name ?? "");
+  const locale = useLocale();
   return (
     <section className="ak-wb-room" aria-label={room ? `# ${room.name}` : t("title")}>
       {!room ? (
@@ -36,7 +37,7 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
           <div className="col" style={{ flex: 1, padding: "18px 20px", gap: 16 }}>
             <div className="msg">
               <span className="av av-o" aria-hidden="true">
-                {avatarInitials(user)}
+                {avatarInitials(user, locale)}
               </span>
               <div className="grow">
                 <div className="who">
@@ -47,7 +48,7 @@ export function RoomColumn({ room, onFocusTerminal }: { room?: DemoSamples["demo
             </div>
             <div className="msg">
               <span className="av av-a" aria-hidden="true">
-                {avatarInitials(room.agent)}
+                {avatarInitials(room.agent, locale)}
               </span>
               <div className="grow">
                 <div className="who row" style={{ gap: 6 }}>

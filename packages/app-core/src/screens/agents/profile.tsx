@@ -44,6 +44,7 @@ export function AgentProfileView({
   const t = useT(agentsMessages);
   const tl = useT(laneMessages);
   const { demo } = useRuntime();
+  const locale = useLocale();
   const query = useAgentProfile(agentId);
   // Try again keeps its notice and focus in place while it runs, as on the roster.
   const shown = useRetryInPlace(query);
@@ -56,7 +57,7 @@ export function AgentProfileView({
     <>
       <div className="row wrap" style={{ gap: 16 }}>
         <span className="av av-a" style={{ width: 64, height: 64, fontSize: 26, borderRadius: 18 }} aria-hidden="true">
-          {avatarInitials(name ?? "")}
+          {avatarInitials(name ?? "", locale)}
         </span>
         <div className="ak-title">
           <div className="row wrap" style={{ gap: 8 }}>

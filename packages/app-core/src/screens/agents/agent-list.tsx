@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import type { AgentSummary } from "../../features/agents/model";
 import { ActionsOff, OffButton } from "../../features/agents/ui";
-import { useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { agentsMessages } from "./messages";
 
 function StatusLabel({ agent }: { agent: AgentSummary }) {
@@ -18,6 +18,7 @@ function StatusLabel({ agent }: { agent: AgentSummary }) {
 export function AgentList({ agents, selectedId, loading }: { agents: AgentSummary[]; selectedId?: string; loading: boolean }) {
   const t = useT(agentsMessages);
   const tl = useT(laneMessages);
+  const locale = useLocale();
   return (
     <aside className="side ak-side ak-w280" aria-label={t("listLabel")}>
       <div className="eyebrow" style={{ padding: "0 10px 10px" }}>
@@ -38,12 +39,8 @@ export function AgentList({ agents, selectedId, loading }: { agents: AgentSummar
                   to={a.partner ? "/shared" : `/agents/${encodeURIComponent(a.id)}`}
                   aria-current={on ? "page" : undefined}
                 >
-                  <span
-                    className={a.partner ? "av av-sm av-g" : "av av-sm av-a"}
-                    style={a.partner ? { borderRadius: 7 } : undefined}
-                    aria-hidden="true"
-                  >
-                    {avatarInitials(a.name ?? "")}
+                  <span className={a.partner ? "av av-sm av-a av-g" : "av av-sm av-a"} aria-hidden="true">
+                    {avatarInitials(a.name ?? "", locale)}
                   </span>
                   <span className={a.name ? "grow" : "grow muted"}>{a.name ?? tl("unnamedAgent")}</span>
                   <StatusLabel agent={a} />
