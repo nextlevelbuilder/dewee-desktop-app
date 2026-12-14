@@ -159,6 +159,10 @@ describe("agent markdown", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.textContent).toBe("A pie chart B  C page D  E");
     expect(container.textContent).not.toContain("base64");
+    cleanup();
+    // A label that repeats a target with a scheme is the author's own text, unless the target is data:.
+    const { container: same } = md(`[mailto:lan@example.com](mailto:lan@example.com) [data:x](data:x)`);
+    expect(same.textContent).toBe("mailto:lan@example.com ");
   });
 
   it("takes only the file token off a URL", () => {
@@ -167,6 +171,40 @@ describe("agent markdown", () => {
     expect(withoutFileTokens("/v1/media/a.png?w=2&ft=x#h")).toBe("/v1/media/a.png?w=2#h");
     expect(withoutFileTokens("/v1/files/a.pdf?soft=1")).toBe("/v1/files/a.pdf?soft=1");
     expect(withoutFileTokens("https://example.com/?ft=kept")).toBe("https://example.com/?ft=kept");
+    // Only the token's own characters go: punctuation after it stays.
+    expect(withoutFileTokens("(see /v1/files/a.pdf?ft=a_B-9.1767225600.0b7c1f0e-7f4a, then)")).toBe("(see /v1/files/a.pdf, then)");
+    // An http(s) link opens in the browser as it is, so its target keeps the token; it shows only as its label.
+    expect(withoutFileTokens("[a](https://gw.example/v1/files/a.pdf?ft=t)")).toBe("[a](https://gw.example/v1/files/a.pdf?ft=t)");
+  });
+
+  // What the server delivers for a message as its author wrote it: upstream SignFileURLs adds a
+  // token after every match of its file URL pattern, which runs on past a closing mark.
+  const TOKEN = "Sig_-9a.1767225600.0b7c1f0e-7f4a-4d5e-9c11-2a3b4c5d6e7f";
+  const delivered = (authored: string) =>
+    authored.replace(/\/v1\/(?:files|media)\/[^\s)"'<>]+/g, (u) => `${u}${u.includes("?") ? "&" : "?"}ft=${TOKEN}`);
+
+  it.each([
+    ["a code span", "Saved `/v1/files/ws/q3.pdf` for you.", "Saved /v1/files/ws/q3.pdf for you."],
+    ["bold", "Saved **/v1/files/ws/q3.pdf** for you.", "Saved /v1/files/ws/q3.pdf for you."],
+    ["italic", "Saved */v1/files/ws/q3.pdf* and _/v1/media/c.png_ here.", "Saved /v1/files/ws/q3.pdf and /v1/media/c.png here."],
+    ["strikethrough", "Old ~~/v1/files/ws/q2.pdf~~ gone.", "Old /v1/files/ws/q2.pdf gone."],
+    ["a table cell", "| File | Size |\n|---|---|\n|/v1/files/ws/a.pdf|2 KB|", "FileSize/v1/files/ws/a.pdf2 KB"],
+    ["prose with punctuation after it", "Saved to /v1/files/ws/q3.pdf, then shared.", "Saved to /v1/files/ws/q3.pdf, then shared."],
+    ["a relative link", "See [the report](/v1/files/ws/q3.pdf).", "See the report."],
+    ["a label that repeats its link", "[/v1/files/ws/q3.pdf](/v1/files/ws/q3.pdf)", "q3.pdf"],
+    ["an absolute gateway URL in a code span", "`https://gw.example/v1/files/ws/q3.pdf` ok", "https://gw.example/v1/files/ws/q3.pdf ok"],
+  ])("never shows a token where the server puts it: %s", (_, authored, shown) => {
+    const { container } = md(delivered(authored));
+    expect(container.textContent).toBe(shown);
+    expect(container.textContent).not.toContain("ft=");
+    expect(container.textContent).not.toContain("0b7c1f0e");
+  });
+
+  it("opens a signed gateway link as it is, and shows only its label", () => {
+    const { container } = md(delivered("[the report](https://gw.example/v1/files/ws/q3.pdf)"));
+    const link = container.querySelector("a");
+    expect(link?.getAttribute("href")).toBe(`https://gw.example/v1/files/ws/q3.pdf?ft=${TOKEN}`);
+    expect(container.textContent).toBe("the report");
   });
 
   it("keeps parentheses that belong to a link target", () => {

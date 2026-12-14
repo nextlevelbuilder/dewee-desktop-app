@@ -313,28 +313,40 @@ export function safeHref(raw: string): string | undefined {
   }
 }
 
-/** A file URL as the server finds one to sign (its own pattern), so a token is found wherever it was put. */
-const FILE_URL = /\/v1\/(?:files|media)\/[^\s)"'<>]+/g;
+/**
+ * A server file URL as the server finds one to sign (its own pattern, which runs on past a
+ * closing ` or ** and puts the token after it), optionally as the target of an http(s) link.
+ */
+const FILE_URL = /(\]\(https?:\/\/[^\s/()[\]]+)?\/v1\/(?:files|media)\/[^\s)"'<>]+/g;
+/** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
+const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
 
 /**
  * Text with the `ft` token taken off every server file URL in it. The server signs each such URL
- * in a message as it delivers it, in prose and code too; the token opens the file for whoever
- * holds it, so it is never shown or copied. The rest of the URL stays as written.
+ * in a message as it delivers it, wherever it is (prose, code, a link); the token opens the file
+ * for whoever holds it, so it is never shown or copied. The rest of the URL stays as written.
+ * Run on the whole message before it is parsed, as the token can sit outside the mark that holds
+ * its path (`` `/v1/files/a.pdf`?ft=... ``). The one URL that keeps its token is an http(s) link
+ * target, which the app opens in the browser as it is, and which shows only as its label.
  */
 export function withoutFileTokens(s: string): string {
   if (!s.includes("ft=")) return s;
-  return s.replace(FILE_URL, (url) => url.replace(/([?&])ft=[^&#]*&?/g, "$1").replace(/[?&]+(?=#|$)/, ""));
+  return s.replace(FILE_URL, (url, linkTarget?: string) =>
+    linkTarget ? url : url.replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : "")),
+  );
 }
 
 /**
- * What a link that is not a link here shows: its label, never its target. A link with no label,
- * or whose label only repeats its target, shows the file name a path ends in (as an attachment
- * is named), and nothing for a target with a scheme, such as a data: image's payload.
+ * What a link that is not a link here shows: its label, never its target. A label that only
+ * repeats a path (a file link, say) shows the file name the path ends in, as an attachment is
+ * named, and so does a link with no label. A data: target shows nothing beyond a label of its own.
  */
 function refusedLabel(label: string, target: string): string {
-  const t = withoutFileTokens(target.trim());
-  if (label.trim() && withoutFileTokens(label.trim()) !== t) return label;
-  if (/^[a-z][a-z\d+.-]*:/i.test(t)) return "";
+  const t = target.trim();
+  const scheme = /^[a-z][a-z\d+.-]*:/i.test(t);
+  const shown = label.trim();
+  if (shown && (shown !== t || (scheme && !/^data:/i.test(t)))) return label;
+  if (scheme) return "";
   const path = t.split(/[?#]/)[0] ?? "";
   return (path.split("/").pop() ?? "").slice(0, 255);
 }
@@ -376,7 +388,7 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
       }
       if (m.index > 0) out.push(...plain(rest.slice(0, m.index), k++));
       const key = `${depth}-${k++}`;
-      if (m[1]) out.push(<code key={key}>{withoutFileTokens(m[2] ?? "")}</code>);
+      if (m[1]) out.push(<code key={key}>{m[2]}</code>);
       else if (m[4] !== undefined) {
         const label = m[3] || m[4];
         const href = safeHref(m[4]);
@@ -416,7 +428,7 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
     return out;
   };
   const plain = (s: string, k: number): ReactNode[] =>
-    splitMentions(withoutFileTokens(s), names).map((part, i) =>
+    splitMentions(s, names).map((part, i) =>
       part.mention ? (
         // biome-ignore lint/suspicious/noArrayIndexKey: text segments are positional and immutable
         <span key={`m${k}-${i}`} style={{ color: "var(--accent-ink)", fontWeight: 500 }}>
@@ -471,10 +483,8 @@ function CopyCode({ text }: { text: string }) {
   );
 }
 
-function CodeBlock({ lang, text: raw }: { lang: string; text: string }) {
+function CodeBlock({ lang, text }: { lang: string; text: string }) {
   const t = useT(markdownMessages);
-  // Shown and copied without a file token.
-  const text = withoutFileTokens(raw);
   return (
     <figure className="md-codeblock" aria-label={lang ? t("codeIn", { lang }) : t("code")}>
       <div className="md-codebar">
@@ -598,7 +608,8 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
 export function MarkdownText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
   return (
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
-      <Blocks blocks={parseBlocks(text)} names={names} prefix="b" />
+      {/* No file token reaches a block, what Copy returns included. */}
+      <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
     </div>
   );
 }
