@@ -17,6 +17,11 @@ import { runStepsMessages } from "./messages";
  * lacks its scope, where opening explains signing in again and reads nothing. Switched off,
  * forbidden or not served: no "View steps" at all. Demo builds offer none either: their runs
  * have no recorded steps to show.
+ *
+ * The run timeline read belongs to the server's `work` entry, and `tasks` is gated by exactly
+ * that entry (`SERVER_ENTRIES.tasks` in `@dewee/core` server-capabilities). Should `tasks` ever
+ * map to another or a narrower entry, this gate (and `RunStepsBody`) must follow the entry the
+ * timeline read is served under, not `tasks`.
  */
 export function useRunStepsOffered(): boolean {
   const live = useAvailability("tasks") === "live";

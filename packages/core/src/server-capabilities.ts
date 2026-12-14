@@ -38,7 +38,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The work group: approvals (what this person asked for; deciders also read the whole
   // workspace's), the person's own tasks and their run timelines. The Inbox is made of the two.
   // Every route re-checks its scope, permission and flag; deciding also needs task management
-  // and a workspace owner or admin, which the decision route checks.
+  // and a workspace owner or admin, which the decision route checks. The conversation's
+  // "View steps" gate reads `tasks` for the run timeline (app-core run-steps-panel): moving
+  // `tasks` off this entry means moving that gate too.
   approvals: ["work"],
   tasks: ["work"],
   inbox: ["work"],
