@@ -203,8 +203,8 @@ describe("markdown safety", () => {
   });
 
   it("renders a long line of unmatched brackets in time that grows with its length, not its square", () => {
-    // Quadratic matching took over 9 s for the second line alone; linear is milliseconds.
-    for (const line of ["[a ".repeat(130_000), "[".repeat(400_000)]) {
+    // Quadratic matching took 9 s for the second line and 40 s for the third; linear is milliseconds.
+    for (const line of ["[a ".repeat(130_000), "[".repeat(400_000), "[a](".repeat(100_000)]) {
       const started = performance.now();
       const { container } = md(line);
       expect(container.querySelector("a")).toBeNull();
@@ -268,10 +268,24 @@ describe("markdown blocks", () => {
       "`x` and \\",
     ]);
     cleanup();
-    const paths = ["C:\\*.txt", "D:\\www\\_tmp", "\\\\server\\share\\_x", "C:\\proj\\__init__.py", "C:\\logs\\*.log"];
+    const paths = [
+      "C:\\*.txt",
+      "D:\\www\\_tmp",
+      "\\\\server\\share\\_x",
+      "C:\\proj\\__init__.py",
+      "C:\\logs\\*.log",
+      "C:\\Program Files\\_x",
+      "\\\\đĩa\\ảnh\\_x",
+    ];
     const { container: typed } = md(paths.join("\n\n"));
     expect(typed.querySelector("em, strong")).toBeNull();
     expect([...typed.querySelectorAll("p")].map((p) => p.textContent)).toEqual(paths);
+    cleanup();
+    // An escaped mark never closes emphasis opened before it.
+    const { container: closers } = md("*a\\*\n\n**a \\* b**");
+    expect(closers.querySelector("em")).toBeNull();
+    expect([...closers.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["*a*", "a * b"]);
+    expect(closers.querySelector("strong")?.textContent).toBe("a * b");
   });
 
   it("draws a rule for --- right under a line of text", () => {

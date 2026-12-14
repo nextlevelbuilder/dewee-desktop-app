@@ -280,12 +280,14 @@ export function safeHref(raw: string): string | undefined {
 // never open or close inside a word or a file name: foo__bar__baz, snake_case and
 // __init__.py stay as typed (GitHub would bold "init" in the last). A bare __init__ in
 // prose is still bold, as on GitHub.
-// A backslash keeps the mark after it as typed (\*not italic\*), for the marks this grammar
-// acts on only, and not inside a Windows path: a word that has a drive (C:) or a backslash
-// before a letter or digit (D:\www\_tmp, \\server\share) keeps every backslash. A relative
-// path whose only backslashes come before a mark (logs\*.log) still loses them.
+// A backslash keeps the mark after it as typed (\*not italic\*, and an escaped mark never
+// closes emphasis), for the marks this grammar acts on only, and not inside a Windows path:
+// after a drive (C:\Program Files\_x) on the same line, or in a word with a backslash before
+// a letter or digit of any script (D:\www\_tmp, \\server\share, \\đĩa\ảnh\_x), every
+// backslash stays. A relative path whose only backslashes come before a mark (logs\*.log)
+// still loses them. A link target ends at whitespace, ")" or "[", so matching stays linear.
 const INLINE =
-  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(([^)\s]+)\)|\*\*(?!\s)([^*\n]+)(?<!\s)\*\*|(?<!\w)__(?!\s)([^_\n]+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)([^~\n]+)(?<!\s)~~|\*(?!\s)([^*\n]+)(?<!\s)\*|(?<!\w)_(?!\s)([^_\n]+)(?<!\s)_(?!\w|[./-]\w)|(?<![A-Za-z]:\S{0,256}|\\[A-Za-z0-9]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[A-Za-z0-9])/;
+  /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(([^)\s[]+)\)|\*\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*\*|(?<!\w)__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?!\w|[./-]\w)|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<!\w)_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?!\w|[./-]\w)|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
@@ -318,7 +320,7 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
                 e.preventDefault();
                 openExternal(href);
               }}
-              // A middle click opens it outside the app too, never in a new app window.
+              // A middle click goes the same way as a click, not to the web view's own new-window handling.
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
