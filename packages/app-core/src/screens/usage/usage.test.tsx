@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { RpcError, type Transport } from "@dewee/core";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { demoHandlers } from "../../features/agents/demo";
+import { usagePeriodParams } from "../../features/agents/hooks";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
 import UsageScreen from ".";
 
@@ -71,7 +73,9 @@ describe("Usage screen outside demo builds", () => {
       expect(screen.queryByText("Spent")).toBeNull();
     });
 
-    it("answers the server's refusal of chosen days with what to change, not a retry", async () => {
+    it("answers the server's refusal of chosen days with what to change, not a retry, and keeps the limits shown", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
       show({
         "usage.summary": (params) => {
           if (params) throw new RpcError({ code: "INVALID_REQUEST", message: "range" });
@@ -81,9 +85,67 @@ describe("Usage screen outside demo builds", () => {
       });
       await screen.findByText("$3.00");
       pick("custom");
-      fireEvent.change(screen.getByLabelText("From"), { target: { value: "2024-01-01" } });
-      expect(await screen.findByText("Your server can't read this range. Choose dates at most 366 days apart.")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-01-01" } });
+      expect(
+        await screen.findByText("Your server can't read this range. Choose a range of at most 366 days, both days included."),
+      ).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      // The caps do not depend on the period: a refused range does not hide them.
+      expect(screen.getByText("Monthly cap")).toBeTruthy();
+    });
+
+    it("sends 366 chosen days but never 367, saying the limit counts both days", async () => {
+      const { request } = show({ "usage.summary": () => ({ spent: 3, currency: "USD" }), "quota.usage": quota });
+      await screen.findByText("$3.00");
+      pick("custom");
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: "2024-01-01" } });
+      fireEvent.change(screen.getByLabelText("To (included)"), { target: { value: "2024-12-31" } });
+      await waitFor(() => expect(summaryCalls(request).at(-1)?.[1]).toEqual({ from: "2024-01-01T00:00:00Z", to: "2025-01-01T00:00:00Z" }));
+      const before = summaryCalls(request).length;
+      fireEvent.change(screen.getByLabelText("To (included)"), { target: { value: "2025-01-01" } });
+      expect(await screen.findByText("Choose a range of at most 366 days, both days included.")).toBeTruthy();
+      expect(summaryCalls(request).length).toBe(before);
+      // Nothing was refused by the server, and the limits stay shown.
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getByText("Monthly cap")).toBeTruthy();
+    });
+
+    it("asks for both dates in full when a field is cleared or holds a year being typed", async () => {
+      const { request } = show({ "usage.summary": () => ({ spent: 3, currency: "USD" }), "quota.usage": quota });
+      await screen.findByText("$3.00");
+      pick("custom");
+      await waitFor(() => expect(summaryCalls(request).length).toBe(2));
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: "" } });
+      expect(await screen.findByText("Enter both dates in full.")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: "0020-10-05" } });
+      await act(() => new Promise((r) => setTimeout(r, 500)));
+      expect(screen.getByText("Enter both dates in full.")).toBeTruthy();
+      expect(screen.queryByText("Choose a start date on or before the end date.")).toBeNull();
+      expect(summaryCalls(request).length).toBe(2);
+    });
+
+    it("reads chosen dates only once they stop changing, so a year being typed sends nothing", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+      const { request } = show({ "usage.summary": () => ({ spent: 3, currency: "USD" }), "quota.usage": quota });
+      await screen.findByText("$3.00");
+      pick("custom");
+      await waitFor(() => expect(summaryCalls(request).length).toBe(2));
+      const from = screen.getByLabelText("From");
+      for (const value of ["0002-10-05", "0020-10-05", "0202-10-05"]) {
+        fireEvent.change(from, { target: { value } });
+        // A keystroke apart, as typing is.
+        await act(() => new Promise((r) => setTimeout(r, 100)));
+        // No refusal flashes while the year is typed, and the last figures stay.
+        expect(screen.queryByText(/^Choose a range|^Enter both dates/), value).toBeNull();
+        expect(screen.getByText("$3.00")).toBeTruthy();
+      }
+      fireEvent.change(from, { target: { value: "2026-10-05" } });
+      await waitFor(() => expect(summaryCalls(request).length).toBe(3));
+      expect(summaryCalls(request).at(-1)?.[1]).toEqual({ from: "2026-10-05T00:00:00Z", to: "2026-12-13T00:00:00Z" });
+      // The pickers do not offer an end before the start.
+      expect((screen.getByLabelText("To (included)") as HTMLInputElement).min).toBe("2026-10-05");
+      expect((from as HTMLInputElement).max).toBe("2026-12-12");
     });
 
     it("words the period choice in Vietnamese", async () => {
@@ -96,6 +158,11 @@ describe("Usage screen outside demo builds", () => {
       expect(screen.getByLabelText("Đến ngày (tính cả ngày này)")).toBeTruthy();
       expect(screen.getByText("Ngày tính theo giờ UTC.")).toBeTruthy();
       expect(screen.getByRole("option", { name: "Tháng trước" })).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Từ ngày"), { target: { value: "2024-01-01" } });
+      fireEvent.change(screen.getByLabelText("Đến ngày (tính cả ngày này)"), { target: { value: "2025-01-01" } });
+      expect(await screen.findByText("Hãy chọn khoảng tối đa 366 ngày, tính cả ngày đầu và ngày cuối.")).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Từ ngày"), { target: { value: "" } });
+      expect(await screen.findByText("Hãy nhập đầy đủ cả hai ngày.")).toBeTruthy();
     });
   });
 
@@ -391,5 +458,30 @@ describe("Usage screen outside demo builds", () => {
     expectSwitchedOff(edit, request);
     expectSwitchedOff(screen.getByRole("button", { name: "Edit: Per agent per day" }), request);
     expect(request.mock.calls.every(([method]) => method === "usage.summary" || method === "quota.usage")).toBe(true);
+  });
+});
+
+describe("Usage screen in demo builds", () => {
+  it("asks the demo fixtures for each month by name and offers no chosen dates, which they cannot answer", async () => {
+    const { request } = renderScreen(<UsageScreen />, { demo: true, handlers: demoHandlers });
+    await screen.findByText("— Usage & budget · November");
+    expect(request).toHaveBeenCalledWith("usage.summary", { period: "this-month" }, { signal: expect.any(AbortSignal) });
+    expect(screen.queryByRole("option", { name: "Chosen dates" })).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Period" }), { target: { value: "last-month" } });
+    await screen.findByText("— Usage & budget · October");
+    expect(request).toHaveBeenCalledWith("usage.summary", { period: "last-month" }, { signal: expect.any(AbortSignal) });
+  });
+
+  it("maps each period to the params its runtime takes", () => {
+    const now = new Date("2026-12-12T15:04:05Z");
+    const custom = { kind: "custom", first: "2026-12-01", last: "2026-12-12" } as const;
+    expect(usagePeriodParams({ kind: "this-month" }, true, now)).toEqual({ period: "this-month" });
+    expect(usagePeriodParams({ kind: "last-month" }, true, now)).toEqual({ period: "last-month" });
+    // The fixtures know only the two months: chosen dates read nothing there.
+    expect(usagePeriodParams(custom, true, now)).toBeNull();
+    expect(usagePeriodParams({ kind: "this-month" }, false, now)).toBeUndefined();
+    expect(usagePeriodParams({ kind: "last-month" }, false, now)).toEqual({ from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" });
+    expect(usagePeriodParams(custom, false, now)).toEqual({ from: "2026-12-01T00:00:00Z", to: "2026-12-13T00:00:00Z" });
+    expect(usagePeriodParams({ ...custom, first: "2024-01-01", last: "2025-01-01" }, false, now)).toBeNull();
   });
 });

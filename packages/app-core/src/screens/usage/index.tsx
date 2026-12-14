@@ -1,6 +1,6 @@
-import { formatNumber, usageDaysRange } from "@dewee/core";
+import { formatNumber, USAGE_MAX_DAYS, type UsageDaysRefusal, usageDaysRefusal } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { type UsagePeriod, useQuotaUsage, useUsageSummary } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { LaneDemoBadge, LoadError, NotReported, StatCard } from "../../features/agents/ui";
@@ -64,6 +64,25 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
 /** Today as a UTC day (`YYYY-MM-DD`). */
 const utcToday = () => new Date().toISOString().slice(0, 10);
 
+/** How long chosen dates must stay unchanged before they are read: typing a year passes through years nobody means. */
+const DATE_SETTLE_MS = 400;
+
+/**
+ * The period to read: a change of period kind at once, chosen dates once they have stayed the
+ * same for `DATE_SETTLE_MS`, so a date being typed sends no request and shows no refusal.
+ */
+function useSettledPeriod(period: UsagePeriod): UsagePeriod {
+  const [settled, setSettled] = useState(period);
+  const immediate = period.kind !== "custom" || settled.kind !== "custom";
+  if (immediate && settled !== period) setSettled(period);
+  useEffect(() => {
+    if (period.kind !== "custom") return;
+    const id = setTimeout(() => setSettled(period), DATE_SETTLE_MS);
+    return () => clearTimeout(id);
+  }, [period]);
+  return immediate ? period : settled;
+}
+
 /**
  * Period choice: this month, last month or chosen UTC days, each read again from the server.
  * Chosen days are both included; ones that name no range say so and read nothing.
@@ -94,11 +113,23 @@ function PeriodPicker({ period, onChange }: { period: UsagePeriod; onChange: (p:
           <legend className="sr">{t("customDays")}</legend>
           <label className="col small" style={{ gap: 2 }}>
             {t("rangeFrom")}
-            <input type="date" className="input" value={period.first} onChange={(e) => onChange({ ...period, first: e.target.value })} />
+            <input
+              type="date"
+              className="input"
+              value={period.first}
+              max={period.last || undefined}
+              onChange={(e) => onChange({ ...period, first: e.target.value })}
+            />
           </label>
           <label className="col small" style={{ gap: 2 }}>
             {t("rangeTo")}
-            <input type="date" className="input" value={period.last} onChange={(e) => onChange({ ...period, last: e.target.value })} />
+            <input
+              type="date"
+              className="input"
+              value={period.last}
+              min={period.first || undefined}
+              onChange={(e) => onChange({ ...period, last: e.target.value })}
+            />
           </label>
           <span id={`${id}-utc`} className="small muted" style={{ alignSelf: "flex-end" }}>
             {t("rangeUtc")}
@@ -109,24 +140,42 @@ function PeriodPicker({ period, onChange }: { period: UsagePeriod; onChange: (p:
   );
 }
 
-/** The period's figures, or why they are not shown: chosen days that name no range, or a range the server refused. */
+const refusalCopy: Record<UsageDaysRefusal, "rangeIncomplete" | "rangeInvalid" | "rangeTooLong"> = {
+  incomplete: "rangeIncomplete",
+  reversed: "rangeInvalid",
+  "too-long": "rangeTooLong",
+};
+
+/**
+ * The period's figures, or why they are not shown: chosen days that name no range the Gateway
+ * reads (nothing is sent), or a range it refused anyway. Both are answered by other dates, not a
+ * retry, so the limits, which do not depend on the period, stay shown beside them. A failed read
+ * of any other kind keeps the page notice as the screen's only primary action.
+ */
 function PeriodBody({ period, summary }: { period: UsagePeriod; summary: ReturnType<typeof useUsageSummary> }) {
   const t = useT(usageMessages);
   const failure = useReadFailure(summary.error);
-  if (period.kind === "custom" && !usageDaysRange(period.first, period.last))
+  const days = String(USAGE_MAX_DAYS);
+  const refusal = period.kind === "custom" ? usageDaysRefusal(period.first, period.last) : undefined;
+  if (refusal)
     return (
-      <p className="small muted" role="status">
-        {t("rangeInvalid")}
-      </p>
+      <>
+        <p className="small muted" role="status">
+          {t(refusalCopy[refusal], { days })}
+        </p>
+        <LimitsCard />
+      </>
     );
   if (summary.isPending) return <Skeleton lines={4} />;
   if (summary.isError) {
-    // The Gateway judges the range (at most 366 days); its refusal is answered by other dates.
     if (period.kind === "custom" && failure.kind === "invalid")
       return (
-        <p className="small" role="alert">
-          {t("rangeRefused")}
-        </p>
+        <>
+          <p className="small" role="alert">
+            {t("rangeRefused", { days })}
+          </p>
+          <LimitsCard />
+        </>
       );
     return <LoadError error={summary.error} onRetry={() => void refetchPressed(summary)} />;
   }
@@ -145,7 +194,8 @@ export default function UsageScreen() {
   const locale = useLocale();
   const { demo } = useRuntime();
   const [period, setPeriod] = useState<UsagePeriod>({ kind: "this-month" });
-  const summary = useUsageSummary(period);
+  const settled = useSettledPeriod(period);
+  const summary = useUsageSummary(settled);
   // A month is named from the period start the server reports; chosen days are named by the picker.
   const month = period.kind !== "custom" && summary.data?.period ? monthName(summary.data.period, locale) : undefined;
   return (
@@ -165,7 +215,7 @@ export default function UsageScreen() {
           <PeriodPicker period={period} onChange={setPeriod} />
         </div>
         <div className="tile-band thin" aria-hidden="true" />
-        <PeriodBody period={period} summary={summary} />
+        <PeriodBody period={settled} summary={summary} />
         {demo && <div className="small muted">{t("illustrative")}</div>}
       </main>
     </div>

@@ -40,7 +40,9 @@ import {
   toAgentEvent,
   traceIdOf,
   UNATTRIBUTED_USAGE,
+  USAGE_MAX_DAYS,
   usageDaysRange,
+  usageDaysRefusal,
   usageSummaryQuery,
 } from "./client-relay";
 import { isSessionKey, SESSION_KEY_MAX, sessionKeySegment } from "./session-key";
@@ -484,6 +486,22 @@ describe("usage reads", () => {
     expect(usageDaysRange("2026-02-30", "2026-03-02")).toBeUndefined();
     expect(usageDaysRange("", "2026-03-02")).toBeUndefined();
     expect(usageDaysRange("2026-3-1", "2026-03-02")).toBeUndefined();
+  });
+
+  it("says why chosen days give no range, and never sends a range the Gateway would refuse as too long", () => {
+    // 366 days, both included: `to` is exactly 366 days after `from`, which the Gateway reads.
+    expect(usageDaysRange("2024-01-01", "2024-12-31")).toEqual({ from: "2024-01-01T00:00:00Z", to: "2025-01-01T00:00:00Z" });
+    expect(usageDaysRefusal("2024-01-01", "2024-12-31")).toBeUndefined();
+    // 367 days: `to` would be 2025-01-02, more than 366 days after `from`.
+    expect(usageDaysRange("2024-01-01", "2025-01-01")).toBeUndefined();
+    expect(usageDaysRefusal("2024-01-01", "2025-01-01")).toBe("too-long");
+    expect(usageDaysRefusal("2026-11-17", "2026-11-03")).toBe("reversed");
+    // A cleared field, an impossible day, and a year still being typed (Date.UTC reads 0020 as 1920).
+    for (const first of ["", "2026-02-30", "0020-10-05", "2026-3-1"])
+      expect(usageDaysRefusal(first, "2026-12-01"), first).toBe("incomplete");
+    // A partial year that is a real one names far too many days.
+    expect(usageDaysRefusal("0202-10-05", "2026-12-01")).toBe("too-long");
+    expect(USAGE_MAX_DAYS).toBe(366);
   });
 
   it("reads the screen's period params: a range as sent, nothing as this month, anything else refused", () => {

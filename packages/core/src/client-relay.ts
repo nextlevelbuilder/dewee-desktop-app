@@ -348,16 +348,41 @@ function utcDay(day: string): number | undefined {
 }
 
 /**
- * The range covering the UTC days `first` through `last`, both included (`YYYY-MM-DD`): from the
- * start of `first` to the start of the day after `last`, because `to` is exclusive. Undefined
- * when either names no real day or `last` is before `first`. How long a range may be is the
- * Gateway's rule (it refuses one over 366 days), not checked here.
+ * The most days a usage range may cover, both chosen days included. The Gateway refuses a range
+ * whose `to` is more than 366 days after its `from`; chosen days send `to` as the day after the
+ * last, so 366 chosen days is the longest it reads.
  */
-export function usageDaysRange(first: string, last: string): { from: string; to: string } | undefined {
+export const USAGE_MAX_DAYS = 366;
+
+/** Why chosen days name no range the Gateway would read: a day not given in full, the end before the start, or too many days. */
+export type UsageDaysRefusal = "incomplete" | "reversed" | "too-long";
+
+type DaysRange = { from: string; to: string } | { refused: UsageDaysRefusal };
+
+function daysRange(first: string, last: string): DaysRange {
   const start = utcDay(first);
   const end = utcDay(last);
-  if (start === undefined || end === undefined || end < start) return undefined;
-  return { from: usageInstant(start), to: usageInstant(end + DAY_MS) };
+  if (start === undefined || end === undefined) return { refused: "incomplete" };
+  if (end < start) return { refused: "reversed" };
+  const to = end + DAY_MS;
+  if (to - start > USAGE_MAX_DAYS * DAY_MS) return { refused: "too-long" };
+  return { from: usageInstant(start), to: usageInstant(to) };
+}
+
+/**
+ * The range covering the UTC days `first` through `last`, both included (`YYYY-MM-DD`): from the
+ * start of `first` to the start of the day after `last`, because `to` is exclusive. Undefined
+ * when `usageDaysRefusal` names a reason, so a range the Gateway would refuse is never sent.
+ */
+export function usageDaysRange(first: string, last: string): { from: string; to: string } | undefined {
+  const r = daysRange(first, last);
+  return "refused" in r ? undefined : r;
+}
+
+/** Why `usageDaysRange` gives no range for these days, or undefined when it gives one. */
+export function usageDaysRefusal(first: string, last: string): UsageDaysRefusal | undefined {
+  const r = daysRange(first, last);
+  return "refused" in r ? r.refused : undefined;
 }
 
 /** A UTC date or RFC 3339 time in the relay's shape; whether it is a valid one is the Gateway's rule. */
