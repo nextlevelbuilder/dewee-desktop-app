@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { MarkdownText, safeHref } from "./markdown-text";
 import { MessageList } from "./message-list";
@@ -74,6 +74,215 @@ describe("agent markdown", () => {
     expect(container.querySelector("code")?.textContent).toBe("**not bold**");
     expect(container.querySelector("pre")?.textContent).toBe("| a |\n|---|");
     expect(container.querySelector("table")).toBeNull();
+  });
+});
+
+/** Nothing executable or remote in the output, and every link is http, https or mailto. */
+function expectInert(container: HTMLElement) {
+  expect(container.querySelector("script, img, iframe, object, embed, style, svg, form, input:not([disabled])")).toBeNull();
+  for (const el of container.querySelectorAll("*")) {
+    for (const attr of el.attributes) expect(attr.name.startsWith("on")).toBe(false);
+  }
+  for (const a of container.querySelectorAll("a")) expect(a.getAttribute("href") ?? "").toMatch(/^(https?:|mailto:)/);
+}
+
+describe("markdown safety", () => {
+  afterEach(() => {
+    cleanup();
+    opened.length = 0;
+  });
+
+  it("never turns a dangerous link target into a link, in any letter case", () => {
+    const { container } = md(
+      [
+        "[a](JAVASCRIPT:alert(1)) [b](javascript:alert(1)) [c](vbscript:msgbox(1)) [d](file:///etc/passwd)",
+        "[e](data:text/html;base64,PHNjcmlwdD4=) [f](//evil.example/x) <javascript:alert(1)> [g](java\tscript:x)",
+      ].join("\n"),
+    );
+    expect(container.querySelectorAll("a")).toHaveLength(0);
+    expectInert(container);
+    expect(container.textContent).toContain("<javascript:alert(1)>");
+  });
+
+  it("keeps HTML as text in a link label, a table cell, a quote, a list and a fence's language", () => {
+    const { container } = md(
+      [
+        '[<img src=x onerror="alert(1)">](https://dewee.sh)',
+        "",
+        "| a | b |",
+        "|---|---|",
+        "| <script>alert(1)</script> | <iframe src=//x> |",
+        "",
+        "> <svg onload=alert(1)>",
+        "- <b onclick=alert(1)>x</b>",
+        "",
+        '```<img src=x onerror="alert(1)">',
+        "body",
+        "```",
+        "",
+        "```js onerror=alert(1)",
+        "x",
+        "```",
+      ].join("\n"),
+    );
+    expectInert(container);
+    expect(container.querySelector("a")?.textContent).toBe('<img src=x onerror="alert(1)">');
+    expect(screen.getByRole("cell", { name: "<script>alert(1)</script>" })).toBeTruthy();
+    expect(container.querySelector("blockquote")?.textContent).toBe("<svg onload=alert(1)>");
+    // A language that does not look like one is never shown.
+    expect([...container.querySelectorAll(".md-lang")].map((l) => l.textContent)).toEqual(["", "js"]);
+  });
+
+  it("renders every prefix of a streaming reply without markup, ever", () => {
+    const reply = [
+      "# Plan",
+      "",
+      "Run **this** and `that`, see [docs](https://dewee.sh/docs).",
+      "",
+      "- [x] read the file",
+      "- [ ] write the fix",
+      "  1. nested step",
+      "",
+      "> quoted <script>alert(1)</script>",
+      "",
+      "| a | b |",
+      "|---|---|",
+      "| 1 | 2 |",
+      "",
+      "```ts",
+      "const x = '<img src=x onerror=alert(1)>';",
+      "```",
+      "done",
+    ].join("\n");
+    for (let n = 0; n <= reply.length; n++) {
+      const { container } = md(reply.slice(0, n));
+      expectInert(container);
+      cleanup();
+    }
+  });
+
+  it("shows an unfinished fence as code and unfinished inline marks as text", () => {
+    const { container } = md("Here:\n\n```py\nprint('<b>hi</b>')\n- not a list");
+    expect(container.querySelector("pre")?.textContent).toBe("print('<b>hi</b>')\n- not a list");
+    expect(container.querySelector(".md-lang")?.textContent).toBe("py");
+    expect(container.querySelector("ul")).toBeNull();
+    cleanup();
+    for (const partial of ["`code", "**bold", "[t](https://exa", "- [", "| a | b |", "~~~"]) {
+      const { container: c } = md(partial);
+      expect(c.querySelector("a, strong, code:not(pre code)")).toBeNull();
+      expect(c.textContent?.length ?? 0).toBeGreaterThanOrEqual(0);
+      expectInert(c);
+      cleanup();
+    }
+    const { container: open } = md("- [");
+    expect(open.textContent).toBe("[");
+  });
+
+  it("finishes quickly on long unmatched marks", () => {
+    const started = performance.now();
+    for (const ch of ["`", "*", "[", "_", "~", ">", "- ", "|", "```\n"]) {
+      const { container } = md(`${ch}a`.repeat(3000));
+      expectInert(container);
+      cleanup();
+    }
+    const { container } = md(`${">".repeat(500)} deep`);
+    expect(container.querySelectorAll("blockquote").length).toBeLessThanOrEqual(6);
+    expect(container.textContent).toContain("deep");
+    expect(performance.now() - started).toBeLessThan(5000);
+  });
+});
+
+describe("markdown blocks", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("labels a code block with its language and closes only on a matching bare fence", () => {
+    const { container } = md("````md\n```js\ninner\n```\n````\n\n~~~\nplain\n~~~");
+    const blocks = container.querySelectorAll(".md-codeblock");
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.querySelector("pre")?.textContent).toBe("```js\ninner\n```");
+    expect(screen.getByRole("figure", { name: "md code" })).toBeTruthy();
+    expect(screen.getByRole("figure", { name: "Code" })).toBeTruthy();
+    expect(blocks[1]?.querySelector(".md-lang")?.textContent).toBe("");
+  });
+
+  it("keeps tab indentation inside code", () => {
+    const { container } = md("```go\nfunc f() {\n\treturn\n}\n```");
+    expect(container.querySelector("pre")?.textContent).toBe("func f() {\n\treturn\n}");
+  });
+
+  it("copies a code block and says so only once the clipboard took it", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    md("```sh\nls -la\n```");
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("ls -la");
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("Copied");
+  });
+
+  it("says a copy failed instead of claiming it worked, in Vietnamese too", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    render(
+      <RuntimeProvider runtime={{ ...runtime, preferences: createPreferences(memoryStorage(), "vi") }}>
+        <MarkdownText text={"```\nx\n```"} names={[]} />
+      </RuntimeProvider>,
+    );
+    expect(screen.getByRole("figure", { name: "Mã" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sao chép" }));
+    expect(await screen.findByRole("button", { name: "Không sao chép được" })).toBeTruthy();
+  });
+
+  it("offers no copy button where the page has no clipboard", () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+    md("```\nx\n```");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("shows task items as read-only marks with their state in words", () => {
+    const { container } = md("- [x] read the file\n- [ ] write the **fix**\n- plain");
+    expect(container.querySelector("input")).toBeNull();
+    const items = [...container.querySelectorAll("li")].map((li) => li.textContent);
+    expect(items).toEqual(["✓Done: read the file", "Not done: write the fix", "plain"]);
+    expect(container.querySelector("li.md-task strong")?.textContent).toBe("fix");
+  });
+
+  it("nests lists by indentation and holds blocks inside list items and quotes", () => {
+    const { container } = md("1. first\n   - sub a\n   - sub b\n2. second\n  continued\n\n> **quoted**\n> - one\n> - two\n>\n> > deeper");
+    expect(container.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(container.querySelectorAll("ol > li > ul > li")).toHaveLength(2);
+    expect(container.querySelector("ol > li:nth-child(2)")?.textContent).toBe("second\ncontinued");
+    expect(container.querySelectorAll("blockquote > ul > li")).toHaveLength(2);
+    expect(container.querySelector("blockquote strong")?.textContent).toBe("quoted");
+    expect(container.querySelector("blockquote blockquote")?.textContent).toBe("deeper");
+  });
+
+  it("formats a person's message the same way as an agent's", () => {
+    const messages: ChatMessage[] = [
+      { id: "1", author: { kind: "me", name: "Duy" }, text: "Try `npm ci` and **@Lan** <b>x</b>", at: 1_700_000_000_000 },
+      { id: "2", author: { kind: "person", name: "Lan" }, text: "- [x] done", at: 1_700_000_000_000 },
+    ];
+    const { container } = render(
+      <RuntimeProvider runtime={runtime}>
+        <MessageList
+          messages={messages}
+          run={null}
+          agentName="Dev"
+          names={["Lan"]}
+          handlers={{}}
+          onRetryRun={() => {}}
+          onDismissRun={() => {}}
+          label="Conversation"
+        />
+      </RuntimeProvider>,
+    );
+    expect(container.querySelector("code")?.textContent).toBe("npm ci");
+    expect(container.querySelector("strong")?.textContent).toBe("@Lan");
+    expect(container.querySelector("b:not(.who b)")).toBeNull();
+    expect(container.textContent).toContain("<b>x</b>");
+    expect(container.querySelector("li.md-task")).toBeTruthy();
   });
 });
 

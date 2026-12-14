@@ -516,3 +516,25 @@ export const runStepsMessages = defineMessages({
     idRun: "Lượt chạy",
   },
 });
+
+/** Formatted message text: code blocks and task lists. */
+export const markdownMessages = defineMessages({
+  en: {
+    code: "Code",
+    codeIn: "{lang} code",
+    copy: "Copy",
+    copied: "Copied",
+    copyFailed: "Couldn't copy",
+    taskDone: "Done:",
+    taskOpen: "Not done:",
+  },
+  vi: {
+    code: "Mã",
+    codeIn: "Mã {lang}",
+    copy: "Sao chép",
+    copied: "Đã sao chép",
+    copyFailed: "Không sao chép được",
+    taskDone: "Đã xong:",
+    taskOpen: "Chưa xong:",
+  },
+});

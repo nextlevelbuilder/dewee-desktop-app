@@ -348,13 +348,75 @@ label.cv-off {
   border-radius: 4px;
   padding: 0 3px;
 }
-.md pre.md-code {
-  background: var(--paper-2);
+.md li > * + *,
+.md blockquote > * + * {
+  margin-top: 4px;
+}
+.md li > ul,
+.md li > ol {
+  margin-top: 2px;
+}
+.md .md-h1 {
+  font-size: 1.15em;
+}
+.md .md-h2 {
+  font-size: 1.07em;
+}
+/* A code block: language and copy on a bar above the code. */
+/* No specificity: the figure's own margin goes, the spacing between blocks stays. */
+:where(.md figure.md-codeblock) {
+  margin: 0;
+}
+.md .md-codeblock {
   border: 1px solid var(--rule);
   border-radius: 6px;
+  background: var(--paper-2);
+  overflow: hidden;
+}
+.md .md-codebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 4px 2px 10px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.md .md-lang {
+  font-family: "JetBrains Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.md pre.md-code {
+  margin: 0;
   padding: 8px 10px;
   overflow-x: auto;
   white-space: pre;
+}
+/* Task list items: a read-only mark in place of the bullet. */
+.md ul.md-tasks,
+.md ol.md-tasks {
+  list-style: none;
+  padding-left: 4px;
+}
+.md li.md-task .md-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 1px solid var(--ink-3);
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1;
+}
+.md li.md-task .md-check-done {
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
+  color: var(--paper);
 }
 .md pre.md-code code {
   background: none;

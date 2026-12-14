@@ -1,38 +1,143 @@
-import { Fragment, type ReactNode } from "react";
-import { useRuntime } from "../../runtime";
+import { Button } from "@dewee/ui";
+import { Fragment, type ReactNode, useEffect, useState } from "react";
+import { useRuntime, useT } from "../../runtime";
+import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
 
 /**
- * Agent message text as a safe subset of GitHub-flavoured markdown: paragraphs, headings,
- * bold/italic/strike, inline and fenced code, bullet and numbered lists, block quotes, tables
- * and links. It builds React elements only: raw HTML in the text stays text, nothing is
- * injected as markup, and no remote resource loads (an image is shown as a link to it).
- * Links open outside the app, and only http, https and mailto links are links at all.
+ * Message text as a safe subset of GitHub-flavoured markdown: paragraphs, headings,
+ * bold/italic/strike, inline and fenced code, bullet, numbered and task lists (nested by
+ * indentation), block quotes, tables and links. It builds React elements only: raw HTML in
+ * the text stays text, nothing is injected as markup, and no remote resource loads (an image
+ * is shown as a link to it). Links open outside the app, and only http, https and mailto
+ * links are links at all.
+ *
+ * Text may still be arriving: every prefix of a message renders. A fence that has not closed
+ * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
  */
 
 type Block =
   | { t: "p"; text: string }
   | { t: "h"; level: number; text: string }
-  | { t: "code"; text: string }
-  | { t: "quote"; text: string }
-  | { t: "list"; ordered: boolean; start: number; items: string[] }
+  | { t: "code"; lang: string; text: string }
+  | { t: "quote"; blocks: Block[] }
+  | { t: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { t: "table"; head: string[]; rows: string[][] }
   | { t: "hr" };
 
-const FENCE = /^\s*(```|~~~)/;
+interface ListItem {
+  /** A GitHub task item: `- [x] done` or `- [ ] open`. */
+  task?: "done" | "open";
+  blocks: Block[];
+}
+
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;
-const BULLET = /^\s*[-*+]\s+(.*)$/;
-const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+const BULLET = /^(\s*)([-*+])(\s+)(.*)$/;
+const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)(.*)$/;
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
+const QUOTE = /^\s*>/;
+/** A language name is only ever shown as a label, and only when it looks like one. */
+const LANG = /^[\w#+.-]{1,24}$/;
+/** Quotes and lists inside quotes and lists: deeper than this is shown as plain text. */
+const MAX_DEPTH = 6;
+
+interface Fence {
+  char: string;
+  len: number;
+  lang: string;
+}
+
+function fenceStart(line: string): Fence | null {
+  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return null;
+  const run = m[1] ?? "";
+  const info = (m[2] ?? "").trim();
+  // A backtick fence's info string has no backtick: "```x```" is inline code, not a fence.
+  if (run[0] === "`" && info.includes("`")) return null;
+  const word = info.split(/\s+/)[0] ?? "";
+  return { char: run[0] ?? "`", len: run.length, lang: LANG.test(word) ? word : "" };
+}
+
+/** Only a bare fence of the same character, at least as long, closes a block. */
+function closesFence(line: string, f: Fence): boolean {
+  const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+  return !!m && (m[1] ?? "")[0] === f.char && (m[1] ?? "").length >= f.len;
+}
+
+/** Width of a line's leading whitespace, a tab counting as four columns. */
+function indentOf(line: string): number {
+  let n = 0;
+  for (const c of line) {
+    if (c === " ") n++;
+    else if (c === "\t") n += 4;
+    else break;
+  }
+  return n;
+}
+
+/** Removes up to `cols` columns of leading whitespace. */
+function dedent(line: string, cols: number): string {
+  let n = 0;
+  let i = 0;
+  while (i < line.length && n < cols) {
+    const c = line[i];
+    if (c === " ") n++;
+    else if (c === "\t") n += 4;
+    else break;
+    i++;
+  }
+  return line.slice(i);
+}
+
+interface Marker {
+  ordered: boolean;
+  indent: number;
+  /** Column where the item's text starts; continuation lines are dedented to it. */
+  col: number;
+  start: number;
+  text: string;
+}
+
+function marker(line: string): Marker | null {
+  const b = BULLET.exec(line);
+  if (b) {
+    const indent = indentOf(b[1] ?? "");
+    return { ordered: false, indent, col: indent + 1 + (b[3] ?? " ").length, start: 1, text: b[4] ?? "" };
+  }
+  const n = NUMBERED.exec(line);
+  if (n) {
+    const indent = indentOf(n[1] ?? "");
+    const num = n[2] ?? "1";
+    return { ordered: true, indent, col: indent + num.length + 1 + (n[4] ?? " ").length, start: Number(num), text: n[5] ?? "" };
+  }
+  return null;
+}
 
 function cells(line: string): string[] {
   const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
+function startsBlock(line: string, next: string | undefined): boolean {
+  return (
+    !!fenceStart(line) || HEADING.test(line) || QUOTE.test(line) || !!marker(line) || (line.includes("|") && TABLE_SEP.test(next ?? ""))
+  );
+}
+
+function listItem(lines: string[], depth: number): ListItem {
+  const first = lines[0] ?? "";
+  const task = TASK.exec(first);
+  const body = task ? [task[2] ?? "", ...lines.slice(1)] : lines;
+  const blocks = parseBlocks(body.join("\n"), depth + 1);
+  if (!task) return { blocks };
+  return { task: task[1] === " " ? "open" : "done", blocks };
+}
+
 /** Splits text into blocks. Exported for tests. */
-export function parseBlocks(src: string): Block[] {
+export function parseBlocks(src: string, depth = 0): Block[] {
+  if (depth >= MAX_DEPTH) return src.trim() ? [{ t: "p", text: src }] : [];
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const out: Block[] = [];
   let i = 0;
@@ -42,13 +147,14 @@ export function parseBlocks(src: string): Block[] {
       i++;
       continue;
     }
-    const fence = FENCE.exec(line);
+    const fence = fenceStart(line);
     if (fence) {
       const body: string[] = [];
       i++;
-      while (i < lines.length && !(lines[i] ?? "").trim().startsWith(fence[1] ?? "```")) body.push(lines[i++] ?? "");
+      // An unclosed fence runs to the end: while a reply streams, its code is code already.
+      while (i < lines.length && !closesFence(lines[i] ?? "", fence)) body.push(lines[i++] ?? "");
       i++;
-      out.push({ t: "code", text: body.join("\n") });
+      out.push({ t: "code", lang: fence.lang, text: body.join("\n") });
       continue;
     }
     const h = HEADING.exec(line);
@@ -70,37 +176,51 @@ export function parseBlocks(src: string): Block[] {
       out.push({ t: "table", head, rows });
       continue;
     }
-    if (/^\s*>/.test(line)) {
+    if (QUOTE.test(line)) {
       const body: string[] = [];
-      while (i < lines.length && /^\s*>/.test(lines[i] ?? "")) body.push((lines[i++] ?? "").replace(/^\s*>\s?/, ""));
-      out.push({ t: "quote", text: body.join("\n") });
+      while (i < lines.length && QUOTE.test(lines[i] ?? "")) body.push((lines[i++] ?? "").replace(/^\s*>\s?/, ""));
+      out.push({ t: "quote", blocks: parseBlocks(body.join("\n"), depth + 1) });
       continue;
     }
-    const bullet = BULLET.exec(line);
-    const numbered = NUMBERED.exec(line);
-    if (bullet || numbered) {
-      const ordered = !bullet;
-      const re = ordered ? NUMBERED : BULLET;
-      const items: string[] = [];
+    const first = marker(line);
+    if (first) {
+      const base = first.indent;
+      const items: string[][] = [[first.text]];
+      let col = first.col;
+      i++;
       while (i < lines.length) {
         const l = lines[i] ?? "";
-        const m = re.exec(l);
-        if (m) items.push((ordered ? m[2] : m[1]) ?? "");
-        else if (l.trim() && /^\s{2,}/.test(l) && items.length) items[items.length - 1] += `\n${l.trim()}`;
-        else break;
+        if (!l.trim()) break;
+        const m = marker(l);
+        const indent = indentOf(l);
+        if (m && indent < base + 2) {
+          // A marker at this list's own level: another item, or the end of this list.
+          if (m.ordered !== first.ordered) break;
+          items.push([m.text]);
+          col = m.col;
+        } else if (indent >= base + 2) {
+          // Indented under the item: its next line, or a list nested in it.
+          items[items.length - 1]?.push(dedent(l, Math.min(indent, col)));
+        } else break;
         i++;
       }
-      out.push({ t: "list", ordered, start: ordered ? Number(numbered?.[1] ?? 1) : 1, items });
+      out.push({
+        t: "list",
+        ordered: first.ordered,
+        start: first.ordered ? first.start : 1,
+        items: items.map((it) => listItem(it, depth)),
+      });
       continue;
     }
     const body: string[] = [];
     while (i < lines.length) {
       const l = lines[i] ?? "";
-      if (!l.trim() || FENCE.test(l) || HEADING.test(l) || /^\s*>/.test(l) || BULLET.test(l) || NUMBERED.test(l)) break;
-      if (l.includes("|") && TABLE_SEP.test(lines[i + 1] ?? "")) break;
+      if (!l.trim() || startsBlock(l, lines[i + 1])) break;
       body.push(l);
       i++;
     }
+    // A line no block takes (it cannot happen today) still moves on, so parsing always ends.
+    if (body.length === 0) body.push(lines[i++] ?? "");
     out.push({ t: "p", text: body.join("\n") });
   }
   return out;
@@ -178,12 +298,89 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   return <>{render(text, 0)}</>;
 }
 
-/** Blocks with stable ids: their position, as a message's text never changes once shown. */
+/** Blocks with stable ids: their position, as a block only ever grows at the end while text streams. */
 function withIds<T>(items: readonly T[], prefix: string): { id: string; item: T }[] {
   return items.map((item, n) => ({ id: `${prefix}${n}`, item }));
 }
 
-function BlockView({ b, names }: { b: Block; names: string[] }) {
+type CopyState = "idle" | "copied" | "failed";
+
+/** Copies a code block's text. Absent where this host gives the page no clipboard. */
+function CopyCode({ text }: { text: string }) {
+  const t = useT(markdownMessages);
+  const [state, setState] = useState<CopyState>("idle");
+  useEffect(() => {
+    if (state === "idle") return;
+    const id = setTimeout(() => setState("idle"), 2000);
+    return () => clearTimeout(id);
+  }, [state]);
+  const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (!clipboard?.writeText) return null;
+  const copy = () => {
+    clipboard.writeText(text).then(
+      () => setState("copied"),
+      () => setState("failed"),
+    );
+  };
+  const said = state === "copied" ? t("copied") : state === "failed" ? t("copyFailed") : "";
+  return (
+    <>
+      <Button variant="ghost" small className="md-copy" onClick={copy}>
+        {said || t("copy")}
+      </Button>
+      <span role="status" className="sr">
+        {said}
+      </span>
+    </>
+  );
+}
+
+function CodeBlock({ lang, text }: { lang: string; text: string }) {
+  const t = useT(markdownMessages);
+  return (
+    <figure className="md-codeblock" aria-label={lang ? t("codeIn", { lang }) : t("code")}>
+      <div className="md-codebar">
+        <span className="md-lang">{lang}</span>
+        <CopyCode text={text} />
+      </div>
+      <pre className="md-code">
+        <code>{text}</code>
+      </pre>
+    </figure>
+  );
+}
+
+function Blocks({ blocks, names, prefix }: { blocks: Block[]; names: string[]; prefix: string }) {
+  return (
+    <>
+      {withIds(blocks, prefix).map(({ id, item }) => (
+        <BlockView key={id} b={item} names={names} id={id} />
+      ))}
+    </>
+  );
+}
+
+function ItemView({ item, names, id }: { item: ListItem; names: string[]; id: string }) {
+  const t = useT(markdownMessages);
+  const only = item.blocks.length === 1 ? item.blocks[0] : undefined;
+  // A one-line item is its text; an item with more lines or a nested list holds blocks.
+  const body =
+    only?.t === "p" ? <Inline text={only.text} names={names} /> : <Blocks blocks={item.blocks} names={names} prefix={`${id}.`} />;
+  if (!item.task) return <li style={{ whiteSpace: "pre-wrap" }}>{body}</li>;
+  const done = item.task === "done";
+  // A read-only mark, not a checkbox: ticking it here would change nothing anywhere.
+  return (
+    <li className="md-task" style={{ whiteSpace: "pre-wrap" }}>
+      <span className={done ? "md-check md-check-done" : "md-check"} aria-hidden="true">
+        {done ? "✓" : ""}
+      </span>
+      <span className="sr">{done ? t("taskDone") : t("taskOpen")} </span>
+      {body}
+    </li>
+  );
+}
+
+function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) {
   switch (b.t) {
     case "p":
       return (
@@ -194,33 +391,34 @@ function BlockView({ b, names }: { b: Block; names: string[] }) {
     case "h":
       // Message headings are emphasis, not page structure: no heading level in the outline.
       return (
-        <p className="md-h">
+        <p className={`md-h md-h${Math.min(b.level, 3)}`}>
           <strong>
             <Inline text={b.text} names={names} />
           </strong>
         </p>
       );
     case "code":
-      return (
-        <pre className="md-code">
-          <code>{b.text}</code>
-        </pre>
-      );
+      return <CodeBlock lang={b.lang} text={b.text} />;
     case "quote":
       return (
-        <blockquote className="md-quote" style={{ whiteSpace: "pre-wrap" }}>
-          <Inline text={b.text} names={names} />
+        <blockquote className="md-quote">
+          <Blocks blocks={b.blocks} names={names} prefix={`${id}.`} />
         </blockquote>
       );
     case "hr":
       return <hr />;
     case "list": {
-      const items = withIds(b.items, "li").map(({ id, item }) => (
-        <li key={id} style={{ whiteSpace: "pre-wrap" }}>
-          <Inline text={item} names={names} />
-        </li>
+      const items = withIds(b.items, `${id}.li`).map(({ id: itemId, item }) => (
+        <ItemView key={itemId} item={item} names={names} id={itemId} />
       ));
-      return b.ordered ? <ol start={b.start}>{items}</ol> : <ul>{items}</ul>;
+      const tasks = b.items.some((it) => it.task);
+      return b.ordered ? (
+        <ol start={b.start} className={tasks ? "md-tasks" : undefined}>
+          {items}
+        </ol>
+      ) : (
+        <ul className={tasks ? "md-tasks" : undefined}>{items}</ul>
+      );
     }
     case "table": {
       const cols = withIds(b.head, "c");
@@ -229,19 +427,19 @@ function BlockView({ b, names }: { b: Block; names: string[] }) {
           <table>
             <thead>
               <tr>
-                {cols.map(({ id, item }) => (
-                  <th key={id} scope="col">
+                {cols.map(({ id: col, item }) => (
+                  <th key={col} scope="col">
                     <Inline text={item} names={names} />
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {withIds(b.rows, "r").map(({ id, item: row }) => (
-                <tr key={id}>
+              {withIds(b.rows, "r").map(({ id: row, item: cellsOfRow }) => (
+                <tr key={row}>
                   {cols.map(({ id: col }, c) => (
                     <td key={col}>
-                      <Inline text={row[c] ?? ""} names={names} />
+                      <Inline text={cellsOfRow[c] ?? ""} names={names} />
                     </td>
                   ))}
                 </tr>
@@ -254,13 +452,11 @@ function BlockView({ b, names }: { b: Block; names: string[] }) {
   }
 }
 
-/** An agent's message as formatted text. */
+/** A message's text, from an agent or a person, as formatted text. */
 export function MarkdownText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
   return (
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
-      {withIds(parseBlocks(text), "b").map(({ id, item }) => (
-        <BlockView key={id} b={item} names={names} />
-      ))}
+      <Blocks blocks={parseBlocks(text)} names={names} prefix="b" />
     </div>
   );
 }
