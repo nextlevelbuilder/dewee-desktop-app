@@ -50,7 +50,11 @@ function useNav(items: readonly NavItem[]): NavEntry[] {
   const { capabilities } = useRuntime();
   // Renders again when the server's capability read changes the map.
   useCapabilityRevision();
-  return navEntries(items, (f: FeatureId) => capabilities.get(f));
+  return navEntries(
+    items,
+    (f: FeatureId) => capabilities.get(f),
+    (f: FeatureId) => capabilities.reason?.(f),
+  );
 }
 
 /** Rail and bottom-bar link; `current` comes from the section map, so sub-pages keep their item lit. */
@@ -59,14 +63,21 @@ function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; curr
   const inboxCount = useSession((s) => s.inboxCount);
   const page = t(item.label);
   const unread = item.label === "inbox" && inboxCount > 0;
-  const label = item.off ? t("offInBuild", { page }) : unread ? t("inboxUnread", { count: inboxCount }) : page;
+  const label = item.off
+    ? t("offInBuild", { page })
+    : item.signInAgain
+      ? t("signInAgainNav", { page })
+      : unread
+        ? t("inboxUnread", { count: inboxCount })
+        : page;
   return (
     <Link
       to={item.to}
       aria-label={label}
       aria-current={current ? "page" : undefined}
-      title={showLabelAsTitle ? label : undefined}
-      className={["ri", current ? "on" : "", item.off ? "off" : ""].filter(Boolean).join(" ")}
+      // An entry carrying a status always names it in its tooltip, in the bottom bar too.
+      title={showLabelAsTitle || item.off || item.signInAgain ? label : undefined}
+      className={["ri", current ? "on" : "", item.off ? "off" : "", item.signInAgain ? "reauth" : ""].filter(Boolean).join(" ")}
     >
       <Icon name={item.icon} />
       {/* Count is in the link's accessible name; the visual badge hides on the current page. */}
@@ -76,6 +87,12 @@ function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; curr
         </span>
       )}
       {item.off && <span className="off-mark" aria-hidden="true" />}
+      {/* A lock, not the off ring: this sign-in lacks access, the build has not switched it off. */}
+      {item.signInAgain && (
+        <span className="reauth-mark" aria-hidden="true">
+          <Icon name="lock" size={10} strokeWidth={2.4} />
+        </span>
+      )}
     </Link>
   );
 }
@@ -223,13 +240,13 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
     );
   } else if (!dark && reason === "scope-required") {
     action = (
-      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+      <Link className="btn-p" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
         {t("signInAgain")}
       </Link>
     );
   } else if (signIn) {
     action = (
-      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+      <Link className="btn-p" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
         {t("signIn")}
       </Link>
     );

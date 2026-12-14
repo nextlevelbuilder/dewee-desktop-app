@@ -1,4 +1,4 @@
-import { type Availability, type CapabilityMap, createCapabilities, DEMO_CAPABILITIES } from "@dewee/core";
+import { type Availability, type CapabilityMap, createCapabilities, DEMO_CAPABILITIES, type GateReason } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import {
   activeNavTarget,
@@ -46,6 +46,19 @@ describe("navEntries", () => {
   it("hides gated features and keeps featureless items", () => {
     expect(labels({})).toEqual(["home"]);
     expect(labels({ chat: "live", inbox: "live", apps: "gated", workbench: "dark" })).toEqual(["home", "chat", "inbox", "workbench:off"]);
+  });
+
+  it("keeps a feature this sign-in does not cover, marked to sign in again, and drops other gated reasons", () => {
+    const work = (reason: GateReason | undefined, state: Availability = "gated") =>
+      navEntries(
+        RAIL_ITEMS,
+        (f) => (f === "inbox" || f === "tasks" ? state : f === "chat" ? "live" : "gated"),
+        (f) => (f === "inbox" || f === "tasks" ? reason : undefined),
+      ).map((e) => (e.signInAgain ? `${e.label}:sign-in` : e.label));
+    expect(work("scope-required")).toEqual(["home", "chat", "inbox:sign-in", "tasks:sign-in"]);
+    expect(work("unsupported")).toEqual(["home", "chat"]);
+    expect(work("forbidden")).toEqual(["home", "chat"]);
+    expect(work(undefined, "live")).toEqual(["home", "chat", "inbox", "tasks"]);
   });
 
   it("keeps the compact bar to Home, Chat, Inbox, Mini-apps and Search", () => {
