@@ -82,7 +82,8 @@ export const workMessages = defineMessages({
     "staleWhy.expired": "It expired before your decision arrived.",
     "staleWhy.changed": "The command changed after you reviewed it. Check it again before deciding.",
     readOnlyTitle: "Waiting for a decision",
-    readOnlyBody: "You asked for this. A workspace owner or admin who manages tasks decides it, and you'll see the outcome here.",
+    readOnlyBody:
+      "You asked for this. A workspace owner or admin who manages tasks decides it. This app lists a request only while it waits, so it leaves this list once it's decided or expires.",
     "refusedWhy.membership": "Reason: your access to this workspace was removed.",
     "refusedWhy.invalid": "Reason: Dewee couldn't take the decision as sent. The request may have changed.",
     "refusedWhy.unsupported": "Reason: this Dewee server doesn't offer deciding requests from this app.",
@@ -198,7 +199,7 @@ export const workMessages = defineMessages({
     "staleWhy.changed": "Lệnh đã thay đổi sau khi bạn xem. Hãy kiểm tra lại trước khi quyết định.",
     readOnlyTitle: "Đang chờ quyết định",
     readOnlyBody:
-      "Bạn đã yêu cầu việc này. Chủ sở hữu hoặc quản trị viên quản lý công việc của không gian làm việc sẽ quyết định, và bạn sẽ thấy kết quả tại đây.",
+      "Bạn đã yêu cầu việc này. Chủ sở hữu hoặc quản trị viên quản lý công việc của không gian làm việc sẽ quyết định. Ứng dụng này chỉ hiển thị yêu cầu khi nó còn chờ, nên yêu cầu sẽ rời danh sách khi đã được quyết định hoặc hết hạn.",
     "refusedWhy.membership": "Lý do: quyền truy cập của bạn vào không gian làm việc này đã bị thu hồi.",
     "refusedWhy.invalid": "Lý do: Dewee không thể nhận quyết định này như đã gửi. Có thể yêu cầu đã thay đổi.",
     "refusedWhy.unsupported": "Lý do: máy chủ Dewee này chưa hỗ trợ quyết định yêu cầu từ ứng dụng này.",

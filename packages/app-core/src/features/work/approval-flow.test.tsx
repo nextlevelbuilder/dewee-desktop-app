@@ -75,6 +75,9 @@ describe("approval detail for deciders and requesters", () => {
     });
     const dialog = await openApproval();
     expect(within(dialog).getByText("Waiting for a decision")).toBeTruthy();
+    // No outcome is read for a requester, so the detail never promises one.
+    expect(within(dialog).getByText(/leaves this list once it's decided or expires/)).toBeTruthy();
+    expect(within(dialog).queryByText(/see the outcome/)).toBeNull();
     // What the agent said it needs and changes, and who asked, as the person reads them.
     expect(within(dialog).getByText("The supplier asked for a quote today")).toBeTruthy();
     expect(within(dialog).getByText("Emails quote 142 to the supplier")).toBeTruthy();
