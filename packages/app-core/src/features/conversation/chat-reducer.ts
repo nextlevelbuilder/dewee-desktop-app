@@ -368,7 +368,7 @@ function agentCount(history: ChatMessage[], text: string): number {
  *   cannot be told: none of them gets a run id.
  * - One other reply with the same words that lands while this one is not stored yet (or never
  *   is) still looks like this reply's copy and gets its run id, until this reply's own copy
- *   lands and the copies outnumber the runs. Its steps are this person's own run's, never
+ *   lands and the copies outnumber the runs; if it never lands, for as long as this state lasts. Its steps are this person's own run's, never
  *   another person's: the server shows only runs the person may see.
  * - When history's window drops an earlier reply with the same words as this one lands, the
  *   count does not rise and the copy gets no run id: it offers no steps rather than another's.
