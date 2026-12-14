@@ -8,7 +8,7 @@ import { type SessionState, useSession } from "../../shell/session";
  * same command started and never reported a result. It approves such a request again only with an
  * explicit `confirm_unknown_outcome`, which this app never sends. Nothing Dewee lists says so
  * ahead of time: the check runs when a decision is sent, and the listed `approve_allowed` does not
- * carry it. So the refusal is remembered here, per server, principal and workspace, and the
+ * carry it. So the refusal is remembered here, per principal and workspace (and server once the session layer reports one), and the
  * approval detail offers only Deny for it after a reload, a workspace or account switch and back,
  * or another window of the app.
  *

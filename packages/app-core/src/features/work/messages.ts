@@ -234,7 +234,7 @@ export const workMessages = defineMessages({
     requestedBy: "Người yêu cầu",
     requestedByYou: "Bạn",
     agentReason: "Lý do của agent",
-    expectedEffects: "Agent cho biết sẽ thay đổi",
+    expectedEffects: "Những gì agent cho biết sẽ thay đổi",
     listCapped: "Mỗi danh sách ở đây hiển thị tối đa {n} mục nên có thể còn thiếu một số mục.",
   },
 });
