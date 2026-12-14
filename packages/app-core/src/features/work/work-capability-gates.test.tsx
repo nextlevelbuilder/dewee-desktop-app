@@ -35,6 +35,20 @@ describe("work features the server does not offer", () => {
     expect(screen.queryByText("Team tasks couldn't load")).toBeNull();
   });
 
+  it("says a team task link needs team management, and reads no team task, while the teams entry is off", async () => {
+    const id = "6b1f3c2a-1d4e-4f5a-9b8c-7d6e5f4a3b2c";
+    const { request } = renderScreen(McpTaskScreen, {
+      path: `/tasks/${id}?team=${id}`,
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live", "team-tasks": "gated" },
+      handlers: { "teams.tasks.get": () => ({ task: null }) },
+    });
+    expect(await screen.findByText("Team tasks aren't available to you")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Back to Tasks" })).toBeTruthy();
+    expect(calls(request, "teams.tasks.get")).toBe(0);
+    expect(calls(request, "native_task.get")).toBe(0);
+  });
+
   it("offers no live cancel while the server does not serve stopping a task, and sends no stop", async () => {
     const { request } = renderScreen(McpTaskScreen, {
       path: "/tasks/task-1",
