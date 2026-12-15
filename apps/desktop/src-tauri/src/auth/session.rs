@@ -33,6 +33,7 @@ use super::managed::{ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
+use super::search::{server_knows_search_scope, workspace_search_body, WorkspaceSearchRequest};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
@@ -1017,6 +1018,14 @@ impl SessionManager {
             .await
             .map_err(|_| AuthFailure::LocalCheck)?
             .map_err(|_| AuthFailure::LocalCheck)?;
+        // `search` is asked for only when the server's check says it knows it: a server without
+        // workspace search refuses a sign-in naming a scope it does not know. A check without a
+        // usable answer leaves it out, so the sign-in works as before and search reads "sign in
+        // again" until a later sign-in on a server that knows it.
+        let knows_search = matches!(
+            self.host.api.meta(&issuer).await,
+            Ok(Some(ref meta)) if server_knows_search_scope(meta)
+        );
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let mut loopback = Loopback::bind(same_user)
@@ -1033,12 +1042,16 @@ impl SessionManager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             // `computer` is granted only while the workspace has Computer Use on, and `work`, `usage`,
-            // `knowledge`, `activity` and `connectors` only while the server's group of that
-            // name is on; otherwise the server drops them without an error and every other
+            // `knowledge`, `activity`, `connectors` and `search` only while the server's group of
+            // that name is on; otherwise the server drops them without an error and every other
             // feature works as before.
             .append_pair(
                 "scope",
-                "workspaces chat computer work usage knowledge activity connectors",
+                if knows_search {
+                    SIGN_IN_SCOPE_WITH_SEARCH
+                } else {
+                    SIGN_IN_SCOPE
+                },
             );
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
@@ -1743,6 +1756,22 @@ impl SessionManager {
         self.post(path, body, Call::Read(read.as_ref())).await
     }
 
+    /// The workspace search (`POST …/search`) across knowledge, the person's own tasks, team tasks
+    /// and agents: a read the server takes as a POST, so the query stays out of URLs and logs. The
+    /// body is built here under the rule every host applies (`workspace_search_body`) and sent
+    /// once; like every call, it is sent again only after a 401, with a fresh token, as the same
+    /// account. Cancellable under `id` like a read.
+    pub async fn workspace_search(
+        &self,
+        request: &WorkspaceSearchRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "search")?;
+        let body = workspace_search_body(request)?;
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
+    }
+
     /// One page of the workspace activity feed (`GET …/activity`). Only the seven keys the
     /// server takes are sent, each in its shape (`activity_query`); the server applies the
     /// Activity surface rule and its per-viewer visibility.
@@ -2397,9 +2426,16 @@ pub struct KnowledgeSearchRequest {
     pub limit: Option<Option<u64>>,
 }
 
+/// The scopes a sign-in asks for.
+pub(crate) const SIGN_IN_SCOPE: &str =
+    "workspaces chat computer work usage knowledge activity connectors";
+/// `SIGN_IN_SCOPE` and `search`, asked for only of a server whose check knows workspace search.
+pub(crate) const SIGN_IN_SCOPE_WITH_SEARCH: &str =
+    "workspaces chat computer work usage knowledge activity connectors search";
+
 /// A field that was sent, `null` included: `Some(None)` for `null`, so it is told apart from
 /// a field that is absent (`None`, through `#[serde(default)]`).
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -2417,7 +2453,7 @@ const KNOWLEDGE_SEARCH_BODY_MAX: usize = 8 * 1024;
 /// ECMAScript's whitespace and line terminators, which its `String.prototype.trim` strips (the
 /// web Worker and the server trim with it). Rust's `char::is_whitespace` differs both ways: it
 /// leaves U+FEFF and strips U+0085, so it is not used here.
-fn ecma_space(c: char) -> bool {
+pub(crate) fn ecma_space(c: char) -> bool {
     matches!(
         c,
         '\u{9}'..='\u{D}'

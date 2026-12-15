@@ -19,6 +19,7 @@ use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::managed;
 use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
+use crate::auth::search::WorkspaceSearchRequest;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
     AuthError, AuthFailure, ChatFileOpenRequest, ClientError, ConnectorReconnectRequest,
@@ -463,6 +464,20 @@ pub async fn client_knowledge_entities(
     session
         .relay()?
         .knowledge_entities(&request, request_id.as_deref())
+        .await
+}
+
+/// The workspace search across knowledge, tasks, team tasks and agents, a read the server takes
+/// as a POST; cancellable under `request_id` like the other reads.
+#[tauri::command]
+pub async fn client_workspace_search(
+    session: State<'_, Session>,
+    request: WorkspaceSearchRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .workspace_search(&request, request_id.as_deref())
         .await
 }
 

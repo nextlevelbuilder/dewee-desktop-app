@@ -29,6 +29,7 @@
     "allow-client-knowledge-document",
     "allow-client-knowledge-entities",
     "allow-client-knowledge-search",
+    "allow-client-workspace-search",
     "allow-client-activity",
     "allow-client-connectors",
     "allow-client-connector",

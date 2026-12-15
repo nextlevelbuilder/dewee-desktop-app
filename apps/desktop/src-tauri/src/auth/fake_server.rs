@@ -133,6 +133,8 @@ pub struct State {
     pub meta_page: Option<u16>,
     /// Each server check read as it arrived: whether it carried a bearer token.
     pub meta_reads: Vec<bool>,
+    /// The `scope` of each authorize request, as it arrived.
+    pub authorize_scopes: Vec<String>,
     /// The person who approves the next consent.
     pub user: String,
     pub rate_limited: bool,
@@ -175,6 +177,8 @@ pub struct State {
     pub knowledge_reads: Vec<String>,
     /// The route, query and body of each knowledge search, as they arrived.
     pub knowledge_searches: Vec<(String, Value)>,
+    /// The route and body of each workspace search, as they arrived.
+    pub workspace_searches: Vec<(String, Value)>,
     codes: HashMap<String, CodeGrant>,
     used_codes: HashSet<String>,
     refresh: HashMap<String, RefreshEntry>,
@@ -306,6 +310,7 @@ impl FakeServer {
                 meta: None,
                 meta_page: None,
                 meta_reads: Vec::new(),
+                authorize_scopes: Vec::new(),
                 tls_server_trust: None,
                 user: "lan".into(),
                 rate_limited: false,
@@ -327,6 +332,7 @@ impl FakeServer {
                 usage_caps_admin: true,
                 knowledge_reads: Vec::new(),
                 knowledge_searches: Vec::new(),
+                workspace_searches: Vec::new(),
                 codes: HashMap::new(),
                 used_codes: HashSet::new(),
                 refresh: HashMap::new(),
@@ -375,8 +381,13 @@ impl FakeServer {
         let valid = q.get("response_type").map(String::as_str) == Some("code")
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
-            && q.get("scope").map(String::as_str)
-                == Some("workspaces chat computer work usage knowledge activity connectors");
+            && q.get("scope").is_some_and(|scope| {
+                scope == "workspaces chat computer work usage knowledge activity connectors"
+                    || scope == "workspaces chat computer work usage knowledge activity connectors search"
+            });
+        if let Some(scope) = q.get("scope") {
+            self.with(|s| s.authorize_scopes.push(scope.clone()));
+        }
         let target = |query: String| format!("{}?{query}", "/callback");
         if !valid {
             return Some(target(format!("error=invalid_request&state={state}")));
@@ -791,6 +802,31 @@ impl FakeServer {
                     .await;
                 }
                 respond(stream, 200, &json!({ "policies": [], "utilization": [] })).await
+            }
+            // The workspace search, shaped as the server answers: one `ok` section per scope asked
+            // for (all four when absent), each with no result.
+            ("POST", Some("search")) => {
+                let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                self.with(|s| {
+                    s.workspace_searches
+                        .push((target.to_string(), asked.clone()))
+                });
+                if !content_type.starts_with("application/json") || !asked["q"].is_string() {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                let scopes = asked["scopes"].as_array().cloned().unwrap_or_else(|| {
+                    vec![
+                        json!("knowledge"),
+                        json!("tasks"),
+                        json!("team_tasks"),
+                        json!("agents"),
+                    ]
+                });
+                let sections: Vec<Value> = scopes
+                    .into_iter()
+                    .map(|scope| json!({ "scope": scope, "status": "ok", "total": 0, "total_capped": false, "results": [] }))
+                    .collect();
+                respond(stream, 200, &json!({ "sections": sections })).await
             }
             // The knowledge search, shaped as the server answers: a JSON body of `query` and,
             // optionally, `limit`, and nothing else (400 otherwise); one hit, the known document.

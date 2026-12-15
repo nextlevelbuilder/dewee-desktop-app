@@ -105,6 +105,11 @@ export const CLIENT_METHODS = [
   // the client relay as a POST read. Takes `{query, limit?}` (see `knowledgeSearchOf`) and
   // answers `{results: [{document, score?}]}`.
   "knowledge.documents.search",
+  // PROPOSAL (client method name, after the upstream operation of the same name): the workspace
+  // search of the open workspace across knowledge, the person's own tasks, team tasks and agents,
+  // served by the client relay as a POST read. Takes `{q, scopes?, limit?, cursor?}` (see
+  // `workspaceSearchOf`) and answers `{sections}` (see `mapWorkspaceSearch`).
+  "search.query",
   // PROPOSAL (client method names): the activity and connectors reads of the open workspace,
   // served by the client relay. `activity.list` takes `{outcome?, cursor?}` (see
   // `activityQuery`), `connectors.list` takes nothing, `installed.list` takes `{kind}`

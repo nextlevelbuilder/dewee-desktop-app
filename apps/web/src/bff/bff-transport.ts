@@ -4,7 +4,7 @@
  * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
  * screen's document list and detail reads and its search, the Audit log's activity read and the trace
  * detail behind its rows, and the Connectors screen's connector list and installed
- * inventory reads and its reconnect);
+ * inventory reads and its reconnect, and the workspace search);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -51,6 +51,7 @@ import {
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
+  mapWorkspaceSearch,
   mapWorkTeams,
   mapWorkTeamTask,
   mapWorkTeamTasks,
@@ -78,6 +79,7 @@ import {
   uploadOfParams,
   usageSummaryQuery,
   WORK_LIST_LIMIT,
+  workspaceSearchOf,
   workTaskIdOf,
   workTeamIdOf,
 } from "@dewee/core";
@@ -364,6 +366,15 @@ export class BffTransport implements Transport {
         const body = knowledgeSearchOf(raw);
         const path = `${await this.workspacePath(fresh)}/knowledge/search`;
         return mapKnowledgeSearch(await this.client.json("POST", path, body, signal)) as T;
+      }
+      // The workspace search: a read the relay takes as a POST, with the CSRF header of every POST
+      // and the caller's signal. The body is checked first, as the relay would refuse it, and it is
+      // sent once: each search spends the person's search budget, so a failed one is never sent
+      // again from here.
+      case "search.query": {
+        const body = workspaceSearchOf(raw);
+        const path = `${await this.workspacePath(fresh)}/search`;
+        return mapWorkspaceSearch(await this.client.json("POST", path, body, signal)) as T;
       }
       // The Audit log: one page of the activity feed under an outcome filter.
       case "activity.list": {

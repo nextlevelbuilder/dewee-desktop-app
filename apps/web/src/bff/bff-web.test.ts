@@ -1091,6 +1091,83 @@ describe("transport", () => {
     expect(bff.calls.filter((c) => c.path === SEARCH)).toHaveLength(1);
   });
 
+  const WS_SEARCH = "/bff/api/workspaces/ws_1/search";
+
+  it("runs the workspace search as one POST with the CSRF header, the checked body and the caller's signal", async () => {
+    const { parts, bff } = await boot({
+      [`POST ${WS_SEARCH}`]: () =>
+        Response.json({
+          sections: [
+            {
+              scope: "agents",
+              status: "ok",
+              total: 1,
+              total_capped: false,
+              results: [
+                {
+                  id: "uuid-1",
+                  kind: "agent",
+                  title: [{ text: "Sales", match: true }],
+                  updated_at: "2026-12-15T08:00:00Z",
+                  open: { agent_key: "sales" },
+                },
+              ],
+            },
+          ],
+        }),
+    });
+    const t = parts.parts.transport;
+    const controller = new AbortController();
+    const answer = await t.request("search.query", { q: " sales ", scopes: ["agents"] }, { signal: controller.signal });
+    expect(answer).toEqual({
+      sections: [
+        {
+          scope: "agents",
+          status: "ok",
+          total: 1,
+          totalCapped: false,
+          results: [
+            {
+              id: "uuid-1",
+              kind: "agent",
+              title: [{ text: "Sales", match: true }],
+              updatedAt: "2026-12-15T08:00:00Z",
+              open: { agent_key: "sales" },
+            },
+          ],
+        },
+      ],
+    });
+    const sent = bff.calls.filter((c) => c.path.startsWith(WS_SEARCH));
+    expect(sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf")])).toEqual([
+      ["POST", WS_SEARCH, { q: "sales", scopes: ["agents"] }, CSRF],
+    ]);
+    expect(sent[0]?.signal).toBe(controller.signal);
+  });
+
+  it.each([[undefined], [{ q: "a" }], [{ q: "ab", scopes: ["messages"] }], [{ q: "ab", cursor: "c1" }], [{ q: "ab", limit: null }]])(
+    "refuses search.query with %j before any request",
+    async (params) => {
+      const { parts, bff } = await boot({});
+      const before = bff.calls.length;
+      await expect(parts.parts.transport.request("search.query", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(bff.calls.length).toBe(before);
+    },
+  );
+
+  it.each([
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+    [429, "rate_limited", "rate-limited"],
+    [502, "upstream_unavailable", "unavailable"],
+  ])("hands the workspace search's %i %s to the screen as %s, sent once", async (status, code, kind) => {
+    const { parts, bff } = await boot({ [`POST ${WS_SEARCH}`]: () => Response.json({ error: { code, message: "No." } }, { status }) });
+    const err = await parts.parts.transport.request("search.query", { q: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ details: { relayCode: code } });
+    expect(bff.calls.filter((c) => c.path === WS_SEARCH)).toHaveLength(1);
+  });
+
   const ACTIVITY = "/bff/api/workspaces/ws_1/activity";
   const CONNECTORS = "/bff/api/workspaces/ws_1/connectors";
   const INSTALLED = "/bff/api/workspaces/ws_1/installed";

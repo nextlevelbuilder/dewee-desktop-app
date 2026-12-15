@@ -1454,3 +1454,105 @@ describe("trace relay read", () => {
       expect(mapTraceDetail(raw), JSON.stringify(raw)).toEqual({});
   });
 });
+
+describe("workspace search", () => {
+  it("takes search.query params as the relay's body, refusing anything else before a request", async () => {
+    const { workspaceSearchOf } = await import("./client-relay");
+    expect(workspaceSearchOf({ q: "  Đà Nẵng ", scopes: ["agents", "tasks"] })).toEqual({ q: "Đà Nẵng", scopes: ["tasks", "agents"] });
+    for (const bad of [undefined, { q: "a" }, { q: "ab", scopes: ["messages"] }, { q: "ab", cursor: "c" }, { q: `${" ".repeat(8192)}ab` }])
+      expect(() => workspaceSearchOf(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: "INVALID_REQUEST" }));
+  });
+
+  it("maps sections fail-closed: unknown scopes dropped, unknown status read as error, malformed results kept as null", async () => {
+    const { mapWorkspaceSearch } = await import("./client-relay");
+    const hit = {
+      id: "doc-1",
+      kind: "knowledge_document",
+      title: [
+        { text: "Báo giá ", match: false },
+        { text: "Đà Nẵng", match: true },
+      ],
+      snippet: [
+        { text: "giá phòng", match: false },
+        { text: 1, match: true },
+        { text: "", match: false },
+      ],
+      updated_at: "2026-12-15T08:00:00Z",
+      open: { path: "a/b.md", scope: "shared", n: 3 },
+    };
+    expect(
+      mapWorkspaceSearch({
+        sections: [
+          {
+            scope: "knowledge",
+            status: "ok",
+            total: 1200,
+            total_capped: true,
+            next_cursor: "c1",
+            results: [hit, { id: "x", kind: "task", title: [] }, null],
+          },
+          { scope: "messages", status: "ok", total: 1, total_capped: false, results: [hit] },
+          { scope: "tasks", status: "mystery", total: 3, total_capped: false, results: [hit] },
+          { scope: "team_tasks", status: "forbidden", total: 9, total_capped: "yes", next_cursor: "c2", results: [hit] },
+          {
+            scope: "agents",
+            status: "partial",
+            total: -1,
+            total_capped: false,
+            results: [{ ...hit, kind: "agent", open: { agent_key: "sales" } }],
+          },
+          { scope: "agents", status: "ok", total: 1, total_capped: false, results: [] },
+        ],
+      }),
+    ).toEqual({
+      sections: [
+        {
+          scope: "knowledge",
+          status: "ok",
+          total: 1200,
+          totalCapped: true,
+          nextCursor: "c1",
+          results: [
+            {
+              id: "doc-1",
+              kind: "knowledge_document",
+              title: [
+                { text: "Báo giá ", match: false },
+                { text: "Đà Nẵng", match: true },
+              ],
+              snippet: [{ text: "giá phòng", match: false }],
+              updatedAt: "2026-12-15T08:00:00Z",
+              open: { path: "a/b.md", scope: "shared" },
+            },
+            null,
+            null,
+          ],
+        },
+        { scope: "tasks", status: "error", total: 0, totalCapped: false, results: [] },
+        { scope: "team_tasks", status: "forbidden", total: 0, totalCapped: false, results: [] },
+        {
+          scope: "agents",
+          status: "partial",
+          total: 0,
+          totalCapped: false,
+          results: [expect.objectContaining({ kind: "agent", open: { agent_key: "sales" } })],
+        },
+      ],
+    });
+    expect(mapWorkspaceSearch({ sections: [] })).toEqual({ sections: [] });
+    for (const raw of [null, {}, { sections: "x" }, { results: [] }]) expect(mapWorkspaceSearch(raw)).toEqual({});
+  });
+
+  it("opens each kind where this app shows it, never guessing a missing target", async () => {
+    const { searchResultTarget } = await import("./client-relay");
+    expect(searchResultTarget({ id: "d/1", kind: "knowledge_document" })).toBe("/knowledge/d%2F1");
+    expect(searchResultTarget({ id: "t1", kind: "task", open: { status: "running" } })).toBe("/tasks/t1");
+    expect(searchResultTarget({ id: "t2", kind: "team_task", open: { team_id: "team 1" } })).toBe("/tasks/t2?team=team%201");
+    expect(searchResultTarget({ id: "t2", kind: "team_task" })).toBeNull();
+    // An agent opens by its key, not by the result's id.
+    expect(searchResultTarget({ id: "0b6c-uuid", kind: "agent", open: { agent_key: "sales-bot" } })).toBe("/agents/sales-bot");
+    expect(searchResultTarget({ id: "0b6c-uuid", kind: "agent" })).toBeNull();
+    expect(searchResultTarget({ id: "0b6c-uuid", kind: "agent", open: { agent_key: "../x" } })).toBeNull();
+    expect(searchResultTarget({ id: "m1", kind: "message" })).toBeNull();
+  });
+});

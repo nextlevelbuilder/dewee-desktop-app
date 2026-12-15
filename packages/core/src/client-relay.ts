@@ -17,6 +17,16 @@ import {
 } from "./knowledge-search";
 import { sessionKeySegment } from "./session-key";
 import { ClientError } from "./transport";
+import {
+  SEARCH_BODY_MAX,
+  SEARCH_QUERY_MAX,
+  SEARCH_QUERY_MIN,
+  SEARCH_SCOPES,
+  type SearchScope,
+  type WorkspaceSearchBody,
+  workspaceSearchBody,
+  workspaceSearchBodySize,
+} from "./workspace-search";
 
 /** An agent key the client relay accepts. */
 export const AGENT_KEY = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -797,6 +807,145 @@ function mapKnowledgeHit(raw: unknown): Record<string, unknown> | undefined {
 export function mapKnowledgeSearch(raw: unknown): Record<string, unknown> {
   if (!isRec(raw) || !Array.isArray(raw.results)) return {};
   return { results: raw.results.map(keepPlace(mapKnowledgeHit)) };
+}
+
+/**
+ * `search.query` params (`{q, scopes?, limit?, cursor?}`) as the relay's search body, under the one
+ * rule every host applies (`workspaceSearchBody`): `q` normalized to NFC and trimmed, `scopes` in
+ * the fixed section order, the rest only when given. Anything else, including a body larger than
+ * the relay takes, is refused before any request.
+ */
+export function workspaceSearchOf(raw: unknown): WorkspaceSearchBody {
+  const body = workspaceSearchBody(raw);
+  if (!body || workspaceSearchBodySize(raw as Record<string, unknown>) > SEARCH_BODY_MAX) {
+    throw new ClientError("incomplete-request", {
+      code: "INVALID_REQUEST",
+      message: `Search for ${SEARCH_QUERY_MIN} to ${SEARCH_QUERY_MAX} characters.`,
+    });
+  }
+  return body;
+}
+
+/** The section statuses the relay answers. */
+export const SEARCH_SECTION_STATUSES = ["ok", "forbidden", "off", "timeout", "error", "partial"] as const;
+export type SearchSectionStatus = (typeof SEARCH_SECTION_STATUSES)[number];
+
+/** One run of a title or snippet; `match` marks the part the server matched. */
+export interface SearchSegment {
+  text: string;
+  match: boolean;
+}
+
+/** One search result, as `search.query` reads it. */
+export interface SearchHit {
+  id: string;
+  kind: string;
+  title: SearchSegment[];
+  snippet?: SearchSegment[];
+  updatedAt?: string;
+  /** The server's hints to open the result (for example `team_id`, `agent_key`), strings only. */
+  open?: Record<string, string>;
+}
+
+/** One section of a search answer. A malformed result stays in its place as `null`. */
+export interface SearchSection {
+  scope: SearchScope;
+  status: SearchSectionStatus;
+  total: number;
+  totalCapped: boolean;
+  nextCursor?: string;
+  results: (SearchHit | null)[];
+}
+
+/** The segments of a title or snippet; anything that is not `{text: string, match: boolean}` is left out. */
+function mapSegments(raw: unknown): SearchSegment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SearchSegment[] = [];
+  for (const s of raw) {
+    if (isRec(s) && typeof s.text === "string" && typeof s.match === "boolean" && s.text) out.push({ text: s.text, match: s.match });
+  }
+  return out;
+}
+
+/** One result, or undefined when it has no string `id` and `kind` or no readable title. */
+function mapSearchHit(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRec(raw) || typeof raw.id !== "string" || !raw.id || typeof raw.kind !== "string" || !raw.kind) return undefined;
+  const title = mapSegments(raw.title);
+  if (!title.length) return undefined;
+  const hit: SearchHit = { id: raw.id, kind: raw.kind, title };
+  const snippet = mapSegments(raw.snippet);
+  if (snippet.length) hit.snippet = snippet;
+  if (typeof raw.updated_at === "string" && raw.updated_at) hit.updatedAt = raw.updated_at;
+  if (isRec(raw.open)) {
+    const open: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.open)) if (typeof v === "string" && v) open[k] = v;
+    if (Object.keys(open).length) hit.open = open;
+  }
+  return hit as unknown as Record<string, unknown>;
+}
+
+/**
+ * One section, or undefined for a scope this client does not know. A status it does not know
+ * reads as `error` with no results: results it cannot place under a status are not shown.
+ */
+function mapSearchSection(raw: unknown): SearchSection | undefined {
+  if (!isRec(raw) || !(SEARCH_SCOPES as readonly unknown[]).includes(raw.scope)) return undefined;
+  const scope = raw.scope as SearchScope;
+  if (!(SEARCH_SECTION_STATUSES as readonly unknown[]).includes(raw.status))
+    return { scope, status: "error", total: 0, totalCapped: false, results: [] };
+  const status = raw.status as SearchSectionStatus;
+  const total = typeof raw.total === "number" && Number.isInteger(raw.total) && raw.total >= 0 ? raw.total : 0;
+  const results = Array.isArray(raw.results) ? raw.results.map(keepPlace(mapSearchHit)) : [];
+  const section: SearchSection = {
+    scope,
+    status,
+    total: status === "forbidden" ? 0 : total,
+    totalCapped: raw.total_capped === true,
+    results: status === "forbidden" ? [] : (results as (SearchHit | null)[]),
+  };
+  if (typeof raw.next_cursor === "string" && raw.next_cursor && status !== "forbidden") section.nextCursor = raw.next_cursor;
+  return section;
+}
+
+/**
+ * The relay's search answer (`POST …/search`) as `search.query` reads it: `{sections}`, each
+ * section once, in the relay's order. A malformed result stays in its place as `null`, so a section
+ * made only of malformed results reads as unreadable rather than as no match. An answer without a
+ * section list maps to an empty record (unreadable), never to "no results".
+ */
+export function mapWorkspaceSearch(raw: unknown): { sections?: SearchSection[] } {
+  if (!isRec(raw) || !Array.isArray(raw.sections)) return {};
+  const seen = new Set<SearchScope>();
+  const sections: SearchSection[] = [];
+  for (const s of raw.sections) {
+    const section = mapSearchSection(s);
+    if (!section || seen.has(section.scope)) continue;
+    seen.add(section.scope);
+    sections.push(section);
+  }
+  return { sections };
+}
+
+/**
+ * Where this app opens a search result, or null when it cannot: an unknown kind, or a kind whose
+ * opening hint the server did not send. A target is never guessed. An agent opens by its key
+ * (`open.agent_key`), the id this app addresses agents by, never by the result's id. Opening never
+ * grants access: the screen opened reads the item again under its own rule.
+ */
+export function searchResultTarget(hit: Pick<SearchHit, "id" | "kind" | "open">): string | null {
+  const enc = encodeURIComponent;
+  switch (hit.kind) {
+    case "knowledge_document":
+      return `/knowledge/${enc(hit.id)}`;
+    case "task":
+      return `/tasks/${enc(hit.id)}`;
+    case "team_task":
+      return hit.open?.team_id ? `/tasks/${enc(hit.id)}?team=${enc(hit.open.team_id)}` : null;
+    case "agent":
+      return hit.open?.agent_key && AGENT_KEY.test(hit.open.agent_key) ? `/agents/${enc(hit.open.agent_key)}` : null;
+    default:
+      return null;
+  }
 }
 
 /**
