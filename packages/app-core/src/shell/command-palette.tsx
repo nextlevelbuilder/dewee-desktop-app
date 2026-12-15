@@ -51,14 +51,15 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
 
   const q = query.trim().toLowerCase();
   const matched = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  // After the matching commands, so Enter still opens a page whose name was typed.
   const results: Command[] = searchText
     ? [
+        ...matched,
         {
           id: "search-workspace",
           label: t("searchWorkspaceFor", { q: searchText }),
           run: () => navigate(`/search?q=${encodeURIComponent(searchText)}`),
         },
-        ...matched,
       ]
     : matched;
   const optionId = (i: number) => `${listId}-opt-${i}`;

@@ -40,8 +40,17 @@ describe("command palette", () => {
     expect(screen.queryByRole("option", { name: /Search the workspace/ })).toBeNull();
   });
 
+  it("still opens a page whose name was typed, with the search offered after it", () => {
+    show("live");
+    fireEvent.change(box(), { target: { value: "settings" } });
+    const options = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(options.at(-1)).toBe("Search the workspace for “settings”");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).toBe("/settings");
+  });
+
   it("does not pick an option with the Enter that confirms an input method's composition", () => {
-    show("gated");
+    show("live");
     fireEvent.change(box(), { target: { value: "settings" } });
     fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
     expect(at()).toBe("/");
