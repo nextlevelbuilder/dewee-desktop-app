@@ -1,12 +1,21 @@
-import { SEARCH_SCOPES, type SearchHit, type SearchScope, type SearchSegment, searchQuery, searchResultTarget } from "@dewee/core";
+import {
+  type FeatureId,
+  relayCodeOf,
+  SEARCH_SCOPES,
+  type SearchHit,
+  type SearchScope,
+  type SearchSegment,
+  searchQuery,
+  searchResultTarget,
+} from "@dewee/core";
 import { Avatar, Chip, DemoBadge, formatShortcut, Icon, type IconName, Kbd, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { LoadError } from "../../features/agents/ui";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack } from "../../features/conversation/ui-helpers";
-import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
@@ -33,6 +42,27 @@ const SERVER_SCOPES: Partial<Record<Scope, readonly SearchScope[]>> = {
 
 const KIND_ICON: Record<string, IconName> = { knowledge_document: "knowledge", task: "tasks", team_task: "tasks", agent: "agents" };
 
+/**
+ * The feature whose sign-in scope each section also needs (knowledge, work, chat). A section the
+ * server answers `forbidden` while that feature reads `scope-required` is missing from this sign-in,
+ * not from the person's access, so it offers to sign in again instead of saying "no access".
+ */
+const SECTION_FEATURE: Record<SearchScope, FeatureId> = { knowledge: "knowledge", tasks: "tasks", team_tasks: "tasks", agents: "chat" };
+
+/** Whether a failure is the sign-in missing a scope, which signing in again can fix. */
+const needsScope = (error: unknown) => relayCodeOf(error) === "scope_required";
+
+/** Sign in again, then come back to this search. */
+function SignInAgain({ primary = false }: { primary?: boolean }) {
+  const ts = useT(shellMessages);
+  const { pathname, search, hash } = useLocation();
+  return (
+    <Link className={primary ? "btn-p" : "btn btn-sm"} to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+      {ts("signInAgain")}
+    </Link>
+  );
+}
+
 /** One row the keyboard moves across, server results and local ones alike. Null `href`: cannot be opened. */
 interface Row {
   key: string;
@@ -57,10 +87,14 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   );
 }
 
-/** The server's own segments, as text: what it matched is marked, nothing is matched again here. */
-function Segments({ segments }: { segments: SearchSegment[] }) {
+/**
+ * The server's own segments, as text only: what it matched is marked, nothing is matched again
+ * here. Server text is untrusted: it is a text node, never markup, and bidi-isolated so it cannot
+ * reorder the row around it (the mapper also strips its bidi formatting characters).
+ */
+function Segments({ segments, className }: { segments: SearchSegment[]; className?: string }) {
   return (
-    <>
+    <span dir="auto" className={className} style={{ unicodeBidi: "isolate", overflowWrap: "anywhere" }}>
       {segments.map((s, i) =>
         s.match ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and immutable
@@ -71,7 +105,7 @@ function Segments({ segments }: { segments: SearchSegment[] }) {
           s.text
         ),
       )}
-    </>
+    </span>
   );
 }
 
@@ -105,6 +139,7 @@ function SectionNote({ icon, text, action }: { icon: IconName; text: string; act
 function SectionRetry({ error, onRetry, busy }: { error: unknown; onRetry: () => void; busy: boolean }) {
   const t = useT(searchMessages);
   const failure = useReadFailure(error);
+  if (needsScope(error)) return <SignInAgain />;
   if (error !== undefined && !failure.retryable) return null;
   if (error !== undefined) return <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} className="btn btn-sm" />;
   return (
@@ -130,6 +165,8 @@ function ServerSection({
   const t = useT(searchMessages);
   const label = t(`section_${section.scope}`);
   const { status } = section;
+  // The section's own sign-in scope is missing (the person signed in before it was offered).
+  const scopeMissing = useGateReason(SECTION_FEATURE[section.scope]) === "scope-required";
   const count =
     (status === "ok" || status === "partial") && section.total > 0
       ? t(section.totalCapped ? "sectionCountCapped" : "sectionCount", { n: section.total })
@@ -141,19 +178,22 @@ function ServerSection({
         <span>{label}</span>
         {count && <span className="muted">{count}</span>}
       </h2>
-      {status === "forbidden" && <SectionNote icon="lock" text={t("sectionForbidden", { section: label })} />}
-      {status === "off" && <SectionNote icon="lock" text={t("sectionOff", { section: label })} />}
-      {status === "ok" && section.hits.length === 0 && section.unreadable === 0 && (
-        <SectionNote icon="search" text={t("sectionNone", { section: label })} />
-      )}
+      {status === "forbidden" &&
+        (scopeMissing ? (
+          <SectionNote icon="lock" text={t("sectionScope")} action={<SignInAgain />} />
+        ) : (
+          <SectionNote icon="lock" text={t("sectionForbidden")} />
+        ))}
+      {status === "off" && <SectionNote icon="lock" text={t("sectionOff")} />}
+      {status === "ok" && section.hits.length === 0 && section.unreadable === 0 && <SectionNote icon="search" text={t("sectionNone")} />}
       {failed && (
         <SectionNote
           icon="close"
-          text={t("sectionFailed", { section: label })}
+          text={t(status === "partial" ? "sectionPartial" : "sectionFailed")}
           action={<SectionRetry error={section.error} onRetry={section.retry} busy={section.busy} />}
         />
       )}
-      {section.unreadable > 0 && <SectionNote icon="close" text={t("sectionUnreadable", { section: label })} />}
+      {section.unreadable > 0 && <SectionNote icon="close" text={t("sectionUnreadable")} />}
       {section.hits.length > 0 && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {section.hits.map((hit) => (
@@ -181,6 +221,7 @@ function ServerSection({
             {section.busy ? t("loadingMore") : t("showMore")}
           </button>
           {section.error !== undefined && !failed && <span className="small muted">{t("moreFailed")}</span>}
+          {section.error !== undefined && !failed && needsScope(section.error) && <SignInAgain />}
         </div>
       )}
     </section>
@@ -197,14 +238,8 @@ function HitRow({ hit, index, active, setActive }: { hit: SearchHit; index: numb
     <>
       <Icon name={KIND_ICON[hit.kind] ?? "chevron"} size={16} />
       <span className="grow col" style={{ minWidth: 0, gap: 2 }}>
-        <span>
-          <Segments segments={hit.title} />
-        </span>
-        {hit.snippet && (
-          <span className="small muted">
-            <Segments segments={hit.snippet} />
-          </span>
-        )}
+        <Segments segments={hit.title} />
+        {hit.snippet && <Segments segments={hit.snippet} className="small muted" />}
         {!href && <span className="small muted">{t("cantOpen")}</span>}
       </span>
       {on && href && <Kbd>{formatShortcut("Enter")}</Kbd>}
@@ -259,8 +294,14 @@ export default function SearchScreen() {
   ];
   const rowIndex = (key: string) => rows.findIndex((r) => r.key === key);
   const typed = query.trim() !== "";
-  const tooShort = server && typed && searchQuery(query) === null && scope !== "files" && scope !== "messages";
-  const serverPending = found.enabled && found.isPending;
+  // Whether this chip asks the server at all: Files, Messages, Mini-apps and Commands do not.
+  const serverScoped = server && (SERVER_SCOPES[scope]?.length ?? 0) > 0;
+  const wanted = searchQuery(query);
+  const tooShort = serverScoped && typed && wanted === null;
+  // Typing has not paused yet (or an input method is composing): the search for what is typed is
+  // still to be sent, so nothing reads as "no results" meanwhile.
+  const waiting = serverScoped && wanted !== null && text !== wanted;
+  const serverPending = (found.enabled && found.isPending) || (waiting && !found.sections);
   const serverFailed = found.enabled && found.isError && !found.sections;
   const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0);
 
@@ -299,7 +340,11 @@ export default function SearchScreen() {
     .map((s) =>
       t(s.totalCapped ? "sectionResultsCapped" : "sectionResults", { section: t(`section_${s.scope}`), n: s.total || s.hits.length }),
     );
-  const announce = !typed ? "" : serverPending ? t("searching") : [...sectionCounts, t("results", { n: local.length })].join(". ");
+  const announce = !typed
+    ? ""
+    : serverPending || waiting
+      ? t("searching")
+      : [...sectionCounts, t("results", { n: local.length })].join(". ");
 
   const localGroups = GROUPS.map((g) => {
     const items = local.filter((r) => r.group === g);
@@ -358,13 +403,20 @@ export default function SearchScreen() {
         <StateNotice title={t("scopeOff")} body={t("scopeOffBody")} />
       </div>
     );
+  } else if (serverFailed && needsScope(found.error)) {
+    // This sign-in does not cover search (it began before search was offered): signing in again does.
+    body = (
+      <div style={{ padding: 10 }}>
+        <StateNotice title={ts("capScopeTitle")} body={ts("capScopeBody")} action={<SignInAgain primary />} />
+      </div>
+    );
   } else if (serverFailed) {
     body = (
       <div style={{ padding: 10 }}>
         <LoadError error={found.error} onRetry={() => void refetchPressed(found)} />
       </div>
     );
-  } else if (typed && !serverPending && !tooShort && serverEmpty && local.length === 0) {
+  } else if (typed && !serverPending && !waiting && !tooShort && serverEmpty && local.length === 0) {
     body = (
       <div style={{ padding: 10 }}>
         <StateNotice

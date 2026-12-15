@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { RpcError } from "@dewee/core";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { type FeatureId, type GateReason, RpcError } from "@dewee/core";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
@@ -15,13 +15,24 @@ function Probe() {
 }
 
 const LIVE = { search: "live", chat: "live" } as const;
-const show = (handlers: Handlers, path = "/search", options: { live?: boolean; locale?: "en" | "vi" } = {}) =>
+const show = (
+  handlers: Handlers,
+  path = "/search",
+  options: { live?: boolean; locale?: "en" | "vi"; reasons?: Partial<Record<FeatureId, GateReason>> } = {},
+) =>
   renderScreen(
     <>
       <SearchScreen />
       <Probe />
     </>,
-    { handlers, path, route: "*", capabilities: options.live === false ? { chat: "live" } : LIVE, locale: options.locale },
+    {
+      handlers,
+      path,
+      route: "*",
+      capabilities: options.live === false ? { chat: "live" } : LIVE,
+      reasons: options.reasons,
+      locale: options.locale,
+    },
   );
 const searches = (request: { mock: { calls: unknown[][] } }) => request.mock.calls.filter((c) => c[0] === "search.query").map((c) => c[1]);
 const box = () => screen.getByRole("searchbox") as HTMLInputElement;
@@ -37,9 +48,17 @@ const section = (scope: string, status: string, results: unknown[] = [], extra: 
   results,
   ...extra,
 });
-const doc = { id: "doc-1", kind: "knowledge_document", title: [seg("Báo giá "), seg("Đà Nẵng", true)], updated_at: "2026-12-15T08:00:00Z" };
-const task = { id: "t-1", kind: "task", title: [seg("Gửi báo giá", true)], snippet: [seg("cho khách "), seg("Đà Nẵng", true)] };
-const teamTask = { id: "tt-1", kind: "team_task", title: [seg("Team báo giá", true)], open: { team_id: "team-9" } };
+const DOC = "0b6c1f2a-3d4e-4f50-8a1b-2c3d4e5f6a7b";
+const TASK = "1a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d";
+const TEAM = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
+const doc = { id: DOC, kind: "knowledge_document", title: [seg("Báo giá "), seg("Đà Nẵng", true)], updated_at: "2026-12-15T08:00:00Z" };
+const task = {
+  id: "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+  kind: "task",
+  title: [seg("Gửi báo giá", true)],
+  snippet: [seg("cho khách "), seg("Đà Nẵng", true)],
+};
+const teamTask = { id: TASK, kind: "team_task", title: [seg("Team báo giá", true)], open: { team_id: TEAM } };
 const agent = { id: "uuid-agent", kind: "agent", title: [seg("Sales", true)], open: { agent_key: "sales-bot" } };
 const lost = { id: "tt-2", kind: "team_task", title: [seg("No team hint", true)] };
 const answer = (...sections: unknown[]) => ({ sections });
@@ -78,7 +97,7 @@ describe("Search screen with the workspace search", () => {
     await flush(SEARCH_DEBOUNCE_MS + 50);
     const marks = [...document.querySelectorAll("mark.hl")].map((m) => m.textContent);
     expect(marks).toEqual(["Đà Nẵng", "Gửi báo giá", "Đà Nẵng"]);
-    expect(screen.getByRole("link", { name: /Báo giá Đà Nẵng/ }).getAttribute("href")).toBe("/knowledge/doc-1");
+    expect(screen.getByRole("link", { name: /Báo giá Đà Nẵng/ }).getAttribute("href")).toBe(`/knowledge/${DOC}`);
   });
 
   it("explains each section's state, with no count for a section this person may not search", async () => {
@@ -97,19 +116,22 @@ describe("Search screen with the workspace search", () => {
       "/search?q=bao%20gia",
     );
     await flush(SEARCH_DEBOUNCE_MS + 50);
-    expect(screen.getByText("You can't search Knowledge")).toBeTruthy();
+    const region = (name: string) => within(screen.getByRole("region", { name }));
+    expect(region("Knowledge").getByText("You don't have access to search this")).toBeTruthy();
+    expect(region("Knowledge").queryByRole("link", { name: "Sign in again" })).toBeNull();
     expect(screen.queryByText("9")).toBeNull();
     expect(screen.getByText("1000+")).toBeTruthy();
-    expect(screen.getByText("Some Your tasks results couldn't be loaded")).toBeTruthy();
+    expect(region("Your tasks").getByText("Some results couldn't be loaded")).toBeTruthy();
+    expect(region("Team tasks").getByText("Couldn't search this right now")).toBeTruthy();
     // A partial section keeps what arrived.
     expect(screen.getByRole("link", { name: /Gửi báo giá/ })).toBeTruthy();
-    expect(screen.getByText("Agents search is off on this server")).toBeTruthy();
+    expect(region("Agents").getByText("Search here is off on this server")).toBeTruthy();
     // Try again asks the failed section alone, from its first page.
     const timedOut = screen.getByRole("region", { name: "Team tasks" });
     fireEvent.click(timedOut.querySelector("button") as HTMLButtonElement);
     await flush(50);
     expect(searches(request).at(-1)).toEqual({ q: "bao gia", scopes: ["team_tasks"] });
-    expect(screen.getByRole("link", { name: /Team báo giá/ }).getAttribute("href")).toBe("/tasks/tt-1?team=team-9");
+    expect(screen.getByRole("link", { name: /Team báo giá/ }).getAttribute("href")).toBe(`/tasks/${TASK}?team=${TEAM}`);
   });
 
   it("reads one section further with its cursor and the same query", async () => {
@@ -225,7 +247,66 @@ describe("Search screen with the workspace search", () => {
     );
     await flush(SEARCH_DEBOUNCE_MS + 50);
     expect(searches(request)).toEqual([{ q: "bao gia", scopes: ["tasks", "team_tasks"] }]);
-    expect(screen.getByText("Không có kết quả trong Công việc của bạn")).toBeTruthy();
-    expect(screen.getByText("Bạn không được tìm trong Công việc của nhóm")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Công việc của bạn" })).getByText("Không có kết quả")).toBeTruthy();
+    expect(
+      within(screen.getByRole("region", { name: "Công việc của nhóm" })).getByText("Bạn không có quyền tìm trong mục này"),
+    ).toBeTruthy();
+  });
+
+  it("shows server text as isolated text: no bidi override reorders a row and markup stays text", async () => {
+    const spoof = { id: TASK, kind: "task", title: [seg("invoice\u202Efdp", true), seg(".exe")], snippet: [seg("<b>bold</b>\nnext")] };
+    show({ "search.query": () => answer(section("tasks", "ok", [spoof])) }, "/search?q=invoice");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    const link = screen.getByRole("link", { name: /invoicefdp\.exe/ });
+    expect(link.textContent).not.toMatch(/\u202E/);
+    expect(link.querySelector("b")).toBeNull();
+    expect(link.textContent).toContain("<b>bold</b> next");
+    for (const text of link.querySelectorAll("[dir=auto]")) expect((text as HTMLElement).style.unicodeBidi).toBe("isolate");
+    expect(link.querySelectorAll("[dir=auto]")).toHaveLength(2);
+  });
+
+  it("never says there are no results before the search for what was typed is sent", async () => {
+    const { request } = show({ "search.query": () => answer(section("knowledge", "ok", [doc])) });
+    type("zzqx");
+    await flush(100);
+    expect(searches(request)).toEqual([]);
+    expect(screen.queryByText(/No results/)).toBeNull();
+    expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain("Searching…");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    expect(searches(request)).toHaveLength(1);
+    await flush(50);
+    expect(screen.getByRole("link", { name: /Báo giá/ })).toBeTruthy();
+  });
+
+  it("offers to sign in again for a section this sign-in does not cover", async () => {
+    show({ "search.query": () => answer(section("knowledge", "forbidden"), section("tasks", "ok", [])) }, "/search?q=bao%20gia", {
+      reasons: { knowledge: "scope-required" },
+    });
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    const knowledge = within(screen.getByRole("region", { name: "Knowledge" }));
+    expect(knowledge.getByText("Your sign-in doesn't include this. Sign in again to search it.")).toBeTruthy();
+    fireEvent.click(knowledge.getByRole("link", { name: "Sign in again" }));
+    expect(at()).toBe("/login");
+  });
+
+  it("offers to sign in again when the search itself needs a scope this sign-in lacks", async () => {
+    const { request } = show(
+      {
+        "search.query": () => {
+          throw new RpcError({ code: "PERMISSION_DENIED", message: "No.", details: { relayCode: "scope_required" } });
+        },
+      },
+      "/search?q=bao%20gia",
+    );
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    expect(screen.getByText("Your sign-in doesn't include this")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sign in again" })).toBeTruthy();
+    expect(searches(request)).toHaveLength(1);
+  });
+
+  it("asks for 2 characters only under a chip the server searches", async () => {
+    show({ "search.query": () => answer() }, "/search?q=r&scope=commands");
+    await flush(SEARCH_DEBOUNCE_MS * 2);
+    expect(screen.queryByText("Type at least 2 characters")).toBeNull();
   });
 });
