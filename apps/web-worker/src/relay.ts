@@ -14,6 +14,7 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
+import { FILE_OPEN_BODY_MAX, isAgentFilePath } from "@dewee/core/chat-file";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
@@ -54,6 +55,11 @@ export type RelayOperation = {
    */
   upload?: true;
   uploadBody?: CountedUpload;
+  /**
+   * The chat file open only: the answer is a file's bytes, not JSON. The handler passes it on
+   * only as a counted download with headers it builds itself (`fileResponse`).
+   */
+  kind?: "file";
 };
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -559,6 +565,31 @@ export async function resolveOperation(request: Request, path: string, search: U
     const declared = Number(request.headers.get("content-length") ?? "0");
     if (declared > MAX_UPLOAD_BYTES) return tooLarge();
     return { name: "chat.media", method: "POST", upstreamPath: `${base}/chat/media`, stream: false, upload: true };
+  }
+
+  // PROPOSAL until the upstream route ships: open a file an agent linked in this person's own
+  // conversation. The body must be exactly `{session_key, path}`: the key under the one session
+  // key rule and the path under the one agent file path rule (`isAgentFilePath`), both required
+  // and forwarded as written, so it can only ever name a file on the file route. The session,
+  // origin and CSRF checks of every POST apply. The answer is a file, which the handler passes on
+  // only as a download it builds itself (`fileResponse`).
+  if (tail === "chat/files/open") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, FILE_OPEN_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return badRequest();
+    const fields = raw as Record<string, unknown>;
+    if (Object.keys(fields).some((k) => k !== "session_key" && k !== "path")) return badRequest();
+    if (!isSessionKey(fields.session_key) || !isAgentFilePath(fields.path)) return badRequest();
+    return {
+      name: "chat.file.open",
+      method: "POST",
+      upstreamPath: `${base}/chat/files/open`,
+      body: { session_key: fields.session_key, path: fields.path },
+      stream: false,
+      kind: "file",
+    };
   }
 
   const chat: Record<string, Shape> = { "chat/history": HISTORY, "chat/stream": STREAM, "chat/abort": ABORT };
