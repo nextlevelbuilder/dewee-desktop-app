@@ -37,7 +37,8 @@ import { splitMentions } from "./ui-helpers";
  * In an agent's text in the person's own conversation, while the server offers it
  * (`AgentFileOpening`), a server-relative agent file path (`/v1/files/...`, `isAgentFilePath`),
  * as a link's target or as bare text, is a button named after the file that opens it through
- * the host (`openAgentFile`). The path is never shown or put in an attribute: only the click
+ * the host (`openAgentFile`). So is a link to that path on exactly the signed-in server's origin
+ * (`serverFilePath`), which the relay delivers without its token. The path is never shown or put in an attribute: only the click
  * handler holds it, and every click asks the server again.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
@@ -382,6 +383,26 @@ export function signedFileOpening(href: string, signed: string | undefined, serv
   return sameOrigin && sameRoute ? url.href : href;
 }
 
+/**
+ * The agent file path a link's checked `href` opens by, when it is on exactly the origin of the
+ * server the active account signed in to (`server`, from the host's verified session, never from
+ * the message) and its path, as the URL standard resolves it, is an agent file path
+ * (`isAgentFilePath`); undefined otherwise. The relay takes a file link's token off before the
+ * text arrives, so such a link opens through the authorized route (`openAgentFile`) instead.
+ * Its query and fragment are not part of the path that opens.
+ */
+export function serverFilePath(href: string, server: string | null): string | undefined {
+  if (!server) return undefined;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return undefined;
+  }
+  if (url.origin !== server || url.username || url.password) return undefined;
+  return isAgentFilePath(url.pathname) ? url.pathname : undefined;
+}
+
 /** What a link's click opens, given its target as the text holds it and its checked `href`. */
 type Opening = (target: string, href: string) => string;
 const asShown: Opening = (_, href) => href;
@@ -431,6 +452,8 @@ export function useAgentFileScope(ownSessionKey: string | undefined): AgentFileS
 interface FileLinks {
   open(path: string, label: string): void;
   busy: ReadonlySet<string>;
+  /** The exact origin of the signed-in server, whose absolute file links open here too. */
+  server: string | null;
 }
 const FileLinksContext = createContext<FileLinks | null>(null);
 
@@ -527,9 +550,11 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
         // signed-in server's own file routes in an agent's text (`signedFileOpening`).
         const href = safeHref(m[4]);
         const opens = href && opening(m[4].trim(), href);
+        // A relative agent file path, or a link to it on exactly the signed-in server's origin.
+        const filePath = !fileLinks ? undefined : href ? serverFilePath(href, fileLinks.server) : isAgentFilePath(m[4]) ? m[4] : undefined;
         out.push(
-          !href && fileLinks && isAgentFilePath(m[4]) ? (
-            <FileLink key={key} path={m[4]} label={fileLabel(m[3], m[4])} />
+          filePath ? (
+            <FileLink key={key} path={filePath} label={fileLabel(m[3], filePath)} />
           ) : href && opens ? (
             <a
               key={key}
@@ -779,7 +804,7 @@ export function MarkdownText({
 }) {
   const server = useServerOrigin();
   const t = useT(markdownMessages);
-  const files = useAgentFiles(fromAgent);
+  const files = useAgentFiles(fromAgent, server);
   const opening = useMemo((): Opening => {
     if (!fromAgent || !server) return asShown;
     const signed = signedFileUrls(text);
@@ -877,7 +902,7 @@ const FILE_COPY = {
  * how the last open went. Nothing is kept between opens: every click asks the server again. A
  * sign-in that ended says nothing here; the app's own sign-in flow takes over.
  */
-function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | null; status: ReactNode } {
+function useAgentFiles(fromAgent: boolean | undefined, server: string | null): { links: FileLinks | null; status: ReactNode } {
   const scope = useContext(AgentFileOpening);
   const { openAgentFile } = useRuntime();
   const t = useT(markdownMessages);
@@ -912,7 +937,7 @@ function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | nul
     },
     [scope, openAgentFile],
   );
-  const links = useMemo(() => (on ? { open, busy } : null), [on, open, busy]);
+  const links = useMemo(() => (on ? { open, busy, server } : null), [on, open, busy, server]);
   if (!on) return { links: null, status: null };
   return {
     links,

@@ -12,6 +12,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentFileOutcome, type AgentFileRequest, RuntimeProvider } from "../../runtime";
+import { type SignInAdapter, SignInAdapterProvider, type SignInSession } from "../start/sign-in-adapter";
 import { type ChatAction, type ChatState, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
 import { AgentFileOpening, spokenText } from "./markdown-text";
 import { MessageItem } from "./message-item";
@@ -176,6 +177,32 @@ describe("files a run delivered, under the agent's message", () => {
       const { node } = wrap(item(agentRow("1", text, [FILE])));
       render(node);
       expect(screen.getAllByRole("button")).toHaveLength(1);
+      cleanup();
+    }
+  });
+
+  it("shows a file once when the text links it on exactly the signed-in server's origin", async () => {
+    const session = {
+      status: "signed-in",
+      account: {
+        id: "a",
+        user: { id: "u1", name: "Lan" },
+        workspace: null,
+        server: "self-hosted",
+        where: "gw.example",
+        origin: "https://gw.example",
+      },
+    } as SignInSession;
+    const adapter = { getSession: () => session, subscribe: () => () => {} } as unknown as SignInAdapter;
+    for (const [text, buttons] of [
+      [`Here: [the file](https://gw.example${PATH}).`, 1],
+      [`Here: [the file](https://other.example${PATH}).`, 1],
+    ] as const) {
+      const { node, open } = wrap(<SignInAdapterProvider adapter={adapter}>{item(agentRow("1", text, [FILE]))}</SignInAdapterProvider>);
+      render(node);
+      expect(screen.getAllByRole("button")).toHaveLength(buttons);
+      await act(async () => fireEvent.click(screen.getAllByRole("button")[0] as HTMLElement));
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ path: PATH }));
       cleanup();
     }
   });

@@ -4,6 +4,7 @@ import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import { useServerOrigin } from "../start/sign-in-adapter";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
 import { MarkdownText, useAgentFilesOn } from "./markdown-text";
@@ -63,13 +64,14 @@ const PATH_END = /^(?:$|[\s)"'<>`*\]?#]|[.,;:!]+(?:$|\s))/;
 const PATH_START_BLOCKED = /[\p{L}\p{N}._~:/@%\\-]/u;
 
 /**
- * Whether the text shows `path` as a file link of its own: a link's target, or the whole bare path
+ * Whether the text shows `path` as a file link of its own: a link's target (relative, or on exactly
+ * the signed-in server's origin `server`), or the whole bare path
  * outside code (not a longer path it begins, nor the end of an absolute URL). Code shows a path as
  * text, so a path only there still needs its own control.
  */
-function linksPath(text: string, path: string): boolean {
+function linksPath(text: string, path: string, server: string | null): boolean {
   const prose = text.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/(`+)[\s\S]*?\1/g, " ");
-  if (prose.includes(`](${path})`)) return true;
+  if (prose.includes(`](${path})`) || (server && prose.includes(`](${server}${path})`))) return true;
   for (let i = prose.indexOf(path); i >= 0; i = prose.indexOf(path, i + 1)) {
     if (PATH_START_BLOCKED.test(prose[i - 1] ?? "")) continue;
     if (PATH_END.test(prose.slice(i + path.length, i + path.length + 8))) return true;
@@ -81,9 +83,9 @@ function linksPath(text: string, path: string): boolean {
  * The files an agent's message delivered that open by their path, less those its text already
  * links (shown once, where the text puts them).
  */
-function deliveredFiles(m: ChatMessage): { path: string; name: string }[] {
+function deliveredFiles(m: ChatMessage, server: string | null): { path: string; name: string }[] {
   const text = withoutFileTokens(m.text);
-  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path) ? [{ path: a.path, name: a.name }] : []));
+  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path, server) ? [{ path: a.path, name: a.name }] : []));
 }
 
 /** The names of the files a message carried, as sent or as history lists them. */
@@ -179,7 +181,8 @@ export const MessageItem = memo(function MessageItem({
   const fromAgent = m.author.kind === "agent";
   // An agent's delivered files open where its file links do; any other file stays a named card.
   const canOpen = useAgentFilesOn(fromAgent);
-  const delivered = canOpen ? deliveredFiles(m) : [];
+  const server = useServerOrigin();
+  const delivered = canOpen ? deliveredFiles(m, server) : [];
   const cards = (m.attachments ?? []).filter((a) => !(canOpen && a.path));
   const locale = useLocale();
   const name =
