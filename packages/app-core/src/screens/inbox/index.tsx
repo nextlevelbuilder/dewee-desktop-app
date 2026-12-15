@@ -40,7 +40,9 @@ export default function InboxScreen() {
   const samples = useSamples("inbox", loadSamples);
   const approvalsOn = canQuery(useAvailability("approvals"));
   const tasksOn = canQuery(useAvailability("tasks"));
-  const approvals = useApprovals(approvalsOn);
+  // Read again while the Inbox is visible and when it becomes visible again, so the list and its
+  // count follow the server: a withdrawn request leaves and a new one appears without a reload.
+  const approvals = useApprovals(approvalsOn, { live: true });
   // Needs me lists and counts only the requests that can still be decided. A request that ran
   // out of time leaves the list, as the detail promises; a review link to it still opens it, from
   // the full list, to say it expired.
@@ -122,10 +124,20 @@ export default function InboxScreen() {
     ask(reviewId, restart);
   }, [reviewId, canRead, ask]);
   const timedOut = reviewId !== null && asked?.id === reviewId && asked.timedOut;
+  // The opening a fresh read has answered. The list is read again while the Inbox is open, and
+  // such a later read neither reopens the wait nor closes what the answer opened or explained.
+  const answered = useRef<typeof asked>(null);
+  const isAnswered = asked !== null && answered.current === asked;
   const freshReview =
-    reviewId !== null && asked?.id === reviewId && !asked.timedOut && approvals.isSuccess && !approvals.isFetching && reads > asked.reads
+    reviewId !== null &&
+    asked?.id === reviewId &&
+    !asked.timedOut &&
+    (isAnswered || (approvals.isSuccess && !approvals.isFetching && reads > asked.reads))
       ? reviewId
       : null;
+  useEffect(() => {
+    if (freshReview !== null && asked?.id === freshReview) answered.current = asked;
+  }, [freshReview, asked]);
   // While that read runs, or waits for the connection, say so rather than showing nothing.
   // Once the review shows, a later refetch is the dialog's business, not a wait.
   const reviewRead =
