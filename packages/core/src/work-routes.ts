@@ -213,14 +213,18 @@ export function workQuery(entries: Iterable<[string, string]>, rules: QueryRules
  * An approvals list query, rebuilt under `APPROVALS_QUERY`, or null when it is out of shape. A
  * read of decided approvals (`approved`, `denied` or `expired`) must also name only the person's
  * own (`scope=mine`, never the workspace's) and ask for at most `DECIDED_APPROVALS_LIMIT`, so the
- * outcome of someone else's request, with its reason, is never read for a requester's view.
+ * outcome of someone else's request, with its reason, is never read for a requester's view. The
+ * workspace-wide read is a decider's pending list only: without a status the upstream serves every
+ * status, decided ones included, so `scope=workspace` must name `status=pending`.
  */
 export function approvalsQuery(entries: Iterable<[string, string]>): string | null {
   const pairs = [...entries];
   const q = workQuery(pairs, APPROVALS_QUERY);
   if (q === null) return null;
   const params = new URLSearchParams(pairs);
-  if (!isDecidedApprovalStatus(params.get("status"))) return q;
+  const status = params.get("status");
+  if (params.get("scope") === "workspace") return status === "pending" ? q : null;
+  if (!isDecidedApprovalStatus(status)) return q;
   const limit = params.get("limit");
   return params.get("scope") === "mine" && limit !== null && Number(limit) <= DECIDED_APPROVALS_LIMIT ? q : null;
 }

@@ -374,6 +374,12 @@ describe("a requester's decided approvals", () => {
         ["status", "all"],
         ["limit", "20"],
       ],
+      // Without a status the upstream serves every status, so a workspace-wide read must name pending.
+      [["scope", "workspace"]],
+      [
+        ["scope", "workspace"],
+        ["limit", "20"],
+      ],
     ] as [string, string][][]) {
       expect(q(refused), JSON.stringify(refused)).toBeNull();
     }

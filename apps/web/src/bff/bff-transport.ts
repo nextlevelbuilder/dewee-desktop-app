@@ -402,13 +402,14 @@ export class BffTransport implements Transport {
         return (await readApprovalsAs(read, mapApprovalList)) as T;
       }
       // This person's own approvals that are no longer waiting: always `scope=mine`, never the
-      // workspace's, so a decider never reads another person's outcome or reason here.
+      // workspace's, so a decider never reads another person's outcome or reason here. The pending
+      // read (requests that ran out of time) is a full page, as the desktop host reads it.
       case "exec.approval.decided": {
         const ws = await this.workspacePath(fresh);
         const read = (status: string) =>
           this.client.json(
             "GET",
-            `${ws}/approvals?scope=mine&status=${approvalStatusOf(status)}&limit=${DECIDED_APPROVALS_LIMIT}`,
+            `${ws}/approvals?scope=mine&status=${approvalStatusOf(status)}&limit=${status === "pending" ? WORK_LIST_LIMIT : DECIDED_APPROVALS_LIMIT}`,
             undefined,
             signal,
           );

@@ -1243,7 +1243,7 @@ describe("transport", () => {
       [`GET ${WS}/approvals?scope=mine&status=denied&limit=20`]: () =>
         own("denied", { decision_reason: "Not now", resolved_at: 1_765_000_500 }),
       [`GET ${WS}/approvals?scope=mine&status=expired&limit=20`]: () => own("expired", { expires_at: 1_765_000_400 }),
-      [`GET ${WS}/approvals?scope=mine&status=pending&limit=20`]: () => own("pending"),
+      [`GET ${WS}/approvals?scope=mine&status=pending&limit=100`]: () => own("pending"),
     });
     const { decided } = await parts.parts.transport.request<{ decided: Record<string, unknown>[] }>("exec.approval.decided", {});
     expect(decided.map((a) => [a.id, a.status])).toEqual([
@@ -1254,7 +1254,9 @@ describe("transport", () => {
     expect(decided[0]).toMatchObject({ decisionReason: "Not now", canDecide: false });
     const reads = bff.calls.filter((c) => c.path.includes("/approvals")).map((c) => c.path);
     expect(reads.sort()).toEqual(
-      ["approved", "denied", "expired", "pending"].map((status) => `${WS}/approvals?scope=mine&status=${status}&limit=20`).sort(),
+      ["approved", "denied", "expired", "pending"]
+        .map((status) => `${WS}/approvals?scope=mine&status=${status}&limit=${status === "pending" ? 100 : 20}`)
+        .sort(),
     );
     expect(reads.some((path) => path.includes("scope=workspace"))).toBe(false);
   });

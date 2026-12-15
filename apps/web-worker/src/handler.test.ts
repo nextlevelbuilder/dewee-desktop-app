@@ -2679,6 +2679,9 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ["approvals?scope=mine&status=expired", 400],
     ["approvals?scope=mine&status=approved&limit=21", 400],
     ["approvals?scope=mine&status=all&limit=20", 400],
+    // Without a status the upstream serves every status, decided ones included.
+    ["approvals?scope=workspace", 400],
+    ["approvals?scope=workspace&limit=20", 400],
     ["approvals/..", 404],
     ["approvals/.../approve", 400],
     ["approvals/a%2Fb", 400],
