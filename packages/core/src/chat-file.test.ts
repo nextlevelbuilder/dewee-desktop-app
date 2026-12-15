@@ -118,6 +118,11 @@ describe("file open failures", () => {
     expect(fileOpenFailure(rpc("UNAVAILABLE", "upstream_invalid"))).toBe("unexpected");
     expect(fileOpenFailure(rpc("UNAVAILABLE", "unexpected_answer", true))).toBe("unexpected");
     expect(fileOpenFailure(new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "" }))).toBe("unexpected");
+    // The app could not read the host's answer: also not the connection, so no Try again.
+    const unreadable = new ClientError("unreadable-answer", { code: "UNAVAILABLE", message: "" });
+    expect(fileOpenFailure(unreadable)).toBe("unexpected");
+    // A copy made by spreading keeps its reason.
+    expect(fileOpenFailure({ ...unreadable })).toBe("unexpected");
     // A click in a workspace the app has left, refused before any request.
     const left = new ClientError("incomplete-request", {
       code: "INVALID_REQUEST",
