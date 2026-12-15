@@ -95,6 +95,15 @@ The composer attaches files only while the `attachments` id is live, which needs
 - **Memory only.** Files and their references live in memory with the draft and the unsent message. A new conversation, account or workspace, a sign-out on purpose, or leaving the screen stops every upload and drops them. A reference is good only for the turn that uses it, so "Ask again" after a failed run sends the words only.
 - **Not yet.** Camera capture, resumable uploads, previews and playback of sent files, and voice.
 
+## Agent file links
+
+An agent's reply may name a stored file by a server-relative path (`/v1/files/...`). In the person's own agent conversation, while the `agent-files` id is live (the server's `chat.files` child and the `chat` group), such a path, as a link target or as bare text in the agent's message, renders as a button named after the file. The path is never shown or put in an attribute. A person's message, a shared room, or the capability off keeps the label only. The route and wire shapes are a proposal; see [contracts/chat-file/](../contracts/chat-file/README.md).
+
+- **Every click asks again.** `openAgentFile` on the runtime sends `chat.file.open` with the workspace, the conversation and the exact path, and the server decides. Nothing is cached, so a file that went away says so on the next click.
+- **Web.** The click opens a blank tab at once and cuts it off from the app. The Worker relays the request after its session and CSRF checks, then passes the file on as a counted download of at most 50 MiB with headers it builds itself. A passive type (images, PDF, plain text) is shown in that tab from an object URL that is revoked after a minute. Anything else closes the tab and is downloaded.
+- **Desktop.** The host sends the request with the stored bearer, follows no redirect, and reads at most 50 MiB. It saves the file in the app cache under a folder per account, and that folder is cleared on sign-out and account switch. A passive type opens with the system viewer; anything else is shown in its folder and never run. The WebView gets only the saved name and which of the two happened.
+- **Outcome.** A polite status line under the message says Opening file…, or why the open failed (denied, gone, too large, off, offline with Try again, rate limited), or where the desktop saved a file it did not open.
+
 ## Federation-ready collaboration
 
 See [FEDERATION.md](FEDERATION.md): room ownership/home cell and issuer-qualified principals/resources in initial contracts; native local rooms remain default. Shared contexts use explicit bilateral relationships and resource-owner grants, not foreign tenant membership. Same-cell first, cross-cell relay later. Single authority per room, no global database or implicit cross-workspace access.
