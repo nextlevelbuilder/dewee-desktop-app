@@ -1271,6 +1271,27 @@ describe("transport", () => {
     expect(bff.calls.length).toBe(before);
   });
 
+  it("lists a workflow approval by its external id with its row id, and a decision sent to the row id has no encoded colon", async () => {
+    const row = WIRE_APPROVAL.id;
+    const wf = { ...WIRE_APPROVAL, external_id: `wfnode:${row}:gate:1`, approval_type: "workflow_node", command: "", command_hash: "" };
+    const { parts, bff } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => Response.json({ approvals: [wf], total: 1 }),
+      [`POST ${WS}/approvals/${row}/approve`]: () => Response.json({ approval: { ...wf, status: "approved" } }),
+    });
+    const t = parts.parts.transport;
+    const { pending } = await t.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending[0]).toMatchObject({ id: `wfnode:${row}:gate:1`, rowId: row });
+    await t.request("exec.approval.approve", {
+      id: pending[0]?.rowId,
+      commandHash: "",
+      approvalType: "workflow_node",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    const sent = bff.calls.filter((c) => c.method === "POST" && c.path.includes("/approvals/")).map((c) => c.path);
+    expect(sent).toEqual([`${WS}/approvals/${row}/approve`]);
+    expect(sent[0]).not.toContain("%3A");
+  });
+
   it("decides as one POST with the CSRF header, the person's key and the reviewed hash, and keeps a conflict's reason", async () => {
     let answer = () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } });
     const { parts, bff } = await boot({ [`POST ${WS}/approvals/exec-1/approve`]: () => answer() });

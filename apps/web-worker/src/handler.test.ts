@@ -2646,6 +2646,7 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ["approvals?scope=workspace&status=pending", `${W}/approvals?scope=workspace&status=pending`],
     ["approvals", `${W}/approvals`],
     ["approvals/exec-abc?scope=mine", `${W}/approvals/exec-abc?scope=mine`],
+    [`approvals/${DOC}?scope=workspace`, `${W}/approvals/${DOC}?scope=workspace`],
     ["tasks?mine=true&limit=100", `${W}/tasks?mine=true&limit=100`],
     [`tasks/${DOC}`, `${W}/tasks/${DOC}`],
     ["teams", `${W}/teams`],
@@ -2715,6 +2716,22 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect(res.status).toBe(200);
     const calls = h.upstream.callsTo(up);
     expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([["POST", KEY, forwarded]]);
+  });
+
+  it.each([
+    ["approve", { approval_type: "workflow_node" }, {}],
+    ["deny", { approval_type: "workflow_publish", reason: "no" }, { reason: "no" }],
+    ["approve", { command_hash: "sha256:a" }, { command_hash: "sha256:a" }],
+  ] as const)("forwards a %s addressed by the approval's row id to that row id, unencoded", async (kind, sent, forwarded) => {
+    const h = createHarness();
+    const up = `${W}/approvals/${DOC}/${kind}`;
+    h.upstream.routes.set(`POST ${up}`, () => Response.json({ approval: { id: DOC, status: "pending" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, `approvals/${DOC}/${kind}`, JSON.stringify(sent)), h.deps);
+    expect(res.status).toBe(200);
+    const calls = h.upstream.callsTo(up);
+    expect(calls.map((call) => [call.path, call.body])).toEqual([[up, forwarded]]);
+    expect(calls[0]?.path).not.toContain("%3A");
   });
 
   it("passes a conflict through as the upstream answered it", async () => {

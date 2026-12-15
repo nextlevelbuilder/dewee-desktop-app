@@ -12,8 +12,8 @@
  *   each with an `Idempotency-Key`: a workspace owner or admin with task management only.
  *   `confirm_unknown_outcome` is never sent from this client. A workflow approval
  *   (`workflow_node`, `workflow_publish`) is served without a command or `command_hash`, so its
- *   decision is sent without one (`approvalDecisionBody`). Proposed: the upstream route still
- *   requires `command_hash` for every type and answers that body 400 until it takes it (#389).
+ *   decision is sent without one (`approvalDecisionBody`). A decision is addressed by the
+ *   approval's row id when the client has one, and by the external id only when it has none.
  * - `GET tasks?mine=true&status&limit&offset` and `GET tasks/{uuid}`: the person's own tasks.
  * - `GET teams`, `GET teams/{uuid}/tasks?filter&limit&offset`, `GET teams/{uuid}/tasks/{uuid}`:
  *   team task reads, which need team management (`work.teams`).

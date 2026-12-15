@@ -43,6 +43,9 @@ export function ApprovalOutcome({
   const stillPending = list.data?.some((a) => a.id === approvalId) ?? false;
   // Any answer other than a confirmation leaves a still-waiting request decidable once re-checked.
   const canReviewAgain = outcome.kind !== "confirmed" && list.fetchStatus === "idle" && !list.isError && stillPending;
+  // Not found with no reason given, yet the re-checked list still shows it waiting: the server
+  // applied nothing, so this is not an out-of-date request and says so.
+  const notRecorded = outcome.kind === "stale" && !outcome.reason && canReviewAgain;
   return (
     <div role="status" className="col" style={{ gap: 10 }}>
       {outcome.kind === "confirmed" ? (
@@ -60,6 +63,10 @@ export function ApprovalOutcome({
             {outcome.notApplied ? t("outcome.notApplied") : t("outcome.unknown")}{" "}
             {stillPending ? t("outcome.stillPending") : t("outcome.notPending")}
           </Recheck>
+        </p>
+      ) : notRecorded ? (
+        <p className="s13" style={{ margin: 0 }}>
+          <Chip tone="warn">{t("status.not-recorded")}</Chip> {t("outcome.notRecorded")}
         </p>
       ) : (
         <p className="s13" style={{ margin: 0 }}>

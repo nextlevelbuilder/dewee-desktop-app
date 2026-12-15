@@ -1,4 +1,4 @@
-import type { Availability, Transport } from "@dewee/core";
+import { type Availability, isApprovalId, type Transport } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
@@ -223,9 +223,14 @@ const useSignedIn = () => useSession((s) => s.user !== null);
  * refuses the decision when the command changed since. A workflow approval is served without one
  * (empty), and its `approvalType` lets the decision go without it; any other needs the hash.
  */
+/**
+ * One decision. `id` is the approval as the screens name it (`Approval.id`): the attempt and any
+ * hold on approving again are kept under it. `rowId`, when the approval has one, is the id the
+ * decision is sent to, since the server resolves a row id for every approval type.
+ */
 export type Decision =
-  | { id: string; kind: "approve"; commandHash: string; approvalType?: string; reason?: string }
-  | { id: string; kind: "deny"; commandHash: string; approvalType?: string; reason: string };
+  | { id: string; rowId?: string; kind: "approve"; commandHash: string; approvalType?: string; reason?: string }
+  | { id: string; rowId?: string; kind: "deny"; commandHash: string; approvalType?: string; reason: string };
 
 /** A fresh key for one confirmed decision: the server takes the same decision once per key. */
 const decisionKey = (): string => globalThis.crypto.randomUUID();
@@ -381,8 +386,9 @@ export function useDecision() {
         async (): Promise<SideEffectOutcome> => {
           // One key per confirmed decision: a host sends it again only when it resends this same
           // request after a refreshed sign-in, never for a later decision on the same request.
+          // Addressed by the row id when there is one; the external id only when none is known.
           const sent = {
-            id: d.id,
+            id: isApprovalId(d.rowId) ? d.rowId : d.id,
             commandHash: d.commandHash,
             ...(d.approvalType ? { approvalType: d.approvalType } : {}),
             idempotencyKey: decisionKey(),

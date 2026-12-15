@@ -1,4 +1,4 @@
-import { isWorkflowApprovalType } from "@dewee/core";
+import { isApprovalId, isWorkflowApprovalType } from "@dewee/core";
 import { clampPct, list, opt, rec, str, toDate, WireError } from "./wire";
 
 /**
@@ -30,7 +30,16 @@ export interface WorkflowApproval {
 }
 
 export interface Approval {
+  /**
+   * The id a chat card and the Inbox both name this approval by: the external id when the
+   * server sends one (`exec-…`, `wfnode:…`), otherwise the row id.
+   */
   id: string;
+  /**
+   * The approval's row id, when the server sent one. A decision is addressed by it, since the
+   * server resolves it for every approval type; `id` is sent only when there is none.
+   */
+  rowId?: string;
   /** Redacted one-line summary of what will run, or a workflow approval's title. */
   summary: string;
   /** Full redacted command; empty when the server cannot show it faithfully, and for a workflow approval. */
@@ -109,6 +118,7 @@ export function parseApproval(v: unknown): Approval | null {
   const workflow = workflowOf(approvalType, r.evidence);
   return {
     id,
+    ...(isApprovalId(r.rowId) ? { rowId: r.rowId } : {}),
     summary: str(r.commandSummary) || command,
     command,
     canApprove: r.approveAllowed === true && (command !== "" || workflow !== undefined),

@@ -172,6 +172,19 @@ describe("work answers", () => {
     });
   });
 
+  it("keeps the external id as the approval's id and exposes the row id a decision is sent to", () => {
+    const row = "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa";
+    const [wf] = mapApprovalList(
+      { approvals: [wireApproval({ external_id: `wfnode:${TASK}:gate:1`, approval_type: "workflow_node" })] },
+      true,
+    ).pending;
+    expect(wf).toMatchObject({ id: `wfnode:${TASK}:gate:1`, rowId: row });
+    const [exec] = mapApprovalList({ approvals: [wireApproval()] }, true).pending;
+    expect(exec).toMatchObject({ id: "exec-7f1c0f4e-1111-4c2b-9d3e-bbbbbbbbbbbb", rowId: row });
+    const [rowOnly] = mapApprovalList({ approvals: [wireApproval({ external_id: "" })] }, true).pending;
+    expect(rowOnly).toMatchObject({ id: row, rowId: row });
+  });
+
   it("keeps a workflow approval's type and string evidence, bounded", () => {
     const wf = wireApproval({
       external_id: "wfnode:run-1:approve_step:1",

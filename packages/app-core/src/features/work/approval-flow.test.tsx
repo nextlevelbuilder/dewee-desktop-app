@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { ClientError, type ClientMethod, type FixtureHandler, type RequestOptions, RpcError } from "@dewee/core";
+import { ClientError, type ClientMethod, type FixtureHandler, mapApprovalList, type RequestOptions, RpcError } from "@dewee/core";
 import { onlineManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router";
@@ -125,6 +125,8 @@ describe("approval detail for deciders and requesters", () => {
     await openApproval();
     approveOnce();
     expect(await screen.findByText(text, { exact: false })).toBeTruthy();
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screen.queryByText(/couldn't record this decision/)).toBeNull();
     expect(approve).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(1));
   });
@@ -541,17 +543,75 @@ describe("approval decision flow", () => {
     expect(screen.queryByText(/You're offline/)).toBeNull();
   });
 
-  it("explains a request that was already decided or expired", async () => {
+  it("explains a request that was already decided or expired: not found, and gone from the re-checked list", async () => {
+    let pending = [APPROVAL];
     renderInbox({
-      "exec.approval.list": () => ({ pending: [APPROVAL] }),
+      "exec.approval.list": () => ({ pending }),
       "exec.approval.approve": () => {
+        pending = [];
         throw new RpcError({ code: "NOT_FOUND", message: "gone" });
       },
     });
     await openApproval();
     approveOnce();
     expect(await screen.findByText(/can't find this request for you any more/)).toBeTruthy();
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screen.queryByText(/couldn't record this decision/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review again" })).toBeNull();
   });
+
+  it.each([
+    {
+      locale: "en" as const,
+      labels: {
+        review: "Review",
+        dialog: "Dewee approval",
+        approve: "Approve once…",
+        confirm: "Approve and run once",
+        again: "Review again",
+      },
+      chip: "Not recorded",
+      copy: "Dewee couldn't record this decision. Nothing was decided and the request is still waiting. Try again.",
+    },
+    {
+      locale: "vi" as const,
+      labels: {
+        review: "Xem xét",
+        dialog: "Phê duyệt Dewee",
+        approve: "Duyệt một lần…",
+        confirm: "Duyệt và chạy một lần",
+        again: "Xem xét lại",
+      },
+      chip: "Chưa ghi nhận",
+      copy: "Dewee chưa ghi nhận được quyết định này. Chưa có gì được quyết định và yêu cầu vẫn đang chờ. Hãy thử lại.",
+    },
+  ])(
+    "says a not-found decision on a request still waiting was not recorded, never stale ($locale)",
+    async ({ locale, labels, chip, copy }) => {
+      const list = vi.fn(() => ({ pending: [APPROVAL] }));
+      const approve = vi.fn(() => {
+        throw new RpcError({ code: "NOT_FOUND", message: "not found" });
+      });
+      renderScreen(InboxScreen, {
+        path: "/inbox",
+        locale,
+        handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), "exec.approval.list": list, "exec.approval.approve": approve },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: labels.review }));
+      await screen.findByRole("dialog", { name: labels.dialog });
+      fireEvent.click(screen.getByRole("button", { name: labels.approve }));
+      fireEvent.click(screen.getByRole("button", { name: labels.confirm }));
+      expect(await screen.findByText(copy)).toBeTruthy();
+      expect(screen.getByText(chip)).toBeTruthy();
+      expect(screen.queryByText(/can't find this request|không còn tìm thấy/)).toBeNull();
+      expect(screen.queryByText(/^(Stale|Quá hạn xử lý)$/)).toBeNull();
+      expect(approve).toHaveBeenCalledTimes(1);
+      // Review again opens the same request to decide afresh; nothing is resent for the person.
+      fireEvent.click(screen.getByRole("button", { name: labels.again }));
+      expect(await screen.findByRole("button", { name: labels.approve })).toBeTruthy();
+      expect(approve).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("keeps approve focusable with the reason when the full command is hidden", async () => {
     const { request } = renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, command: "", approveAllowed: false }] }) });
@@ -1179,3 +1239,98 @@ function InboxWithClient() {
 function InboxOrChat() {
   return useLocation().pathname === "/inbox" ? <InboxScreen /> : <p>Chat</p>;
 }
+
+/**
+ * Approvals as the upstream serves them, mapped by the hosts' own rule (`mapApprovalList`): the
+ * screens name each one by its external id, and a decision is sent to its row id.
+ */
+describe("a decision is addressed by the approval's row id", () => {
+  const RUN = "0b6a4c1e-2d3f-4a5b-8c7d-9e0f1a2b3c4d";
+  const ROW = "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa";
+  const wire = (over: Record<string, unknown>) => ({
+    id: ROW,
+    command_summary: "Check the weekly report",
+    command: "",
+    command_hash: "",
+    approve_allowed: true,
+    status: "pending",
+    created_at: Math.floor(Date.now() / 1000) - 60,
+    expires_at: Math.floor(Date.now() / 1000) + 3600,
+    ...over,
+  });
+  const served = (raw: Record<string, unknown>) => () => mapApprovalList({ approvals: [raw] }, true);
+
+  it.each([
+    ["approve", "workflow_node"],
+    ["deny", "workflow_node"],
+    ["approve", "workflow_publish"],
+  ] as const)("sends a %s of a %s approval to its row id, never the external id", async (kind, type) => {
+    const external = type === "workflow_node" ? `wfnode:${RUN}:gate:1` : `wfpub:${RUN}:abc:1`;
+    const decide = vi.fn((_params: unknown) => ({ resolved: true }));
+    renderInbox({
+      "exec.approval.list": served(wire({ external_id: external, approval_type: type })),
+      [kind === "approve" ? "exec.approval.approve" : "exec.approval.deny"]: decide,
+    });
+    await openApproval();
+    if (kind === "approve") {
+      fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      expect(await screen.findByText("Approved")).toBeTruthy();
+    } else {
+      fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+      fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "Wrong numbers" } });
+      fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+      expect(await screen.findByText("Denied")).toBeTruthy();
+    }
+    expect(decide).toHaveBeenCalledTimes(1);
+    const sent = decide.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ id: ROW, commandHash: "", approvalType: type, idempotencyKey: expect.stringMatching(UUID) });
+    expect(String(sent.id)).not.toContain(":");
+  });
+
+  it("sends a command's approval to its row id too, with its hash", async () => {
+    const approve = vi.fn(() => ({ resolved: true, decision: "allow-once" }));
+    renderInbox({
+      "exec.approval.list": served(
+        wire({ external_id: `exec-${RUN}`, approval_type: "exec_shell", command: "deploy --prod", command_hash: "sha256:a" }),
+      ),
+      "exec.approval.approve": approve,
+    });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText("Approved · runs once")).toBeTruthy();
+    expect(approve).toHaveBeenCalledWith(
+      { id: ROW, commandHash: "sha256:a", approvalType: "exec_shell", idempotencyKey: expect.stringMatching(UUID) },
+      expect.any(Function),
+      {},
+    );
+  });
+
+  it("falls back to the approval's id when no row id is known", async () => {
+    const approve = vi.fn(() => ({ resolved: true, decision: "allow-once" }));
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, id: `exec-${RUN}` }] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText("Approved · runs once")).toBeTruthy();
+    expect(approve).toHaveBeenCalledWith(
+      { id: `exec-${RUN}`, commandHash: APPROVAL.commandHash, idempotencyKey: expect.stringMatching(UUID) },
+      expect.any(Function),
+      {},
+    );
+  });
+
+  it("matches the outcome to the listed request by its external id after a not-found", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "NOT_FOUND", message: "not found" });
+    });
+    renderInbox({
+      "exec.approval.list": served(wire({ external_id: `wfnode:${RUN}:gate:1`, approval_type: "workflow_node" })),
+      "exec.approval.approve": approve,
+    });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Approve once…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(/couldn't record this decision/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+  });
+});
