@@ -5,42 +5,29 @@
  * an agent's file through the relay's open route instead, by its path alone. The app takes the
  * token off too: this is the same rule applied once more, where the answer leaves the server side.
  *
- * Every string in the answer is cleaned as a JSON value, not as raw bytes: the server writes `&`
- * in JSON as `&`, which a pattern over the raw text would not see.
+ * The answer is cleaned as text, so nothing else in it changes: a number keeps every digit
+ * (parsing and writing it again would round one past 2^53), and an event whose JSON spans several
+ * `data:` lines is cleaned line by line. The server writes `&` in JSON as `\u0026`, which the
+ * token rule would not see, so in text that holds a token that escape is written as the `&` it
+ * stands for first (the same character to any JSON reader). The token's own characters never
+ * include a backslash or a quote, so the rule stops at the end of a JSON string.
  */
 import { withoutFileTokens } from "@dewee/core/chat-file";
 
 /** The longest stream line held while waiting for its end; past it, the held text goes on cleaned as text. */
 const MAX_LINE = 4 * 1024 * 1024;
 
-/** `value` with the token taken off every string in it, at any depth. */
-export function withoutTokensDeep(value: unknown): unknown {
-  if (typeof value === "string") return withoutFileTokens(value);
-  if (Array.isArray(value)) return value.map(withoutTokensDeep);
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = withoutTokensDeep(v);
-    return out;
-  }
-  return value;
-}
+/** A JSON escape of `&` that is not itself escaped (an even run of backslashes before it). */
+const ESCAPED_AMP = /(?<!\\)((?:\\\\)*)\\u0026/gi;
 
-/** A JSON text with the token taken off every string in it; text that is not JSON is cleaned as text. */
+/** JSON text (or a part of it) with the token taken off every server file URL in it. */
 export function withoutTokensJson(text: string): string {
   if (!text.includes("ft=")) return text;
-  try {
-    return JSON.stringify(withoutTokensDeep(JSON.parse(text)));
-  } catch {
-    return withoutFileTokens(text);
-  }
+  return withoutFileTokens(text.replace(ESCAPED_AMP, "$1&"));
 }
 
-/** One stream line (its end of line taken off) cleaned: a `data:` field's JSON as JSON, anything else as text. */
-function cleanLine(line: string): string {
-  if (!line.startsWith("data:")) return withoutFileTokens(line);
-  const value = line.slice(5).replace(/^ /, "");
-  return `data: ${withoutTokensJson(value)}`;
-}
+/** One stream line, its end of line taken off, cleaned. */
+const cleanLine = withoutTokensJson;
 
 /**
  * An event stream with the token taken off every `data:` field, line by line as lines end, so a
