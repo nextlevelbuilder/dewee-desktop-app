@@ -451,6 +451,15 @@ const BARE_FILE_PATH = /(?<![\p{L}\p{N}._~:/@%\\-])\/v1\/files\/[^\t\n\f\r )"'<>
 /** Sentence punctuation after a bare path is the sentence's, not the path's. */
 const TRAILING = /[.,;:!?]+$/;
 
+/**
+ * A file link's label: the link text, unless it is empty or itself names a file path (agents
+ * often write the path as its own label), when the file's base name stands in.
+ */
+function fileLabel(text: string | undefined, path: string): string {
+  const label = text?.trim();
+  return label && !label.includes("/v1/files") ? label : agentFileBaseName(path);
+}
+
 /** A button that opens an agent's file: its label and an icon, never its path. */
 function FileLink({ path, label }: { path: string; label: string }) {
   const links = useContext(FileLinksContext);
@@ -529,7 +538,7 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
         const opens = href && opening(m[4].trim(), href);
         out.push(
           !href && fileLinks && isAgentFilePath(m[4]) ? (
-            <FileLink key={key} path={m[4]} label={m[3]?.trim() ? m[3] : agentFileBaseName(m[4])} />
+            <FileLink key={key} path={m[4]} label={fileLabel(m[3], m[4])} />
           ) : href && opens ? (
             <a
               key={key}

@@ -77,6 +77,15 @@ describe("agent file links", () => {
     expect(all).not.toContain("ft=");
   });
 
+  it("names a link labelled by a path, its own or another file's, by the base name of what it opens", async () => {
+    const { container, open } = show(`See [${PATH}](${PATH}) and [ /v1/files/app/u_1/other.csv ](/v1/files/app/u_1/chart.png).`);
+    expect(screen.getByRole("button", { name: "Open q3 final.pdf" })).toBeTruthy();
+    const chart = screen.getByRole("button", { name: "Open chart.png" });
+    expect(everything(container)).not.toContain("/v1/files");
+    await act(async () => fireEvent.click(chart));
+    expect(open).toHaveBeenCalledWith({ ...SCOPE, path: "/v1/files/app/u_1/chart.png", label: "chart.png" });
+  });
+
   it("opens on a middle click too, and only once while one is opening", async () => {
     let finish!: (o: AgentFileOutcome) => void;
     const open = vi.fn<Opener>(() => new Promise((r) => (finish = r)));
