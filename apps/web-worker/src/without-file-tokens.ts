@@ -5,9 +5,11 @@
  * an agent's file through the relay's open route instead, by its path alone. The app takes the
  * token off too: this is the same rule applied once more, where the answer leaves the server side.
  *
- * The answer is cleaned as text, so nothing else in it changes: a number keeps every digit
- * (parsing and writing it again would round one past 2^53), and an event whose JSON spans several
- * `data:` lines is cleaned line by line. The server writes `&` in JSON as `\u0026`, which the
+ * The answer is cleaned as text, not parsed and written again: a number keeps every digit
+ * (writing it again would round one past 2^53), and an event whose JSON spans several `data:`
+ * lines is cleaned line by line. As text, a URL runs on past an escaped end of line or `>`
+ * (`\n`, `\u003e`), so a later `?ft=` in the same run comes off too: it may take off more than a
+ * JSON reader would, never less. The server writes `&` in JSON as `\u0026`, which the
  * token rule would not see, so in text that holds a token that escape is written as the `&` it
  * stands for first (the same character to any JSON reader). The token's own characters never
  * include a backslash or a quote, so the rule stops at the end of a JSON string.
