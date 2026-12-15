@@ -133,18 +133,21 @@ describe("recently decided in the Inbox", () => {
   });
 
   it("never shows another person's approval: a decider's workspace list does not feed this section", async () => {
+    // A decider's workspace-wide list holds another person's request, decided with a reason.
     const someoneElse = {
-      ...decided({ id: "exec-other-1", commandSummary: "Their request", status: "pending" }),
+      ...decided({ id: "exec-other-1", commandSummary: "Their request", status: "denied", decisionReason: "Their private reason" }),
       canDecide: true,
-      expiresAt: NOW + 60_000,
     };
-    renderWaiting({
+    const { request } = renderWaiting({
       "exec.approval.list": () => ({ pending: [someoneElse] }),
       "exec.approval.decided": () => ({ decided: [] }),
     });
     const s = await section();
     expect(await s.findByText("None of your requests has been decided recently.")).toBeTruthy();
     expect(screen.queryByText("Their request")).toBeNull();
+    expect(screen.queryByText(/Their private reason/)).toBeNull();
+    // The section asks only for the person's own outcomes, with nothing that could widen the read.
+    expect(request.mock.calls.filter(([m]) => m === "exec.approval.decided").map(([, p]) => p)).toEqual([{}]);
   });
 
   it("shows a loading skeleton, not an empty claim, while the read runs", async () => {

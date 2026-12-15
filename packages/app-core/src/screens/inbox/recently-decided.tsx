@@ -21,13 +21,13 @@ type OutcomeKey =
 
 /**
  * How an outcome reads: its label, a shape that says it without color (✓ approved, ✕ denied,
- * ⌛ ran out of time, … still running, ? result unknown, ! didn't finish) and a tone. The status
+ * ◷ ran out of time, … still running, ? result unknown, ! didn't finish) and a tone. The status
  * comes first, since the server reports a denied and an expired request alike as `stopped`; the
  * display state only says more about an approved one.
  */
 function outcomeView(a: DecidedApproval): { key: OutcomeKey; mark: string; tone: Tone } {
   if (a.status === "denied") return { key: "outcome.denied", mark: "✕", tone: "bad" };
-  if (a.status === "expired") return { key: "outcome.expired", mark: "⌛", tone: "neutral" };
+  if (a.status === "expired") return { key: "outcome.expired", mark: "◷", tone: "neutral" };
   switch (a.followUp) {
     case "running":
       return { key: "outcome.approved.running", mark: "…", tone: "accent" };
