@@ -6,7 +6,7 @@
  */
 
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
-import { mediaFileName } from "./chat-media";
+import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
@@ -122,7 +122,10 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
     messages: list(raw, "messages").flatMap((m, i) => {
       if (!isRec(m) || m.injected === true) return [];
       // Only an agent's own turn delivered its files, so only its files keep a path to open them by.
-      const attachments = historyAttachments(m.media_refs, m.role === "assistant");
+      // A person's turn lists what it carried in `attachments` (display data only); that list
+      // replaces any `media_refs` it also has, so one file never shows twice.
+      const sent = m.role === "user" ? historyAttachments(sentFiles(m.attachments)) : [];
+      const attachments = sent.length ? sent : historyAttachments(m.media_refs, m.role === "assistant");
       // A tool's result is shown only for the files it made (a screenshot, say), as the agent's.
       const role = m.role === "tool" ? (attachments.length ? "assistant" : undefined) : m.role;
       if (role !== "user" && role !== "assistant") return [];
@@ -140,9 +143,12 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
  */
 export interface HistoryAttachment {
   kind: "image" | "video" | "audio" | "document";
+  /** Empty when the turn gave no usable name: the file is then shown by its kind. */
   name: string;
   mimeType?: string;
   path?: string;
+  /** Bytes, for a file a person sent; never kept for a file an agent delivered. */
+  size?: number;
 }
 
 const ATTACHMENT_KINDS = new Set(["image", "video", "audio", "document"]);
@@ -155,8 +161,9 @@ export const MAX_TURN_FILES = 20;
  * (`{kind, mime_type, path}`), a stream's final `media` (`{path, content_type, size}`, or the
  * structured `{path, filename, mime_type, kind}`), or this app's own `HistoryAttachment`s. Its
  * token never stays: `path` is kept only when `delivered` (an agent's own turn) and it names a
- * file this client opens; any other file keeps its kind and name. A file with a path and no
- * type is a document.
+ * file this client opens; any other file keeps its kind and name, and its size when given (a
+ * person's history `attachments`: `{filename, mime_type, kind, size}`). A file with a path and
+ * no type is a document, and so is a file a person sent whose kind this app does not know.
  */
 export function historyAttachments(raw: unknown, delivered = false): HistoryAttachment[] {
   if (!Array.isArray(raw)) return [];
@@ -170,8 +177,34 @@ export function historyAttachments(raw: unknown, delivered = false): HistoryAtta
     if (!kind || !ATTACHMENT_KINDS.has(kind)) return [];
     const named = str(r.filename) ?? str(r.name);
     const last = (given ?? "").split(/[?#]/)[0]?.split("/").pop() ?? "";
-    const name = named ? mediaFileName(named) : path ? agentFileBaseName(path) : last.slice(0, 255);
-    return [{ kind: kind as HistoryAttachment["kind"], name, ...(mimeType ? { mimeType } : {}), ...(path ? { path } : {}) }];
+    const name = named ? (delivered ? mediaFileName(named) : shownFileName(named)) : path ? agentFileBaseName(path) : last.slice(0, 255);
+    const size = !delivered && typeof r.size === "number" && Number.isSafeInteger(r.size) && r.size >= 0 ? r.size : undefined;
+    return [
+      {
+        kind: kind as HistoryAttachment["kind"],
+        name,
+        ...(mimeType ? { mimeType } : {}),
+        ...(path ? { path } : {}),
+        ...(size === undefined ? {} : { size }),
+      },
+    ];
+  });
+}
+
+/**
+ * A person's history `attachments` (`{filename, mime_type, kind, size}`) as `historyAttachments`
+ * reads them: display data only, so any `path` is dropped (the name never comes from one), and
+ * a kind this app does not know is read from the type, or shows as a document.
+ */
+function sentFiles(raw: unknown): unknown[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, MAX_TURN_FILES).flatMap((r) => {
+    if (!isRec(r)) return [];
+    const { path: _path, ...rest } = r;
+    const kind = str(r.kind);
+    if (!kind || ATTACHMENT_KINDS.has(kind)) return [rest];
+    const major = (str(r.mime_type) ?? "").split("/")[0] ?? "";
+    return [{ ...rest, kind: ATTACHMENT_KINDS.has(major) ? major : "document" }];
   });
 }
 

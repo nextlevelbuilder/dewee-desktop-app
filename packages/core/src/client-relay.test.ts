@@ -378,6 +378,129 @@ describe("history paging", () => {
   });
 });
 
+describe("files a person's history turn carried", () => {
+  const user = (extra: Record<string, unknown>) => ({ role: "user", content: "Read these", ...extra });
+
+  it("shows a user turn's history attachments by name, kind and size, with no path to open them by", () => {
+    const raw = {
+      messages: [
+        user({
+          attachments: [
+            { filename: "Q3 final report.pdf", mime_type: "application/pdf", kind: "document", size: 48213 },
+            { filename: "shot.png", mime_type: "image/png", kind: "image" },
+          ],
+        }),
+      ],
+    };
+    expect(mapHistory(raw, 0).messages).toEqual([
+      {
+        id: "p0",
+        role: "user",
+        content: "Read these",
+        createdAt: undefined,
+        attachments: [
+          { kind: "document", name: "Q3 final report.pdf", mimeType: "application/pdf", size: 48213 },
+          { kind: "image", name: "shot.png", mimeType: "image/png" },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a turn that only carried files, and names a file without a name by nothing (its kind shows)", () => {
+    const out = mapHistory({ messages: [user({ content: "", attachments: [{ mime_type: "audio/ogg", kind: "audio", size: 0 }] })] }, 0);
+    expect(out.messages[0]).toMatchObject({ role: "user", content: "", attachments: [{ kind: "audio", name: "", size: 0 }] });
+    const blank = mapHistory({ messages: [user({ attachments: [{ filename: "\u202e\u200f ", kind: "document" }] })] }, 0);
+    expect(blank.messages[0]?.attachments).toEqual([{ kind: "document", name: "" }]);
+  });
+
+  it("ignores unknown and extra fields: no path, link or id survives, and a bad size is dropped", () => {
+    const raw = {
+      messages: [
+        user({
+          attachments: [
+            {
+              filename: "notes.txt",
+              mime_type: "text/plain",
+              kind: "spreadsheet",
+              size: -4,
+              path: "/v1/files/app/ws/notes.txt?ft=tok.1",
+              url: "https://example.test/x",
+              id: "f_1",
+            },
+            { kind: "image", path: "/v1/files/app/ws/secret-name.png", size: 1.5 },
+            "not a file",
+            null,
+          ],
+        }),
+      ],
+    };
+    const out = mapHistory(raw, 0).messages;
+    expect(out[0]?.attachments).toEqual([
+      { kind: "document", name: "notes.txt", mimeType: "text/plain" },
+      { kind: "image", name: "" },
+    ]);
+    expect(JSON.stringify(out)).not.toMatch(/path|url|f_1|secret-name|ft=/);
+  });
+
+  it("strips bidi controls from a name so it cannot read as another extension, and caps a long name", () => {
+    const spoof = "invoice\u202Efdp.exe";
+    const long = `${"a".repeat(300)}.pdf`;
+    const out = mapHistory(
+      {
+        messages: [
+          user({
+            attachments: [
+              { filename: spoof, kind: "document" },
+              { filename: long, kind: "document" },
+            ],
+          }),
+        ],
+      },
+      0,
+    );
+    const names = ((out.messages[0]?.attachments ?? []) as { name: string }[]).map((a) => a.name);
+    expect(names[0]).toBe("invoicefdp.exe");
+    expect(names[1]?.length).toBeLessThanOrEqual(255);
+    expect(names[1]?.endsWith(".pdf")).toBe(true);
+  });
+
+  it("lists a user turn's files once: its attachments replace any media_refs it also has", () => {
+    const refs = [{ kind: "document", mime_type: "text/plain", path: "/v1/files/app/ws/notes.txt" }];
+    const raw = {
+      messages: [user({ attachments: [{ filename: "notes.txt", mime_type: "text/plain", kind: "document", size: 9 }], media_refs: refs })],
+    };
+    expect(mapHistory(raw, 0).messages[0]?.attachments).toEqual([{ kind: "document", name: "notes.txt", mimeType: "text/plain", size: 9 }]);
+    // Without attachments, its media_refs still show, as before.
+    const refsOnly = mapHistory({ messages: [user({ media_refs: refs })] }, 0);
+    expect(refsOnly.messages[0]?.attachments).toEqual([{ kind: "document", name: "notes.txt", mimeType: "text/plain" }]);
+  });
+
+  it("reads attachments on user turns only: an agent's turn keeps its media_refs, and a turn with neither lists none", () => {
+    const shot = { kind: "image", mime_type: "image/png", path: "/v1/files/ws/shot.png?ft=tok.1" };
+    const forged = [{ filename: "x.pdf", kind: "document", path: "/v1/files/ws/x.pdf" }];
+    const raw = {
+      messages: [
+        { role: "assistant", content: "Here", media_refs: [shot], attachments: forged },
+        { role: "assistant", content: "Only words", attachments: forged },
+        { role: "tool", content: "", attachments: forged },
+        user({}),
+      ],
+    };
+    const out = mapHistory(raw, 0).messages;
+    expect(out).toEqual([
+      {
+        id: "p0",
+        role: "assistant",
+        content: "Here",
+        createdAt: undefined,
+        attachments: [{ kind: "image", name: "shot.png", mimeType: "image/png", path: "/v1/files/ws/shot.png" }],
+      },
+      { id: "p1", role: "assistant", content: "Only words", createdAt: undefined },
+      { id: "p3", role: "user", content: "Read these", createdAt: undefined },
+    ]);
+  });
+});
+
 describe("conversation list paging", () => {
   const rows = (n: number) => Array.from({ length: n }, (_, k) => ({ key: `s${k}`, agent_key: "lan-bot" }));
 

@@ -9,6 +9,7 @@ import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
 import { MarkdownText, useAgentFilesOn } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
+import { SentFileChips, sentFiles } from "./sent-files";
 import type { Author, ChatMessage } from "./types";
 import { WidgetView } from "./widgets/widget-view";
 
@@ -177,13 +178,14 @@ export const MessageItem = memo(function MessageItem({
   const t = useT(convMessages);
   const ts = useT(runStepsMessages);
   const whoId = useId();
-  const files = messageFiles(m);
   const fromAgent = m.author.kind === "agent";
+  // A person's files are display-only chips, each file once, whether history or this device lists it.
+  const files = fromAgent ? [] : sentFiles(m);
   // An agent's delivered files open where its file links do; any other file stays a named card.
   const canOpen = useAgentFilesOn(fromAgent);
   const server = useServerOrigin();
   const delivered = canOpen ? deliveredFiles(m, server) : [];
-  const cards = (m.attachments ?? []).filter((a) => !(canOpen && a.path));
+  const cards = fromAgent ? (m.attachments ?? []).filter((a) => !(canOpen && a.path)) : [];
   const locale = useLocale();
   const name =
     m.author.name ||
@@ -212,14 +214,7 @@ export const MessageItem = memo(function MessageItem({
         {(m.text || delivered.length > 0) && (
           <MarkdownText text={m.text} names={names} small={compact} fromAgent={fromAgent} files={delivered} />
         )}
-        {files.length > 0 && (
-          <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
-            {files.map((name, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
-              <li key={i}>{name}</li>
-            ))}
-          </ul>
-        )}
+        <SentFileChips files={files} />
         {cards.length > 0 && (
           <ul className="cv-shared row wrap small" aria-label={t("sharedFiles")}>
             {cards.map((a, i) => (

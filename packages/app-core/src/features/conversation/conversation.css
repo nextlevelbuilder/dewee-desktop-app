@@ -170,14 +170,6 @@ label.cv-off {
   pointer-events: none;
   z-index: 5;
 }
-.cv-sent-files {
-  list-style: none;
-  margin: 4px 0 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-}
 .cv-menu {
   position: absolute;
   bottom: calc(100% + 6px);
@@ -501,6 +493,43 @@ label.cv-off {
 }
 .md-file-status:empty {
   margin: 0;
+}
+/*
+ * The files a person's message carried: display only (no open action). A long name ends in an
+ * ellipsis inside the chip, and the chip never grows past the message.
+ */
+.cv-msg-files {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  gap: 6px;
+  min-width: 0;
+}
+.cv-msg-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: var(--paper-2);
+}
+.cv-msg-file-icon {
+  flex: none;
+}
+.cv-msg-file-name {
+  display: block;
+  min-width: 0;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+.cv-msg-file-size {
+  flex: none;
 }
 /* Files a history turn holds that this app cannot preview yet: a named card, not an image. */
 .cv-shared {
