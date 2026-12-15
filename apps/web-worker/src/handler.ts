@@ -69,6 +69,11 @@ export interface Deps {
   now: () => number;
   /** The isolate's issuer readiness check, run before a sign-in start leaves for the issuer. */
   readiness: IssuerReadiness;
+  /**
+   * The largest chat file relayed, `MAX_FILE_BYTES` when unset. Set only by tests, to a size
+   * they can stream past; never read from a request or the environment.
+   */
+  maxFileBytes?: number;
 }
 
 const LOGIN_TTL_MS = 10 * 60_000;
@@ -511,21 +516,21 @@ export const FILE_CSP = "default-src 'none'; sandbox";
 
 /**
  * Relays a chat file open. Only a 200 is a file; any other success, a redirect (never followed)
- * and a declared length past `MAX_FILE_BYTES` are refused, and every failure is relayed as any
+ * and a declared length past `max` (`MAX_FILE_BYTES`) are refused, and every failure is relayed as any
  * other. The file goes on with headers built here and nothing else of the upstream's: its type
  * only when it is a passive one (`servedFileType`, else `application/octet-stream`), an
  * `attachment` disposition with a safe name, `nosniff`, a policy that runs nothing, and
  * `no-store`. Its bytes are counted as they pass, and the download fails past the cap whatever
- * length was declared, so the page never gets more than `MAX_FILE_BYTES`.
+ * length was declared, so the page never gets more than `max` bytes.
  */
-function fileResponse(upstream: Response): Response {
+function fileResponse(upstream: Response, max: number): Response {
   if (upstream.status !== 200 && upstream.status < 300) {
     void upstream.body?.cancel();
     return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
   }
   if (upstream.status !== 200) return relayResponse(upstream);
   const declared = upstream.headers.get("content-length");
-  if (declared !== null && (!/^\d{1,12}$/.test(declared) || Number(declared) > MAX_FILE_BYTES)) {
+  if (declared !== null && (!/^\d{1,12}$/.test(declared) || Number(declared) > max)) {
     void upstream.body?.cancel();
     return errorResponse(413, "file_too_large", "This file is too large to open here.");
   }
@@ -534,7 +539,7 @@ function fileResponse(upstream: Response): Response {
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         size += chunk.byteLength;
-        if (size > MAX_FILE_BYTES) {
+        if (size > max) {
           controller.error(new RangeError("The file is larger than its limit."));
           return;
         }
@@ -769,7 +774,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
         : op.name === "connector.reconnect"
           ? await reconnectResponse(upstream, config.signIn.issuer, deps.fetch)
           : op.kind === "file"
-            ? fileResponse(upstream)
+            ? fileResponse(upstream, deps.maxFileBytes ?? MAX_FILE_BYTES)
             : relayResponse(upstream),
     account,
   );

@@ -179,8 +179,12 @@ describe("chat file open: what the page gets", () => {
     expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8");
   });
 
-  it("refuses a declared length past the cap without reading the file", async () => {
+  /** A cap a test can stream past in a few small chunks; the real one is `MAX_FILE_BYTES`. */
+  const CAP = 1024;
+
+  it("relays up to MAX_FILE_BYTES unless a test sets a smaller cap", async () => {
     const h = createHarness();
+    expect(h.deps.maxFileBytes).toBeUndefined();
     const res = await opened(h, () =>
       fileAnswer(new ReadableStream({ pull: (c) => c.close() }), {
         "content-type": "application/pdf",
@@ -188,18 +192,40 @@ describe("chat file open: what the page gets", () => {
       }),
     );
     expect(res.status).toBe(413);
+  });
+
+  it("refuses a declared length past the cap without passing the file on", async () => {
+    const h = createHarness();
+    h.deps.maxFileBytes = CAP;
+    const res = await opened(h, () =>
+      fileAnswer(new ReadableStream({ pull: (c) => c.close() }), {
+        "content-type": "application/pdf",
+        "content-length": String(CAP + 1),
+      }),
+    );
+    expect(res.status).toBe(413);
     expect(((await res.json()) as { error: { code: string } }).error.code).toBe("file_too_large");
+    // Exactly the cap is a file.
+    const h2 = createHarness();
+    h2.deps.maxFileBytes = CAP;
+    const full = await opened(h2, () =>
+      fileAnswer(new Uint8Array(CAP), { "content-type": "application/pdf", "content-length": String(CAP) }),
+    );
+    expect(full.status).toBe(200);
+    expect((await full.arrayBuffer()).byteLength).toBe(CAP);
   });
 
   it("stops a file that streams past the cap, whatever it declared", async () => {
     const h = createHarness();
-    const chunk = new Uint8Array(1024 * 1024);
+    h.deps.maxFileBytes = CAP;
+    const chunk = new Uint8Array(256);
     let sent = 0;
     const res = await opened(h, () =>
       fileAnswer(
         new ReadableStream<Uint8Array>({
           pull(c) {
-            if (sent > MAX_FILE_BYTES + 4 * chunk.byteLength) return c.close();
+            // Ends well past the cap: only the relay's own count can stop it.
+            if (sent >= 8 * CAP) return c.close();
             sent += chunk.byteLength;
             c.enqueue(chunk);
           },
@@ -208,8 +234,11 @@ describe("chat file open: what the page gets", () => {
       ),
     );
     expect(res.status).toBe(200);
-    await expect(res.arrayBuffer()).rejects.toThrow();
-    expect(sent).toBeLessThanOrEqual(MAX_FILE_BYTES + 4 * chunk.byteLength);
+    const read = await res.arrayBuffer().then(
+      (body) => body.byteLength,
+      () => "stopped",
+    );
+    expect(read).toBe("stopped");
   });
 
   it("refuses a redirect and a success that is not 200", async () => {
