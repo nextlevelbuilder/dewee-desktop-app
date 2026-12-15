@@ -67,11 +67,15 @@ export interface ChatMessage {
    * turn that uses it.
    */
   media?: MediaRef[];
-  /** Files a history turn holds (an agent's screenshot, say): kind and name only. */
+  /**
+   * Files a history turn holds: an agent's (a screenshot, say), or those a person's turn carried
+   * (kind, name and size, display only). Never a token.
+   */
   attachments?: HistoryAttachment[];
   /**
    * The names of the files sent with an own message in history, carried over from its copy
-   * typed on this device: history does not list a turn's files. Memory only.
+   * typed on this device, for a server whose history does not list a turn's files. A file
+   * history does list is shown once (`sentFiles`). Memory only.
    */
   fileNames?: string[];
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
