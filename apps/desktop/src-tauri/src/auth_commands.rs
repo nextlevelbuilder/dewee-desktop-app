@@ -176,7 +176,7 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     let data_dir = app.path().app_data_dir().ok();
     let (opener, emitter) = (app.clone(), app.clone());
     let opened_files_root = app.path().app_cache_dir().ok();
-    let opened_files_account = std::sync::Mutex::new(None);
+    let opened_files_account = std::sync::Mutex::new(files::AccountFiles::default());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new().map_err(StartError::Setup)?,
         accounts: Accounts::new(Arc::new(KeyringStore::new(service))),

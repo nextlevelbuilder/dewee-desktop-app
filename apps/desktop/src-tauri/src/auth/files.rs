@@ -275,23 +275,54 @@ pub fn clear(cache_root: &Path) -> io::Result<()> {
     }
 }
 
-/// Clears the opened files whenever the signed-in account is not the one `last` saw: on sign-out,
+/// Removes every opened file except those of the account `keep` (none when signed out).
+fn clear_others(cache_root: &Path, keep: Option<&str>) -> io::Result<()> {
+    let folder = cache_root.join(FOLDER);
+    let entries = match fs::read_dir(&folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    let keep = keep.map(|id| account_folder(cache_root, id));
+    let mut result = Ok(());
+    for entry in entries {
+        let path = entry?.path();
+        if keep.as_ref() == Some(&path) {
+            continue;
+        }
+        let removed = if path.is_dir() {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        if let Err(error) = removed {
+            result = Err(error);
+        }
+    }
+    result
+}
+
+/// Which account's opened files the cache holds, and whether a clear left some behind.
+#[derive(Debug, Default)]
+pub struct AccountFiles {
+    seen: Option<Option<String>>,
+    stale: bool,
+}
+
+/// Clears the opened files whenever the signed-in account is not the one last seen: on sign-out,
 /// on a switch to another account, and at the first session the app announces. `now` is the
-/// account signed in now, if any.
-pub fn clear_on_account_change(
-    last: &Mutex<Option<Option<String>>>,
-    now: Option<&str>,
-    cache_root: &Path,
-) {
-    let mut last = last
+/// account signed in now, if any. A clear that could not finish (a viewer still holding a file,
+/// say) is tried again at every later announcement, sparing only the current account's files.
+pub fn clear_on_account_change(watch: &Mutex<AccountFiles>, now: Option<&str>, cache_root: &Path) {
+    let mut watch = watch
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let now = now.map(str::to_owned);
-    if last.as_ref() == Some(&now) {
-        return;
+    if watch.seen.as_ref() != Some(&now) {
+        watch.seen = Some(now);
+        watch.stale = clear(cache_root).is_err();
+    } else if watch.stale {
+        watch.stale = clear_others(cache_root, now.as_deref()).is_err();
     }
-    *last = Some(now);
-    let _ = clear(cache_root);
 }
 
 #[cfg(test)]
@@ -417,7 +448,7 @@ mod tests {
     #[test]
     fn opened_files_are_cleared_on_sign_out_and_account_switch_only() {
         let root = scratch("clear");
-        let last = Mutex::new(None);
+        let last = Mutex::new(AccountFiles::default());
         let file = |account: &str| save(&account_folder(&root, account), "a.txt", b"x").unwrap();
         // The first session announced clears what an earlier run left.
         let left = file("a");
@@ -433,6 +464,30 @@ mod tests {
         let again = file("b");
         clear_on_account_change(&last, None, &root);
         assert!(!again.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_clear_that_could_not_finish_is_tried_again_sparing_the_current_accounts_files() {
+        let root = scratch("retry");
+        let last = Mutex::new(AccountFiles::default());
+        clear_on_account_change(&last, Some("a"), &root);
+        // Something in the way: the clear on the switch to "b" fails.
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(FOLDER), b"in the way").unwrap();
+        clear_on_account_change(&last, Some("b"), &root);
+        assert!(root.join(FOLDER).is_file());
+        // Once it is out of the way, the next announcement removes what "a" left, not what "b" opened.
+        fs::remove_file(root.join(FOLDER)).unwrap();
+        let left = save(&account_folder(&root, "a"), "a.txt", b"x").unwrap();
+        let opened = save(&account_folder(&root, "b"), "b.txt", b"x").unwrap();
+        clear_on_account_change(&last, Some("b"), &root);
+        assert!(!left.exists());
+        assert!(opened.exists());
+        // Done: later announcements of the same account keep its files.
+        let other = save(&account_folder(&root, "a"), "c.txt", b"x").unwrap();
+        clear_on_account_change(&last, Some("b"), &root);
+        assert!(other.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

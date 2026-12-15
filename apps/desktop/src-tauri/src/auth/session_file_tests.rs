@@ -242,7 +242,7 @@ async fn opened_files_are_cleared_when_the_account_signs_out() {
     let h = Harness::new(Browser::Approve).await;
     let account = h.sign_in().await;
     let cache = Cache::new("sign-out");
-    let last = Mutex::new(None);
+    let last = Mutex::new(files::AccountFiles::default());
     // As the host's session notifier does on each change it announces.
     let follow = |view: SessionView| {
         let now = match view {
