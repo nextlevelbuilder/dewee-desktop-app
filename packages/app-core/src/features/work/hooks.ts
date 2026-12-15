@@ -1,4 +1,4 @@
-import { type Availability, isApprovalId, type Transport } from "@dewee/core";
+import { type Availability, isApprovalId, RpcError, type Transport } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
@@ -344,7 +344,28 @@ function withMore<Q extends { data: Listed<unknown> | undefined }, K extends rea
   return { ...query, data: query.data?.items, more: query.data?.more === true, queryKey };
 }
 
-export function useApprovals(enabled: boolean) {
+/** How often a list of requests open on screen is read again while the page is visible. */
+export const APPROVALS_LIVE_RECHECK_MS = 30_000;
+
+/**
+ * The timed re-read of a list of requests open on screen: only once a list was read, every
+ * `APPROVALS_LIVE_RECHECK_MS`, or longer when the server asked for a longer wait. A hidden page
+ * is not read on a timer (`refetchIntervalInBackground: false`); it is read again when it becomes
+ * visible.
+ */
+function recheckOpenList(query: { state: { data: unknown; error: unknown } }): number | false {
+  if (query.state.data === undefined) return false;
+  const wait = query.state.error instanceof RpcError ? (query.state.error.retryAfterMs ?? 0) : 0;
+  return Math.max(APPROVALS_LIVE_RECHECK_MS, wait);
+}
+
+/**
+ * The pending requests for this session. `live` is for a screen that lists them for a decision
+ * (the Inbox): the list is read again while the page is visible and when it becomes visible again,
+ * so a request the server withdrew (its run cancelled, decided elsewhere) leaves and a new one
+ * appears without a reload. Other readers keep the app's defaults.
+ */
+export function useApprovals(enabled: boolean, { live = false }: { live?: boolean } = {}) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
@@ -353,6 +374,7 @@ export function useApprovals(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
+    ...(live ? { refetchInterval: recheckOpenList, refetchIntervalInBackground: false, refetchOnWindowFocus: true } : {}),
     queryFn: async (ctx) => listed(parseApprovalList, await transport.request("exec.approval.list", {}, readRequest(ctx))),
   });
   return withMore(query, queryKey);

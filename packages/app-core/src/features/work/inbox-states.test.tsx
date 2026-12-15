@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
-import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { scopeOf } from "../conversation/scope";
+import { APPROVALS_LIVE_RECHECK_MS } from "./hooks";
 import { reviewLinkState } from "./return-path";
 import { expectBlocked, renderScreen, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
@@ -111,6 +112,143 @@ describe("inbox never shows a false empty state", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    describe("follows the server while the inbox is open", () => {
+      let visibility: DocumentVisibilityState = "visible";
+      const setVisibility = (next: DocumentVisibilityState) => {
+        visibility = next;
+        act(() => {
+          document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+        });
+      };
+      beforeEach(() => {
+        visibility = "visible";
+        vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+      });
+      afterEach(() => {
+        setVisibility("visible");
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      });
+
+      it("shows a request that became pending on the server after the next timed read", async () => {
+        const server = { pending: [item("first")] };
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": () => server, "native_task.list": NO_TASKS } });
+        expect(await screen.findByText("Request first")).toBeTruthy();
+        expect(screen.getByRole("tab", { name: "Needs me 1" })).toBeTruthy();
+        server.pending = [item("first"), item("second")];
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(await screen.findByText("Request second")).toBeTruthy();
+        expect(screen.getByRole("tab", { name: "Needs me 2" })).toBeTruthy();
+      });
+
+      it("drops a request the server withdrew, such as one whose run was cancelled, after the next timed read", async () => {
+        const server = { pending: [item("cancelled")] };
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": () => server, "native_task.list": NO_TASKS } });
+        expect(await screen.findByText("Request cancelled")).toBeTruthy();
+        server.pending = [];
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        await waitFor(() => expect(screen.queryByText("Request cancelled")).toBeNull());
+        expect(screen.getByRole("tab", { name: "Needs me 0" })).toBeTruthy();
+        expect(screen.getByText("Nothing needs you")).toBeTruthy();
+      });
+
+      it("reads nothing on a timer while the page is hidden, and reads again when it is shown", async () => {
+        const server = { pending: [item("first")] };
+        const list = vi.fn(() => server);
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+        expect(await screen.findByText("Request first")).toBeTruthy();
+        const reads = list.mock.calls.length;
+        setVisibility("hidden");
+        server.pending = [item("first"), item("second")];
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3 * APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(list).toHaveBeenCalledTimes(reads);
+        expect(screen.queryByText("Request second")).toBeNull();
+        setVisibility("visible");
+        expect(await screen.findByText("Request second")).toBeTruthy();
+        expect(list).toHaveBeenCalledTimes(reads + 1);
+        expect(screen.getByRole("tab", { name: "Needs me 2" })).toBeTruthy();
+      });
+
+      it("keeps the explanation of a request no longer waiting open through a timed read", async () => {
+        // The timed read is held unanswered, so the screen is checked while it is under way.
+        let answer: (() => void) | undefined;
+        let held = false;
+        const list = vi.fn(() => (held ? new Promise((resolve) => (answer = () => resolve({ pending: [] }))) : { pending: [] }));
+        renderScreen(InboxScreen, {
+          path: "/inbox?review=gone",
+          state: reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE })),
+          handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS },
+        });
+        const dialog = await screen.findByRole("dialog", { name: "This request is no longer waiting" });
+        const close = within(dialog).getByRole("button", { name: "Close" });
+        close.focus();
+        const reads = list.mock.calls.length;
+        held = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(list.mock.calls.length).toBeGreaterThan(reads);
+        expect(screen.getByRole("dialog", { name: "This request is no longer waiting" })).toBe(dialog);
+        expect(document.activeElement).toBe(close);
+        expect(screen.queryByText("Checking with Dewee…")).toBeNull();
+        await act(async () => {
+          answer?.();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(screen.getByRole("dialog", { name: "This request is no longer waiting" })).toBe(dialog);
+        expect(document.activeElement).toBe(close);
+      });
+
+      it("keeps an open review and what was typed in it through a timed read", async () => {
+        const list = vi.fn(() => ({ pending: [item("open")] }));
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+        fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Deny…" }));
+        const reason = screen.getByLabelText("Reason (required)");
+        fireEvent.change(reason, { target: { value: "Not this week" } });
+        reason.focus();
+        const reads = list.mock.calls.length;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(list.mock.calls.length).toBeGreaterThan(reads);
+        expect(screen.getByLabelText("Reason (required)")).toBe(reason);
+        expect((reason as HTMLTextAreaElement).value).toBe("Not this week");
+        expect(document.activeElement).toBe(reason);
+      });
+
+      it("says a timed read failed rather than showing the old list as current, and recovers on the next one", async () => {
+        let down = false;
+        const list = vi.fn(() => {
+          if (down) throw new RpcError({ code: "UNAVAILABLE", message: "down", retryable: true });
+          return { pending: [item("first")] };
+        });
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+        expect(await screen.findByText("Request first")).toBeTruthy();
+        down = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS + 5_000);
+        });
+        expect(await screen.findByText("Couldn't load this")).toBeTruthy();
+        expect(screen.queryByText("Request first")).toBeNull();
+        expect(screen.getByRole("tab", { name: "Needs me" })).toBeTruthy();
+        down = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(await screen.findByText("Request first")).toBeTruthy();
+        expect(screen.queryByText("Couldn't load this")).toBeNull();
+        expect(screen.getByRole("tab", { name: "Needs me 1" })).toBeTruthy();
+      });
     });
   });
 
