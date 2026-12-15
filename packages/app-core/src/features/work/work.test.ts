@@ -5,7 +5,7 @@ import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./
 import { formatWhen } from "./format";
 import { stopOutcome } from "./hooks";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
-import { isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
+import { isActionableNow, isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
 import { parseTeamList, parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
 import { buildRunView } from "./timeline";
 import { toDate, WireError } from "./wire";
@@ -40,6 +40,19 @@ describe("approval parsing", () => {
     expect(parseApprovalList({ pending: [{ commandSummary: "x" }, null, row] })).toHaveLength(1);
     expect(() => parseApprovalList({ items: [] })).toThrow(WireError);
     expect(() => parseApprovalList(null)).toThrow(WireError);
+  });
+
+  it("can be decided only while not expired, not past its time and not refused by the server", () => {
+    const before = 1_700_000_000_000;
+    const parse = (over: Record<string, unknown>) => parseApprovalList({ pending: [{ ...row, ...over }] })[0]!;
+    expect(isActionableNow(parse({}), before)).toBe(true);
+    expect(parse({}).actionable).toBe(true);
+    expect(isActionableNow(parse({ actionable: true }), before)).toBe(true);
+    expect(isActionableNow(parse({ actionable: false }), before)).toBe(false);
+    expect(isActionableNow(parse({ expired: true }), before)).toBe(false);
+    expect(isActionableNow(parse({ status: "expired" }), before)).toBe(false);
+    expect(isActionableNow(parse({}), 1_700_000_600_000)).toBe(false);
+    expect(isActionableNow(parse({ expiresAt: undefined }), before)).toBe(true);
   });
 
   it("treats only resolved: true as a confirmed decision", () => {

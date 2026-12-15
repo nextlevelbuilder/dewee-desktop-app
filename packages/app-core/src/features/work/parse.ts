@@ -74,6 +74,11 @@ export interface Approval {
   canDecide: boolean;
   /** The server says the request expired (its own clock, not this device's). */
   expired: boolean;
+  /**
+   * False when the server says nobody can decide the request any more (`actionable: false`).
+   * Absent means the server did not say, and expiry alone decides.
+   */
+  actionable: boolean;
   /** Why the agent asks, in its own words, when it said. */
   requestReason?: string;
   /** What the agent says the command will change, when it said. */
@@ -135,10 +140,21 @@ export function parseApproval(v: unknown): Approval | null {
     commandHash: str(r.commandHash),
     canDecide: r.canDecide !== false,
     expired: r.expired === true || r.status === "expired",
+    actionable: r.actionable !== false,
     requestReason: opt(r.requestReason),
     expectedEffects: opt(r.expectedEffects),
     requesterUserId: opt(r.requesterUserId),
   };
+}
+
+/**
+ * Whether a request can still be decided at `now`: the server has not expired it or said it can
+ * no longer be acted on, and its expiry time has not passed on this device. A list read with
+ * `status=pending` can still hold requests that ran out of time, which the server reports as
+ * expired; those are not waiting for anyone.
+ */
+export function isActionableNow(a: Pick<Approval, "expired" | "actionable" | "expiresAt">, now: number): boolean {
+  return !a.expired && a.actionable && !(a.expiresAt && a.expiresAt.getTime() <= now);
 }
 
 export function parseApprovalList(payload: unknown): Approval[] {

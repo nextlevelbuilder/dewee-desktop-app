@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
+import { useActionableApprovals } from "../../features/work/clock";
 import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
@@ -40,6 +41,10 @@ export default function InboxScreen() {
   const approvalsOn = canQuery(useAvailability("approvals"));
   const tasksOn = canQuery(useAvailability("tasks"));
   const approvals = useApprovals(approvalsOn);
+  // Needs me lists and counts only the requests that can still be decided. A request that ran
+  // out of time leaves the list, as the detail promises; a review link to it still opens it, from
+  // the full list, to say it expired.
+  const actionable = useActionableApprovals(approvals.data);
   const tasks = useNativeTasks(tasksOn);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
@@ -218,7 +223,7 @@ export default function InboxScreen() {
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
-  const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
+  const needsCount = actionable.length + split.needsMe.length + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   // A source whose failure is held on screen during a retry is failed, not loading.
   const approvalsLoading = approvalsOn && approvals.isPending && !approvalsShown.failed;
@@ -336,7 +341,7 @@ export default function InboxScreen() {
                   next={<ChatLink />}
                 />
               ) : (
-                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
+                actionable.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
               {tasksLoading ? (
                 <Skeleton lines={2} />
