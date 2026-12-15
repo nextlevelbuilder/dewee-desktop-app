@@ -18,3 +18,4 @@ export * from "./signed-out-transport";
 export * from "./transport";
 export * from "./work-relay";
 export * from "./work-routes";
+export * from "./workspace-search";

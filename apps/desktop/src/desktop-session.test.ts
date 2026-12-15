@@ -1,7 +1,7 @@
 import { SignInFailure } from "@dewee/app-core";
 import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
-import { createDesktopChat } from "./desktop-chat";
+import { createDesktopChat, DESKTOP_CHAT_METHODS } from "./desktop-chat";
 import { createDesktopFileOpener } from "./desktop-file-opener";
 import {
   type ClientRelay,
@@ -448,6 +448,11 @@ describe("desktop session", () => {
       "knowledge search",
       "client_knowledge_search",
       (relay, signal) => relay.knowledgeSearch({ workspaceId: "ws_acme", query: "returns" }, { signal }),
+    ],
+    [
+      "workspace search",
+      "client_workspace_search",
+      (relay, signal) => relay.workspaceSearch({ workspaceId: "ws_acme", q: "returns" }, { signal }),
     ],
     ["activity", "client_activity", (relay, signal) => relay.activity({ workspaceId: "ws_acme" }, { signal })],
     ["connectors", "client_connectors", (relay, signal) => relay.connectors("ws_acme", { signal })],
@@ -941,6 +946,75 @@ describe("desktop chat over the relay", () => {
     expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
     if (error.code === "RATE_LIMITED") expect(err).toMatchObject({ retryAfterMs: 7000 });
     expect(host.calls.filter((c) => c.command === "client_knowledge_search")).toHaveLength(1);
+  });
+
+  it("runs the workspace search through the host with the checked body, sent once", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_workspace_search: () => ({
+        sections: [
+          {
+            scope: "team_tasks",
+            status: "ok",
+            total: 1,
+            total_capped: false,
+            next_cursor: "c2",
+            results: [{ id: "tt1", kind: "team_task", title: [{ text: "Báo giá", match: true }], open: { team_id: "team-1" } }, { id: 7 }],
+          },
+        ],
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("search.query", { q: "  bao gia ", scopes: ["team_tasks"] })).toEqual({
+      sections: [
+        {
+          scope: "team_tasks",
+          status: "ok",
+          total: 1,
+          totalCapped: false,
+          nextCursor: "c2",
+          results: [{ id: "tt1", kind: "team_task", title: [{ text: "Báo giá", match: true }], open: { team_id: "team-1" } }, null],
+        },
+      ],
+    });
+    await transport.request("search.query", { q: "bao gia", scopes: ["team_tasks"], cursor: "c2" });
+    const sent = host.calls.filter((c) => c.command === "client_workspace_search").map((c) => c.args?.request);
+    expect(sent).toEqual([
+      { workspaceId: "ws_acme", q: "bao gia", scopes: ["team_tasks"] },
+      { workspaceId: "ws_acme", q: "bao gia", scopes: ["team_tasks"], cursor: "c2" },
+    ]);
+    expect(DESKTOP_CHAT_METHODS.has("search.query")).toBe(true);
+  });
+
+  it("refuses a workspace search outside the relay's rule before asking the host", async () => {
+    const host = fakeHost({ auth_session: ready(), client_workspace_search: () => ({ sections: [] }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [undefined, { q: "a" }, { q: "ab", scopes: ["messages"] }, { q: "ab", cursor: "c" }, { q: "ab", limit: 51 }]) {
+      await expect(transport.request("search.query", params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command === "client_workspace_search")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+    [
+      {
+        code: "RATE_LIMITED",
+        message: "Slow down.",
+        retryable: true,
+        retryAfterMs: 7000,
+        details: { relay_code: "rate_limited", status: 429 },
+      },
+      "rate-limited",
+    ],
+  ])("hands a workspace search failure %j to the screen as %s, asking the host once", async (error, kind) => {
+    const host = fakeHost({ auth_session: ready(), client_workspace_search: reject(error) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const err = await transport.request("search.query", { q: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+    expect(host.calls.filter((c) => c.command === "client_workspace_search")).toHaveLength(1);
   });
 
   it("keeps the Knowledge screen gated when the sign-in was not granted the knowledge scope", async () => {

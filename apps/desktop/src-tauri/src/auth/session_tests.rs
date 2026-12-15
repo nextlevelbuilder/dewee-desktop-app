@@ -1537,6 +1537,126 @@ async fn the_knowledge_search_keeps_the_servers_refusals_and_is_sent_once() {
     assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
 }
 
+fn workspace_search_request(value: Value) -> crate::auth::search::WorkspaceSearchRequest {
+    serde_json::from_value(value).expect("request shape")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_workspace_search_sends_one_checked_body() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let found = h
+        .manager
+        .workspace_search(
+            &workspace_search_request(json!({
+                "workspaceId": "ws_acme",
+                "q": " Đà Nẵng\u{3000}",
+                "scopes": ["agents", "tasks"],
+                "limit": 5
+            })),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(found["sections"][0]["scope"], json!("tasks"));
+    assert_eq!(found["sections"][1]["scope"], json!("agents"));
+    h.manager
+        .workspace_search(
+            &workspace_search_request(json!({
+                "workspaceId": "ws_acme",
+                "q": "bao gia",
+                "scopes": ["team_tasks"],
+                "cursor": "c1"
+            })),
+            None,
+        )
+        .await
+        .unwrap();
+    let path = "/api/client/v1/workspaces/ws_acme/search".to_string();
+    assert_eq!(
+        h.server.with(|s| s.workspace_searches.clone()),
+        vec![
+            (
+                path.clone(),
+                json!({ "q": "Đà Nẵng", "scopes": ["tasks", "agents"], "limit": 5 })
+            ),
+            (
+                path,
+                json!({ "q": "bao gia", "scopes": ["team_tasks"], "cursor": "c1" })
+            ),
+        ]
+    );
+    // Refused before any request: nothing more reaches the server.
+    let bad = h
+        .manager
+        .workspace_search(
+            &workspace_search_request(json!({ "workspaceId": "ws_acme", "q": "a" })),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, "INVALID_REQUEST");
+    assert_eq!(h.server.with(|s| s.workspace_searches.len()), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_workspace_search_keeps_a_rate_limit_and_is_sent_once() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.rate_limited = true);
+    let calls = h.server.with(|s| s.calls.len());
+    let limited = h
+        .manager
+        .workspace_search(
+            &workspace_search_request(json!({ "workspaceId": "ws_acme", "q": "returns" })),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(limited.code, "RATE_LIMITED");
+    assert_eq!(
+        limited.details,
+        Some(json!({ "relay_code": "rate_limited", "status": 429 }))
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
+    for (meta, asked) in [
+        (None, false),
+        (
+            Some(json!({ "contract_version": "2026-12-15", "supports": { "chat_files": true } })),
+            false,
+        ),
+        (
+            Some(json!({ "supports": { "workspace_search": false } })),
+            true,
+        ),
+        (
+            Some(json!({ "supports": { "workspace_search": true } })),
+            true,
+        ),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server.with(|s| s.meta = meta.clone());
+        h.sign_in().await;
+        let base = "workspaces chat computer work usage knowledge activity connectors";
+        let expected = if asked {
+            format!("{base} search")
+        } else {
+            base.to_string()
+        };
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{meta:?}"
+        );
+        // The server check carries no token.
+        assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    }
+}
+
 fn activity() -> ActivityRequest {
     ActivityRequest {
         workspace_id: "ws_acme".into(),
@@ -4085,9 +4205,13 @@ async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(h.opened.lock().unwrap().len(), 1, "the browser opened");
+    // The preflight, then the server check that decides whether the search scope is asked for.
     assert_eq!(
         server.requests(),
-        vec!["GET /api/client/v1/me HTTP/1.1".to_string()]
+        vec![
+            "GET /api/client/v1/me HTTP/1.1".to_string(),
+            "GET /api/client/v1/meta HTTP/1.1".to_string()
+        ]
     );
     begun.abort();
 }

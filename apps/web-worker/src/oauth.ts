@@ -12,6 +12,12 @@ export const CLIENT_ID = "dewee-chat-web";
  * works either way.
  */
 export const SCOPE = "workspaces chat work usage knowledge activity connectors";
+/**
+ * `SCOPE` and `search`, the workspace search's scope, which is a route group scope as well. A
+ * server that does not know a scope refuses the whole sign-in naming it, so this is asked only of a
+ * server whose check says it knows workspace search (`serverKnowsSearchScope`).
+ */
+export const SCOPE_WITH_SEARCH = `${SCOPE} search`;
 export const CALLBACK_PATH = "/bff/auth/callback";
 export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */
@@ -127,7 +133,7 @@ export async function pkceChallenge(verifier: string): Promise<string> {
   return base64url(new Uint8Array(digest));
 }
 
-export function authorizeUrl(issuer: string, redirectUri: string, state: string, challenge: string): string {
+export function authorizeUrl(issuer: string, redirectUri: string, state: string, challenge: string, scope = SCOPE): string {
   const url = new URL("/oauth/client/authorize", issuer);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("client_id", CLIENT_ID);
@@ -135,7 +141,7 @@ export function authorizeUrl(issuer: string, redirectUri: string, state: string,
   url.searchParams.set("code_challenge", challenge);
   url.searchParams.set("code_challenge_method", "S256");
   url.searchParams.set("state", state);
-  url.searchParams.set("scope", SCOPE);
+  url.searchParams.set("scope", scope);
   return url.toString();
 }
 

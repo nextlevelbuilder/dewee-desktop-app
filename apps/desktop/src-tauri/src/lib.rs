@@ -262,6 +262,7 @@ pub fn run() {
             auth_commands::client_knowledge_document,
             auth_commands::client_knowledge_entities,
             auth_commands::client_knowledge_search,
+            auth_commands::client_workspace_search,
             auth_commands::client_activity,
             auth_commands::client_connectors,
             auth_commands::client_connector,

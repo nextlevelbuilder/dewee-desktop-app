@@ -357,6 +357,28 @@ describe("sign-in", () => {
     expect(login).toContain("Path=/");
   });
 
+  it.each([
+    ["knows workspace search, switched on", () => Response.json({ supports: { workspace_search: true } }), true],
+    ["knows workspace search, switched off", () => Response.json({ supports: { workspace_search: false } }), true],
+    ["an older server without it", () => Response.json({ contract_version: "2026-12-15", supports: { chat_files: true } }), false],
+    ["no server check (404)", () => new Response("Not Found", { status: 404 }), false],
+    ["a failing server check", () => new Response("down", { status: 503 }), false],
+  ])("asks for the search scope only from a server whose check knows it: %s", async (_label, meta, asked) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", meta);
+    const res = await handle(req("/bff/auth/login"), h.deps);
+    expect(res.status).toBe(302);
+    const scope = new URL(res.headers.get("location")!).searchParams.get("scope");
+    expect(scope).toBe(
+      asked
+        ? "workspaces chat work usage knowledge activity connectors search"
+        : "workspaces chat work usage knowledge activity connectors",
+    );
+    const check = h.upstream.callsTo("/api/client/v1/meta");
+    expect(check).toHaveLength(1);
+    expect(check[0]?.headers.get("authorization")).toBeNull();
+  });
+
   it("refuses a sign-in started from another site", async () => {
     const res = await handle(req("/bff/auth/login", { headers: { "sec-fetch-site": "cross-site" } }), createHarness().deps);
     expect(res.status).toBe(403);
@@ -861,6 +883,7 @@ describe("the account a state-changing request acts for", () => {
     ["stream", "/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi", session_key: "k" }],
     ["abort", "/bff/api/workspaces/ws_1/chat/abort", { session_key: "k" }],
     ["knowledge search", "/bff/api/workspaces/ws_1/knowledge/search", { query: "returns" }],
+    ["workspace search", "/bff/api/workspaces/ws_1/search", { q: "returns" }],
     ["logout", "/bff/auth/logout", {}],
   ];
 
@@ -878,6 +901,7 @@ describe("the account a state-changing request acts for", () => {
       );
     }
     h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/knowledge/search", () => Response.json({ results: [] }));
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/search", () => Response.json({ sections: [] }));
     const a = await signIn(h);
     expect((await handle(postJson("/bff/auth/logout", {}, a), h.deps)).status).toBe(200);
     h.upstream.routes.set("GET /api/client/v1/me", () =>
@@ -1604,6 +1628,125 @@ describe("relay allowlist", () => {
     });
   });
 
+  describe("workspace search (a POST read across knowledge, tasks, team tasks and agents)", () => {
+    const SEARCH = "/bff/api/workspaces/ws_1/search";
+    const UPSTREAM = "/api/client/v1/workspaces/ws_1/search";
+    const answer = {
+      sections: [
+        {
+          scope: "tasks",
+          status: "ok",
+          total: 1,
+          total_capped: false,
+          results: [{ id: "t1", kind: "task", title: [{ text: "Báo giá", match: true }], updated_at: "2026-12-15T08:00:00Z" }],
+        },
+      ],
+    };
+
+    async function searching() {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json(answer));
+      const c = await signIn(h);
+      return { h, c, before: h.upstream.calls.length };
+    }
+    const post = (c: { session: string; csrf: string }, raw: string, headers: Record<string, string> = {}) =>
+      req(SEARCH, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+        body: raw,
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+
+    it("forwards a checked body, built again (q normalized and trimmed, scopes in order), as one POST", async () => {
+      const { h, c } = await searching();
+      const res = await handle(
+        post(c, JSON.stringify({ q: `  ${"Đà Nẵng".normalize("NFD")}\u3000`, scopes: ["agents", "tasks"], limit: 5 })),
+        h.deps,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual(answer);
+      expect((await handle(post(c, JSON.stringify({ q: "bao gia", scopes: ["team_tasks"], cursor: "c1" })), h.deps)).status).toBe(200);
+      expect((await handle(post(c, JSON.stringify({ q: "ab" })), h.deps)).status).toBe(200);
+      const calls = h.upstream.callsTo(UPSTREAM);
+      expect(calls.map((call) => [call.method, call.path])).toEqual([
+        ["POST", UPSTREAM],
+        ["POST", UPSTREAM],
+        ["POST", UPSTREAM],
+      ]);
+      expect(calls.map((call) => call.body)).toEqual([
+        { q: "Đà Nẵng", scopes: ["tasks", "agents"], limit: 5 },
+        { q: "bao gia", scopes: ["team_tasks"], cursor: "c1" },
+        { q: "ab" },
+      ]);
+    });
+
+    it.each([
+      ["GET", 405],
+      ["PUT", 405],
+      ["DELETE", 405],
+    ])("answers %s with %i", async (method, status) => {
+      const { h, c, before } = await searching();
+      const asked = post(c, "");
+      const res = await handle(new Request(asked.url, { method, headers: asked.headers }), h.deps);
+      expect(res.status).toBe(status);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      ["not an object", "[]"],
+      ["null", "null"],
+      ["not JSON", "{q:"],
+      ["an empty object", "{}"],
+      ["an unknown key", JSON.stringify({ q: "ab", query: "ab" })],
+      ["a one-character query", JSON.stringify({ q: " a " })],
+      ["201 code points", JSON.stringify({ q: "😀".repeat(201) })],
+      ["a lone surrogate", '{"q":"ab\\ud800"}'],
+      ["an unknown scope", JSON.stringify({ q: "ab", scopes: ["messages"] })],
+      ["a repeated scope", JSON.stringify({ q: "ab", scopes: ["tasks", "tasks"] })],
+      ["no scopes", JSON.stringify({ q: "ab", scopes: [] })],
+      ["a null limit", JSON.stringify({ q: "ab", limit: null })],
+      ["a limit of 51", JSON.stringify({ q: "ab", limit: 51 })],
+      ["a cursor without one scope", JSON.stringify({ q: "ab", cursor: "c1" })],
+      ["a cursor with two scopes", JSON.stringify({ q: "ab", scopes: ["tasks", "agents"], cursor: "c1" })],
+      ["a cursor of 513 characters", JSON.stringify({ q: "ab", scopes: ["tasks"], cursor: "x".repeat(513) })],
+    ])("refuses %s with 400 before any upstream call", async (_what, raw) => {
+      const { h, c, before } = await searching();
+      const res = await handle(post(c, raw), h.deps);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("invalid_request");
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("refuses a query string and a body over 8 KiB, and keeps the origin and CSRF checks", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ q: "ab" });
+      const asked = post(c, body);
+      expect((await handle(new Request(`${asked.url}?q=ab`, asked), h.deps)).status).toBe(400);
+      expect((await handle(post(c, JSON.stringify({ q: `${" ".repeat(8 * 1024)}ab` })), h.deps)).status).toBe(413);
+      const forged: Record<string, string>[] = [{ origin: "https://evil.example" }, { [CSRF_HEADER]: "forged" }];
+      for (const headers of forged) {
+        expect((await handle(post(c, body, headers), h.deps)).status, JSON.stringify(headers)).toBe(403);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      [403, "scope_required"],
+      [403, "forbidden"],
+      [404, "client_unavailable"],
+      [429, "rate_limited"],
+      [502, "upstream_unavailable"],
+    ])("relays the search's %i %s as the server's own answer, sent once", async (status, relay) => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json({ error: { code: relay, message: "No." } }, { status }));
+      const res = await handle(post(c, JSON.stringify({ q: "ab" })), h.deps);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+  });
+
   describe("connector reconnect (the one POST of the connectors group)", () => {
     const RECONNECT = `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`;
     const UPSTREAM = `/api/client/v1/workspaces/ws_1/connectors/${MCP}/reconnect`;
@@ -1763,16 +1906,19 @@ describe("relay allowlist", () => {
 
     describe("on the console origin the server advertises (`console_origin` in GET /meta)", () => {
       const META = "/api/client/v1/meta";
+      /** The server checks read after the sign-in (which reads one for its scope). */
+      const metaSince = (h: ReturnType<typeof createHarness>, before: number) =>
+        h.upstream.calls.slice(before).filter((call) => call.path.split("?")[0] === META);
       const CONSOLE = "https://console.example";
       const ON_CONSOLE = `${CONSOLE}/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
 
       it("passes on a link on the console origin, reading the server check once with no credential", async () => {
-        const { h, c } = await reconnecting(() => Response.json({ handoff_url: ON_CONSOLE, expires_at: AT }));
+        const { h, c, before } = await reconnecting(() => Response.json({ handoff_url: ON_CONSOLE, expires_at: AT }));
         h.upstream.routes.set(`GET ${META}`, () => Response.json({ contract_version: "2026-12-03", console_origin: CONSOLE }));
         const res = await handle(post(c), h.deps);
         expect(res.status).toBe(200);
         expect(await res.json()).toEqual({ handoff_url: ON_CONSOLE, expires_at: AT });
-        const meta = h.upstream.callsTo(META);
+        const meta = metaSince(h, before);
         expect(meta).toHaveLength(1);
         expect(meta[0]?.headers.get("authorization")).toBeNull();
         expect(meta[0]?.headers.get("cookie")).toBeNull();
@@ -1781,10 +1927,10 @@ describe("relay allowlist", () => {
       });
 
       it("does not read the server check for a link on the sign-in origin", async () => {
-        const { h, c } = await reconnecting();
+        const { h, c, before } = await reconnecting();
         h.upstream.routes.set(`GET ${META}`, () => Response.json({ console_origin: CONSOLE }));
         expect((await handle(post(c), h.deps)).status).toBe(200);
-        expect(h.upstream.callsTo(META)).toHaveLength(0);
+        expect(metaSince(h, before)).toHaveLength(0);
       });
 
       it.each([
@@ -1816,10 +1962,10 @@ describe("relay allowlist", () => {
         ["with user info", "https://user@console.example/x", AT],
         ["with a malformed expiry", ON_CONSOLE, ""],
       ])("does not read the server check for a link no console origin could pass: %s", async (_what, link, expires_at) => {
-        const { h, c } = await reconnecting(() => Response.json({ handoff_url: link, expires_at }));
+        const { h, c, before } = await reconnecting(() => Response.json({ handoff_url: link, expires_at }));
         h.upstream.routes.set(`GET ${META}`, () => Response.json({ console_origin: CONSOLE }));
         expect((await handle(post(c), h.deps)).status).toBe(502);
-        expect(h.upstream.callsTo(META)).toHaveLength(0);
+        expect(metaSince(h, before)).toHaveLength(0);
       });
 
       it.each([

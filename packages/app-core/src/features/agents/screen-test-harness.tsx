@@ -7,7 +7,9 @@ import {
   createPreferences,
   DEMO_CAPABILITIES,
   Emitter,
+  type FeatureId,
   type FixtureHandler,
+  type GateReason,
   type Locale,
   memoryStorage,
   RpcError,
@@ -41,6 +43,7 @@ export function renderScreen(
     route = "*",
     wrap = (t) => t,
     capabilities = DEMO_CAPABILITIES,
+    reasons,
     openExternal = () => {},
     locale = "en",
   }: {
@@ -51,6 +54,8 @@ export function renderScreen(
     demo?: boolean;
     /** The capability map the screen reads; the demo map unless a test needs an id `live`. */
     capabilities?: CapabilityMap;
+    /** Why a feature of `capabilities` is not live, as a server-read map says; a fixed map says nothing. */
+    reasons?: Partial<Record<FeatureId, GateReason>>;
     handlers?: Handlers;
     path?: string;
     route?: string;
@@ -72,7 +77,7 @@ export function renderScreen(
     platform: "web",
     demo,
     transport: wrap(transport),
-    capabilities: createCapabilities(capabilities),
+    capabilities: reasons ? { ...createCapabilities(capabilities), reason: (id) => reasons[id] } : createCapabilities(capabilities),
     preferences: createPreferences(memoryStorage(), locale),
     openExternal,
   };

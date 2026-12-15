@@ -146,6 +146,15 @@ export interface ClientRelay {
    */
   knowledgeSearch(request: { workspaceId: string; query: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   /**
+   * The workspace search, a read the server takes as a POST: `q` 2 to 200 characters once trimmed,
+   * `scopes` known sections each once, `limit` 1 to 50 and `cursor` with exactly one scope, when
+   * sent (the host checks them again). Sent once; the server's JSON, unchanged.
+   */
+  workspaceSearch(
+    request: { workspaceId: string; q: string; scopes?: string[]; limit?: number; cursor?: string },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  /**
    * The activity group's read: one page of the workspace activity feed (`from`/`to` a date or
    * RFC 3339 time, `outcome` succeeded, failed, denied or unknown, `actor`, `action`, the
    * server's opaque `cursor`, `limit` 1 to 100). The server's JSON, unchanged.
@@ -586,6 +595,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     knowledgeDocument: (request, options) => read("client_knowledge_document", { request }, options?.signal),
     knowledgeEntities: (request, options) => read("client_knowledge_entities", { request }, options?.signal),
     knowledgeSearch: (request, options) => read("client_knowledge_search", { request }, options?.signal),
+    workspaceSearch: (request, options) => read("client_workspace_search", { request }, options?.signal),
     activity: (request, options) => read("client_activity", { request }, options?.signal),
     connectors: (workspaceId, options) => read("client_connectors", { workspaceId }, options?.signal),
     connector: (request, options) => read("client_connector", { request }, options?.signal),

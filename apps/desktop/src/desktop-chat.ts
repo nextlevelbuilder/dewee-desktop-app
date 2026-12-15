@@ -42,6 +42,7 @@ import {
   mapSessionsPage,
   mapTraceDetail,
   mapUsageCaps,
+  mapWorkspaceSearch,
   mapWorkTeams,
   mapWorkTeamTask,
   mapWorkTeamTasks,
@@ -65,6 +66,7 @@ import {
   translate,
   uploadOfParams,
   usageSummaryQuery,
+  workspaceSearchOf,
   workTaskIdOf,
   workTeamIdOf,
 } from "@dewee/core";
@@ -83,6 +85,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "knowledge.documents.list",
   "knowledge.documents.get",
   "knowledge.documents.search",
+  "search.query",
   "activity.list",
   "connectors.list",
   "connectors.reconnect",
@@ -418,6 +421,12 @@ export function createDesktopChat(
         case "knowledge.documents.search": {
           const body = knowledgeSearchOf(raw);
           return mapKnowledgeSearch(await relay.knowledgeSearch({ workspaceId: await workspace(signal), ...body }, { signal })) as T;
+        }
+        // The workspace search: the normalized body is checked here first, and the host checks it
+        // again. Sent once; a failed search is never sent again from here.
+        case "search.query": {
+          const body = workspaceSearchOf(raw);
+          return mapWorkspaceSearch(await relay.workspaceSearch({ workspaceId: await workspace(signal), ...body }, { signal })) as T;
         }
         // The Audit log and the Connectors screen. Params are checked here first, and the host
         // checks them again.

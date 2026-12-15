@@ -34,6 +34,7 @@ import {
   TIMELINE_QUERY,
   workQuery,
 } from "@dewee/core/work-routes";
+import { SEARCH_BODY_MAX, workspaceSearchBody } from "@dewee/core/workspace-search";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
@@ -466,6 +467,22 @@ export async function resolveOperation(request: Request, path: string, search: U
     const body = knowledgeSearchBody(raw);
     if (!body) return badRequest();
     return { name: "knowledge.search", method: "POST", upstreamPath: `${base}/knowledge/search`, body: { ...body }, stream: false };
+  }
+
+  // The workspace search: one read across knowledge, the person's own tasks, team tasks and
+  // agents, served as a POST so the query stays out of URLs and logs. Its body is read up to
+  // `SEARCH_BODY_MAX` bytes (the upstream's own cap), checked under the one rule every host applies
+  // (`workspaceSearchBody`: `{q, scopes?, limit?, cursor?}` and nothing else) and built again, so
+  // nothing is forwarded as sent. The upstream decides every section from this sign-in's scopes and
+  // the member's permissions. The session, origin and CSRF checks of every POST apply to it as well.
+  if (tail === "search") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, SEARCH_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = workspaceSearchBody(raw);
+    if (!body) return badRequest();
+    return { name: "search", method: "POST", upstreamPath: `${base}/search`, body: { ...body }, stream: false };
   }
 
   // The activity group: the workspace activity feed and the trace behind one of its rows, both
