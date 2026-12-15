@@ -456,6 +456,42 @@ label.cv-off {
   color: var(--accent-ink);
   text-decoration: underline;
 }
+/* An agent's file link: a button that reads as a link, with a file icon; its path is never shown. */
+.md .md-file {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent-ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.md .md-file svg {
+  align-self: center;
+  flex: none;
+}
+.md .md-file[aria-busy="true"] {
+  cursor: progress;
+  opacity: 0.7;
+}
+.md .md-file:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.md-file-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.md-file-status:empty {
+  margin: 0;
+}
 /* Files a history turn holds that this app cannot preview yet: a named card, not an image. */
 .cv-shared {
   list-style: none;
