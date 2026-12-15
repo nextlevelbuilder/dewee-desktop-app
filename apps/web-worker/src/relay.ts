@@ -6,6 +6,7 @@
  * Anything not in this table is refused before a token is even loaded.
  */
 
+import { FILE_OPEN_BODY_MAX, isAgentFilePath } from "@dewee/core/chat-file";
 import {
   MAX_MEDIA_BYTES,
   MAX_MEDIA_FILENAME,
@@ -14,7 +15,6 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
-import { FILE_OPEN_BODY_MAX, isAgentFilePath } from "@dewee/core/chat-file";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";

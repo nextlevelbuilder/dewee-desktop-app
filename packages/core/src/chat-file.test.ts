@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import vectors from "../../../contracts/chat-file/path-vectors.json";
+import { DEMO_CAPABILITIES } from "./capabilities";
 import {
   agentFileBaseName,
   attachmentDisposition,
@@ -12,7 +13,6 @@ import {
   servedFileType,
 } from "./chat-file";
 import { chatFileOpenBody, chatFileOpenOf } from "./client-relay";
-import { DEMO_CAPABILITIES } from "./capabilities";
 import { parseCapabilityRead, resolveFeature, SERVER_ENTRIES } from "./server-capabilities";
 import { ClientError, NoAnswerError, RpcError } from "./transport";
 
@@ -73,7 +73,16 @@ describe("served file types", () => {
   });
 
   it("serves everything else, html and svg above all, as bytes to save", () => {
-    for (const type of ["text/html", "image/svg+xml", "application/xhtml+xml", "text/javascript", "image/png-evil", "text/plainx", "", null])
+    for (const type of [
+      "text/html",
+      "image/svg+xml",
+      "application/xhtml+xml",
+      "text/javascript",
+      "image/png-evil",
+      "text/plainx",
+      "",
+      null,
+    ])
       expect(servedFileType(type)).toBe(DOWNLOAD_TYPE);
     expect(isPassiveFileType(DOWNLOAD_TYPE)).toBe(false);
     expect(isPassiveFileType("text/plain; charset=utf-8")).toBe(true);
@@ -84,7 +93,7 @@ describe("served file types", () => {
     expect(dispositionFileName(`attachment; filename="a.pdf"; filename*=UTF-8''b%C3%A1o.pdf`, "x")).toBe("báo.pdf");
     expect(dispositionFileName(`attachment; filename="../../etc/passwd"`, "x")).toBe("passwd");
     expect(dispositionFileName(null, "fallback.txt")).toBe("fallback.txt");
-    expect(attachmentDisposition("báo \"x\".pdf")).toBe(`attachment; filename="b_o _x_.pdf"; filename*=UTF-8''b%C3%A1o%20%22x%22.pdf`);
+    expect(attachmentDisposition('báo "x".pdf')).toBe(`attachment; filename="b_o _x_.pdf"; filename*=UTF-8''b%C3%A1o%20%22x%22.pdf`);
     expect(attachmentDisposition("a\r\nset-cookie: x")).not.toMatch(/[\r\n]/);
   });
 });

@@ -463,9 +463,7 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     redirect: "manual",
     // A stream runs as long as the answer; it ends when either side closes it. A file's bytes
     // still arrive after its headers, so the deadline covers the whole download.
-    signal: op.stream
-      ? undefined
-      : (deadline?.signal ?? AbortSignal.timeout(op.kind === "file" ? FILE_TIMEOUT_MS : RELAY_TIMEOUT_MS)),
+    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(op.kind === "file" ? FILE_TIMEOUT_MS : RELAY_TIMEOUT_MS)),
   };
   if (op.uploadBody) init.duplex = "half";
   try {
