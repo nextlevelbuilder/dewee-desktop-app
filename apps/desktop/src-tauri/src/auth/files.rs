@@ -10,6 +10,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
@@ -231,10 +232,114 @@ pub fn account_folder(cache_root: &Path, account_id: &str) -> PathBuf {
     cache_root.join(FOLDER).join(name)
 }
 
+/// Numbers the partial files of one process, so two opens at once never share one.
+static PARTIAL: AtomicU64 = AtomicU64::new(0);
+
+/// A file saved by `save`.
+#[derive(Debug)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// Why the file could not be marked as downloaded (`mark_downloaded`), if it could not:
+    /// for the log, as the file is still given to the person.
+    pub unmarked: Option<io::Error>,
+}
+
 /// Saves `bytes` in `dir` under `name`, or `name (2)`, `name (3)`… when that is taken: never
-/// over another file. Written whole to a hidden partial file first, then renamed into place.
-pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+/// over another file. Written whole and synced to a partial file first (a dot name no saved
+/// name has, as `safe_file_name` trims leading dots), marked as downloaded from the internet
+/// (`mark_downloaded`, best effort), then linked under its name and the partial removed: the
+/// mark is on the file before it has a name anyone can open, and a crash midway leaves no
+/// truncated file under a real name, only a partial cleared with the account's other files.
+pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<Saved> {
     fs::create_dir_all(dir)?;
+    let partial = dir.join(format!(
+        ".partial-{}-{}",
+        std::process::id(),
+        PARTIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let saved = written.and_then(|()| {
+        let unmarked = mark_downloaded(&partial).err();
+        link_free_name(dir, name, &partial).map(|path| Saved { path, unmarked })
+    });
+    let _ = fs::remove_file(&partial);
+    saved
+}
+
+/// What Windows reads as a file downloaded from the internet: zone 3, the Internet zone.
+#[cfg(windows)]
+const ZONE_IDENTIFIER: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// Marks a file an agent supplied as downloaded from the internet, as a browser marks a
+/// download, so the system checks it before it runs and opens a document in its protected
+/// mode. On Windows the mark of the web: a `Zone.Identifier` stream naming the Internet zone
+/// (SmartScreen, Office Protected View). On macOS the `com.apple.quarantine` attribute with the
+/// download flag alone (Gatekeeper). Other
+/// systems have no such mark; nothing is written there. Both marks belong to the file, not its
+/// name, so they hold under every link to it.
+#[cfg(windows)]
+pub fn mark_downloaded(path: &Path) -> io::Result<()> {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    fs::write(stream, ZONE_IDENTIFIER)
+}
+
+/// See the Windows `mark_downloaded`.
+#[cfg(target_os = "macos")]
+pub fn mark_downloaded(path: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let value = quarantine_value(std::time::SystemTime::now());
+    // SAFETY: both strings are NUL-terminated and live across the call; `value` is read for
+    // exactly its length.
+    let done = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            QUARANTINE.as_ptr().cast(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// See the Windows `mark_downloaded`.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn mark_downloaded(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// The quarantine attribute's name, NUL-terminated.
+#[cfg(target_os = "macos")]
+const QUARANTINE: &[u8] = b"com.apple.quarantine\0";
+
+/// The quarantine value: the download flag alone (`0x0001`, `QTN_FLAG_DOWNLOAD`), no flag a
+/// later approval or assessment would add, then the time in hex seconds and the agent that
+/// saved it.
+#[cfg(target_os = "macos")]
+fn quarantine_value(now: std::time::SystemTime) -> String {
+    let seconds = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    format!("0001;{seconds:08x};Dewee;")
+}
+
+/// Links `partial` under `name` in `dir`, or the first free `name (n)`. A link is never made
+/// over an existing file, so a name taken meanwhile is skipped, not replaced.
+fn link_free_name(dir: &Path, name: &str, partial: &Path) -> io::Result<PathBuf> {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
@@ -245,21 +350,8 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
         } else {
             dir.join(format!("{stem} ({n}){ext}"))
         };
-        // Reserve the name, so a second open of the same file never takes it meanwhile.
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(mut file) => {
-                let written = file.write_all(bytes).and_then(|()| file.sync_all());
-                if let Err(error) = written {
-                    drop(file);
-                    let _ = fs::remove_file(&candidate);
-                    return Err(error);
-                }
-                return Ok(candidate);
-            }
+        match fs::hard_link(partial, &candidate) {
+            Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -433,12 +525,19 @@ mod tests {
         assert!(dir.starts_with(root.join(FOLDER)));
         assert!(!dir.to_string_lossy().contains("account-1"));
         assert_ne!(dir, account_folder(&root, "account-2"));
-        let first = save(&dir, "q3.pdf", b"one").unwrap();
-        let second = save(&dir, "q3.pdf", b"two").unwrap();
+        let first = save(&dir, "q3.pdf", b"one").unwrap().path;
+        let second = save(&dir, "q3.pdf", b"two").unwrap().path;
         assert_eq!(first, dir.join("q3.pdf"));
         assert_eq!(second, dir.join("q3 (2).pdf"));
         assert_eq!(fs::read(&first).unwrap(), b"one");
         assert_eq!(fs::read(&second).unwrap(), b"two");
+        // Each was written to a partial file first; none is left behind.
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["q3 (2).pdf", "q3.pdf"]);
         clear(&root).unwrap();
         assert!(!root.join(FOLDER).exists());
         clear(&root).unwrap();
@@ -449,7 +548,11 @@ mod tests {
     fn opened_files_are_cleared_on_sign_out_and_account_switch_only() {
         let root = scratch("clear");
         let last = Mutex::new(AccountFiles::default());
-        let file = |account: &str| save(&account_folder(&root, account), "a.txt", b"x").unwrap();
+        let file = |account: &str| {
+            save(&account_folder(&root, account), "a.txt", b"x")
+                .unwrap()
+                .path
+        };
         // The first session announced clears what an earlier run left.
         let left = file("a");
         clear_on_account_change(&last, Some("a"), &root);
@@ -479,15 +582,61 @@ mod tests {
         assert!(root.join(FOLDER).is_file());
         // Once it is out of the way, the next announcement removes what "a" left, not what "b" opened.
         fs::remove_file(root.join(FOLDER)).unwrap();
-        let left = save(&account_folder(&root, "a"), "a.txt", b"x").unwrap();
-        let opened = save(&account_folder(&root, "b"), "b.txt", b"x").unwrap();
+        let left = save(&account_folder(&root, "a"), "a.txt", b"x")
+            .unwrap()
+            .path;
+        let opened = save(&account_folder(&root, "b"), "b.txt", b"x")
+            .unwrap()
+            .path;
         clear_on_account_change(&last, Some("b"), &root);
         assert!(!left.exists());
         assert!(opened.exists());
         // Done: later announcements of the same account keep its files.
-        let other = save(&account_folder(&root, "a"), "c.txt", b"x").unwrap();
+        let other = save(&account_folder(&root, "a"), "c.txt", b"x")
+            .unwrap()
+            .path;
         clear_on_account_change(&last, Some("b"), &root);
         assert!(other.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_file_is_marked_as_downloaded_from_the_internet() {
+        let root = scratch("mark");
+        let saved = save(&root, "setup.exe", b"MZ").unwrap();
+        assert_eq!(fs::read(&saved.path).unwrap(), b"MZ");
+        #[cfg(windows)]
+        {
+            assert!(saved.unmarked.is_none(), "{:?}", saved.unmarked);
+            let mut stream = saved.path.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            assert_eq!(fs::read(stream).unwrap(), ZONE_IDENTIFIER);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            assert!(saved.unmarked.is_none(), "{:?}", saved.unmarked);
+            let path = CString::new(saved.path.as_os_str().as_bytes()).unwrap();
+            let mut value = [0u8; 128];
+            // SAFETY: NUL-terminated names and a buffer of the length given.
+            let len = unsafe {
+                libc::getxattr(
+                    path.as_ptr(),
+                    QUARANTINE.as_ptr().cast(),
+                    value.as_mut_ptr().cast(),
+                    value.len(),
+                    0,
+                    0,
+                )
+            };
+            assert!(len > 0, "{}", io::Error::last_os_error());
+            let value = std::str::from_utf8(&value[..len as usize]).unwrap();
+            assert!(value.starts_with("0001;"), "{value}");
+            assert!(value.ends_with(";Dewee;"), "{value}");
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert!(saved.unmarked.is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }

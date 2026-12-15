@@ -1834,6 +1834,14 @@ impl SessionManager {
         let dir = files::account_folder(cache_root, &account.id);
         let saved =
             files::save(&dir, &name, &download.bytes).map_err(|_| ClientError::file_not_saved())?;
+        if let Some(error) = &saved.unmarked {
+            // Still given to the person: the mark is the system's extra check, not the only one.
+            (self.host.log)(&format!(
+                "Opened files: a saved file could not be marked as downloaded: {:?}",
+                error.kind()
+            ));
+        }
+        let saved = saved.path;
         let file_name = saved
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
