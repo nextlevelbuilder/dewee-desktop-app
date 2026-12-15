@@ -1,7 +1,8 @@
+import { searchQuery } from "@dewee/core";
 import { Dialog, formatShortcut, Icon } from "@dewee/ui";
 import { useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
-import { useRuntime, useT } from "../runtime";
+import { useAvailability, useRuntime, useT } from "../runtime";
 import { shellMessages } from "./messages";
 import { RAIL_ITEMS, SETTINGS_ITEM } from "./nav";
 import { GLOBAL_SHORTCUTS } from "./shortcut-registry";
@@ -25,6 +26,9 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
+  const searchOn = useAvailability("search");
+  // The Search page, offered while it is open to this person and the query is long enough for it.
+  const searchText = searchOn === "live" || searchOn === "demo" ? searchQuery(query) : null;
 
   const commands = useMemo<Command[]>(() => {
     const nav = [...RAIL_ITEMS, SETTINGS_ITEM].map((r) => ({
@@ -46,7 +50,17 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
   }, [t, navigate, preferences, onShowShortcuts]);
 
   const q = query.trim().toLowerCase();
-  const results = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  const matched = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  const results: Command[] = searchText
+    ? [
+        {
+          id: "search-workspace",
+          label: t("searchWorkspaceFor", { q: searchText }),
+          run: () => navigate(`/search?q=${encodeURIComponent(searchText)}`),
+        },
+        ...matched,
+      ]
+    : matched;
   const optionId = (i: number) => `${listId}-opt-${i}`;
   const close = () => {
     setQuery("");
@@ -79,6 +93,8 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
             setActive(0);
           }}
           onKeyDown={(e) => {
+            // Keys that confirm an input method's composition (Vietnamese Telex, for example) are not commands.
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => Math.min(a + 1, results.length - 1));

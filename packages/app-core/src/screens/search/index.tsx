@@ -1,17 +1,44 @@
-import { Avatar, Chip, DemoBadge, formatShortcut, Icon, Kbd, StateNotice } from "@dewee/ui";
-import { useEffect, useId, useRef, useState } from "react";
+import { SEARCH_SCOPES, type SearchHit, type SearchScope, type SearchSegment, searchQuery, searchResultTarget } from "@dewee/core";
+import { Avatar, Chip, DemoBadge, formatShortcut, Icon, type IconName, Kbd, Skeleton, StateNotice } from "@dewee/ui";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
+import { LoadError } from "../../features/agents/ui";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack } from "../../features/conversation/ui-helpers";
-import { useRuntime, useT } from "../../runtime";
+import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
+import { refetchPressed } from "../../shared/read-retry";
+import { RetryAction } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { highlight } from "./match";
 import { searchMessages } from "./messages";
 import "../../features/conversation/conversation.css";
 import { GROUPS, type Scope, type SearchResult, useSearchResults } from "./sources";
+import { type ShownSection, useSearchText, useWorkspaceSearch } from "./use-workspace-search";
 
-const SCOPES: Scope[] = ["all", "messages", "tasks", "files", "people", "apps", "commands"];
+const SCOPES: Scope[] = ["all", "messages", "tasks", "knowledge", "files", "people", "apps", "commands"];
+
+/**
+ * The server sections each chip asks for. Tasks covers the person's own tasks and team tasks, shown
+ * as two sections; Messages waits for the server's message search, and Files, Mini-apps and
+ * Commands are this client's own sources.
+ */
+const SERVER_SCOPES: Partial<Record<Scope, readonly SearchScope[]>> = {
+  all: SEARCH_SCOPES,
+  tasks: ["tasks", "team_tasks"],
+  knowledge: ["knowledge"],
+  people: ["agents"],
+};
+
+const KIND_ICON: Record<string, IconName> = { knowledge_document: "knowledge", task: "tasks", team_task: "tasks", agent: "agents" };
+
+/** One row the keyboard moves across, server results and local ones alike. Null `href`: cannot be opened. */
+interface Row {
+  key: string;
+  href: string | null;
+  panelHref?: string;
+}
 
 function Highlighted({ text, query }: { text: string; query: string }) {
   return (
@@ -24,6 +51,24 @@ function Highlighted({ text, query }: { text: string; query: string }) {
           </mark>
         ) : (
           p.text
+        ),
+      )}
+    </>
+  );
+}
+
+/** The server's own segments, as text: what it matched is marked, nothing is matched again here. */
+function Segments({ segments }: { segments: SearchSegment[] }) {
+  return (
+    <>
+      {segments.map((s, i) =>
+        s.match ? (
+          // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional and immutable
+          <mark key={i} className="hl">
+            {s.text}
+          </mark>
+        ) : (
+          s.text
         ),
       )}
     </>
@@ -46,6 +91,145 @@ function Leading({ r }: { r: SearchResult }) {
   return <Icon name={r.group === "tasks" ? "tasks" : "chevron"} size={16} />;
 }
 
+/** A section's state, as a label with an icon: never colour alone. */
+function SectionNote({ icon, text, action }: { icon: IconName; text: string; action?: ReactNode }) {
+  return (
+    <div className="row wrap small muted" style={{ padding: "4px 10px", gap: 6 }}>
+      <Icon name={icon} size={12} />
+      <span className="grow">{text}</span>
+      {action}
+    </div>
+  );
+}
+
+function SectionRetry({ error, onRetry, busy }: { error: unknown; onRetry: () => void; busy: boolean }) {
+  const t = useT(searchMessages);
+  const failure = useReadFailure(error);
+  if (error !== undefined && !failure.retryable) return null;
+  if (error !== undefined) return <RetryAction failure={failure} error={error} onRetry={onRetry} busy={busy} className="btn btn-sm" />;
+  return (
+    <button type="button" className="btn btn-sm" onClick={onRetry} disabled={busy}>
+      {t("tryAgain")}
+    </button>
+  );
+}
+
+function ServerSection({
+  section,
+  rowIndex,
+  active,
+  setActive,
+  afterMore,
+}: {
+  section: ShownSection;
+  rowIndex: (key: string) => number;
+  active: number;
+  setActive: (i: number) => void;
+  afterMore: () => void;
+}) {
+  const t = useT(searchMessages);
+  const label = t(`section_${section.scope}`);
+  const { status } = section;
+  const count =
+    (status === "ok" || status === "partial") && section.total > 0
+      ? t(section.totalCapped ? "sectionCountCapped" : "sectionCount", { n: section.total })
+      : null;
+  const failed = status === "timeout" || status === "error" || status === "partial";
+  return (
+    <section aria-label={label}>
+      <h2 className="eyebrow row" style={{ padding: "10px 10px 6px", margin: 0, gap: 6 }}>
+        <span>{label}</span>
+        {count && <span className="muted">{count}</span>}
+      </h2>
+      {status === "forbidden" && <SectionNote icon="lock" text={t("sectionForbidden", { section: label })} />}
+      {status === "off" && <SectionNote icon="lock" text={t("sectionOff", { section: label })} />}
+      {status === "ok" && section.hits.length === 0 && section.unreadable === 0 && (
+        <SectionNote icon="search" text={t("sectionNone", { section: label })} />
+      )}
+      {failed && (
+        <SectionNote
+          icon="close"
+          text={t("sectionFailed", { section: label })}
+          action={<SectionRetry error={section.error} onRetry={section.retry} busy={section.busy} />}
+        />
+      )}
+      {section.unreadable > 0 && <SectionNote icon="close" text={t("sectionUnreadable", { section: label })} />}
+      {section.hits.length > 0 && (
+        <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {section.hits.map((hit) => (
+            <HitRow
+              key={`${hit.kind}:${hit.id}`}
+              hit={hit}
+              index={rowIndex(rowKey(section.scope, hit))}
+              active={active}
+              setActive={setActive}
+            />
+          ))}
+        </ul>
+      )}
+      {section.loadMore && (
+        <div className="row" style={{ padding: "4px 10px", gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={section.busy}
+            onClick={() => {
+              section.loadMore?.();
+              afterMore();
+            }}
+          >
+            {section.busy ? t("loadingMore") : t("showMore")}
+          </button>
+          {section.error !== undefined && !failed && <span className="small muted">{t("moreFailed")}</span>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const rowKey = (scope: SearchScope, hit: SearchHit) => `s:${scope}:${hit.kind}:${hit.id}`;
+
+function HitRow({ hit, index, active, setActive }: { hit: SearchHit; index: number; active: number; setActive: (i: number) => void }) {
+  const t = useT(searchMessages);
+  const href = searchResultTarget(hit);
+  const on = index === active;
+  const body = (
+    <>
+      <Icon name={KIND_ICON[hit.kind] ?? "chevron"} size={16} />
+      <span className="grow col" style={{ minWidth: 0, gap: 2 }}>
+        <span>
+          <Segments segments={hit.title} />
+        </span>
+        {hit.snippet && (
+          <span className="small muted">
+            <Segments segments={hit.snippet} />
+          </span>
+        )}
+        {!href && <span className="small muted">{t("cantOpen")}</span>}
+      </span>
+      {on && href && <Kbd>{formatShortcut("Enter")}</Kbd>}
+    </>
+  );
+  return (
+    <li>
+      {href ? (
+        <Link
+          to={href}
+          className={on ? "list-i on" : "list-i"}
+          aria-current={on ? "true" : undefined}
+          onMouseEnter={() => setActive(index)}
+        >
+          {body}
+        </Link>
+      ) : (
+        <div className={on ? "list-i on" : "list-i"} aria-current={on ? "true" : undefined} aria-disabled="true">
+          {body}
+        </div>
+      )}
+    </li>
+  );
+}
+
 /** Search & commands (design board 06) as a full page; ⌘K / Ctrl+K stays the quick palette. */
 export default function SearchScreen() {
   const t = useT(searchMessages);
@@ -55,13 +239,30 @@ export default function SearchScreen() {
   const [params, setParams] = useSearchParams();
   const query = params.get("q") ?? "";
   const scope = (SCOPES.includes(params.get("scope") as Scope) ? params.get("scope") : "all") as Scope;
-  const results = useSearchResults(query, scope);
-  // Messages, tasks and people are searchable only from demo samples until a search method exists.
+  // The workspace search answers only where the server reports it on; demo builds search samples.
+  const availability = useAvailability("search");
+  const server = !demo && availability === "live";
+  const [composing, setComposing] = useState(false);
+  const text = useSearchText(query, composing);
+  const found = useWorkspaceSearch(server ? text : null, server ? (SERVER_SCOPES[scope] ?? []) : []);
+  const results = useSearchResults(query, scope, server);
+  // Messages, tasks and people are searchable only from demo samples in a build without the server's search.
   const contentSearch = useConversationSamples().status !== "off";
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const ordered = GROUPS.flatMap((g) => results.filter((r) => r.group === g));
+  const local = GROUPS.flatMap((g) => results.filter((r) => r.group === g));
+  const sections = found.enabled ? (found.sections ?? []) : [];
+  const rows: Row[] = [
+    ...sections.flatMap((s) => s.hits.map((h) => ({ key: rowKey(s.scope, h), href: searchResultTarget(h) }))),
+    ...local.map((r) => ({ key: r.id, href: r.href, panelHref: r.panelHref })),
+  ];
+  const rowIndex = (key: string) => rows.findIndex((r) => r.key === key);
+  const typed = query.trim() !== "";
+  const tooShort = server && typed && searchQuery(query) === null && scope !== "files" && scope !== "messages";
+  const serverPending = found.enabled && found.isPending;
+  const serverFailed = found.enabled && found.isError && !found.sections;
+  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0);
 
   useEffect(() => {
     input.current?.focus();
@@ -70,9 +271,12 @@ export default function SearchScreen() {
   useEffect(() => {
     setActive(0);
   }, [query, scope]);
+  useEffect(() => {
+    if (active > 0 && active >= rows.length) setActive(Math.max(0, rows.length - 1));
+  }, [active, rows.length]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: keep the keyboard selection visible
   useEffect(() => {
-    document.getElementById(listId)?.querySelector("[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+    document.getElementById(listId)?.querySelector<HTMLElement>("[aria-current=true]")?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
   const update = (next: { q?: string; scope?: Scope }) =>
@@ -84,7 +288,130 @@ export default function SearchScreen() {
       },
       { replace: true },
     );
-  const open = (r: SearchResult | undefined, panel = false) => r && navigate(panel && r.panelHref ? r.panelHref : r.href);
+  // A result that cannot be opened here is never opened: no target is guessed.
+  const open = (r: Row | undefined, panel = false) => {
+    const href = panel && r?.panelHref ? r.panelHref : r?.href;
+    if (href) navigate(href);
+  };
+
+  const sectionCounts = sections
+    .filter((s) => s.status === "ok" || s.status === "partial")
+    .map((s) =>
+      t(s.totalCapped ? "sectionResultsCapped" : "sectionResults", { section: t(`section_${s.scope}`), n: s.total || s.hits.length }),
+    );
+  const announce = !typed ? "" : serverPending ? t("searching") : [...sectionCounts, t("results", { n: local.length })].join(". ");
+
+  const localGroups = GROUPS.map((g) => {
+    const items = local.filter((r) => r.group === g);
+    if (!items.length) return null;
+    return (
+      <section key={g} aria-label={t(g)}>
+        <h2 className="eyebrow" style={{ padding: "10px 10px 6px", margin: 0 }}>
+          {t(g)}
+        </h2>
+        <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          {items.map((r) => {
+            const i = rowIndex(r.id);
+            return (
+              <li key={r.id}>
+                <Link
+                  to={r.href}
+                  className={i === active ? "list-i on" : "list-i"}
+                  aria-current={i === active ? "true" : undefined}
+                  onMouseEnter={() => setActive(i)}
+                >
+                  <Leading r={r} />
+                  <span className="grow" style={{ minWidth: 0 }}>
+                    <Highlighted text={r.text} query={query} />
+                  </span>
+                  {r.status && <Chip tone={r.status === "running" ? "accent" : "ok"}>{t(r.status)}</Chip>}
+                  {r.trust && <span className={r.trust === "official" ? "trust off" : "trust com"}>{t(r.trust)}</span>}
+                  {r.meta && <span className="small muted">{r.meta}</span>}
+                  {i === active && <Kbd>{formatShortcut("Enter")}</Kbd>}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+    );
+  });
+
+  let body: ReactNode;
+  if (scope === "files") {
+    body = (
+      <div style={{ padding: 10 }}>
+        <StateNotice title={t("filesOff")} body={t("filesOffBody")} />
+      </div>
+    );
+  } else if (scope === "messages" && server) {
+    // Message search arrives with the server's next search slice; until then it is not offered.
+    body = (
+      <div style={{ padding: 10 }}>
+        <StateNotice title={t("messagesLater")} body={t("messagesLaterBody")} />
+      </div>
+    );
+  } else if (!server && !contentSearch && (scope === "messages" || scope === "tasks" || scope === "knowledge")) {
+    // No server search here: say so instead of implying there are no matches.
+    body = (
+      <div style={{ padding: 10 }}>
+        <StateNotice title={t("scopeOff")} body={t("scopeOffBody")} />
+      </div>
+    );
+  } else if (serverFailed) {
+    body = (
+      <div style={{ padding: 10 }}>
+        <LoadError error={found.error} onRetry={() => void refetchPressed(found)} />
+      </div>
+    );
+  } else if (typed && !serverPending && !tooShort && serverEmpty && local.length === 0) {
+    body = (
+      <div style={{ padding: 10 }}>
+        <StateNotice
+          title={t("noResults", { q: query })}
+          body={server || contentSearch ? t("noResultsBody") : t("liveNoResultsBody")}
+          action={
+            scope !== "all" && (
+              <button type="button" className="btn btn-sm" onClick={() => update({ scope: "all" })}>
+                {t("searchAll")}
+              </button>
+            )
+          }
+        />
+      </div>
+    );
+  } else {
+    body = (
+      <>
+        {!typed && (
+          <div className="small muted" style={{ padding: "6px 10px" }}>
+            {t("emptyHint")}
+          </div>
+        )}
+        {tooShort && (
+          <div className="small muted" role="note" style={{ padding: "6px 10px" }}>
+            <strong>{t("tooShort")}</strong> {t("tooShortBody")}
+          </div>
+        )}
+        {serverPending && (
+          <div style={{ padding: "6px 10px" }}>
+            <Skeleton lines={4} />
+          </div>
+        )}
+        {sections.map((s) => (
+          <ServerSection
+            key={s.scope}
+            section={s}
+            rowIndex={rowIndex}
+            active={active}
+            setActive={setActive}
+            afterMore={() => input.current?.focus()}
+          />
+        ))}
+        {localGroups}
+      </>
+    );
+  }
 
   return (
     <main
@@ -104,13 +431,16 @@ export default function SearchScreen() {
             aria-controls={listId}
             value={query}
             onChange={(e) => update({ q: e.target.value })}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
-                setActive((a) => Math.max(0, Math.min(ordered.length - 1, a + (e.key === "ArrowDown" ? 1 : -1))));
-              } else if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                setActive((a) => Math.max(0, Math.min(rows.length - 1, a + (e.key === "ArrowDown" ? 1 : -1))));
+              } else if (e.key === "Enter") {
                 e.preventDefault();
-                open(ordered[active], e.metaKey || e.ctrlKey);
+                open(rows[active], e.metaKey || e.ctrlKey);
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 if (query) update({ q: "" });
@@ -140,79 +470,13 @@ export default function SearchScreen() {
           ))}
         </fieldset>
         <div id={listId} className="col" style={{ padding: "10px 8px", gap: 2, maxHeight: "min(60vh, 560px)", overflow: "auto" }}>
-          {scope === "files" ? (
-            <div style={{ padding: 10 }}>
-              <StateNotice title={t("filesOff")} body={t("filesOffBody")} />
-            </div>
-          ) : !contentSearch && (scope === "messages" || scope === "tasks") ? (
-            // No server search method yet: say so instead of implying there are no matches.
-            <div style={{ padding: 10 }}>
-              <StateNotice title={t("scopeOff")} body={t("scopeOffBody")} />
-            </div>
-          ) : ordered.length === 0 ? (
-            <div style={{ padding: 10 }}>
-              <StateNotice
-                title={t("noResults", { q: query })}
-                body={contentSearch ? t("noResultsBody") : t("liveNoResultsBody")}
-                action={
-                  scope !== "all" && (
-                    <button type="button" className="btn btn-sm" onClick={() => update({ scope: "all" })}>
-                      {t("searchAll")}
-                    </button>
-                  )
-                }
-              />
-            </div>
-          ) : (
-            <>
-              {!query && (
-                <div className="small muted" style={{ padding: "6px 10px" }}>
-                  {t("emptyHint")}
-                </div>
-              )}
-              {GROUPS.map((g) => {
-                const items = ordered.filter((r) => r.group === g);
-                if (!items.length) return null;
-                return (
-                  <section key={g} aria-label={t(g)}>
-                    <h2 className="eyebrow" style={{ padding: "10px 10px 6px", margin: 0 }}>
-                      {t(g)}
-                    </h2>
-                    <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
-                      {items.map((r) => {
-                        const i = ordered.indexOf(r);
-                        return (
-                          <li key={r.id}>
-                            <Link
-                              to={r.href}
-                              className={i === active ? "list-i on" : "list-i"}
-                              aria-current={i === active ? "true" : undefined}
-                              onMouseEnter={() => setActive(i)}
-                            >
-                              <Leading r={r} />
-                              <span className="grow" style={{ minWidth: 0 }}>
-                                <Highlighted text={r.text} query={query} />
-                              </span>
-                              {r.status && <Chip tone={r.status === "running" ? "accent" : "ok"}>{t(r.status)}</Chip>}
-                              {r.trust && <span className={r.trust === "official" ? "trust off" : "trust com"}>{t(r.trust)}</span>}
-                              {r.meta && <span className="small muted">{r.meta}</span>}
-                              {i === active && <Kbd>{formatShortcut("Enter")}</Kbd>}
-                            </Link>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </section>
-                );
-              })}
-            </>
-          )}
+          {body}
         </div>
-        <div className="sr" aria-live="polite">
-          {query ? t("results", { n: ordered.length }) : ""}
+        <div className="sr" role="status" aria-live="polite">
+          {announce}
         </div>
         <div className="row wrap small muted" style={{ padding: "10px 18px", borderTop: "1px solid var(--rule)", gap: 16 }}>
-          <span>{contentSearch ? t("onlyYours") : t("liveScopeNote")}</span>
+          <span>{server || contentSearch ? t("onlyYours") : t("liveScopeNote")}</span>
           <span style={{ marginLeft: "auto" }}>
             <Kbd>
               {formatShortcut("Up")}
