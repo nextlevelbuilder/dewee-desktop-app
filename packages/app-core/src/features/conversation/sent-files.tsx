@@ -1,4 +1,4 @@
-import { type HistoryAttachment, historyAttachments, shownFileName } from "@dewee/core";
+import { type HistoryAttachment, shownFileName } from "@dewee/core";
 import { Icon } from "@dewee/ui";
 import { useLocale, useT } from "../../runtime";
 import { formatBytes } from "../start/build-info";
@@ -21,6 +21,12 @@ const KIND_LABEL = {
 
 const KIND_ICON = { image: "image", video: "video", audio: "audio", document: "file" } as const;
 
+/** A sent file's kind by its type's major part, when that names one; otherwise none (shown as a file). */
+function kindOfType(mimeType: string | undefined): { kind?: HistoryAttachment["kind"] } {
+  const major = mimeType?.split("/")[0];
+  return major === "image" || major === "video" || major === "audio" ? { kind: major } : mimeType ? { kind: "document" } : {};
+}
+
 /**
  * The files a person's message carried, each once: the files history lists (`attachments`, with
  * kind and size), then those this device remembers sending (`fileNames`, or the turn's `media`)
@@ -35,13 +41,15 @@ export function sentFiles(m: ChatMessage): SentFile[] {
   }));
   const remembered: SentFile[] = m.fileNames
     ? m.fileNames.map((name) => ({ name: shownFileName(name) }))
-    : historyAttachments(m.media).map((a) => ({ kind: a.kind, name: shownFileName(a.name) }));
+    : (m.media ?? []).map((f) => ({ ...kindOfType(f.mimeType), name: shownFileName(f.filename) }));
+  // Compared in one Unicode composition: the server may store a name composed differently.
+  const key = (f: SentFile) => f.name.normalize("NFC");
   const unmatched = new Map<string, number>();
-  for (const f of listed) unmatched.set(f.name, (unmatched.get(f.name) ?? 0) + 1);
+  for (const f of listed) unmatched.set(key(f), (unmatched.get(key(f)) ?? 0) + 1);
   const rest = remembered.filter((f) => {
-    const left = unmatched.get(f.name) ?? 0;
+    const left = unmatched.get(key(f)) ?? 0;
     if (left === 0) return true;
-    unmatched.set(f.name, left - 1);
+    unmatched.set(key(f), left - 1);
     return false;
   });
   return [...listed, ...rest];

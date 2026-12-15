@@ -194,7 +194,8 @@ export function historyAttachments(raw: unknown, delivered = false): HistoryAtta
 /**
  * A person's history `attachments` (`{filename, mime_type, kind, size}`) as `historyAttachments`
  * reads them: display data only, so any `path` is dropped (the name never comes from one), and
- * a kind this app does not know is read from the type, or shows as a document.
+ * a missing kind or one this app does not know is read from the type, or shows as a document,
+ * so every listed file shows.
  */
 function sentFiles(raw: unknown): unknown[] {
   if (!Array.isArray(raw)) return [];
@@ -202,7 +203,7 @@ function sentFiles(raw: unknown): unknown[] {
     if (!isRec(r)) return [];
     const { path: _path, ...rest } = r;
     const kind = str(r.kind);
-    if (!kind || ATTACHMENT_KINDS.has(kind)) return [rest];
+    if (kind && ATTACHMENT_KINDS.has(kind)) return [rest];
     const major = (str(r.mime_type) ?? "").split("/")[0] ?? "";
     return [{ ...rest, kind: ATTACHMENT_KINDS.has(major) ? major : "document" }];
   });

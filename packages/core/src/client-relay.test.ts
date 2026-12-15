@@ -428,6 +428,8 @@ describe("files a person's history turn carried", () => {
               id: "f_1",
             },
             { kind: "image", path: "/v1/files/app/ws/secret-name.png", size: 1.5 },
+            { filename: "untyped.bin" },
+            { filename: "clip.mp4", mime_type: "video/mp4" },
             "not a file",
             null,
           ],
@@ -438,6 +440,8 @@ describe("files a person's history turn carried", () => {
     expect(out[0]?.attachments).toEqual([
       { kind: "document", name: "notes.txt", mimeType: "text/plain" },
       { kind: "image", name: "" },
+      { kind: "document", name: "untyped.bin" },
+      { kind: "video", name: "clip.mp4", mimeType: "video/mp4" },
     ]);
     expect(JSON.stringify(out)).not.toMatch(/path|url|f_1|secret-name|ft=/);
   });

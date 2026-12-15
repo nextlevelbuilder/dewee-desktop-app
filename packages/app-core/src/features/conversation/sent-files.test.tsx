@@ -184,6 +184,19 @@ describe("a file a message carried is shown once", () => {
     expect(sentFiles(m)).toHaveLength(1);
   });
 
+  it("matches names stored in another Unicode composition", () => {
+    const composed = "báo cáo.pdf".normalize("NFC");
+    const m = own({ attachments: [{ kind: "document", name: composed }], fileNames: [composed.normalize("NFD")] });
+    expect(sentFiles(m)).toHaveLength(1);
+  });
+
+  it("shows a file on its way that has no type as a file, never dropping it", () => {
+    const m = own({ media: [{ path: "/uploads/u1/notes.bin", filename: "notes.bin" }] });
+    expect(sentFiles(m)).toEqual([{ name: "notes.bin" }]);
+    renderItem(m);
+    expect(chips()[0]?.textContent).toBe("notes.bin · File");
+  });
+
   it("shows a message still on its way by the files it sends, with their kind", () => {
     const m = own({ media: [{ path: "/uploads/u1/shot.png", filename: "shot.png", mimeType: "image/png" }] });
     expect(sentFiles(m)).toEqual([{ kind: "image", name: "shot.png" }]);
