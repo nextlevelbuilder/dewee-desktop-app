@@ -35,6 +35,7 @@ export type FeatureId =
   | "onboarding"
   | "search"
   | "attachments"
+  | "agent-files"
   | "tls-server-trust"
   | "apps-isolated"
   | "apps-community"
@@ -175,6 +176,8 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   audit: "demo",
   onboarding: "demo",
   attachments: "gated",
+  // Opening an agent's file links from chat: a proposed server route, so never shown in a demo.
+  "agent-files": "gated",
   "tls-server-trust": "dark",
   "apps-isolated": "dark",
   "apps-community": "dark",

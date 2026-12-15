@@ -1,5 +1,6 @@
 export * from "./app-view";
 export * from "./capabilities";
+export * from "./chat-file";
 export * from "./chat-media";
 export * from "./classify-error";
 export * from "./client-relay";

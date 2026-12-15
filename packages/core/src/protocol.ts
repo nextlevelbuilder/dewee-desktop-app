@@ -62,6 +62,10 @@ export const CLIENT_METHODS = [
   "sessions.patch",
   "chat.send",
   "chat.media.upload",
+  // PROPOSAL (client method name): open a file an agent linked in this person's own
+  // conversation (`POST …/chat/files/open`). Takes `{workspaceId, sessionKey, path}` (see
+  // `chatFileOpenOf`); a host answers the file, never a link to it.
+  "chat.file.open",
   "chat.history",
   "chat.abort",
   "chat.session.status",
