@@ -3,6 +3,7 @@ import { RpcError } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
+import TasksScreen from "../../screens/tasks";
 import { scopeOf } from "../conversation/scope";
 import { APPROVALS_LIVE_RECHECK_MS } from "./hooks";
 import { reviewLinkState } from "./return-path";
@@ -248,6 +249,67 @@ describe("inbox never shows a false empty state", () => {
         expect(await screen.findByText("Request first")).toBeTruthy();
         expect(screen.queryByText("Couldn't load this")).toBeNull();
         expect(screen.getByRole("tab", { name: "Needs me 1" })).toBeTruthy();
+      });
+
+      it("after a failed timed read, waits as long as the server asked before reading again", async () => {
+        let down = false;
+        const list = vi.fn(() => {
+          if (down) throw new RpcError({ code: "UNAVAILABLE", message: "busy", retryable: true, retryAfterMs: 120_000 });
+          return { pending: [item("first")] };
+        });
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+        expect(await screen.findByText("Request first")).toBeTruthy();
+        const reads = list.mock.calls.length;
+        down = true;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(await screen.findByText("Couldn't load this")).toBeTruthy();
+        expect(list).toHaveBeenCalledTimes(reads + 1);
+        down = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(90_000);
+        });
+        expect(list).toHaveBeenCalledTimes(reads + 1);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(31_000);
+        });
+        expect(list).toHaveBeenCalledTimes(reads + 2);
+        expect(await screen.findByText("Request first")).toBeTruthy();
+      });
+
+      it("stops timed reads once the inbox is closed", async () => {
+        const list = vi.fn(() => ({ pending: [item("first")] }));
+        const { unmount } = renderScreen(InboxScreen, {
+          path: "/inbox",
+          handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS },
+        });
+        expect(await screen.findByText("Request first")).toBeTruthy();
+        const opened = list.mock.calls.length;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS);
+        });
+        expect(list.mock.calls.length).toBeGreaterThan(opened);
+        unmount();
+        const reads = list.mock.calls.length;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(150_000);
+        });
+        expect(list).toHaveBeenCalledTimes(reads);
+      });
+
+      it("leaves other readers of the requests, such as Tasks, without timed reads", async () => {
+        const list = vi.fn(NO_APPROVALS);
+        renderScreen(TasksScreen, {
+          path: "/tasks",
+          handlers: { "exec.approval.list": list, "teams.list": () => ({ teams: [], count: 0 }), "native_task.list": NO_TASKS },
+        });
+        await waitFor(() => expect(list).toHaveBeenCalled());
+        const reads = list.mock.calls.length;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(150_000);
+        });
+        expect(list).toHaveBeenCalledTimes(reads);
       });
     });
   });
