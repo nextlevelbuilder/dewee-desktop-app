@@ -1543,12 +1543,61 @@ describe("workspace search", () => {
     for (const raw of [null, {}, { sections: "x" }, { results: [] }]) expect(mapWorkspaceSearch(raw)).toEqual({});
   });
 
+  it("keeps segments as plain text: bidi formatting removed, controls shown as spaces, markup untouched", async () => {
+    const { mapWorkspaceSearch } = await import("./client-relay");
+    const results = (title: unknown[], snippet: unknown[] = []) =>
+      mapWorkspaceSearch({
+        sections: [{ scope: "tasks", status: "ok", total: 1, total_capped: false, results: [{ id: "t", kind: "task", title, snippet }] }],
+      }).sections?.[0]?.results;
+    expect(
+      results(
+        [
+          { text: "invoice\u202efdp", match: true },
+          { text: ".exe\u2066\u200f", match: false },
+        ],
+        [
+          { text: "line one\nline\ttwo\u0085", match: false },
+          { text: "<img src=x onerror=alert(1)>", match: true },
+          { text: "\u202e\u200b", match: true },
+        ],
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        title: [
+          { text: "invoicefdp", match: true },
+          { text: ".exe", match: false },
+        ],
+        snippet: [
+          { text: "line one line two ", match: false },
+          { text: "<img src=x onerror=alert(1)>", match: true },
+        ],
+      }),
+    ]);
+    // Emoji and scripts that need the zero-width joiners keep them.
+    expect(results([{ text: "👩\u200d💻 dev", match: true }])?.[0]?.title).toEqual([{ text: "👩\u200d💻 dev", match: true }]);
+    // A title with nothing left to show is unreadable, not a blank row.
+    expect(
+      results([
+        { text: "\u202e\u200f", match: true },
+        { text: " \n", match: false },
+      ]),
+    ).toEqual([null]);
+  });
+
   it("opens each kind where this app shows it, never guessing a missing target", async () => {
     const { searchResultTarget } = await import("./client-relay");
-    expect(searchResultTarget({ id: "d/1", kind: "knowledge_document" })).toBe("/knowledge/d%2F1");
-    expect(searchResultTarget({ id: "t1", kind: "task", open: { status: "running" } })).toBe("/tasks/t1");
-    expect(searchResultTarget({ id: "t2", kind: "team_task", open: { team_id: "team 1" } })).toBe("/tasks/t2?team=team%201");
-    expect(searchResultTarget({ id: "t2", kind: "team_task" })).toBeNull();
+    const doc = "0b6c1f2a-3d4e-4f50-8a1b-2c3d4e5f6a7b";
+    const task = "1a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d";
+    const team = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
+    expect(searchResultTarget({ id: doc, kind: "knowledge_document" })).toBe(`/knowledge/${doc}`);
+    expect(searchResultTarget({ id: task, kind: "task", open: { status: "running" } })).toBe(`/tasks/${task}`);
+    expect(searchResultTarget({ id: task, kind: "team_task", open: { team_id: team } })).toBe(`/tasks/${task}?team=${team}`);
+    expect(searchResultTarget({ id: task, kind: "team_task" })).toBeNull();
+    // An id the opened screen would not read opens nothing, rather than a different page.
+    expect(searchResultTarget({ id: "d/1", kind: "knowledge_document" })).toBeNull();
+    expect(searchResultTarget({ id: "t1", kind: "task" })).toBeNull();
+    expect(searchResultTarget({ id: task, kind: "team_task", open: { team_id: "team 1" } })).toBeNull();
+    expect(searchResultTarget({ id: "../x", kind: "team_task", open: { team_id: team } })).toBeNull();
     // An agent opens by its key, not by the result's id.
     expect(searchResultTarget({ id: "0b6c-uuid", kind: "agent", open: { agent_key: "sales-bot" } })).toBe("/agents/sales-bot");
     expect(searchResultTarget({ id: "0b6c-uuid", kind: "agent" })).toBeNull();

@@ -17,6 +17,7 @@ import {
 } from "./knowledge-search";
 import { sessionKeySegment } from "./session-key";
 import { ClientError } from "./transport";
+import { isWorkUuid } from "./work-routes";
 import {
   SEARCH_BODY_MAX,
   SEARCH_QUERY_MAX,
@@ -857,12 +858,35 @@ export interface SearchSection {
   results: (SearchHit | null)[];
 }
 
-/** The segments of a title or snippet; anything that is not `{text: string, match: boolean}` is left out. */
+/** C0 and C1 controls and DEL, line breaks and tabs included: shown as a space, so words stay apart. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this replaces
+const SEGMENT_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+/**
+ * Format characters that make text read differently from what it is: bidi marks, embeddings,
+ * overrides and isolates, the zero-width space, invisible operators, the byte-order mark,
+ * interlinear annotations and tags. Removed. The zero-width joiners stay: emoji and several
+ * scripts need them.
+ */
+const SEGMENT_FORMAT =
+  /[\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc01\udc20-\udc7f]/g;
+
+/** A segment's text as this client shows it: no control or bidi formatting character survives. */
+function segmentText(text: string): string {
+  return text.replace(SEGMENT_FORMAT, "").replace(SEGMENT_CONTROL, " ");
+}
+
+/**
+ * The segments of a title or snippet, as text only; anything that is not `{text: string, match:
+ * boolean}` is left out, and so is a segment with nothing left to show once its control and bidi
+ * formatting characters are removed (`segmentText`), so server text can never reorder the row.
+ */
 function mapSegments(raw: unknown): SearchSegment[] {
   if (!Array.isArray(raw)) return [];
   const out: SearchSegment[] = [];
   for (const s of raw) {
-    if (isRec(s) && typeof s.text === "string" && typeof s.match === "boolean" && s.text) out.push({ text: s.text, match: s.match });
+    if (!isRec(s) || typeof s.text !== "string" || typeof s.match !== "boolean") continue;
+    const text = segmentText(s.text);
+    if (text) out.push({ text, match: s.match });
   }
   return out;
 }
@@ -871,7 +895,7 @@ function mapSegments(raw: unknown): SearchSegment[] {
 function mapSearchHit(raw: unknown): Record<string, unknown> | undefined {
   if (!isRec(raw) || typeof raw.id !== "string" || !raw.id || typeof raw.kind !== "string" || !raw.kind) return undefined;
   const title = mapSegments(raw.title);
-  if (!title.length) return undefined;
+  if (!title.some((s) => s.text.trim())) return undefined;
   const hit: SearchHit = { id: raw.id, kind: raw.kind, title };
   const snippet = mapSegments(raw.snippet);
   if (snippet.length) hit.snippet = snippet;
@@ -929,18 +953,22 @@ export function mapWorkspaceSearch(raw: unknown): { sections?: SearchSection[] }
 /**
  * Where this app opens a search result, or null when it cannot: an unknown kind, or a kind whose
  * opening hint the server did not send. A target is never guessed. An agent opens by its key
- * (`open.agent_key`), the id this app addresses agents by, never by the result's id. Opening never
- * grants access: the screen opened reads the item again under its own rule.
+ * (`open.agent_key`), the id this app addresses agents by, never by the result's id. An id the
+ * screen it opens would not read (a document, task or team that is not a UUID) opens nothing, so a
+ * result never lands on a different page than the one it names. Opening never grants access: the
+ * screen opened reads the item again under its own rule.
  */
 export function searchResultTarget(hit: Pick<SearchHit, "id" | "kind" | "open">): string | null {
   const enc = encodeURIComponent;
   switch (hit.kind) {
     case "knowledge_document":
-      return `/knowledge/${enc(hit.id)}`;
+      return KNOWLEDGE_DOCUMENT_ID.test(hit.id) ? `/knowledge/${enc(hit.id)}` : null;
     case "task":
-      return `/tasks/${enc(hit.id)}`;
-    case "team_task":
-      return hit.open?.team_id ? `/tasks/${enc(hit.id)}?team=${enc(hit.open.team_id)}` : null;
+      return isWorkUuid(hit.id) ? `/tasks/${enc(hit.id)}` : null;
+    case "team_task": {
+      const team = hit.open?.team_id;
+      return isWorkUuid(hit.id) && isWorkUuid(team) ? `/tasks/${enc(hit.id)}?team=${enc(team)}` : null;
+    }
     case "agent":
       return hit.open?.agent_key && AGENT_KEY.test(hit.open.agent_key) ? `/agents/${enc(hit.open.agent_key)}` : null;
     default:
