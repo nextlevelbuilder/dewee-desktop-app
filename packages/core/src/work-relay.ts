@@ -121,8 +121,10 @@ function evidenceOf(v: unknown): Record<string, string> {
 
 /**
  * One approval in the Gateway's camelCase shape, times in epoch milliseconds. `id` is the
- * external id a chat card carries when there is one (the upstream takes either), so a card and
- * the Inbox name the same approval. `canDecide` says whether this person's read came from the
+ * external id a chat card carries when there is one, so a card and the Inbox name the same
+ * approval. `rowId` is the row id, which the upstream resolves for every approval type: a
+ * decision is sent to it when there is one, and to the external id only when no row id is known.
+ * `canDecide` says whether this person's read came from the
  * workspace-wide list (task management): only then is a decision offered. `approvalType` and
  * `evidence` say what a workflow approval is about, since it carries no command.
  */

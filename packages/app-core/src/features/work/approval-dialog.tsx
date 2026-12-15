@@ -248,7 +248,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
             <Button onClick={() => setStep("review")}>{t("back")}</Button>
             <Button
               variant="primary"
-              onClick={() => send({ id: approval.id, kind: "approve", commandHash: approval.commandHash, ...typed })}
+              onClick={() => send({ id: approval.id, rowId: approval.rowId, kind: "approve", commandHash: approval.commandHash, ...typed })}
             >
               {wf ? t("confirmApproveWorkflowBtn") : t("confirmApproveBtn")}
             </Button>
@@ -279,7 +279,16 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
               variant="danger"
               blocked={denyBlock !== null}
               describedBy={denyHintId}
-              onClick={() => send({ id: approval.id, kind: "deny", commandHash: approval.commandHash, ...typed, reason: trimmedReason })}
+              onClick={() =>
+                send({
+                  id: approval.id,
+                  rowId: approval.rowId,
+                  kind: "deny",
+                  commandHash: approval.commandHash,
+                  ...typed,
+                  reason: trimmedReason,
+                })
+              }
             >
               {t("confirmDenyBtn")}
             </GuardedButton>

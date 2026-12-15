@@ -120,6 +120,8 @@ export const workMessages = defineMessages({
     expectedEffects: "What the agent says it changes",
     listCapped: "Each list here shows at most {n} items, so some may be missing.",
     "status.not-sent": "Not sent",
+    "status.not-recorded": "Not recorded",
+    "outcome.notRecorded": "Dewee couldn't record this decision. Nothing was decided and the request is still waiting. Try again.",
     "outcome.not-sent":
       "This app didn't send your decision because it was missing something Dewee needs. Nothing changed on Dewee. Review the request again.",
     requesterPerson: "A person",
@@ -262,6 +264,8 @@ export const workMessages = defineMessages({
     expectedEffects: "Những gì agent cho biết sẽ thay đổi",
     listCapped: "Mỗi danh sách ở đây hiển thị tối đa {n} mục nên có thể còn thiếu một số mục.",
     "status.not-sent": "Chưa gửi",
+    "status.not-recorded": "Chưa ghi nhận",
+    "outcome.notRecorded": "Dewee chưa ghi nhận được quyết định này. Chưa có gì được quyết định và yêu cầu vẫn đang chờ. Hãy thử lại.",
     "outcome.not-sent":
       "Ứng dụng chưa gửi quyết định của bạn vì còn thiếu thông tin Dewee cần. Không có gì thay đổi trên Dewee. Hãy xem xét lại yêu cầu.",
     requesterPerson: "Một người dùng",

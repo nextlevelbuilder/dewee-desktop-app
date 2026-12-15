@@ -598,8 +598,8 @@ function workRead(method: string, search: URLSearchParams, rules: QueryRules, na
  * resource. A decision is the group's only write: its `Idempotency-Key` must be a UUID and is the
  * only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
  * for a workflow approval the client named (`approval_type`), which the Gateway serves without a
- * hash (proposed: the upstream route does not take it yet); the type is checked and never
- * forwarded (`approvalDecisionBody`). The session, origin
+ * hash; the type is checked and never forwarded (`approvalDecisionBody`). An approval is named by
+ * the id the client sends, which is its row id whenever the client has one. The session, origin
  * and CSRF checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
  */
 async function workOperation(
