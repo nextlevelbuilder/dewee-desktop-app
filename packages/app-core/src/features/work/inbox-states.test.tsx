@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { RpcError } from "@dewee/core";
-import { cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { scopeOf } from "../conversation/scope";
 import { reviewLinkState } from "./return-path";
@@ -55,6 +55,63 @@ describe("inbox never shows a false empty state", () => {
     renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": NO_APPROVALS, "native_task.list": NO_TASKS } });
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
     expect(screen.getByRole("tab", { name: "Needs me 0" })).toBeTruthy();
+  });
+
+  describe("lists and counts only requests that can still be decided", () => {
+    const item = (id: string, over: Record<string, unknown> = {}) => ({
+      id,
+      commandSummary: `Request ${id}`,
+      command: "run",
+      approveAllowed: true,
+      status: "pending",
+      createdAt: Date.now() - 60_000,
+      expiresAt: Date.now() + 3_600_000,
+      commandHash: "sha256:x",
+      ...over,
+    });
+
+    it("leaves out a request the server reports expired, whatever this device's clock says", async () => {
+      const list = () => ({ pending: [item("live"), item("old", { status: "expired", expired: true, actionable: false })] });
+      renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+      expect(await screen.findByText("Request live")).toBeTruthy();
+      expect(screen.queryByText("Request old")).toBeNull();
+      expect(screen.getByRole("tab", { name: "Needs me 1" })).toBeTruthy();
+      expect(screen.queryByText("expired")).toBeNull();
+    });
+
+    it("leaves out a request whose expiry time has passed on this device", async () => {
+      const list = () => ({ pending: [item("late", { expiresAt: Date.now() - 1000 })] });
+      renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+      expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+      expect(screen.queryByText("Request late")).toBeNull();
+      expect(screen.getByRole("tab", { name: "Needs me 0" })).toBeTruthy();
+    });
+
+    it("leaves out a request the server says can no longer be acted on", async () => {
+      const list = () => ({ pending: [item("closed", { actionable: false })] });
+      renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+      expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+      expect(screen.queryByText("Request closed")).toBeNull();
+      expect(screen.getByRole("tab", { name: "Needs me 0" })).toBeTruthy();
+    });
+
+    it("drops a request that expires while the inbox is open, without reading the list again", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const list = vi.fn(() => ({ pending: [item("soon", { expiresAt: Date.now() + 5_000 }), item("later")] }));
+        renderScreen(InboxScreen, { path: "/inbox", handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS } });
+        expect(await screen.findByText("Request soon")).toBeTruthy();
+        expect(screen.getByRole("tab", { name: "Needs me 2" })).toBeTruthy();
+        const reads = list.mock.calls.length;
+        act(() => vi.advanceTimersByTime(5_100));
+        expect(screen.queryByText("Request soon")).toBeNull();
+        expect(screen.getByText("Request later")).toBeTruthy();
+        expect(screen.getByRole("tab", { name: "Needs me 1" })).toBeTruthy();
+        expect(list).toHaveBeenCalledTimes(reads);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("says nothing can show when both approvals and tasks are off", () => {

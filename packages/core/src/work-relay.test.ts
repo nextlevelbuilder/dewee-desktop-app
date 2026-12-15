@@ -172,6 +172,13 @@ describe("work answers", () => {
     });
   });
 
+  it("keeps the server's expiry and not-actionable answer, and reads a missing actionable as not refused", () => {
+    const [expired] = mapApprovalList({ approvals: [wireApproval({ status: "expired", expired: true, actionable: false })] }, true).pending;
+    expect(expired).toMatchObject({ status: "expired", expired: true, actionable: false });
+    const { actionable: _omit, ...older } = wireApproval();
+    expect(mapApprovalList({ approvals: [older] }, true).pending[0]).toMatchObject({ actionable: true });
+  });
+
   it("keeps the external id as the approval's id and exposes the row id a decision is sent to", () => {
     const row = "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa";
     const [wf] = mapApprovalList(

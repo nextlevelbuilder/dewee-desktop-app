@@ -157,7 +157,9 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
     expiresAt: ms(raw.expires_at),
     resolvedAt: ms(raw.resolved_at),
     expired: raw.expired === true,
-    actionable: raw.actionable === true,
+    // Only an explicit `false` says the request can no longer be decided; a server that does not
+    // send the field leaves the decision to `expired`, `expires_at` and the decision itself.
+    actionable: raw.actionable !== false,
     evidence: evidenceOf(raw.evidence),
     canDecide,
   };
