@@ -1630,7 +1630,10 @@ impl SessionManager {
             body["limit"] = json!(limit.clamp(1, 200));
         }
         let read = self.start_read(id)?;
-        self.post(path, body, Call::Read(read.as_ref())).await
+        let mut history = self.post(path, body, Call::Read(read.as_ref())).await?;
+        // The WebView opens files by path through the authorized route: no signed file token reaches it.
+        super::file_tokens::strip(&mut history);
+        Ok(history)
     }
 
     /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key

@@ -1040,7 +1040,18 @@ impl FakeServer {
                 }
             }
             ("POST", Some("chat/history")) => {
-                respond(stream, 200, &json!({ "messages": [], "next_cursor": null })).await
+                // An agent turn as the Gateway signs it today: a file token in its text and media.
+                let turn = json!({
+                    "role": "assistant",
+                    "content": "[r](/v1/files/app/u1/r.txt?ft=tok.1&dl=1)",
+                    "media_refs": [{ "path": "/v1/files/app/u1/r.txt?ft=tok.1", "size": 9_007_199_254_740_993u64 }],
+                });
+                respond(
+                    stream,
+                    200,
+                    &json!({ "messages": [turn], "next_cursor": null }),
+                )
+                .await
             }
             ("POST", Some("chat/abort")) => respond(stream, 200, &json!({ "aborted": true })).await,
             ("POST", Some("chat/stream")) => self.stream(stream, body).await,
