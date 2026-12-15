@@ -96,6 +96,10 @@ const CODE_MAP: Record<string, string> = {
   // The server does not take this kind of file (`details.reason` says why, as a code).
   media_type_refused: "INVALID_REQUEST",
   request_too_large: "REQUEST_TOO_LARGE",
+  // A chat file open: the server's own reasons (the relay code stays in `details` for the copy).
+  file_forbidden: "PERMISSION_DENIED",
+  file_not_found: "NOT_FOUND",
+  file_too_large: "REQUEST_TOO_LARGE",
   method_not_allowed: "METHOD_NOT_FOUND",
   rate_limited: "RATE_LIMITED",
   run_in_progress: "SESSION_CONFLICT",

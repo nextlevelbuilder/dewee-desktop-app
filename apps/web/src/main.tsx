@@ -2,6 +2,7 @@ import { App, createRouter, createSignedOutParts, guardFileDrops, type Runtime, 
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { createAgentFileOpener } from "./agent-file-opener";
 import { bffApp } from "./bff/bff-app";
 import { type BffParts, browserNavigator, probeBff } from "./bff/bff-runtime";
 import type { ChoiceStorage } from "./bff/bff-sign-in-adapter";
@@ -65,6 +66,8 @@ async function mount(bff: BffParts | null, appViewOrigin: string | null): Promis
     ...parts,
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+    // Agent file links open only through the BFF's file route; demo and signed-out builds keep them text.
+    openAgentFile: bff ? createAgentFileOpener(parts.transport) : undefined,
     pwa,
     // Where views are served from: the Worker reports it in `/bff/session`, signed in or not
     // (`DEWEE_CHAT_APP_VIEW_ORIGIN`); the dev server serves its own. Null keeps views off.

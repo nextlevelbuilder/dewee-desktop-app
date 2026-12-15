@@ -26,6 +26,8 @@ export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure,
 export { parseUpdateView, type UpdaterHost, type UpdateView } from "./features/updates/host";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export {
+  type AgentFileOutcome,
+  type AgentFileRequest,
   type Platform,
   type Runtime,
   RuntimeProvider,

@@ -13,12 +13,16 @@ import {
   AGENT_KEY,
   activityQuery,
   activitySearch,
+  agentFileBaseName,
   approvalDecisionOf,
   ClientError,
   type ClientMethod,
   type ConnectionState,
   chatErrorShape,
+  chatFileOpenBody,
+  chatFileOpenOf,
   connectorReconnectOf,
+  dispositionFileName,
   Emitter,
   type HistoryPage,
   installedKindOf,
@@ -48,6 +52,8 @@ import {
   mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
+  NoAnswerError,
+  type OpenedFile,
   parseMediaRef,
   type RelayFrame,
   type RelayTurn,
@@ -59,6 +65,7 @@ import {
   relayPosition,
   runTimelineOf,
   SESSIONS_PAGE,
+  servedFileType,
   sessionKeySegment,
   type Transport,
   takeFrame,
@@ -386,6 +393,8 @@ export class BffTransport implements Transport {
         const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
         return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
       }
+      case "chat.file.open":
+        return (await this.openFile(raw, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {
@@ -410,6 +419,32 @@ export class BffTransport implements Transport {
     return readHistory({ before: p.before, since: p.since }, (cursor, limit) =>
       this.client.json("POST", path, { session_key: sessionKey, cursor, limit }, signal),
     );
+  }
+
+  /**
+   * Opens a file an agent linked in this person's conversation: posts the conversation and the
+   * path as written, and resolves with the file's bytes, the safe name to save it under and the
+   * type the BFF served it as (passive, or `application/octet-stream`). Only in the workspace the
+   * click happened in: after a switch the open is refused, never sent to the new workspace.
+   * Nothing is cached; every open asks the server again.
+   */
+  private async openFile(raw: unknown, signal: AbortSignal | undefined): Promise<OpenedFile> {
+    const params = chatFileOpenOf(raw);
+    if (this.source.workspaceId() !== params.workspaceId)
+      throw new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "This file belongs to another workspace." });
+    const path = `${await this.workspacePath()}/chat/files/open`;
+    const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
+    let blob: Blob;
+    try {
+      blob = await res.blob();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // The BFF stops a download past its limit mid-way, and a dropped connection does the same.
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+    }
+    const mimeType = servedFileType(res.headers.get("content-type"));
+    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
+    return { blob: new Blob([blob], { type: mimeType }), filename, mimeType };
   }
 
   /**
