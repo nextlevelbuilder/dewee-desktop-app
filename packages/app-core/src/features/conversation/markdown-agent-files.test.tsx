@@ -243,6 +243,21 @@ describe("what a file open says", () => {
     await act(async () => fireEvent.click(screen.getByRole("button")));
     expect(screen.getByRole("status").textContent).toBe(copy);
   });
+
+  it.each([
+    [
+      "en",
+      "Saved q3.exe and showed it in its folder, but this device couldn't mark it as downloaded from the internet, so your system may not check it before it opens. Open it only if you trust it.",
+    ],
+    [
+      "vi",
+      "Đã lưu q3.exe và hiển thị trong thư mục, nhưng thiết bị này không đánh dấu được tệp là tải về từ internet, nên hệ thống có thể không kiểm tra tệp trước khi mở. Chỉ mở tệp nếu bạn tin tưởng nó.",
+    ],
+  ] as const)("in %s, says plainly when a file shown in its folder lacks the mark of a download", async (locale, copy) => {
+    show(`[f](${PATH})`, { locale, open: async () => ({ outcome: "revealed", filename: "q3.exe", unmarked: true }) });
+    await act(async () => fireEvent.click(screen.getByRole("button")));
+    expect(screen.getByRole("status").textContent).toBe(copy);
+  });
 });
 
 function Scoped({ ownSessionKey }: { ownSessionKey?: string }) {

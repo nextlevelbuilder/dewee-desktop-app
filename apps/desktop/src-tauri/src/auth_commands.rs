@@ -533,6 +533,22 @@ pub async fn client_connector_reconnect(
 pub struct FileOpened {
     filename: String,
     outcome: &'static str,
+    /// Shown in its folder without the mark of a download (`SavedFile::unmarked`): the person is
+    /// told the system may not check it before it opens. Sent only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unmarked: bool,
+}
+
+impl FileOpened {
+    /// What a file open tells the page. A file left unmarked is said so only when it is shown in
+    /// its folder, the way a file that is not passive is given.
+    fn new(filename: String, outcome: &'static str, unmarked: bool) -> Self {
+        Self {
+            filename,
+            outcome,
+            unmarked: unmarked && outcome == "revealed",
+        }
+    }
 }
 
 /// Open a file an agent linked in the person's own conversation (`chat.file.open`). The native
@@ -573,10 +589,7 @@ pub async fn client_chat_file_open(
             "revealed"
         }
     };
-    Ok(FileOpened {
-        filename: saved.file_name,
-        outcome,
-    })
+    Ok(FileOpened::new(saved.file_name, outcome, saved.unmarked))
 }
 
 #[tauri::command]
@@ -840,13 +853,31 @@ pub async fn client_upload(
 mod tests {
     use super::{
         demo_build, forward, from_server, identity_fits_target, relay_turn, session_service, start,
-        stream_end, upload_parts, ClientError, Session, StartError, StreamFrame, StreamRequest,
-        BETA_IDENTIFIER, STABLE_IDENTIFIER, STREAM_END,
+        stream_end, upload_parts, ClientError, FileOpened, Session, StartError, StreamFrame,
+        StreamRequest, BETA_IDENTIFIER, STABLE_IDENTIFIER, STREAM_END,
     };
     use std::str::FromStr;
     use tauri::ipc::{InvokeBody, JavaScriptChannelId};
 
     const META: &str = "workspace=ws_acme&name=a.txt&request=r1&progress=__CHANNEL__%3A7";
+
+    #[test]
+    fn a_file_shown_in_its_folder_without_its_download_mark_says_so() {
+        let json = |opened: FileOpened| serde_json::to_value(opened).unwrap();
+        assert_eq!(
+            json(FileOpened::new("a.exe".into(), "revealed", true)),
+            serde_json::json!({ "filename": "a.exe", "outcome": "revealed", "unmarked": true })
+        );
+        assert_eq!(
+            json(FileOpened::new("a.exe".into(), "revealed", false)),
+            serde_json::json!({ "filename": "a.exe", "outcome": "revealed" })
+        );
+        // A passive file opened in its viewer runs nothing: no warning.
+        assert_eq!(
+            json(FileOpened::new("a.pdf".into(), "opened", true)),
+            serde_json::json!({ "filename": "a.pdf", "outcome": "opened" })
+        );
+    }
 
     #[test]
     fn an_upload_takes_its_bytes_raw_and_its_metadata_from_the_header() {

@@ -102,12 +102,19 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
 export interface DesktopFileOpened {
   outcome: "opened" | "revealed";
   filename: string;
+  /** Shown in its folder without the mark of a download: the system may not check it before it opens. */
+  unmarked?: true;
 }
 
 /** The host's answer to a file open, or an unexpected-answer error for anything else. */
 function fileOpened(raw: unknown): DesktopFileOpened {
-  if (isRec(raw) && (raw.outcome === "opened" || raw.outcome === "revealed") && typeof raw.filename === "string")
-    return { outcome: raw.outcome, filename: raw.filename };
+  if (
+    isRec(raw) &&
+    (raw.outcome === "opened" || raw.outcome === "revealed") &&
+    typeof raw.filename === "string" &&
+    (raw.unmarked === undefined || raw.unmarked === true)
+  )
+    return { outcome: raw.outcome, filename: raw.filename, ...(raw.unmarked ? { unmarked: true as const } : {}) };
   throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
 }
 

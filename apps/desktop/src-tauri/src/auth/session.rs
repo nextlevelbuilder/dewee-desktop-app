@@ -1824,12 +1824,14 @@ impl SessionManager {
         let saved =
             files::save(&dir, &name, &download.bytes).map_err(|_| ClientError::file_not_saved())?;
         if let Some(error) = &saved.unmarked {
-            // Still given to the person: the mark is the system's extra check, not the only one.
+            // Still given to the person, who is told (`SavedFile::unmarked`): the mark is the
+            // system's extra check, not the only one.
             (self.host.log)(&format!(
                 "Opened files: a saved file could not be marked as downloaded: {:?}",
                 error.kind()
             ));
         }
+        let unmarked = saved.unmarked.is_some();
         let saved = saved.path;
         let file_name = saved
             .file_name()
@@ -1839,6 +1841,7 @@ impl SessionManager {
             path: saved,
             file_name,
             passive_type: files::is_passive_type(download.content_type.as_deref()),
+            unmarked,
         })
     }
 
@@ -2514,6 +2517,9 @@ pub struct SavedFile {
     pub file_name: String,
     /// The server served it as a passive type (`files::is_passive_type`).
     pub passive_type: bool,
+    /// It could not be marked as downloaded from the internet (`files::mark_downloaded`), so the
+    /// system may not check it before it opens: said to the person when it is shown in its folder.
+    pub unmarked: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -536,6 +536,8 @@ export const markdownMessages = defineMessages({
     fileOffline: "Can't reach Dewee. Check your connection and try again.",
     fileRateLimited: "Too many files opened at once. Try again in a moment.",
     fileRevealed: "Saved {name}. It's shown in its folder because Dewee doesn't open this type of file directly.",
+    fileRevealedUnmarked:
+      "Saved {name} and showed it in its folder, but this device couldn't mark it as downloaded from the internet, so your system may not check it before it opens. Open it only if you trust it.",
     fileNotSaved: "Dewee couldn't save or show this file on this device. Check that there's free space, then open the link again.",
     fileUnexpected: "Dewee got something other than a file for this link, so nothing was opened.",
     fileOtherWorkspace: "This file is from a workspace you've switched away from. Switch back to it to open the file.",
@@ -559,6 +561,8 @@ export const markdownMessages = defineMessages({
     fileOffline: "Không kết nối được Dewee. Kiểm tra kết nối rồi thử lại.",
     fileRateLimited: "Bạn mở quá nhiều tệp cùng lúc. Thử lại sau giây lát.",
     fileRevealed: "Đã lưu {name}. Tệp được hiển thị trong thư mục vì Dewee không mở trực tiếp loại tệp này.",
+    fileRevealedUnmarked:
+      "Đã lưu {name} và hiển thị trong thư mục, nhưng thiết bị này không đánh dấu được tệp là tải về từ internet, nên hệ thống có thể không kiểm tra tệp trước khi mở. Chỉ mở tệp nếu bạn tin tưởng nó.",
     fileNotSaved: "Dewee không lưu hoặc hiển thị được tệp này trên thiết bị. Kiểm tra dung lượng trống rồi mở lại liên kết.",
     fileUnexpected: "Liên kết này không trả về tệp, nên Dewee không mở gì cả.",
     fileOtherWorkspace: "Tệp này thuộc không gian làm việc bạn vừa chuyển đi. Hãy chuyển lại để mở tệp.",

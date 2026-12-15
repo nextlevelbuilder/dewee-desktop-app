@@ -59,6 +59,8 @@ async fn a_file_open_posts_the_path_as_written_and_saves_the_file_in_the_account
         .unwrap();
     assert_eq!(saved.file_name, "q3.pdf");
     assert!(saved.passive_type);
+    // Marked as downloaded on a volume that keeps the mark, so nothing to warn about.
+    assert!(!saved.unmarked);
     let folder = files::account_folder(&cache.0, &account.id);
     assert_eq!(saved.path.parent(), Some(folder.as_path()));
     assert_eq!(std::fs::read(&saved.path).unwrap(), b"%PDF-1.7");

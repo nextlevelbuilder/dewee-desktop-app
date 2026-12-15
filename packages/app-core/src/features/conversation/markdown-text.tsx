@@ -792,11 +792,17 @@ export function MarkdownText({ text, names, small, fromAgent }: { text: string; 
 }
 
 /** What the status line under a message says about its last file open. */
-type FileStatus = { kind: "opening" | "revealed" | Exclude<FileOpenFailure, "sign-in">; path: string; label: string; name?: string };
+type FileStatus = {
+  kind: "opening" | "revealed" | "revealed-unmarked" | Exclude<FileOpenFailure, "sign-in">;
+  path: string;
+  label: string;
+  name?: string;
+};
 
 const FILE_COPY = {
   opening: "fileOpening",
   revealed: "fileRevealed",
+  "revealed-unmarked": "fileRevealedUnmarked",
   denied: "fileDenied",
   gone: "fileGone",
   "too-large": "fileTooLarge",
@@ -832,7 +838,12 @@ function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | nul
       // Called now, inside the click: the web host opens its tab before anything is awaited.
       openAgentFile({ ...scope, path, label })
         .then(
-          (done) => setStatus(done.outcome === "revealed" ? { kind: "revealed", path, label, name: done.filename ?? label } : null),
+          (done) =>
+            setStatus(
+              done.outcome === "revealed"
+                ? { kind: done.unmarked ? "revealed-unmarked" : "revealed", path, label, name: done.filename ?? label }
+                : null,
+            ),
           (error: unknown) => {
             const failure = isAbortError(error) ? "sign-in" : fileOpenFailure(error);
             setStatus(failure === "sign-in" ? null : { kind: failure, path, label });

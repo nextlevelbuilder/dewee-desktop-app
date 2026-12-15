@@ -93,6 +93,11 @@ export interface AgentFileOutcome {
   outcome: "opened" | "downloaded" | "revealed";
   /** The name it was saved under, when the host saved it (desktop). */
   filename?: string;
+  /**
+   * A file shown in its folder that the host could not mark as downloaded from the internet
+   * (desktop), so the system may not check it before it opens: the person is told.
+   */
+  unmarked?: boolean;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

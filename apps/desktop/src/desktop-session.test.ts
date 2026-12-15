@@ -1322,6 +1322,24 @@ describe("desktop chat over the relay", () => {
     });
     answer = () => ({ filename: "q3.pdf", outcome: "executed" });
     await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    answer = () => ({ filename: "q3.exe", outcome: "revealed", unmarked: "yes" });
+    await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("passes on that a file shown in its folder lacks the mark of a download", async () => {
+    const path = "/v1/files/app/u_1/q3.exe";
+    const sessionKey = "agent:super-agent:app:direct:u_1";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_chat_file_open: () => ({ filename: "q3.exe", outcome: "revealed", unmarked: true }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const open = createDesktopFileOpener(transport);
+    expect(await open({ workspaceId: "ws_acme", sessionKey, path, label: "Q3" })).toEqual({
+      outcome: "revealed",
+      filename: "q3.exe",
+      unmarked: true,
+    });
   });
 
   it("refuses an activity or installed read with a malformed outcome, cursor or kind before asking the host", async () => {
