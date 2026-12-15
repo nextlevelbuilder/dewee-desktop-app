@@ -792,7 +792,7 @@ pub const APPROVAL_CONFLICT_CODES: [&str; 2] = ["approval_conflict", "approval_e
 
 /// The codes such a conflict gives as `details.reason`; any other value is dropped. Keep in step
 /// with `APPROVAL_CONFLICT_REASONS` in packages/core/src/work-routes.ts.
-const APPROVAL_CONFLICT_REASONS: [&str; 8] = [
+const APPROVAL_CONFLICT_REASONS: [&str; 9] = [
     "already_decided",
     "command_changed",
     "approve_not_allowed",
@@ -801,6 +801,7 @@ const APPROVAL_CONFLICT_REASONS: [&str; 8] = [
     "approval_prior_outcome_unknown",
     "not_accepted",
     "expired",
+    "approval_run_not_waiting",
 ];
 
 /// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
@@ -991,6 +992,20 @@ connection: close
                 "{kept} must be kept"
             );
         }
+        // A withdrawn workflow approval keeps its reason with the approval conflict.
+        let withdrawn = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"approval_conflict\",\"details\":{\"reason\":\"approval_run_not_waiting\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            withdrawn,
+            ApiError::Status { status: 409, ref code, reason: Some(ref r), .. }
+                if code == "approval_conflict" && r == "approval_run_not_waiting"
+        ));
         // Free text, or a code this build does not know: the code still counts, with no reason.
         let free_text = error_of(
             b"HTTP/1.1 415 Unsupported Media Type

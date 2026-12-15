@@ -117,6 +117,7 @@ describe("approval detail for deciders and requesters", () => {
     ["already_decided", "It was already decided."],
     ["command_changed", "The command changed after you reviewed it. Check it again before deciding."],
     ["expired", "It expired before your decision arrived."],
+    ["approval_run_not_waiting", "The workflow run it belonged to was cancelled or has already finished, so the request was withdrawn."],
   ])("explains a conflict (%s) and re-reads the list, never resending", async (reason, text) => {
     const list = vi.fn(() => ({ pending: [APPROVAL] }));
     const approve = vi.fn(() => {

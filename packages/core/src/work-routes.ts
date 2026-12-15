@@ -202,7 +202,8 @@ export const APPROVAL_CONFLICT_CODES: ReadonlySet<string> = new Set(["approval_c
  * The `details.reason` codes a decision conflict carries, the only ones a host passes on (never
  * the server's text): someone else decided first, the command changed since it was reviewed, the
  * command may not be approved, the key was used for another decision, an earlier run of the same
- * command never reported, the server would not take it, or it expired.
+ * command never reported, the server would not take it, it expired, or the workflow run it
+ * belonged to was cancelled or ended so it was withdrawn (`approval_run_not_waiting`).
  */
 export const APPROVAL_CONFLICT_REASONS: ReadonlySet<string> = new Set([
   "already_decided",
@@ -213,4 +214,5 @@ export const APPROVAL_CONFLICT_REASONS: ReadonlySet<string> = new Set([
   "approval_prior_outcome_unknown",
   "not_accepted",
   "expired",
+  "approval_run_not_waiting",
 ]);

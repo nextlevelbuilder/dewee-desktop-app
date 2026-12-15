@@ -81,6 +81,7 @@ export const workMessages = defineMessages({
     "staleWhy.decided": "It was already decided.",
     "staleWhy.expired": "It expired before your decision arrived.",
     "staleWhy.changed": "The command changed after you reviewed it. Check it again before deciding.",
+    "staleWhy.withdrawn": "The workflow run it belonged to was cancelled or has already finished, so the request was withdrawn.",
     readOnlyTitle: "Waiting for a decision",
     readOnlyBody:
       "You asked for this. A workspace owner or admin who manages tasks decides it. This app lists a request only while it waits, so it leaves this list once it's decided or expires.",
@@ -226,6 +227,7 @@ export const workMessages = defineMessages({
     "staleWhy.decided": "Yêu cầu này đã được quyết định trước đó.",
     "staleWhy.expired": "Yêu cầu đã hết hạn trước khi quyết định của bạn đến nơi.",
     "staleWhy.changed": "Lệnh đã thay đổi sau khi bạn xem. Hãy kiểm tra lại trước khi quyết định.",
+    "staleWhy.withdrawn": "Lượt chạy quy trình của yêu cầu này đã bị hủy hoặc đã kết thúc, nên yêu cầu đã được rút lại.",
     readOnlyTitle: "Đang chờ quyết định",
     readOnlyBody:
       "Bạn đã yêu cầu việc này. Chủ sở hữu hoặc quản trị viên quản lý công việc của không gian làm việc sẽ quyết định. Ứng dụng này chỉ hiển thị yêu cầu khi nó còn chờ, nên yêu cầu sẽ rời danh sách khi đã được quyết định hoặc hết hạn.",
