@@ -71,6 +71,24 @@ describe("opening an agent's file on the web", () => {
     expect(h.env.revokeObjectURL).toHaveBeenCalledWith("blob:https://chat.example/1");
   });
 
+  it("shows Markdown and CSV in the tab as plain text, which browsers would otherwise download", async () => {
+    for (const [mimeType, filename] of [
+      ["text/markdown; charset=utf-8", "notes.md"],
+      ["text/csv; charset=utf-8", "rows.csv"],
+    ] as const) {
+      const h = harness(async () => file(mimeType, filename));
+      expect(await h.open(REQUEST)).toEqual({ outcome: "opened" });
+      const shown = vi.mocked(h.env.createObjectURL).mock.calls[0]?.[0];
+      expect(shown?.type).toBe("text/plain; charset=utf-8");
+      expect(await shown?.text()).toBe("x");
+      expect(h.clicks).toEqual([]);
+    }
+    // An image keeps its own type.
+    const image = harness(async () => file("image/png", "chart.png"));
+    await image.open(REQUEST);
+    expect(vi.mocked(image.env.createObjectURL).mock.calls[0]?.[0].type).toBe("image/png");
+  });
+
   it("downloads anything else under its name, closing the tab, and leaves no anchor behind", async () => {
     const h = harness(async () => file("application/octet-stream", "page.html"));
     expect(await h.open(REQUEST)).toEqual({ outcome: "downloaded", filename: "page.html" });

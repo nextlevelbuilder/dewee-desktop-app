@@ -28,6 +28,16 @@ const browserEnv = (): FileOpenerEnv => ({
   setTimeout: (run, ms) => window.setTimeout(run, ms),
 });
 
+/** The type a text file is shown as in its tab. */
+const SHOWN_TEXT = "text/plain; charset=utf-8";
+
+/** An object URL for `blob`, revoked once the tab or the download had time to read it. */
+function objectUrl(env: FileOpenerEnv, blob: Blob): string {
+  const url = env.createObjectURL(blob);
+  env.setTimeout(() => env.revokeObjectURL(url), FILE_URL_LIFETIME_MS);
+  return url;
+}
+
 /** Closes a tab this opener opened, if it is still open. */
 function closeTab(tab: Window | null): void {
   try {
@@ -52,13 +62,14 @@ export function createAgentFileOpener(
     }
     try {
       const file = await transport.request<OpenedFile>("chat.file.open", { workspaceId, sessionKey, path });
-      const url = env.createObjectURL(file.blob);
-      env.setTimeout(() => env.revokeObjectURL(url), FILE_URL_LIFETIME_MS);
       if (tab && !tab.closed && isPassiveFileType(file.mimeType)) {
-        tab.location.href = url;
+        // Browsers download Markdown and CSV rather than show them: text is shown as plain text.
+        const shown = file.mimeType.startsWith("text/") ? new Blob([file.blob], { type: SHOWN_TEXT }) : file.blob;
+        tab.location.href = objectUrl(env, shown);
         return { outcome: "opened" };
       }
       closeTab(tab);
+      const url = objectUrl(env, file.blob);
       const anchor = env.document.createElement("a");
       anchor.href = url;
       anchor.download = file.filename;
