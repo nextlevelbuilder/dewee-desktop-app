@@ -1780,17 +1780,6 @@ impl SessionManager {
         self.get_read(path, Vec::new(), id).await
     }
 
-    /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
-    /// writes an audit row) that answers a link to the Dewee console page where a workspace
-    /// owner or admin authorizes the MCP server again. The server starts no OAuth flow and
-    /// returns no token. The id must be `mcp_<uuid>` or `channel_<uuid>` and the key a UUID, both
-    /// never trimmed, and the body is `{}`. It is sent once: only a 401 sends it again, with a
-    /// fresh token, as the same account and under the same key. The answer is passed on only as
-    /// `{handoff_url, expires_at}`, and only when its link is https on the server this account
-    /// signed in to or on the console origin that server advertises (`reconnect_handoff`; the
-    /// server check is read only for a well-formed link off the sign-in origin). A link anywhere
-    /// else is `UNAVAILABLE` with relay code `handoff_refused` and is never opened. A server check
-    /// without a usable answer opens nothing either and is `INTERNAL` (the outcome is unknown).
     /// Opens a file an agent linked in the person's own conversation: checks the conversation
     /// and the path, posts them with the stored bearer (a refused token is refreshed once, as the
     /// same account), reads at most `files::MAX_FILE_BYTES` and saves the file under
@@ -1853,6 +1842,17 @@ impl SessionManager {
         })
     }
 
+    /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
+    /// writes an audit row) that answers a link to the Dewee console page where a workspace
+    /// owner or admin authorizes the MCP server again. The server starts no OAuth flow and
+    /// returns no token. The id must be `mcp_<uuid>` or `channel_<uuid>` and the key a UUID, both
+    /// never trimmed, and the body is `{}`. It is sent once: only a 401 sends it again, with a
+    /// fresh token, as the same account and under the same key. The answer is passed on only as
+    /// `{handoff_url, expires_at}`, and only when its link is https on the server this account
+    /// signed in to or on the console origin that server advertises (`reconnect_handoff`; the
+    /// server check is read only for a well-formed link off the sign-in origin). A link anywhere
+    /// else is `UNAVAILABLE` with relay code `handoff_refused` and is never opened. A server check
+    /// without a usable answer opens nothing either and is `INTERNAL` (the outcome is unknown).
     pub async fn connector_reconnect(
         &self,
         request: &ConnectorReconnectRequest,
