@@ -543,6 +543,7 @@ export const markdownMessages = defineMessages({
     fileOtherWorkspace: "This file is from a workspace you've switched away from. Switch back to it to open the file.",
     fileInvalid: "Dewee can't open this link.",
     fileTryAgain: "Try again",
+    deliveredFiles: "Files from the agent",
   },
   vi: {
     code: "Mã",
@@ -568,5 +569,6 @@ export const markdownMessages = defineMessages({
     fileOtherWorkspace: "Tệp này thuộc không gian làm việc bạn vừa chuyển đi. Hãy chuyển lại để mở tệp.",
     fileInvalid: "Dewee không mở được liên kết này.",
     fileTryAgain: "Thử lại",
+    deliveredFiles: "Tệp từ agent",
   },
 });

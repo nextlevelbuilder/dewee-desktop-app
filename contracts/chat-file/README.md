@@ -11,6 +11,19 @@ An agent's reply may name a file the server stores for the conversation by a ser
 
 While the capability is off, agent file paths render as their label only, as any other unopenable link does.
 
+## Files a run delivered
+
+A run may also deliver files without naming them in its text (an agent's `write_file` with delivery on). The client reads them from two places and accepts either shape, so it works before and after the relay sends a structured list:
+
+- the stream's final `message.completed` event: `media` beside `message` (today `[{path, content_type, size}]`) or inside it (proposed `[{path, filename, mime_type, kind}]`);
+- a history turn's `media_refs` (`[{path, mime_type, kind}]`, with `filename` when sent).
+
+Each path loses its `ft` token, and the rest of its query and fragment, before it is checked under the path rule above; the rule itself never relaxes. A path whose file name is written as it is (a space, say, and no `%`) is percent-encoded once per segment, as the server decodes a path before it compares it. Only an agent's own turn keeps a path; any other file, or one whose path is refused, is shown by name only. The client keeps at most 20 files per turn.
+
+Under the agent's message each file is a button named after the file that opens it through the request below; a file the text already links is shown once, where the text puts it. Where opening is off, files stay named cards. A reply of files only is kept until history lists its files, and a streamed reply's files are carried onto its history copy while history lists none. A screen reader hears a new reply as plain words with file names, never Markdown, a path or a token.
+
+No `ft` token is kept on the client: the shared relay parsing takes it off every string of a stream event, a history turn and a refusal before anything else sees them, and the web Worker takes it off the chat stream and history answers before they reach the browser. The desktop host passes stream and history frames to the WebView as they arrive; the client takes the token off there.
+
 ## Request
 
 `POST /api/client/v1/workspaces/{workspace}/chat/files/open`

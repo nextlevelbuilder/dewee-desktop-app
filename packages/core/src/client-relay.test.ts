@@ -88,6 +88,67 @@ describe("relay stream frames", () => {
     expect(toAgentEvent({ event: "chat.heartbeat", data: {} }, turn())).toBeNull();
   });
 
+  const TOKEN = "a_B-9.1767225600.0b7c1f0e-7f4a";
+
+  it("keeps the files a completed run delivered, by name and a token-free path, in today's shape and the structured one", () => {
+    const today = {
+      message: { content: `Done: [report](/v1/files/app/ws/report.pdf?ft=${TOKEN})` },
+      media: [
+        { path: `/v1/files/app/ws/q3 final.pdf?ft=${TOKEN}`, content_type: "application/pdf", size: 10 },
+        { path: `/v1/files/app/ws/shot.png?ft=${TOKEN}`, content_type: "image/png" },
+      ],
+    };
+    const event = toAgentEvent({ event: "message.completed", data: today }, turn());
+    expect(event?.payload).toEqual({
+      content: "Done: [report](/v1/files/app/ws/report.pdf)",
+      attachments: [
+        { kind: "document", name: "q3 final.pdf", mimeType: "application/pdf", path: "/v1/files/app/ws/q3%20final.pdf" },
+        { kind: "image", name: "shot.png", mimeType: "image/png", path: "/v1/files/app/ws/shot.png" },
+      ],
+    });
+    const structured = {
+      message: { content: "Done" },
+      media: [{ path: "/v1/files/app/ws/q3%20final.pdf", filename: "Q3 final.pdf", mime_type: "application/pdf", kind: "document" }],
+    };
+    expect(toAgentEvent({ event: "message.completed", data: structured }, turn())?.payload).toEqual({
+      content: "Done",
+      attachments: [{ kind: "document", name: "Q3 final.pdf", mimeType: "application/pdf", path: "/v1/files/app/ws/q3%20final.pdf" }],
+    });
+    // The list may also sit in the message.
+    const inside = { message: { content: "", media: structured.media } };
+    const fromInside = toAgentEvent({ event: "message.completed", data: inside }, turn())?.payload as { attachments?: unknown[] };
+    expect(fromInside.attachments).toHaveLength(1);
+  });
+
+  it("keeps a delivered file it cannot open by name only, and drops anything that is no file", () => {
+    const data = {
+      message: { content: "" },
+      media: [
+        { path: "/v1/media/ws/a.png?ft=x", content_type: "image/png" },
+        { path: "https://evil.example/v1/files/a.pdf", content_type: "application/pdf" },
+        { path: "/v1/files/a/../b.pdf" },
+        { path: "/v1/files/a%2Fb.pdf" },
+        "not a file",
+      ],
+    };
+    const payload = toAgentEvent({ event: "message.completed", data }, turn())?.payload as { attachments: Record<string, unknown>[] };
+    // Kept by name where a type says what it is; with neither a type nor a path it opens by, it is no file to show.
+    expect(payload.attachments).toEqual([
+      { kind: "image", name: "a.png", mimeType: "image/png" },
+      { kind: "document", name: "a.pdf", mimeType: "application/pdf" },
+    ]);
+    expect(JSON.stringify(payload)).not.toContain("ft=");
+  });
+
+  it("never passes the server's file token on in any text it delivers", () => {
+    const signed = `/v1/files/a.pdf?ft=${TOKEN}`;
+    expect(toAgentEvent({ event: "message.delta", data: { delta: signed } }, turn())?.payload).toEqual({ content: "/v1/files/a.pdf" });
+    const failed = toAgentEvent({ event: "chat.error", data: { code: "x", message: `bad ${signed}` } }, turn());
+    expect(JSON.stringify(failed)).not.toContain("ft=");
+    expect(chatErrorShape({ code: "x", message: `bad ${signed}` }).message).toBe("bad /v1/files/a.pdf");
+    expect(mapHistory({ messages: [{ role: "assistant", content: signed }] }).messages[0]?.content).toBe("/v1/files/a.pdf");
+  });
+
   it("ends a run on a completed message, an error or a stop, and on nothing else", () => {
     expect([...TERMINAL_FRAMES].sort()).toEqual(["chat.error", "chat.stopped", "message.completed"]);
     for (const event of ["chat.started", "message.delta", "tool.call.started"])
@@ -284,7 +345,7 @@ describe("history paging", () => {
     expect(mapHistory(raw).messages[0]?.id).toBeUndefined();
   });
 
-  it("keeps the files a turn holds by kind and name, never their signed path", () => {
+  it("keeps the files a turn holds by kind and name, and an agent turn's by its path without the token", () => {
     const shot = { id: "u1", kind: "image", mime_type: "image/png", path: "/v1/files/ws/shot.png?ft=secret" };
     const raw = {
       messages: [
@@ -296,7 +357,14 @@ describe("history paging", () => {
     const out = mapHistory(raw, 0).messages;
     const image = { kind: "image", name: "shot.png", mimeType: "image/png" };
     expect(out).toEqual([
-      { id: "p0", role: "assistant", content: "Screenshot's in", createdAt: undefined, attachments: [image] },
+      {
+        id: "p0",
+        role: "assistant",
+        content: "Screenshot's in",
+        createdAt: undefined,
+        attachments: [{ ...image, path: "/v1/files/ws/shot.png" }],
+      },
+      // A tool's file is shown, never opened: only an agent's own turn delivered it.
       { id: "p1", role: "assistant", content: "", createdAt: undefined, attachments: [image] },
       {
         id: "p2",

@@ -5,7 +5,8 @@
  * the screens the same shapes.
  */
 
-import { type FileOpenParams, isAgentFilePath } from "./chat-file";
+import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
+import { mediaFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
@@ -120,11 +121,12 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
   return {
     messages: list(raw, "messages").flatMap((m, i) => {
       if (!isRec(m) || m.injected === true) return [];
-      const attachments = historyAttachments(m.media_refs);
+      // Only an agent's own turn delivered its files, so only its files keep a path to open them by.
+      const attachments = historyAttachments(m.media_refs, m.role === "assistant");
       // A tool's result is shown only for the files it made (a screenshot, say), as the agent's.
       const role = m.role === "tool" ? (attachments.length ? "assistant" : undefined) : m.role;
       if (role !== "user" && role !== "assistant") return [];
-      const content = m.role === "tool" ? "" : (str(m.content) ?? "");
+      const content = m.role === "tool" ? "" : withoutFileTokens(str(m.content) ?? "");
       if (!content && !attachments.length) return [];
       const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
       return [{ id, role, content, createdAt: str(m.created_at), ...(attachments.length ? { attachments } : {}) }];
@@ -132,30 +134,44 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
   };
 }
 
-/** A file a history turn holds, as far as this app can show it: its kind and name. */
+/**
+ * A file a turn holds, as far as this app can show it: its kind and name, and for a file an
+ * agent delivered, the path it opens by (`deliveredFilePath`): never its token.
+ */
 export interface HistoryAttachment {
   kind: "image" | "video" | "audio" | "document";
   name: string;
   mimeType?: string;
+  path?: string;
 }
 
 const ATTACHMENT_KINDS = new Set(["image", "video", "audio", "document"]);
 
+/** The most files one turn lists. */
+export const MAX_TURN_FILES = 20;
+
 /**
- * A history turn's `media_refs`, reduced to what can be shown. The signed file path is not
- * kept: no client relay route serves it, and its token is not for this app to hold.
+ * The files a turn holds, reduced to what can be shown: a history turn's `media_refs`
+ * (`{kind, mime_type, path}`), a stream's final `media` (`{path, content_type, size}`, or the
+ * structured `{path, filename, mime_type, kind}`), or this app's own `HistoryAttachment`s. Its
+ * token never stays: `path` is kept only when `delivered` (an agent's own turn) and it names a
+ * file this client opens; any other file keeps its kind and name. A file with a path and no
+ * type is a document.
  */
-export function historyAttachments(raw: unknown): HistoryAttachment[] {
+export function historyAttachments(raw: unknown, delivered = false): HistoryAttachment[] {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 20).flatMap((r) => {
+  return raw.slice(0, MAX_TURN_FILES).flatMap((r) => {
     if (!isRec(r)) return [];
-    const mimeType = str(r.mime_type)?.slice(0, 127);
+    const mimeType = (str(r.mime_type) ?? str(r.mimeType) ?? str(r.content_type))?.slice(0, 127);
+    const given = str(r.path);
+    const path = delivered ? deliveredFilePath(given) : undefined;
     const major = mimeType?.split("/")[0] ?? "";
-    const kind = str(r.kind) ?? (ATTACHMENT_KINDS.has(major) ? major : mimeType ? "document" : undefined);
+    const kind = str(r.kind) ?? (ATTACHMENT_KINDS.has(major) ? major : mimeType || path ? "document" : undefined);
     if (!kind || !ATTACHMENT_KINDS.has(kind)) return [];
-    const path = (str(r.path) ?? "").split("?")[0] ?? "";
-    const name = (path.split("/").pop() ?? "").slice(0, 255);
-    return [{ kind: kind as HistoryAttachment["kind"], name, ...(mimeType ? { mimeType } : {}) }];
+    const named = str(r.filename) ?? str(r.name);
+    const last = (given ?? "").split(/[?#]/)[0]?.split("/").pop() ?? "";
+    const name = named ? mediaFileName(named) : path ? agentFileBaseName(path) : last.slice(0, 255);
+    return [{ kind: kind as HistoryAttachment["kind"], name, ...(mimeType ? { mimeType } : {}), ...(path ? { path } : {}) }];
   });
 }
 
@@ -245,7 +261,7 @@ export function toAgentEvent(frame: RelayFrame, ctx: RelayTurn): Record<string, 
     case "chat.started":
       return { ...base, type: "run.started", runId: str(d.run_id) ?? ctx.runId };
     case "message.delta":
-      return { ...base, type: "chunk", payload: { content: str(d.delta) ?? "" } };
+      return { ...base, type: "chunk", payload: { content: withoutFileTokens(str(d.delta) ?? "") } };
     case "thinking.delta":
       return { ...base, type: "thinking" };
     case "reasoning.activity":
@@ -257,10 +273,16 @@ export function toAgentEvent(frame: RelayFrame, ctx: RelayTurn): Record<string, 
       return { ...base, type: "tool.result", payload: { id: str(tool.id), name: str(tool.name) } };
     case "message.completed": {
       const message = isRec(d.message) ? d.message : {};
-      return { ...base, type: "run.completed", payload: { content: str(message.content) ?? "" } };
+      // The files the run delivered sit beside the message today; a later server may put them in it.
+      const attachments = historyAttachments(Array.isArray(d.media) ? d.media : message.media, true);
+      return {
+        ...base,
+        type: "run.completed",
+        payload: { content: withoutFileTokens(str(message.content) ?? ""), ...(attachments.length ? { attachments } : {}) },
+      };
     }
     case "chat.error":
-      return { ...base, type: "run.failed", payload: { message: str(d.message) ?? "", code: str(d.code) } };
+      return { ...base, type: "run.failed", payload: { message: withoutFileTokens(str(d.message) ?? ""), code: str(d.code) } };
     case "chat.stopped":
       return { ...base, type: "run.cancelled" };
     default:
@@ -294,7 +316,7 @@ export function chatErrorShape(data: Record<string, unknown>): {
   const retryAfter = typeof data.retry_after_seconds === "number" ? data.retry_after_seconds : undefined;
   return {
     code: str(data.code) === "rate_limited" ? "RATE_LIMITED" : "UNAVAILABLE",
-    message: str(data.message) ?? "",
+    message: withoutFileTokens(str(data.message) ?? ""),
     details: { relayCode: str(data.code) ?? "", recoveryAction: str(data.recovery_action) ?? "" },
     retryAfterMs: retryAfter !== undefined ? retryAfter * 1000 : undefined,
   };
