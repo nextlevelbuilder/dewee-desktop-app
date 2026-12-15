@@ -521,7 +521,9 @@ export const FILE_CSP = "default-src 'none'; sandbox";
  * only when it is a passive one (`servedFileType`, else `application/octet-stream`), an
  * `attachment` disposition with a safe name, `nosniff`, a policy that runs nothing, and
  * `no-store`. Its bytes are counted as they pass, and the download fails past the cap whatever
- * length was declared, so the page never gets more than `max` bytes.
+ * length was declared, so the page never gets more than `max` bytes. It gets exactly `max` bytes
+ * before the failure, so a page that counts them can tell a file cut off for its size from a
+ * connection that dropped.
  */
 function fileResponse(upstream: Response, max: number): Response {
   if (upstream.status !== 200 && upstream.status < 300) {
@@ -534,20 +536,8 @@ function fileResponse(upstream: Response, max: number): Response {
     void upstream.body?.cancel();
     return errorResponse(413, "file_too_large", "This file is too large to open here.");
   }
-  let size = 0;
-  const counted = upstream.body?.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        size += chunk.byteLength;
-        if (size > max) {
-          controller.error(new RangeError("The file is larger than its limit."));
-          return;
-        }
-        controller.enqueue(chunk);
-      },
-    }),
-  );
-  return new Response(counted ?? null, {
+  const counted = upstream.body ? cappedBody(upstream.body, max) : null;
+  return new Response(counted, {
     status: 200,
     headers: {
       "content-type": servedFileType(upstream.headers.get("content-type")),
@@ -557,6 +547,49 @@ function fileResponse(upstream: Response, max: number): Response {
       "cache-control": "no-store",
     },
   });
+}
+
+/**
+ * `body` passed on up to `max` bytes, failing at the first byte past it. Read only as the page
+ * reads (a pull per chunk it takes), so the page holds exactly `max` bytes when the failure
+ * reaches it: a page that counts them tells a file cut off for its size from a dropped connection.
+ */
+function cappedBody(body: ReadableStream<Uint8Array>, max: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  const tooLarge = () => new RangeError("The file is larger than its limit.");
+  let size = 0;
+  let over = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (over) {
+          void reader.cancel().catch(() => {});
+          controller.error(tooLarge());
+          return;
+        }
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return controller.close();
+          if (!value.byteLength) continue;
+          const room = max - size;
+          if (room <= 0) {
+            void reader.cancel().catch(() => {});
+            return controller.error(tooLarge());
+          }
+          // The rest of a chunk that crosses the cap is past it: this part goes on, and the next
+          // pull (once the page took it) fails.
+          const part = value.byteLength > room ? value.subarray(0, room) : value;
+          size += part.byteLength;
+          over = part !== value;
+          return controller.enqueue(part);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 /**

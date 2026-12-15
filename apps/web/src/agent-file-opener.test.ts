@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { NoAnswerError, type OpenedFile, RpcError } from "@dewee/core";
+import { fileOpenFailure, MAX_FILE_BYTES, NoAnswerError, type OpenedFile, RpcError } from "@dewee/core";
 import { ACCOUNT_HEADER, accountHeaderValue } from "@dewee/web-worker/account-header";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentFileOpener, FILE_URL_LIFETIME_MS, type FileOpenerEnv } from "./agent-file-opener";
@@ -187,6 +187,55 @@ describe("chat.file.open over the BFF", () => {
   ])("maps a %i %s to %s with the relay code kept", async (status, code, rpc) => {
     const { transport } = await transportWith(() => Response.json({ error: { code, message: "" } }, { status }));
     await expect(transport.request("chat.file.open", REQUEST)).rejects.toMatchObject({ code: rpc, details: { relayCode: code } });
+  });
+
+  /** A body of `total` bytes in 1 MiB chunks that then fails, as the BFF cuts a file off or a connection drops. */
+  const cutOff = (total: number, fail = true) => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (sent >= total) return fail ? c.error(new TypeError("network error")) : c.close();
+        const part = chunk.subarray(0, Math.min(chunk.byteLength, total - sent));
+        sent += part.byteLength;
+        c.enqueue(part);
+      },
+    });
+  };
+
+  it("reads a file the BFF cut off at the cap as too large, not as a lost connection", async () => {
+    const { transport } = await transportWith(
+      () => new Response(cutOff(MAX_FILE_BYTES), { headers: { "content-type": "application/pdf" } }),
+    );
+    const error = await transport.request("chat.file.open", REQUEST).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: "REQUEST_TOO_LARGE", details: { relayCode: "file_too_large" } });
+    expect(error).not.toBeInstanceOf(NoAnswerError);
+    expect(fileOpenFailure(error)).toBe("too-large");
+  });
+
+  it("stops reading a file past the cap itself, whatever the answer declared", async () => {
+    const { transport } = await transportWith(
+      () => new Response(cutOff(MAX_FILE_BYTES + 1, false), { headers: { "content-type": "application/pdf" } }),
+    );
+    const error = await transport.request("chat.file.open", REQUEST).catch((e: unknown) => e);
+    expect(fileOpenFailure(error)).toBe("too-large");
+  });
+
+  it("reads a download that fails before the cap as a lost connection, which offers Try again", async () => {
+    const { transport } = await transportWith(
+      () => new Response(cutOff(3 * 1024 * 1024), { headers: { "content-type": "application/pdf" } }),
+    );
+    const error = await transport.request("chat.file.open", REQUEST).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(NoAnswerError);
+    expect(fileOpenFailure(error)).toBe("offline");
+  });
+
+  it("opens a file of exactly the cap", async () => {
+    const { transport } = await transportWith(
+      () => new Response(cutOff(MAX_FILE_BYTES, false), { headers: { "content-type": "application/pdf" } }),
+    );
+    const opened = await transport.request<OpenedFile>("chat.file.open", REQUEST);
+    expect(opened.blob.size).toBe(MAX_FILE_BYTES);
   });
 
   it("refuses a path that is not an agent file path, and a click from another workspace, before any request", async () => {

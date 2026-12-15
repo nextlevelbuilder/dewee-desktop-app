@@ -241,6 +241,48 @@ describe("chat file open: what the page gets", () => {
     expect(read).toBe("stopped");
   });
 
+  it("passes on exactly the cap before failing, so the page can tell a file cut off for its size", async () => {
+    const h = createHarness();
+    h.deps.maxFileBytes = CAP;
+    // 300 does not divide the cap: the chunk that crosses it is cut at the cap.
+    const chunk = new Uint8Array(300);
+    let sent = 0;
+    const res = await opened(h, () =>
+      fileAnswer(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (sent >= 8 * CAP) return c.close();
+            sent += chunk.byteLength;
+            c.enqueue(chunk);
+          },
+        }),
+        { "content-type": "application/octet-stream" },
+      ),
+    );
+    const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+    let got = 0;
+    const failed = await (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return false;
+        got += value.byteLength;
+      }
+    })().catch(() => true);
+    expect(failed).toBe(true);
+    expect(got).toBe(CAP);
+  });
+
+  it("fails a file whose last chunk crosses the cap and then ends, rather than pass it on cut short", async () => {
+    const h = createHarness();
+    h.deps.maxFileBytes = CAP;
+    const res = await opened(h, () => fileAnswer(new Uint8Array(CAP + 1), { "content-type": "application/octet-stream" }));
+    const read = await res.arrayBuffer().then(
+      (body) => body.byteLength,
+      () => "stopped",
+    );
+    expect(read).toBe("stopped");
+  });
+
   it("refuses a redirect and a success that is not 200", async () => {
     const h = createHarness();
     const moved = await opened(h, () => new Response(null, { status: 302, headers: { location: "https://evil.example/x" } }));

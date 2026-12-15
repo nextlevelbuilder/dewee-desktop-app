@@ -31,6 +31,7 @@ import {
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
+  MAX_FILE_BYTES,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -167,6 +168,44 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Rel
     }
   } finally {
     reader.releaseLock();
+  }
+}
+
+/** As the BFF's own refusal of a file declared too large (`file_too_large`). */
+const fileTooLarge = () =>
+  new RpcError({
+    code: "REQUEST_TOO_LARGE",
+    message: "This file is too large to open here.",
+    details: { relayCode: "file_too_large" },
+  });
+
+/**
+ * A file answer's bytes, counted as they arrive. The BFF passes on exactly `MAX_FILE_BYTES` of a
+ * file larger than that and then fails the download, as it never declares a file's length up
+ * front: a download that fails once that many bytes arrived is a file too large to open here,
+ * and one that fails earlier lost its connection. More bytes than the cap are never read.
+ */
+async function readFileBody(res: Response, signal: AbortSignal | undefined): Promise<Uint8Array<ArrayBuffer>[]> {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  if (!res.body) return parts;
+  const reader = res.body.getReader();
+  let size = 0;
+  for (;;) {
+    let read: ReadableStreamReadResult<Uint8Array<ArrayBuffer>>;
+    try {
+      read = await reader.read();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (size >= MAX_FILE_BYTES) throw fileTooLarge();
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+    }
+    if (read.done) return parts;
+    size += read.value.byteLength;
+    if (size > MAX_FILE_BYTES) {
+      void reader.cancel().catch(() => {});
+      throw fileTooLarge();
+    }
+    parts.push(read.value);
   }
 }
 
@@ -439,17 +478,10 @@ export class BffTransport implements Transport {
       });
     const path = `${await this.workspacePath()}/chat/files/open`;
     const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
-    let blob: Blob;
-    try {
-      blob = await res.blob();
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      // The BFF stops a download past its limit mid-way, and a dropped connection does the same.
-      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
-    }
+    const parts = await readFileBody(res, signal);
     const mimeType = servedFileType(res.headers.get("content-type"));
     const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
-    return { blob: new Blob([blob], { type: mimeType }), filename, mimeType };
+    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
   }
 
   /**
