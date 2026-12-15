@@ -4,6 +4,13 @@
  * anything else is downloaded, never shown. The tab is opened at the click, before the file is
  * read, as browsers only let a click open one; it starts blank, loses its way back to this
  * page (`opener`), and closes again when the file is downloaded instead or the open fails.
+ *
+ * The tab shows the file from a `blob:` URL, which has this app's origin; the BFF's file answer
+ * policy (`default-src 'none'; sandbox`) stays on that answer and does not carry over to it. That
+ * is safe only because a tab shows nothing but a passive type the BFF and this opener both
+ * checked: an image and text (shown as `text/plain`) run nothing. A PDF relies on the browser's
+ * own PDF viewer to keep the document apart from this origin; this opener adds no isolation of
+ * its own for it. Every other type, HTML and SVG included, is only ever downloaded.
  */
 import type { AgentFileOutcome, AgentFileRequest } from "@dewee/app-core";
 import { isPassiveFileType, type OpenedFile, type Transport } from "@dewee/core";

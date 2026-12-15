@@ -37,9 +37,9 @@ While the capability is off, agent file paths render as their label only, as any
 | Size | At most 50 MiB, counted as the bytes pass, whatever length was declared. | The same. |
 | Type | Only `image/png`, `image/jpeg`, `image/gif`, `image/webp`, `application/pdf`, `text/plain`, `text/markdown` and `text/csv` keep their type; anything else, `text/html` and `image/svg+xml` included, is served as `application/octet-stream`. | The same list decides; the saved name's extension must also be passive (`png`, `jpg`, `jpeg`, `gif`, `webp`, `pdf`, `txt`, `md`, `csv`). |
 | Headers | Rebuilt: the type above, `attachment` with a safe name, `nosniff`, `default-src 'none'; sandbox`, `no-store`. No other upstream header is passed on. | Not applicable: the bytes never reach the WebView. |
-| Shown as | A passive file opens in a new tab cut off from the app (`opener` cleared); anything else is downloaded. | The file is saved in the app cache under a per-account folder. A passive file opens with the system viewer; anything else is shown in its folder and never run. The folder is cleared on sign-out and account switch. |
+| Shown as | A passive file opens in a new tab cut off from the app (`opener` cleared); anything else is downloaded. | The file is saved in the app cache under a per-account folder, marked as downloaded from the internet (Windows mark of the web, macOS quarantine; Linux has no such mark). A passive file opens with the system viewer; anything else is shown in its folder and never run. The folder is cleared on sign-out and account switch. |
 
-Every click asks the server again; nothing is cached between opens. Refusals map to plain copy in English and Vietnamese (denied, gone, too large, off, offline with Try again, rate limited); an ended sign-in goes through the app's own sign-in flow.
+Every click asks the server again; nothing is cached between opens. Refusals map to plain copy in English and Vietnamese (denied, gone, too large, off, offline with Try again, rate limited, not saved on this device, an answer that is not a file, a workspace switched away from, a link that can't be opened); only offline offers Try again; an ended sign-in goes through the app's own sign-in flow.
 
 ## Not covered yet
 
