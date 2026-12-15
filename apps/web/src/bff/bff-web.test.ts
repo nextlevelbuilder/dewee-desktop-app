@@ -1311,6 +1311,15 @@ describe("transport", () => {
       code: "FAILED_PRECONDITION",
       details: { relayCode: "approval_conflict", reason: "already_decided" },
     });
+    // A workflow approval withdrawn because its run ended keeps its reason.
+    answer = () =>
+      Response.json(
+        { error: { code: "approval_conflict", message: "Withdrawn.", details: { reason: "approval_run_not_waiting" } }, approval: {} },
+        { status: 409 },
+      );
+    await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
+      details: { relayCode: "approval_conflict", reason: "approval_run_not_waiting" },
+    });
     // The server's text is never a reason.
     answer = () =>
       Response.json({ error: { code: "approval_conflict", message: "", details: { reason: "Someone did" } } }, { status: 409 });

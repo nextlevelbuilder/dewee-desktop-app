@@ -12,8 +12,11 @@ export type RefusalReason =
   /** This server does not offer the operation. */
   | "unsupported";
 
-/** Why an approval no longer takes a decision, as the server said. */
-export type StaleReason = "decided" | "expired" | "changed";
+/**
+ * Why an approval no longer takes a decision, as the server said. `withdrawn`: the workflow run it
+ * belonged to was cancelled or ended, so Dewee withdrew it.
+ */
+export type StaleReason = "decided" | "expired" | "changed" | "withdrawn";
 
 /**
  * Outcome of a security-sensitive side effect (approve, deny, stop). Decisions are
@@ -25,8 +28,8 @@ export type SideEffectOutcome =
   | { kind: "confirmed" }
   /**
    * The item no longer exists or is no longer pending (already decided, expired, finished).
-   * `reason`, when the server said: someone else decided first, it expired, or the command
-   * changed after it was reviewed.
+   * `reason`, when the server said: someone else decided first, it expired, the command
+   * changed after it was reviewed, or its workflow run ended and it was withdrawn.
    */
   | { kind: "stale"; reason?: StaleReason }
   /** The server refused: no authority, or the request cannot be taken as asked. */
@@ -115,6 +118,8 @@ function approvalConflict(err: unknown): SideEffectOutcome | undefined {
       return { kind: "stale", reason: "decided" };
     case "command_changed":
       return { kind: "stale", reason: "changed" };
+    case "approval_run_not_waiting":
+      return { kind: "stale", reason: "withdrawn" };
     case "approval_prior_outcome_unknown":
       return { kind: "prior-unknown" };
     case "approve_not_allowed":
