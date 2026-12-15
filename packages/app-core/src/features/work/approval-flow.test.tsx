@@ -106,8 +106,9 @@ describe("approval detail for deciders and requesters", () => {
   });
 
   it("says the server expired a request, whatever this device's clock says", async () => {
-    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expired: true }] }) });
-    const dialog = await openApproval();
+    // An expired request is not listed under Needs me; its review link still explains it.
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expired: true }] }) }, "/inbox?review=apv-1");
+    const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
     expect(within(dialog).getAllByText("expired").length).toBeGreaterThan(0);
     expect(within(dialog).getByRole("button", { name: "Approve once…" }).getAttribute("aria-disabled")).toBe("true");
   });
@@ -644,8 +645,8 @@ describe("approval decision flow", () => {
   });
 
   it("blocks approving an expired request, with the reason", async () => {
-    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expiresAt: Date.now() - 1000 }] }) });
-    await openApproval();
+    renderInbox({ "exec.approval.list": () => ({ pending: [{ ...APPROVAL, expiresAt: Date.now() - 1000 }] }) }, "/inbox?review=apv-1");
+    await screen.findByRole("dialog", { name: "Dewee approval" });
     expectBlocked(screen.getByRole("button", { name: "Approve once…" }), "Expired requests can't be approved.");
   });
 

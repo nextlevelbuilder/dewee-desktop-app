@@ -3,6 +3,7 @@ import { Chip, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Board, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
+import { useActionableApprovals } from "../../features/work/clock";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import { DisabledAction, LoadError, WorkDemoBadge } from "../../features/work/parts";
@@ -33,6 +34,9 @@ export default function TasksScreen() {
   const teamTasksOn = canQuery(useAvailability("team-tasks"));
   const teamsOn = tasksOn && teamTasksOn;
   const approvals = useApprovals(approvalsOn);
+  // Waiting holds only the requests that can still be decided, as in the Inbox's Needs me. A
+  // request that runs out of time while the board is open leaves the column at that moment.
+  const actionable = useActionableApprovals(approvals.data);
   const native = useNativeTasks(tasksOn);
   const teams = useTeams(teamsOn);
   const teamId = params.get("team") ?? teams.data?.[0]?.id;
@@ -55,12 +59,12 @@ export default function TasksScreen() {
   const board = useMemo(
     () =>
       buildBoard({
-        approvals: approvals.data ?? [],
+        approvals: actionable,
         native: native.data ?? [],
         team: teamTasks.data ?? [],
         mineUserId: scope === "mine" ? (userId ?? "") : undefined,
       }),
-    [approvals.data, native.data, teamTasks.data, scope, userId],
+    [actionable, native.data, teamTasks.data, scope, userId],
   );
   // Nothing is read without a signed-in identity: where the screen would wait for data,
   // say so instead of loading forever.
