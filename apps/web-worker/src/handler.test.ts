@@ -1724,7 +1724,8 @@ describe("relay allowlist", () => {
       const asked = post(c, body);
       expect((await handle(new Request(`${asked.url}?q=ab`, asked), h.deps)).status).toBe(400);
       expect((await handle(post(c, JSON.stringify({ q: `${" ".repeat(8 * 1024)}ab` })), h.deps)).status).toBe(413);
-      for (const headers of [{ origin: "https://evil.example" }, { [CSRF_HEADER]: "forged" }]) {
+      const forged: Record<string, string>[] = [{ origin: "https://evil.example" }, { [CSRF_HEADER]: "forged" }];
+      for (const headers of forged) {
         expect((await handle(post(c, body, headers), h.deps)).status, JSON.stringify(headers)).toBe(403);
       }
       expect(h.upstream.calls.length).toBe(before);

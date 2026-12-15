@@ -4205,9 +4205,13 @@ async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(h.opened.lock().unwrap().len(), 1, "the browser opened");
+    // The preflight, then the server check that decides whether the search scope is asked for.
     assert_eq!(
         server.requests(),
-        vec!["GET /api/client/v1/me HTTP/1.1".to_string()]
+        vec![
+            "GET /api/client/v1/me HTTP/1.1".to_string(),
+            "GET /api/client/v1/meta HTTP/1.1".to_string()
+        ]
     );
     begun.abort();
 }
