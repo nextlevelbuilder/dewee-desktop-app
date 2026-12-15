@@ -137,6 +137,7 @@ const READ_METHODS = new Set<ClientMethod>([
   "chat.session.status",
   "tenants.mine",
   "exec.approval.list",
+  "exec.approval.decided",
   "teams.list",
   "teams.get",
   "teams.tasks.list",

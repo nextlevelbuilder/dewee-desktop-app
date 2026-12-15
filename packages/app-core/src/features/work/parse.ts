@@ -176,6 +176,78 @@ export function isResolved(payload: unknown): boolean {
   return rec(payload)?.resolved === true;
 }
 
+// ---- exec.approval.decided ---------------------------------------------------
+
+/** A request's outcome as the server serves it: approved, denied or ran out of time. */
+export type DecidedStatus = "approved" | "denied" | "expired";
+const DECIDED_STATUSES: readonly string[] = ["approved", "denied", "expired"];
+
+/**
+ * What happened after an approval, as the server's `display_state` says it. Only an approved
+ * request has more to say (whether what it allowed ran); the server reports a denied or expired
+ * one as `stopped`, which its status already says. Empty from an older runtime.
+ */
+export type ApprovedFollowUp = "running" | "completed" | "failed" | "outcome_unknown";
+const FOLLOW_UPS: readonly string[] = ["running", "completed", "failed", "outcome_unknown"];
+
+/**
+ * One of this person's own requests that is no longer waiting, exactly as the server serves it:
+ * nothing here is inferred from this device's clock.
+ */
+export interface DecidedApproval {
+  /** The id the Inbox names the approval by (`Approval.id`). */
+  id: string;
+  rowId?: string;
+  summary: string;
+  approvalType: string;
+  workflow?: WorkflowApproval;
+  status: DecidedStatus;
+  /** The server's `display_state`, kept as sent; empty from an older runtime. */
+  displayState: string;
+  /** What happened after an approval, when the server said; see `ApprovedFollowUp`. */
+  followUp?: ApprovedFollowUp;
+  /** The reason the decider gave, shown only to the person who asked (this read is theirs only). */
+  decisionReason?: string;
+  /** The server's `execution_outcome`, kept as sent for technical details. */
+  executionOutcome?: string;
+  /** When it was decided; null when the server has no decision time (an expired request). */
+  resolvedAt: Date | null;
+  expiresAt: Date | null;
+  createdAt: Date | null;
+}
+
+export function parseDecidedApproval(v: unknown): DecidedApproval | null {
+  const r = rec(v);
+  const id = r ? str(r.id) : "";
+  const status = r ? str(r.status) : "";
+  if (!r || !id || !DECIDED_STATUSES.includes(status)) return null;
+  const approvalType = str(r.approvalType);
+  const workflow = workflowOf(approvalType, r.evidence);
+  const displayState = str(r.displayState);
+  return {
+    id,
+    ...(isApprovalId(r.rowId) ? { rowId: r.rowId } : {}),
+    summary: str(r.commandSummary) || str(r.command),
+    approvalType,
+    ...(workflow ? { workflow } : {}),
+    status: status as DecidedStatus,
+    displayState,
+    ...(status === "approved" && FOLLOW_UPS.includes(displayState) ? { followUp: displayState as ApprovedFollowUp } : {}),
+    decisionReason: opt(r.decisionReason),
+    executionOutcome: opt(r.executionOutcome),
+    resolvedAt: toDate(r.resolvedAt),
+    expiresAt: toDate(r.expiresAt),
+    createdAt: toDate(r.createdAt),
+  };
+}
+
+/** The person's own decided requests (`{decided}`), in the order the host sends them (newest outcome first). */
+export function parseDecidedList(payload: unknown): DecidedApproval[] {
+  return list(payload, "decided")
+    .map(parseDecidedApproval)
+    .filter((a): a is DecidedApproval => a !== null);
+}
+
 // ---- native_task.* -----------------------------------------------------------
 
 export const NATIVE_STATES = ["running", "needs_human", "completed", "failed", "stopped", "outcome_unknown", "unknown"] as const;

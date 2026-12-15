@@ -8,6 +8,8 @@
  * Served upstream, all behind the `work` scope and the workspace's `work` flag:
  * - `GET approvals?scope=mine|workspace&status&limit&offset` and `GET approvals/{id}?scope`:
  *   `mine` (the default) is what this person asked for; `workspace` needs task management.
+ *   This client sends `workspace` only with `status=pending`, and a decided status only with
+ *   `mine` and at most `DECIDED_APPROVALS_LIMIT` (`approvalsQuery`).
  * - `POST approvals/{id}/approve` `{command_hash, reason?}` and `/deny` `{command_hash, reason}`,
  *   each with an `Idempotency-Key`: a workspace owner or admin with task management only.
  *   `confirm_unknown_outcome` is never sent from this client. A workflow approval
@@ -151,6 +153,23 @@ const whole = (min: number, max: number) => (v: string) => /^\d{1,6}$/.test(v) &
 export type QueryRules = Readonly<Record<string, (v: string) => boolean>>;
 
 export const APPROVAL_STATUSES: readonly string[] = ["pending", "approved", "denied", "expired"];
+/** An approval's status as the upstream serves and filters it. */
+export type ApprovalStatus = "pending" | "approved" | "denied" | "expired";
+/** The statuses of a request that is no longer waiting: someone approved or denied it, or it ran out of time. */
+export const DECIDED_APPROVAL_STATUSES: readonly ApprovalStatus[] = ["approved", "denied", "expired"];
+/**
+ * The most decided approvals one read asks for, and the most the requester's recent outcomes
+ * show. A decided read only ever names the person's own approvals (`scope=mine`).
+ */
+export const DECIDED_APPROVALS_LIMIT = 20;
+
+export function isApprovalStatus(v: unknown): v is ApprovalStatus {
+  return typeof v === "string" && APPROVAL_STATUSES.includes(v);
+}
+
+export function isDecidedApprovalStatus(v: unknown): v is ApprovalStatus {
+  return typeof v === "string" && (DECIDED_APPROVAL_STATUSES as readonly string[]).includes(v);
+}
 export const TASK_STATUSES: readonly string[] = ["running", "completed", "failed", "cancelled"];
 export const TEAM_TASK_FILTERS: readonly string[] = ["active", "in_review", "completed", "all"];
 
@@ -190,6 +209,26 @@ export function workQuery(entries: Iterable<[string, string]>, rules: QueryRules
   }
   const q = out.toString();
   return q ? `?${q}` : "";
+}
+
+/**
+ * An approvals list query, rebuilt under `APPROVALS_QUERY`, or null when it is out of shape. A
+ * read of decided approvals (`approved`, `denied` or `expired`) must also name only the person's
+ * own (`scope=mine`, never the workspace's) and ask for at most `DECIDED_APPROVALS_LIMIT`, so the
+ * outcome of someone else's request, with its reason, is never read for a requester's view. The
+ * workspace-wide read is a decider's pending list only: without a status the upstream serves every
+ * status, decided ones included, so `scope=workspace` must name `status=pending`.
+ */
+export function approvalsQuery(entries: Iterable<[string, string]>): string | null {
+  const pairs = [...entries];
+  const q = workQuery(pairs, APPROVALS_QUERY);
+  if (q === null) return null;
+  const params = new URLSearchParams(pairs);
+  const status = params.get("status");
+  if (params.get("scope") === "workspace") return status === "pending" ? q : null;
+  if (!isDecidedApprovalStatus(status)) return q;
+  const limit = params.get("limit");
+  return params.get("scope") === "mine" && limit !== null && Number(limit) <= DECIDED_APPROVALS_LIMIT ? q : null;
 }
 
 /**

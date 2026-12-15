@@ -20,8 +20,8 @@ import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/know
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import {
   APPROVAL_QUERY,
-  APPROVALS_QUERY,
   approvalDecisionBody,
+  approvalsQuery,
   DECISION_BODY_MAX,
   DECISION_KEY,
   isApprovalId,
@@ -642,7 +642,13 @@ async function workOperation(
   const method = request.method;
   const [, , group, id, sub, subId] = parts;
   if (group === "approvals") {
-    if (parts.length === 3) return workRead(method, search, APPROVALS_QUERY, "approvals", `${base}/approvals`);
+    if (parts.length === 3) {
+      // A decided status is relayed only for the person's own approvals (`approvalsQuery`).
+      if (method !== "GET") return wrongMethod();
+      const q = approvalsQuery(search.entries());
+      if (q === null) return badRequest();
+      return { name: "approvals", method: "GET", upstreamPath: `${base}/approvals${q}`, stream: false };
+    }
     const approval = segment(id, isApprovalId);
     if (approval === null) return parts.length <= 5 ? badRequest() : undefined;
     const path = `${base}/approvals/${encodeURIComponent(approval)}`;

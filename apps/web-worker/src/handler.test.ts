@@ -2645,6 +2645,11 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
   it.each([
     ["approvals?scope=workspace&status=pending", `${W}/approvals?scope=workspace&status=pending`],
     ["approvals", `${W}/approvals`],
+    // A requester's decided approvals: their own only, at most twenty.
+    ["approvals?scope=mine&status=approved&limit=20", `${W}/approvals?scope=mine&status=approved&limit=20`],
+    ["approvals?scope=mine&status=denied&limit=20", `${W}/approvals?scope=mine&status=denied&limit=20`],
+    ["approvals?scope=mine&status=expired&limit=1", `${W}/approvals?scope=mine&status=expired&limit=1`],
+    ["approvals?scope=mine&status=pending&limit=20", `${W}/approvals?scope=mine&status=pending&limit=20`],
     ["approvals/exec-abc?scope=mine", `${W}/approvals/exec-abc?scope=mine`],
     [`approvals/${DOC}?scope=workspace`, `${W}/approvals/${DOC}?scope=workspace`],
     ["tasks?mine=true&limit=100", `${W}/tasks?mine=true&limit=100`],
@@ -2668,6 +2673,15 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ["approvals?scope=mine&scope=mine", 400],
     ["approvals?limit=101", 400],
     ["approvals?include=command", 400],
+    // A decided status is never relayed workspace-wide, without the person's own scope, or unbounded.
+    ["approvals?scope=workspace&status=denied&limit=20", 400],
+    ["approvals?status=approved&limit=20", 400],
+    ["approvals?scope=mine&status=expired", 400],
+    ["approvals?scope=mine&status=approved&limit=21", 400],
+    ["approvals?scope=mine&status=all&limit=20", 400],
+    // Without a status the upstream serves every status, decided ones included.
+    ["approvals?scope=workspace", 400],
+    ["approvals?scope=workspace&limit=20", 400],
     ["approvals/..", 404],
     ["approvals/.../approve", 400],
     ["approvals/a%2Fb", 400],

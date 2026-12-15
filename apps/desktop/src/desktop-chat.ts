@@ -10,6 +10,7 @@ import {
   AGENT_KEY,
   activityQuery,
   approvalDecisionOf,
+  approvalStatusOf,
   ClientError,
   type ClientMethod,
   chatErrorShape,
@@ -51,6 +52,7 @@ import {
   type RequestOptions,
   RpcError,
   readApprovalsAs,
+  readDecidedApprovals,
   readHistory,
   readUsageSummary,
   relayFrame,
@@ -88,6 +90,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "installed.list",
   "activity.trace.get",
   "exec.approval.list",
+  "exec.approval.decided",
   "exec.approval.approve",
   "exec.approval.deny",
   "native_task.list",
@@ -453,6 +456,13 @@ export function createDesktopChat(
         case "exec.approval.list": {
           const workspaceId = await workspace(signal);
           return (await readApprovalsAs((scope) => relay.approvals({ workspaceId, scope }, { signal }), mapApprovalList)) as T;
+        }
+        // This person's own approvals that are no longer waiting: always `scope=mine`, and the
+        // host sends a decided status only that way.
+        case "exec.approval.decided": {
+          const workspaceId = await workspace(signal);
+          const read = (status: string) => relay.approvals({ workspaceId, scope: "mine", status: approvalStatusOf(status) }, { signal });
+          return (await readDecidedApprovals(read)) as T;
         }
         // A decision: a side effect, sent once to the workspace the person acted in, under the
         // key of their one confirmed decision. Never a standing grant or an unknown-outcome override.

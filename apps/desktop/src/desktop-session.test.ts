@@ -1062,6 +1062,33 @@ describe("desktop chat over the relay", () => {
     ]);
   });
 
+  it("reads a requester's decided approvals as their own only, one status per host read", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: (args) => {
+        const { status } = (args?.request ?? {}) as { status?: string };
+        const decision =
+          status === "denied"
+            ? { decision_reason: "Not now", resolved_at: 1_765_000_500 }
+            : status === "approved"
+              ? { resolved_at: 1_765_000_300 }
+              : { expires_at: 1_765_000_100 };
+        return { approvals: [{ ...APPROVAL, id: `row-${status}`, external_id: "", status, ...decision }], total: 1 };
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const { decided } = await transport.request<{ decided: Record<string, unknown>[] }>("exec.approval.decided", {});
+    expect(decided.map((a) => a.id)).toEqual(["row-denied", "row-approved", "row-expired"]);
+    expect(decided[0]).toMatchObject({ status: "denied", decisionReason: "Not now", canDecide: false });
+    const sent = host.calls.filter((c) => c.command === "client_approvals").map((c) => c.args?.request);
+    expect(sent).toHaveLength(4);
+    expect(sent).toEqual(
+      expect.arrayContaining(
+        ["approved", "denied", "expired", "pending"].map((status) => ({ workspaceId: "ws_acme", scope: "mine", status })),
+      ),
+    );
+  });
+
   it("says approvals may be cut off when the host answers a full page, whose total is the page's own length", async () => {
     let size = 100;
     const host = fakeHost({

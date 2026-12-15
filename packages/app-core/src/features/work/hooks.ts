@@ -14,6 +14,7 @@ import {
   listHasMore,
   type NativeState,
   parseApprovalList,
+  parseDecidedList,
   parseNativeTask,
   parseNativeTaskList,
   parseNativeTaskOne,
@@ -36,6 +37,7 @@ const base = (s: WorkScope) => [WORK, s] as const;
  */
 export const workKeys = {
   approvals: (s: WorkScope) => [...base(s), "approvals"] as const,
+  decided: (s: WorkScope) => [...base(s), "decided"] as const,
   native: (s: WorkScope) => [...base(s), "native"] as const,
   nativeOne: (s: WorkScope, id: string) => [...base(s), "native", id] as const,
   teams: (s: WorkScope) => [...base(s), "teams"] as const,
@@ -378,6 +380,26 @@ export function useApprovals(enabled: boolean, { live = false }: { live?: boolea
     queryFn: async (ctx) => listed(parseApprovalList, await transport.request("exec.approval.list", {}, readRequest(ctx))),
   });
   return withMore(query, queryKey);
+}
+
+/**
+ * This person's own requests that are no longer waiting: approved, denied or expired, as the
+ * server says, newest outcome first. The host reads only the person's own approvals
+ * (`scope=mine`), never the workspace's, so a decider never sees another person's outcome or
+ * decision reason here. Read only while a screen shows it.
+ */
+export function useDecidedApprovals(enabled: boolean) {
+  const { transport } = useRuntime();
+  const scope = useWorkScope();
+  const signedIn = useSignedIn();
+  const queryKey = workKeys.decided(scope);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
+    enabled: enabled && signedIn,
+    queryFn: async (ctx) => parseDecidedList(await transport.request("exec.approval.decided", {}, readRequest(ctx))),
+  });
+  return { ...query, queryKey };
 }
 
 /**

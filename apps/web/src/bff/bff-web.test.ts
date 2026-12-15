@@ -1235,6 +1235,32 @@ describe("transport", () => {
     ]);
   });
 
+  it("reads a requester's decided approvals as their own only, never workspace-wide, even for a decider", async () => {
+    const own = (status: string, over: Record<string, unknown> = {}) =>
+      Response.json({ approvals: [{ ...WIRE_APPROVAL, id: `row-${status}`, external_id: "", status, ...over }], total: 1 });
+    const { parts, bff } = await boot({
+      [`GET ${WS}/approvals?scope=mine&status=approved&limit=20`]: () => own("approved", { resolved_at: 1_765_000_300 }),
+      [`GET ${WS}/approvals?scope=mine&status=denied&limit=20`]: () =>
+        own("denied", { decision_reason: "Not now", resolved_at: 1_765_000_500 }),
+      [`GET ${WS}/approvals?scope=mine&status=expired&limit=20`]: () => own("expired", { expires_at: 1_765_000_400 }),
+      [`GET ${WS}/approvals?scope=mine&status=pending&limit=100`]: () => own("pending"),
+    });
+    const { decided } = await parts.parts.transport.request<{ decided: Record<string, unknown>[] }>("exec.approval.decided", {});
+    expect(decided.map((a) => [a.id, a.status])).toEqual([
+      ["row-denied", "denied"],
+      ["row-expired", "expired"],
+      ["row-approved", "approved"],
+    ]);
+    expect(decided[0]).toMatchObject({ decisionReason: "Not now", canDecide: false });
+    const reads = bff.calls.filter((c) => c.path.includes("/approvals")).map((c) => c.path);
+    expect(reads.sort()).toEqual(
+      ["approved", "denied", "expired", "pending"]
+        .map((status) => `${WS}/approvals?scope=mine&status=${status}&limit=${status === "pending" ? 100 : 20}`)
+        .sort(),
+    );
+    expect(reads.some((path) => path.includes("scope=workspace"))).toBe(false);
+  });
+
   it("says approvals may be cut off when the server answers a full page, whose total is the page's own length", async () => {
     const page = (n: number) => Array.from({ length: n }, () => WIRE_APPROVAL);
     let size = 100;

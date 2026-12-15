@@ -4493,6 +4493,7 @@ async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape(
     let ws = |scope: &str| ApprovalsRequest {
         workspace_id: "ws_acme".into(),
         scope: scope.into(),
+        status: None,
     };
     let list = h.manager.approvals(&ws("workspace"), None).await.unwrap();
     assert_eq!(list["approvals"][0]["external_id"], json!("exec-1"));
@@ -4572,6 +4573,51 @@ async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_decided_approvals_read_names_only_the_persons_own_and_an_unknown_status_never_leaves() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let read = |scope: &str, status: Option<&str>| ApprovalsRequest {
+        workspace_id: "ws_acme".into(),
+        scope: scope.into(),
+        status: status.map(str::to_owned),
+    };
+    // A decided status goes out as the person's own approvals only, at most 20, whatever scope
+    // was asked; the pending read keeps the scope it was given.
+    for (scope, status) in [
+        ("mine", "approved"),
+        ("workspace", "denied"),
+        ("mine", "expired"),
+        ("workspace", "pending"),
+    ] {
+        h.manager
+            .approvals(&read(scope, Some(status)), None)
+            .await
+            .unwrap();
+    }
+    let base = "/api/client/v1/workspaces/ws_acme/approvals";
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![
+            format!("{base}?scope=mine&status=approved&limit=20"),
+            format!("{base}?scope=mine&status=denied&limit=20"),
+            format!("{base}?scope=mine&status=expired&limit=20"),
+            format!("{base}?scope=workspace&status=pending&limit=100"),
+        ]
+    );
+
+    // A status outside the server's four is refused before anything is sent.
+    let before = h.server.with(|s| s.calls.len());
+    for status in ["all", "Approved", "", "approved&scope=workspace"] {
+        assert_eq!(
+            code(h.manager.approvals(&read("mine", Some(status)), None).await),
+            "INVALID_REQUEST",
+            "{status:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_member_who_may_not_decide_gets_the_servers_refusal_code_for_the_workspace_read() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
@@ -4579,6 +4625,7 @@ async fn a_member_who_may_not_decide_gets_the_servers_refusal_code_for_the_works
     let read = ApprovalsRequest {
         workspace_id: "ws_acme".into(),
         scope: "workspace".into(),
+        status: None,
     };
     let refused = h.manager.approvals(&read, None).await.unwrap_err();
     assert_eq!(refused.code, "PERMISSION_DENIED");
