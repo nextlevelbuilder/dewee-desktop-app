@@ -5,6 +5,7 @@ import {
   agentFileBaseName,
   attachmentDisposition,
   DOWNLOAD_TYPE,
+  deliveredFilePath,
   dispositionFileName,
   FILE_OTHER_WORKSPACE,
   fileOpenFailure,
@@ -12,6 +13,7 @@ import {
   isPassiveFileType,
   MAX_FILE_PATH,
   servedFileType,
+  withoutFileTokens,
 } from "./chat-file";
 import { chatFileOpenBody, chatFileOpenOf } from "./client-relay";
 import { parseCapabilityRead, resolveFeature, SERVER_ENTRIES } from "./server-capabilities";
@@ -19,6 +21,46 @@ import { ClientError, NoAnswerError, RpcError } from "./transport";
 
 const rpc = (code: string, relayCode?: string, snake = false) =>
   new RpcError({ code, message: "", ...(relayCode ? { details: snake ? { relay_code: relayCode } : { relayCode } } : {}) });
+
+describe("delivered file paths", () => {
+  const TOKEN = "a_B-9.1767225600.0b7c1f0e-7f4a";
+
+  it("takes the token, the rest of the query and any fragment off, then checks the path as it is", () => {
+    expect(deliveredFilePath(`/v1/files/app/ws/a.pdf?ft=${TOKEN}`)).toBe("/v1/files/app/ws/a.pdf");
+    expect(deliveredFilePath(`/v1/files/app/ws/a.pdf?dl=1&ft=${TOKEN}#p2`)).toBe("/v1/files/app/ws/a.pdf");
+    expect(deliveredFilePath("/v1/files/app/ws/q3%20final.pdf")).toBe("/v1/files/app/ws/q3%20final.pdf");
+  });
+
+  it("encodes a name the server wrote as it is, once, so the server decodes it back to the same path", () => {
+    expect(deliveredFilePath(`/v1/files/app/ws/q3 final.pdf?ft=${TOKEN}`)).toBe("/v1/files/app/ws/q3%20final.pdf");
+    expect(deliveredFilePath("/v1/files/app/ws/hồ sơ.pdf")).toBe("/v1/files/app/ws/h%E1%BB%93%20s%C6%A1.pdf");
+  });
+
+  it.each([
+    "/v1/media/a.png",
+    "https://gw.example/v1/files/a.pdf",
+    "/v1/files/a/../b.pdf",
+    "/v1/files/a%2Fb.pdf",
+    "/v1/files/50% off.pdf",
+    "/v1/files/a\\b.pdf",
+    "/v1/files/",
+    "/v1/files/a\u0000.pdf",
+  ])("refuses %s, never relaxing the path rule", (path) => {
+    expect(deliveredFilePath(path)).toBeUndefined();
+  });
+
+  it("refuses anything that is not a string or is far too long", () => {
+    expect(deliveredFilePath(undefined)).toBeUndefined();
+    expect(deliveredFilePath(42)).toBeUndefined();
+    expect(deliveredFilePath(`/v1/files/${"a".repeat(MAX_FILE_PATH * 4)}`)).toBeUndefined();
+  });
+
+  it("takes the token off file URLs only, keeping the rest of their query", () => {
+    expect(withoutFileTokens(`see /v1/files/a.pdf?dl=1&ft=${TOKEN} and https://x.example/?ft=kept`)).toBe(
+      "see /v1/files/a.pdf?dl=1 and https://x.example/?ft=kept",
+    );
+  });
+});
 
 describe("agent file paths", () => {
   it.each(vectors.accept)("accepts %s", (path) => {

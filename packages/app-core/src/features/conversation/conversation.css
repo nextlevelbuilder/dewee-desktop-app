@@ -482,6 +482,16 @@ label.cv-off {
   outline-offset: 2px;
   border-radius: 2px;
 }
+/* The files an agent's message delivered, under its text: one button each, named after the file. */
+.md .md-files {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  gap: 4px 12px;
+}
+.md .md-files li {
+  margin: 0;
+}
 .md-file-status {
   display: flex;
   flex-wrap: wrap;

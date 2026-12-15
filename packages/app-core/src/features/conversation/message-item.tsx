@@ -1,12 +1,13 @@
-import { formatTime, isRunId } from "@dewee/core";
+import { formatTime, isRunId, withoutFileTokens } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import { useServerOrigin } from "../start/sign-in-adapter";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
-import { MarkdownText } from "./markdown-text";
+import { MarkdownText, useAgentFilesOn } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
 import type { Author, ChatMessage } from "./types";
 import { WidgetView } from "./widgets/widget-view";
@@ -55,6 +56,37 @@ const SHARED_KIND = {
   audio: "sharedAudio",
   document: "sharedDocument",
 } as const;
+
+/** Where a path in text ends: its end, whitespace, a closing mark, a query, or sentence punctuation. */
+const PATH_END = /^(?:$|[\s)"'<>`*\]?#]|[.,;:!]+(?:$|\s))/;
+
+/** What may not come right before a bare path the text turns into a file link (`markdown-text`'s own rule). */
+const PATH_START_BLOCKED = /[\p{L}\p{N}._~:/@%\\-]/u;
+
+/**
+ * Whether the text shows `path` as a file link of its own: a link's target (relative, or on exactly
+ * the signed-in server's origin `server`), or the whole bare path
+ * outside code (not a longer path it begins, nor the end of an absolute URL). Code shows a path as
+ * text, so a path only there still needs its own control.
+ */
+function linksPath(text: string, path: string, server: string | null): boolean {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/(`+)[\s\S]*?\1/g, " ");
+  if (prose.includes(`](${path})`) || (server && prose.includes(`](${server}${path})`))) return true;
+  for (let i = prose.indexOf(path); i >= 0; i = prose.indexOf(path, i + 1)) {
+    if (PATH_START_BLOCKED.test(prose[i - 1] ?? "")) continue;
+    if (PATH_END.test(prose.slice(i + path.length, i + path.length + 8))) return true;
+  }
+  return false;
+}
+
+/**
+ * The files an agent's message delivered that open by their path, less those its text already
+ * links (shown once, where the text puts them).
+ */
+function deliveredFiles(m: ChatMessage, server: string | null): { path: string; name: string }[] {
+  const text = withoutFileTokens(m.text);
+  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path, server) ? [{ path: a.path, name: a.name }] : []));
+}
 
 /** The names of the files a message carried, as sent or as history lists them. */
 function messageFiles(m: ChatMessage): string[] {
@@ -146,6 +178,12 @@ export const MessageItem = memo(function MessageItem({
   const ts = useT(runStepsMessages);
   const whoId = useId();
   const files = messageFiles(m);
+  const fromAgent = m.author.kind === "agent";
+  // An agent's delivered files open where its file links do; any other file stays a named card.
+  const canOpen = useAgentFilesOn(fromAgent);
+  const server = useServerOrigin();
+  const delivered = canOpen ? deliveredFiles(m, server) : [];
+  const cards = (m.attachments ?? []).filter((a) => !(canOpen && a.path));
   const locale = useLocale();
   const name =
     m.author.name ||
@@ -171,7 +209,9 @@ export const MessageItem = memo(function MessageItem({
         <div id={whoId} className={continued ? "who sr" : "who"}>
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
-        {m.text && <MarkdownText text={m.text} names={names} small={compact} fromAgent={m.author.kind === "agent"} />}
+        {(m.text || delivered.length > 0) && (
+          <MarkdownText text={m.text} names={names} small={compact} fromAgent={fromAgent} files={delivered} />
+        )}
         {files.length > 0 && (
           <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
             {files.map((name, i) => (
@@ -180,9 +220,9 @@ export const MessageItem = memo(function MessageItem({
             ))}
           </ul>
         )}
-        {m.attachments && m.attachments.length > 0 && (
+        {cards.length > 0 && (
           <ul className="cv-shared row wrap small" aria-label={t("sharedFiles")}>
-            {m.attachments.map((a, i) => (
+            {cards.map((a, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: attachments are positional and immutable
               <li key={i} className="cv-shared-file" title={t("sharedNoPreview")}>
                 <b>{t(SHARED_KIND[a.kind])}</b>

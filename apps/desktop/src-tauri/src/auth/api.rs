@@ -899,7 +899,9 @@ fn parse_block(block: &str) -> Option<StreamFrame> {
         return None;
     }
     let raw = data.join("\n");
-    let data = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    let mut data = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    // The WebView opens files by path through the authorized route: no signed file token reaches it.
+    super::file_tokens::strip(&mut data);
     Some(StreamFrame { event, data })
 }
 
@@ -1170,6 +1172,23 @@ connection: close
                 },
             ]
         );
+    }
+
+    #[test]
+    fn takes_file_tokens_off_a_frame_split_inside_the_token() {
+        let mut parser = SseParser::default();
+        assert!(parser
+            .push(b"event: message.completed\ndata: {\"content\":\"[r](/v1/files/a.pdf?ft=ab")
+            .unwrap()
+            .is_empty());
+        let frames = parser
+            .push(b"c.1&dl=1)\",\"media\":[{\"path\":\"/v1/files/a.pdf?ft=t\"}]}\n\ndata: /v1/media/c.png?ft=t\n\n")
+            .unwrap();
+        assert_eq!(
+            frames[0].data,
+            serde_json::json!({"content": "[r](/v1/files/a.pdf?dl=1)", "media": [{"path": "/v1/files/a.pdf"}]})
+        );
+        assert_eq!(frames[1].data, serde_json::json!("/v1/media/c.png"));
     }
 
     #[test]

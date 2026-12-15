@@ -2777,3 +2777,46 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect(h.upstream.calls.length).toBe(before);
   });
 });
+
+describe("file tokens in a chat answer", () => {
+  const TOKEN = "a_B-9.1767225600.0b7c1f0e-7f4a";
+
+  it("never relays the server's file token in the chat stream: not in the text, not in the delivered files", async () => {
+    const h = createHarness();
+    // The server writes `&` in JSON as &.
+    const data = JSON.stringify({
+      message: { role: "assistant", content: `Here: /v1/files/ws/a.pdf?dl=1&ft=${TOKEN}` },
+      media: [{ path: `/v1/files/ws/a.pdf?ft=${TOKEN}`, content_type: "application/pdf" }],
+    }).replace("&", "\\u0026");
+    h.upstream.routes.set(
+      "POST /api/client/v1/workspaces/ws_1/chat/stream",
+      () => new Response(`event: message.completed\ndata: ${data}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    );
+    const c = await signIn(h);
+    const res = await handle(postJson("/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi" }, c), h.deps);
+    const body = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/^text\/event-stream/);
+    expect(body).not.toContain(TOKEN);
+    expect(body).toContain("event: message.completed\n");
+    expect(body).toContain('"path":"/v1/files/ws/a.pdf"');
+    expect(body).toContain("/v1/files/ws/a.pdf?dl=1");
+  });
+
+  it("never relays the server's file token in a history read", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/history", () =>
+      Response.json({
+        messages: [
+          { role: "assistant", content: `[a](/v1/files/ws/a.pdf?ft=${TOKEN})`, media_refs: [{ path: `/v1/files/ws/a.pdf?ft=${TOKEN}` }] },
+        ],
+      }),
+    );
+    const c = await signIn(h);
+    const res = await handle(postJson("/bff/api/workspaces/ws_1/chat/history", { session_key: "k" }, c), h.deps);
+    const body = (await res.json()) as { messages: Array<{ content: string; media_refs: Array<{ path: string }> }> };
+    expect(res.status).toBe(200);
+    expect(body.messages[0]?.content).toBe("[a](/v1/files/ws/a.pdf)");
+    expect(body.messages[0]?.media_refs[0]?.path).toBe("/v1/files/ws/a.pdf");
+  });
+});

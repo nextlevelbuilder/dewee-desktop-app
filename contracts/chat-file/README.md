@@ -11,6 +11,21 @@ An agent's reply may name a file the server stores for the conversation by a ser
 
 While the capability is off, agent file paths render as their label only, as any other unopenable link does.
 
+## Files a run delivered
+
+A run may also deliver files without naming them in its text (an agent's `write_file` with delivery on). The client reads them from two places and accepts either shape, so it works before and after the relay sends a structured list:
+
+- the stream's final `message.completed` event: `media` beside `message` (today `[{path, content_type, size}]`) or inside it (proposed `[{path, filename, mime_type, kind}]`);
+- a history turn's `media_refs` (`[{path, mime_type, kind}]`, with `filename` when sent).
+
+Each path loses its `ft` token, and the rest of its query and fragment, before it is checked under the path rule above; the rule itself never relaxes. A path whose file name is written as it is (a space, say, and no `%`) is percent-encoded once per segment, as the server decodes a path before it compares it. Only an agent's own turn keeps a path; any other file, or one whose path is refused, is shown by name only. The client keeps at most 20 files per turn.
+
+Under the agent's message each file is a button named after the file that opens it through the request below; a file the text already links is shown once, where the text puts it. Where opening is off, files stay named cards. A reply of files only is kept, while it is the newest message on the device, until history lists its files; a streamed reply's files are carried onto its history copy while history lists none. Until the relay returns a turn's files in history (nextlevelbuilder/dewee#4319), a reload (or, for a reply of files only, a later turn) shows no control for them. A screen reader hears a new reply as plain words with file names, never Markdown, a path or a token.
+
+No `ft` token is kept on the client: the shared relay parsing takes it off every string of a stream event, a history turn and a refusal before anything else sees them, and each host takes it off once more before the page sees anything: the web Worker from the chat stream and history answers as text (so numbers keep every digit), and the desktop host from every stream frame and the history answer (`apps/desktop/src-tauri/src/auth/file_tokens.rs`). The relay sending no token at all is tracked upstream (nextlevelbuilder/dewee#4319).
+
+A link in an agent's text to `/v1/files/...` on exactly the origin of the server the active account signed in to opens through the request below, as a relative path does; any other host, port, scheme or route (`/v1/media/` included) stays a link that opens as shown, without a token.
+
 ## Request
 
 `POST /api/client/v1/workspaces/{workspace}/chat/files/open`

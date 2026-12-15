@@ -12,7 +12,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentFileOutcome, type AgentFileRequest, RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { AgentFileOpening, MarkdownText, useAgentFileScope } from "./markdown-text";
+import { type SignInAdapter, SignInAdapterProvider, type SignInSession } from "../start/sign-in-adapter";
+import { AgentFileOpening, MarkdownText, serverFilePath, useAgentFileScope } from "./markdown-text";
 
 const PATH = "/v1/files/app/u_1/reports/q3%20final.pdf";
 const KEY = "agent:helper:app:direct:u_1";
@@ -46,6 +47,33 @@ function show(text: string, opts: { open?: Opener; fromAgent?: boolean; scope?: 
     </RuntimeProvider>,
   );
   return { ...view, open };
+}
+
+const GW = "https://gw.example";
+
+/** A host's sign-in adapter signed in to `origin`. */
+function signedInTo(origin: string): SignInAdapter {
+  const session = {
+    status: "signed-in",
+    account: { id: "acct", user: { id: "u1", name: "Lan" }, workspace: null, server: "self-hosted", where: "gw.example", origin },
+  } as SignInSession;
+  return { getSession: () => session, subscribe: () => () => {} } as unknown as SignInAdapter;
+}
+
+/** `text` as an agent's message, with opening on, in a host signed in to `origin`. */
+function showSignedIn(text: string, origin = GW) {
+  const open = vi.fn<Opener>(async () => ({ outcome: "opened" }));
+  const runtime = runtimeWith(open);
+  const view = render(
+    <RuntimeProvider runtime={runtime}>
+      <SignInAdapterProvider adapter={signedInTo(origin)}>
+        <AgentFileOpening.Provider value={SCOPE}>
+          <MarkdownText text={text} names={[]} fromAgent />
+        </AgentFileOpening.Provider>
+      </SignInAdapterProvider>
+    </RuntimeProvider>,
+  );
+  return { ...view, open, openExternal: runtime.openExternal };
 }
 
 /** Every attribute value in the rendered tree, and its text. */
@@ -298,5 +326,48 @@ describe("where agent file links open", () => {
       </RuntimeProvider>,
     );
     expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("an agent's link to the signed-in server's own file route", () => {
+  it("opens a link on exactly the server's origin through the authorized route, by its path", async () => {
+    const { container, open, openExternal } = showSignedIn(`See [Q3 report](${GW}${PATH}) and [](HTTPS://GW.Example:443${PATH}?dl=1#p).`);
+    expect(container.querySelector("a")).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open Q3 report" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Open q3 final.pdf" })));
+    expect(open.mock.calls.map(([r]) => r)).toEqual([
+      { ...SCOPE, path: PATH, label: "Q3 report" },
+      { ...SCOPE, path: PATH, label: "q3 final.pdf" },
+    ]);
+    expect(openExternal).not.toHaveBeenCalled();
+    expect(everything(container)).not.toContain("/v1/files");
+  });
+
+  it.each([
+    ["another host", `https://attacker.example${PATH}`],
+    ["a subdomain of the server", `https://files.gw.example${PATH}`],
+    ["another port", `https://gw.example:8443${PATH}`],
+    ["plain http", `http://gw.example${PATH}`],
+    ["the media route", `${GW}/v1/media/app/c.png`],
+    ["a path that leaves the file route", `${GW}/v1/files/../../admin/x`],
+    ["a file route only inside the query", `${GW}/c?u=${PATH}`],
+  ])("keeps a link to %s an external link that opens as shown", (_, url) => {
+    const { container, open, openExternal } = showSignedIn(`[Q3 report](${url})`);
+    expect(screen.queryByRole("button", { name: /^Open / })).toBeNull();
+    const link = container.querySelector("a") as HTMLAnchorElement;
+    fireEvent.click(link);
+    expect(openExternal).toHaveBeenCalledWith(link.getAttribute("href"));
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("checks the origin and path exactly", () => {
+    expect(serverFilePath(`${GW}${PATH}`, GW)).toBe(PATH);
+    expect(serverFilePath(`${GW}${PATH}?x=1#y`, GW)).toBe(PATH);
+    expect(serverFilePath(`${GW}${PATH}`, null)).toBeUndefined();
+    expect(serverFilePath(`${GW}${PATH}`, `${GW}/`)).toBeUndefined();
+    expect(serverFilePath(`https://u:p@gw.example${PATH}`, GW)).toBeUndefined();
+    expect(serverFilePath(`https://other.example${PATH}`, GW)).toBeUndefined();
+    expect(serverFilePath(`${GW}/v1/media/a.png`, GW)).toBeUndefined();
+    expect(serverFilePath("not a url", GW)).toBeUndefined();
   });
 });

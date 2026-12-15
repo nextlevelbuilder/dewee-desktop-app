@@ -61,6 +61,58 @@ export function isAgentFilePath(path: unknown): path is string {
 }
 
 /**
+ * A server file URL as the server finds one to sign (its own pattern, which runs on past a
+ * closing ` or ** and puts the token after it, whatever host comes before the path).
+ * The server's `\s` is Go's, which is ASCII only (tab, newline, form feed, carriage return
+ * and space), so the path runs on past a no-break space, an ideographic space or a vertical
+ * tab, and so must this: JS `\s` would stop there and leave the token after it.
+ */
+const FILE_URL = /\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
+/** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
+const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
+
+/** `url` without its `ft` token; the rest of its query stays as written. */
+export function withoutFileToken(url: string): string {
+  return url.replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
+}
+
+/**
+ * Text with the `ft` token taken off every server file URL in it. The server signs each such URL
+ * in a message as it delivers it, wherever it is (prose, code, a link); the token opens the file
+ * for whoever holds it, so this client never keeps, shows or copies it. The rest of the URL stays
+ * as written. Run on whole strings, as the token can sit outside the mark that holds its path
+ * (`` `/v1/files/a.pdf`?ft=... ``).
+ */
+export function withoutFileTokens(s: string): string {
+  return s.includes("ft=") ? s.replace(FILE_URL, withoutFileToken) : s;
+}
+
+/**
+ * The path a file an agent delivered may be opened by, from the path the server gave for it (a
+ * stream's `media[].path`, a history turn's `media_refs[].path`), or undefined when it names no
+ * file this client opens. Its token and the rest of its query and fragment come off first; the
+ * path rule itself (`isAgentFilePath`) is never relaxed. A path that passes as written is kept
+ * exactly so. A server that writes a file name as it is (a space, say) gets each segment after
+ * the route percent-encoded once, when the path holds no `%` of its own, as the server decodes
+ * a path before it compares it; anything still refused after that is no path at all.
+ */
+export function deliveredFilePath(raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length > MAX_FILE_PATH * 4) return undefined;
+  const bare = withoutFileTokens(raw).split(/[?#]/)[0] ?? "";
+  // Checked as unknown so a refusal does not narrow `bare` away.
+  if (isAgentFilePath(bare as unknown)) return bare;
+  if (!bare.startsWith(FILE_ROUTE) || bare.includes("%")) return undefined;
+  let encoded: string;
+  try {
+    encoded = FILE_ROUTE + bare.slice(FILE_ROUTE.length).split("/").map(encodeURIComponent).join("/");
+  } catch {
+    // A lone surrogate has no encoded form.
+    return undefined;
+  }
+  return isAgentFilePath(encoded) ? encoded : undefined;
+}
+
+/**
  * The file name a path ends in, decoded and made safe to show or save (`mediaFileName`), or
  * `file` when it has none. Only ever called on a path `isAgentFilePath` accepted.
  */

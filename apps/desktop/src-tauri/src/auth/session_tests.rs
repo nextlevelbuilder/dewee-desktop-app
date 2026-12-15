@@ -2611,7 +2611,21 @@ async fn send_history_and_stop_take_a_session_key_under_the_same_rule_as_the_sta
         cursor: None,
         limit: None,
     };
-    assert!(h.manager.history(&history, None).await.is_ok());
+    let read = h.manager.history(&history, None).await.unwrap();
+    // No signed file token reaches the WebView; everything else is as the server wrote it.
+    assert!(!read.to_string().contains("ft="), "{read}");
+    assert_eq!(
+        read["messages"][0]["content"],
+        "[r](/v1/files/app/u1/r.txt?dl=1)"
+    );
+    assert_eq!(
+        read["messages"][0]["media_refs"][0]["path"],
+        "/v1/files/app/u1/r.txt"
+    );
+    assert_eq!(
+        read["messages"][0]["media_refs"][0]["size"],
+        9_007_199_254_740_993u64
+    );
     let stop = AbortRequest {
         workspace_id: "ws_acme".into(),
         session_key: long,

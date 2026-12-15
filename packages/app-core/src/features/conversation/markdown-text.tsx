@@ -1,4 +1,12 @@
-import { agentFileBaseName, type FileOpenFailure, fileOpenFailure, isAbortError, isAgentFilePath } from "@dewee/core";
+import {
+  agentFileBaseName,
+  type FileOpenFailure,
+  fileOpenFailure,
+  isAbortError,
+  isAgentFilePath,
+  withoutFileToken,
+  withoutFileTokens,
+} from "@dewee/core";
 import { Button, Icon } from "@dewee/ui";
 import { createContext, Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useAvailability, useRuntime, useT } from "../../runtime";
@@ -21,14 +29,16 @@ import { splitMentions } from "./ui-helpers";
  * shows, with one exception: in text an agent's run delivered (never a person's), a link to the
  * signed-in server's own file routes (`/v1/files/`, `/v1/media/`), on exactly the origin the
  * host's verified session names, opens with the token the server signed into it, which only
- * the click handler holds (`signedFileOpening`). Any other link, to any host, from anyone in
+ * the click handler holds (`signedFileOpening`); the shared relay parsing now takes every token
+ * off before text reaches here, so that applies only to text that still holds one. Any other link, to any host, from anyone in
  * the room, never carries a reader's token. A file the message holds is shown as an attachment
  * under it, by name.
  *
  * In an agent's text in the person's own conversation, while the server offers it
  * (`AgentFileOpening`), a server-relative agent file path (`/v1/files/...`, `isAgentFilePath`),
  * as a link's target or as bare text, is a button named after the file that opens it through
- * the host (`openAgentFile`). The path is never shown or put in an attribute: only the click
+ * the host (`openAgentFile`). So is a link to that path on exactly the signed-in server's origin
+ * (`serverFilePath`), which the relay delivers without its token. The path is never shown or put in an attribute: only the click
  * handler holds it, and every click asks the server again.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
@@ -329,32 +339,14 @@ export function safeHref(raw: string): string | undefined {
 }
 
 /**
- * A server file URL as the server finds one to sign (its own pattern, which runs on past a
- * closing ` or ** and puts the token after it, whatever host comes before the path).
- * The server's `\s` is Go's, which is ASCII only (tab, newline, form feed, carriage return
- * and space), so the path runs on past a no-break space, an ideographic space or a vertical
- * tab, and so must this: JS `\s` would stop there and leave the token after it.
+ * Text with the `ft` token taken off every server file URL in it (`@dewee/core`): the transports
+ * already take it off what they deliver, and the text is cleaned again here before it is parsed.
  */
-const FILE_URL = /\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
-/** The token the server adds, and only its own characters: base64url, digits, dots and a UUID. */
-const FILE_TOKEN = /([?&])ft=[\w.-]*(&?)/g;
-
-const stripToken = (url: string) => url.replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
-
-/**
- * Text with the `ft` token taken off every server file URL in it. The server signs each such URL
- * in a message as it delivers it, wherever it is (prose, code, a link); the token opens the file
- * for whoever holds it, so it is never shown or copied. The rest of the URL stays as written.
- * Run on the whole message before it is parsed, as the token can sit outside the mark that holds
- * its path (`` `/v1/files/a.pdf`?ft=... ``).
- */
-export function withoutFileTokens(s: string): string {
-  return s.includes("ft=") ? s.replace(FILE_URL, stripToken) : s;
-}
+export { withoutFileTokens };
 
 /**
  * An absolute server file URL with the origin in front of its path, as the server signs it: its
- * own path pattern (`FILE_URL`), so the match ends where the server put the token. The scheme may
+ * own path pattern (`/v1/files/` or `/v1/media/`), so the match ends where the server put the token. The scheme may
  * be written in any case, as a URL allows; the path may not, as the server matches it as written.
  */
 const ABSOLUTE_FILE_URL = /[hH][tT][tT][pP][sS]?:\/\/[^\t\n\f\r /()[\]<>"']+\/v1\/(?:files|media)\/[^\t\n\f\r )"'<>]+/g;
@@ -363,7 +355,7 @@ const ABSOLUTE_FILE_URL = /[hH][tT][tT][pP][sS]?:\/\/[^\t\n\f\r /()[\]<>"']+\/v1
 function signedFileUrls(text: string): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   if (!text.includes("ft=")) return out;
-  for (const [url] of text.matchAll(ABSOLUTE_FILE_URL)) if (url.includes("ft=")) out.set(stripToken(url), url);
+  for (const [url] of text.matchAll(ABSOLUTE_FILE_URL)) if (url.includes("ft=")) out.set(withoutFileToken(url), url);
   return out;
 }
 
@@ -389,6 +381,26 @@ export function signedFileOpening(href: string, signed: string | undefined, serv
   const sameOrigin = shown.origin === server && url.origin === server;
   const sameRoute = FILE_ROUTE.test(shown.pathname) && url.pathname === shown.pathname && url.hash === shown.hash;
   return sameOrigin && sameRoute ? url.href : href;
+}
+
+/**
+ * The agent file path a link's checked `href` opens by, when it is on exactly the origin of the
+ * server the active account signed in to (`server`, from the host's verified session, never from
+ * the message) and its path, as the URL standard resolves it, is an agent file path
+ * (`isAgentFilePath`); undefined otherwise. The relay takes a file link's token off before the
+ * text arrives, so such a link opens through the authorized route (`openAgentFile`) instead.
+ * Its query and fragment are not part of the path that opens.
+ */
+export function serverFilePath(href: string, server: string | null): string | undefined {
+  if (!server) return undefined;
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return undefined;
+  }
+  if (url.origin !== server || url.username || url.password) return undefined;
+  return isAgentFilePath(url.pathname) ? url.pathname : undefined;
 }
 
 /** What a link's click opens, given its target as the text holds it and its checked `href`. */
@@ -440,6 +452,8 @@ export function useAgentFileScope(ownSessionKey: string | undefined): AgentFileS
 interface FileLinks {
   open(path: string, label: string): void;
   busy: ReadonlySet<string>;
+  /** The exact origin of the signed-in server, whose absolute file links open here too. */
+  server: string | null;
 }
 const FileLinksContext = createContext<FileLinks | null>(null);
 
@@ -536,9 +550,11 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
         // signed-in server's own file routes in an agent's text (`signedFileOpening`).
         const href = safeHref(m[4]);
         const opens = href && opening(m[4].trim(), href);
+        // A relative agent file path, or a link to it on exactly the signed-in server's origin.
+        const filePath = !fileLinks ? undefined : href ? serverFilePath(href, fileLinks.server) : isAgentFilePath(m[4]) ? m[4] : undefined;
         out.push(
-          !href && fileLinks && isAgentFilePath(m[4]) ? (
-            <FileLink key={key} path={m[4]} label={fileLabel(m[3], m[4])} />
+          filePath ? (
+            <FileLink key={key} path={filePath} label={fileLabel(m[3], filePath)} />
           ) : href && opens ? (
             <a
               key={key}
@@ -769,10 +785,26 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
  * A message's text, from an agent or a person, as formatted text. `fromAgent` is true only for
  * text an agent's run delivered (an agent's message, a run's streaming text), as the server's
  * history or stream says who wrote it; never for a person's own or anyone else's message.
+ * `files` are the files the agent's message delivered (`useAgentFilesOn` says whether they can
+ * be opened here), each a button named after the file under the text, opened as a file link in
+ * the text is: by its path, which is never shown, and with the same status line.
  */
-export function MarkdownText({ text, names, small, fromAgent }: { text: string; names: string[]; small?: boolean; fromAgent?: boolean }) {
+export function MarkdownText({
+  text,
+  names,
+  small,
+  fromAgent,
+  files: delivered,
+}: {
+  text: string;
+  names: string[];
+  small?: boolean;
+  fromAgent?: boolean;
+  files?: { path: string; name: string }[];
+}) {
   const server = useServerOrigin();
-  const files = useAgentFiles(fromAgent);
+  const t = useT(markdownMessages);
+  const files = useAgentFiles(fromAgent, server);
   const opening = useMemo((): Opening => {
     if (!fromAgent || !server) return asShown;
     const signed = signedFileUrls(text);
@@ -784,11 +816,60 @@ export function MarkdownText({ text, names, small, fromAgent }: { text: string; 
       <LinkOpening.Provider value={opening}>
         <FileLinksContext.Provider value={files.links}>
           <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+          {files.links && delivered && delivered.length > 0 && (
+            <ul className="md-files row wrap" aria-label={t("deliveredFiles")}>
+              {delivered.map((f, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+                <li key={i}>
+                  <FileLink path={f.path} label={f.name || agentFileBaseName(f.path)} />
+                </li>
+              ))}
+            </ul>
+          )}
         </FileLinksContext.Provider>
       </LinkOpening.Provider>
       {files.status}
     </div>
   );
+}
+
+/**
+ * Whether an agent's files can be opened where this renders: in the person's own agent
+ * conversation while the server offers it (`AgentFileOpening`) and the host can open them.
+ */
+export function useAgentFilesOn(fromAgent: boolean | undefined): boolean {
+  const scope = useContext(AgentFileOpening);
+  const { openAgentFile } = useRuntime();
+  return !!(fromAgent && scope && openAgentFile);
+}
+
+/** A server file URL or path, with or without the origin before it, up to where its text ends. */
+const SPOKEN_FILE_URL = /(?:[hH][tT][tT][pP][sS]?:\/\/[^\s/()[\]<>"']+)?\/v1\/(?:files|media)\/[^\s)"'<>`*\]]+/g;
+/** A link or image as the grammar reads one: its label and target. */
+const SPOKEN_LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
+
+/**
+ * A message's text as a screen reader announces it: what the screen shows, in words. No mark
+ * of the grammar is read out (emphasis, code, headings, list and quote marks, table rules), a
+ * link reads as its label, and a server file URL or path, wherever it is, as the name of the file
+ * it ends in: never the path, its host or its token. Whitespace runs read as one space.
+ */
+export function spokenText(text: string): string {
+  const fileName = (url: string) => {
+    const end = TRAILING.exec(url)?.[0] ?? "";
+    const path = url.slice(0, url.length - end.length).split(/[?#]/)[0] ?? "";
+    return agentFileBaseName(path) + end;
+  };
+  return withoutFileTokens(text)
+    .replace(SPOKEN_LINK, (_, label: string, target: string) => refusedLabel(label, target).replace(SPOKEN_FILE_URL, fileName))
+    .replace(SPOKEN_FILE_URL, fileName)
+    .replace(/^\s*(?:`{3,}|~{3,}).*$/gm, "")
+    .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$/gm, "")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|(?:>\s?)+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,9}[.)]\s+)/gm, "")
+    .replace(/\\([\\`*_~[\]])/g, "$1")
+    .replace(/~~|[`*|]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** What the status line under a message says about its last file open. */
@@ -821,14 +902,14 @@ const FILE_COPY = {
  * how the last open went. Nothing is kept between opens: every click asks the server again. A
  * sign-in that ended says nothing here; the app's own sign-in flow takes over.
  */
-function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | null; status: ReactNode } {
+function useAgentFiles(fromAgent: boolean | undefined, server: string | null): { links: FileLinks | null; status: ReactNode } {
   const scope = useContext(AgentFileOpening);
   const { openAgentFile } = useRuntime();
   const t = useT(markdownMessages);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [status, setStatus] = useState<FileStatus | null>(null);
   const pending = useRef(new Set<string>());
-  const on = !!(fromAgent && scope && openAgentFile);
+  const on = useAgentFilesOn(fromAgent);
   const open = useCallback(
     (path: string, label: string) => {
       if (!scope || !openAgentFile || pending.current.has(path)) return;
@@ -856,7 +937,7 @@ function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | nul
     },
     [scope, openAgentFile],
   );
-  const links = useMemo(() => (on ? { open, busy } : null), [on, open, busy]);
+  const links = useMemo(() => (on ? { open, busy, server } : null), [on, open, busy, server]);
   if (!on) return { links: null, status: null };
   return {
     links,

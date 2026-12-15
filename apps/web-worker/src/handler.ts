@@ -48,6 +48,7 @@ import { type CountedUpload, countedUpload, type RelayOperation, resolveOperatio
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
+import { withoutFileTokensResponse } from "./without-file-tokens";
 
 /** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
 export interface RateLimiter {
@@ -808,7 +809,10 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
           ? await reconnectResponse(upstream, config.signIn.issuer, deps.fetch)
           : op.kind === "file"
             ? fileResponse(upstream, deps.maxFileBytes ?? MAX_FILE_BYTES)
-            : relayResponse(upstream),
+            : // A chat answer may carry the server's file tokens: none of them reaches the browser.
+              op.name === "chat.stream" || op.name === "chat.history"
+              ? await withoutFileTokensResponse(relayResponse(upstream))
+              : relayResponse(upstream),
     account,
   );
 }

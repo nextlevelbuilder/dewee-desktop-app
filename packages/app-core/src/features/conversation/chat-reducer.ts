@@ -1,4 +1,4 @@
-import { type AgentEvent, isRunId, type MediaRef } from "@dewee/core";
+import { type AgentEvent, type HistoryAttachment, historyAttachments, isRunId, type MediaRef } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
@@ -73,10 +73,14 @@ export interface ChatState {
   replyRuns?: ReplyRun[];
 }
 
-/** The run of one streamed agent reply that history took over, matched to its copy by its words. */
+/**
+ * The run and delivered files of one streamed agent reply that history took over, matched to its
+ * copy by its words. A server that lists no files in history leaves the copy without them.
+ */
 export interface ReplyRun {
   words: string;
-  runId: string;
+  runId?: string;
+  files?: HistoryAttachment[];
   /** The agent rows with these words history held when the reply was streamed (`copyKey`). */
   held: string[];
 }
@@ -125,14 +129,17 @@ export const initialChatState: ChatState = { history: [], local: [], run: null }
 const emptyRun = (runId?: string): RunState => ({ runId, status: "running", text: "", thinking: false, tools: [] });
 
 function commit(state: ChatState, text: string, agentName: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage[] {
-  if (!text.trim() && !extra.widget) return state.local;
+  // A reply that only delivered files is still a reply.
+  if (!text.trim() && !extra.widget && !extra.attachments?.length) return state.local;
   const runId = state.run?.runId;
   const id = `${runId ?? "run"}-${state.local.length}-${at}`;
   // Only a run id the server named and every host would carry; never one made up here. Which agent
   // rows with the same words history already holds tells its own copy apart later; before the first
   // history read that is unknown, and the reply keeps its run only while streamed.
+  // A reply that delivered files needs the same, to carry them onto its copy.
   const held = state.historyRead ? { heldCopies: agentCopies(state.history, text) } : {};
-  const run = isRunId(runId) ? { runId, ...held } : {};
+  const files = extra.attachments?.some((a) => a.path) ? held : {};
+  const run = isRunId(runId) ? { runId, ...held } : files;
   return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...run, ...extra }];
 }
 
@@ -182,7 +189,10 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
     }
     case "run.completed": {
       const text = cur.text || content;
-      return { ...state, local: commit({ ...state, run: cur }, text, agentName, at), run: null };
+      // The files the run delivered, checked again: only their names, kinds and token-free paths.
+      const attachments = historyAttachments(event.payload?.attachments, true);
+      const extra = attachments.length ? { attachments } : {};
+      return { ...state, local: commit({ ...state, run: cur }, text, agentName, at, extra), run: null };
     }
     case "run.failed": {
       const err = event.payload?.error;
@@ -218,8 +228,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "history": {
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       const retired: ChatMessage[] = [];
-      const local = state.local.flatMap((m) => {
-        const kept = m.delivery ? reconcileLocal(m, action.messages) : null;
+      const local = state.local.flatMap((m, i) => {
+        const last = i === state.local.length - 1;
+        const kept = m.delivery ? reconcileLocal(m, action.messages) : last ? fileOnlyReply(m, action.messages) : null;
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
@@ -329,6 +340,28 @@ export function reconcileLocal(m: ChatMessage, history: ChatMessage[]): ChatMess
   }
 }
 
+/** The paths of the files an agent's message delivered (`HistoryAttachment.path`). */
+function deliveredPaths(m: ChatMessage): string[] {
+  return m.author.kind === "agent" ? (m.attachments ?? []).flatMap((a) => (a.path ? [a.path] : [])) : [];
+}
+
+/**
+ * An agent reply streamed here that delivered files and said nothing, kept while history holds
+ * no agent turn with any of its files: such a turn has no words to find its copy by, and a server
+ * that does not list a turn's files in history would otherwise lose them at the next read. It is
+ * kept only while it is the newest message of this device (the caller checks), so it never sits
+ * below a newer one: once anything follows it, the next read retires it, and with a server that
+ * lists no files in history, its files go with it until a reload shows them from history. Any
+ * other agent reply is retired: history holds it now. Returns null when it is retired.
+ */
+function fileOnlyReply(m: ChatMessage, history: ChatMessage[]): ChatMessage | null {
+  if (m.author.kind !== "agent" || m.text.trim() || m.widget) return null;
+  const paths = deliveredPaths(m);
+  if (!paths.length) return null;
+  const held = new Set(history.flatMap(deliveredPaths));
+  return paths.some((p) => held.has(p)) ? null : m;
+}
+
 /** `state` remembering the file names of `retired` own messages that history took over. */
 function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
   const added = retired.flatMap((m) => (m.media?.length ? [{ words: sameWords(m.text), names: m.media.map((f) => f.filename) }] : []));
@@ -336,14 +369,21 @@ function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
 }
 
 /**
- * `state` remembering the run ids of `retired` agent replies that history took over. A reply
- * streamed before history was first read has no count to tell its copy apart, so its run is
- * not carried over: its copy offers no steps rather than risk an earlier reply's.
+ * `state` remembering the run ids and delivered files of `retired` agent replies that history
+ * took over. A reply streamed before history was first read has no count to tell its copy
+ * apart, so its run is not carried over: its copy offers no steps rather than risk an earlier
+ * reply's. Its files are, under the stricter count below. A reply with no words carries nothing.
  */
 function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
-  const added = retired.flatMap((m) =>
-    m.author.kind === "agent" && m.runId && m.heldCopies ? [{ words: sameWords(m.text), runId: m.runId, held: m.heldCopies }] : [],
-  );
+  const added = retired.flatMap((m): ReplyRun[] => {
+    const files = sameWords(m.text) ? m.attachments?.filter((a) => a.path) : undefined;
+    const runId = m.heldCopies ? m.runId : undefined;
+    if (m.author.kind !== "agent" || (!runId && !files?.length)) return [];
+    // Files go to a copy even when history was not read before the reply (a new conversation):
+    // counted from nothing, any earlier reply with the same words makes the copies outnumber the
+    // replies, and then no copy gets them.
+    return [{ words: sameWords(m.text), held: m.heldCopies ?? [], ...(runId ? { runId } : {}), ...(files?.length ? { files } : {}) }];
+  });
   return added.length ? { ...state, replyRuns: [...(state.replyRuns ?? []), ...added] } : state;
 }
 
@@ -362,7 +402,8 @@ function agentCopies(history: ChatMessage[], text: string): string[] {
 }
 
 /**
- * History with the run ids of agent replies streamed on this device: each remembered run goes
+ * History with the run ids (and the files they delivered, where history does not list them) of
+ * agent replies streamed on this device: each remembered run goes
  * to the newest agent copy of its words that has none yet and that history did not hold when
  * the reply was streamed, newest run first, so two replies with the same words keep their own
  * runs. History rows carry no run id and the stream names no stored message, so a copy is
@@ -385,6 +426,8 @@ function agentCopies(history: ChatMessage[], text: string): string[] {
 function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
   if (!runs?.length) return history;
   const out = [...history];
+  // Copies already given a reply's run or files: history rows carry neither of their own.
+  const claimed = new Set<number>();
   for (const run of [...runs].reverse()) {
     const same = runs.filter((r) => r.words === run.words);
     // Where the agent copies of these words sit in history, oldest first.
@@ -395,10 +438,13 @@ function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatM
     for (const i of [...copies].reverse()) {
       const h = out[i] as ChatMessage;
       const key = copyKey(h);
-      if (h.runId || run.held.includes(key)) continue;
+      if (claimed.has(i) || run.held.includes(key)) continue;
       // Fewer copies than replies: a copy another of these replies could own too is not told apart.
       if (fresh.length < same.length && same.some((r) => r !== run && !r.held.includes(key))) continue;
-      out[i] = { ...h, runId: run.runId };
+      // A copy whose history row lists the files itself keeps that list.
+      const files = run.files?.length && !deliveredPaths(h).length ? { attachments: [...(h.attachments ?? []), ...run.files] } : {};
+      out[i] = { ...h, ...(run.runId ? { runId: run.runId } : {}), ...files };
+      claimed.add(i);
       break;
     }
   }
