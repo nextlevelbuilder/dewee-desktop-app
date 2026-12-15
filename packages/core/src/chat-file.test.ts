@@ -6,6 +6,7 @@ import {
   attachmentDisposition,
   DOWNLOAD_TYPE,
   dispositionFileName,
+  FILE_OTHER_WORKSPACE,
   fileOpenFailure,
   isAgentFilePath,
   isPassiveFileType,
@@ -108,6 +109,24 @@ describe("file open failures", () => {
     // The route answers a plain `not_found` while it is switched off.
     expect(fileOpenFailure(rpc("NOT_FOUND", "not_found"))).toBe("off");
     expect(fileOpenFailure(rpc("UNAVAILABLE", "client_api_unavailable"))).toBe("off");
+  });
+
+  it("tells a failure that is not the connection apart from one that is", () => {
+    // The desktop host could not save or show the file on the device.
+    expect(fileOpenFailure(rpc("UNAVAILABLE", "file_not_saved", true))).toBe("not-saved");
+    // An answer that is not a file: a redirect or another success, on the web and the desktop.
+    expect(fileOpenFailure(rpc("UNAVAILABLE", "upstream_invalid"))).toBe("unexpected");
+    expect(fileOpenFailure(rpc("UNAVAILABLE", "unexpected_answer", true))).toBe("unexpected");
+    expect(fileOpenFailure(new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "" }))).toBe("unexpected");
+    // A click in a workspace the app has left, refused before any request.
+    const left = new ClientError("incomplete-request", {
+      code: "INVALID_REQUEST",
+      message: "",
+      details: { relayCode: FILE_OTHER_WORKSPACE },
+    });
+    expect(fileOpenFailure(left)).toBe("other-workspace");
+    expect(fileOpenFailure(rpc("INVALID_REQUEST"))).toBe("invalid");
+    expect(fileOpenFailure(rpc("INVALID_REQUEST", "invalid_request"))).toBe("invalid");
   });
 
   it("falls back on the client's error code, and reads anything else as offline", () => {

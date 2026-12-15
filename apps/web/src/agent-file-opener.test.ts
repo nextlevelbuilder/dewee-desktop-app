@@ -199,6 +199,7 @@ describe("chat.file.open over the BFF", () => {
     });
     await expect(transport.request("chat.file.open", { ...REQUEST, workspaceId: "ws_2" })).rejects.toMatchObject({
       code: "INVALID_REQUEST",
+      details: { relayCode: "file_other_workspace" },
     });
     expect(calls()).toEqual([]);
   });

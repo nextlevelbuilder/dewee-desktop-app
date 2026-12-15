@@ -168,10 +168,36 @@ describe("what a file open says", () => {
     ["vi", refusal("NOT_FOUND", "not_found"), "Không gian làm việc này chưa hỗ trợ mở tệp từ cuộc trò chuyện."],
     ["en", refusal("RATE_LIMITED", "rate_limited"), "Too many files opened at once. Try again in a moment."],
     ["vi", refusal("RATE_LIMITED", "rate_limited"), "Bạn mở quá nhiều tệp cùng lúc. Thử lại sau giây lát."],
-  ] as const)("in %s, says %s plainly", async (locale, error, copy) => {
+    [
+      "en",
+      refusal("UNAVAILABLE", "file_not_saved"),
+      "Dewee couldn't save or show this file on this device. Check that there's free space, then open the link again.",
+    ],
+    [
+      "vi",
+      refusal("UNAVAILABLE", "file_not_saved"),
+      "Dewee không lưu hoặc hiển thị được tệp này trên thiết bị. Kiểm tra dung lượng trống rồi mở lại liên kết.",
+    ],
+    ["en", refusal("UNAVAILABLE", "upstream_invalid"), "Dewee got something other than a file for this link, so nothing was opened."],
+    ["vi", refusal("UNAVAILABLE", "unexpected_answer"), "Liên kết này không trả về tệp, nên Dewee không mở gì cả."],
+    [
+      "en",
+      refusal("INVALID_REQUEST", "file_other_workspace"),
+      "This file is from a workspace you've switched away from. Switch back to it to open the file.",
+    ],
+    [
+      "vi",
+      refusal("INVALID_REQUEST", "file_other_workspace"),
+      "Tệp này thuộc không gian làm việc bạn vừa chuyển đi. Hãy chuyển lại để mở tệp.",
+    ],
+    ["en", refusal("INVALID_REQUEST"), "Dewee can't open this link."],
+    ["vi", refusal("INVALID_REQUEST"), "Dewee không mở được liên kết này."],
+  ] as const)("in %s, says %s plainly, with no Try again", async (locale, error, copy) => {
     show(`[f](${PATH})`, { locale, open: async () => Promise.reject(error) });
     await act(async () => fireEvent.click(screen.getByRole("button")));
     expect(screen.getByRole("status").textContent).toBe(copy);
+    // Only the file's own link is a button: trying again at once would not go better.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 
   it.each([

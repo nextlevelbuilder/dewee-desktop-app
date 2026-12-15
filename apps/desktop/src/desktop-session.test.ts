@@ -1299,10 +1299,13 @@ describe("desktop chat over the relay", () => {
       { workspaceId: "ws_acme", sessionKey, path: "https://evil.example/v1/files/a.pdf" },
       { workspaceId: "ws_acme", sessionKey, path: "/v1/files/a/../b" },
       { workspaceId: "ws_acme", sessionKey: "a/b", path },
-      { workspaceId: "ws_other", sessionKey, path },
     ]) {
       await expect(transport.request("chat.file.open", params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     }
+    await expect(transport.request("chat.file.open", { workspaceId: "ws_other", sessionKey, path })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      details: { relayCode: "file_other_workspace" },
+    });
     expect(host.calls.filter((c) => c.command === "client_chat_file_open")).toHaveLength(1);
   });
 

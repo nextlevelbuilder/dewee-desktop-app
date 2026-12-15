@@ -140,8 +140,28 @@ export function attachmentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-/** Why opening a file failed, as the conversation explains it. */
-export type FileOpenFailure = "denied" | "gone" | "too-large" | "off" | "offline" | "rate-limited" | "sign-in";
+/**
+ * Why opening a file failed, as the conversation explains it. Only `offline` (no answer, or a
+ * server failure) is worth trying again at once; `rate-limited` says to wait.
+ */
+export type FileOpenFailure =
+  | "denied"
+  | "gone"
+  | "too-large"
+  | "off"
+  | "offline"
+  | "rate-limited"
+  | "sign-in"
+  | "not-saved"
+  | "unexpected"
+  | "other-workspace"
+  | "invalid";
+
+/**
+ * The relay code both hosts give a click in a workspace the app has since left: refused before
+ * any request, never sent to the workspace open now.
+ */
+export const FILE_OTHER_WORKSPACE = "file_other_workspace";
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -152,11 +172,13 @@ function relayCode(error: unknown): string | undefined {
 }
 
 /**
- * What a failed open says, from the relay code first (the server's own reason), then the
- * client's error code. `not_found` is what the server answers while the route is switched off;
- * `file_not_found` is a file that is gone or a link that expired. Anything without a known
- * reason (no answer, a server failure, an unreadable answer) reads as `offline`, which offers
- * Try again.
+ * What a failed open says, from the relay code first (the server's own reason, or the host's),
+ * then the client's error code. `not_found` is what the server answers while the route is
+ * switched off; `file_not_found` is a file that is gone or a link that expired. `file_not_saved`
+ * is the desktop host failing to save or show a file on the device; `upstream_invalid` (web) and
+ * `unexpected_answer` (desktop) an answer that is not a file, such as a redirect, which trying
+ * again would not change. Anything without a known reason (no answer, a server failure) reads as
+ * `offline`, which offers Try again.
  */
 export function fileOpenFailure(error: unknown): FileOpenFailure {
   switch (relayCode(error)) {
@@ -171,7 +193,16 @@ export function fileOpenFailure(error: unknown): FileOpenFailure {
     case "client_unavailable":
     case "client_api_unavailable":
       return "off";
+    case "file_not_saved":
+      return "not-saved";
+    case "upstream_invalid":
+    case "unexpected_answer":
+      return "unexpected";
+    case FILE_OTHER_WORKSPACE:
+      return "other-workspace";
   }
+  // The app's own reading of the host's answer failed: not the connection.
+  if (isRec(error) && (error.clientReason === "unexpected-answer" || error.clientReason === "unreadable-answer")) return "unexpected";
   const code = isRec(error) && typeof error.code === "string" ? error.code : "";
   switch (code) {
     case "UNAUTHENTICATED":
@@ -183,6 +214,8 @@ export function fileOpenFailure(error: unknown): FileOpenFailure {
       return "gone";
     case "REQUEST_TOO_LARGE":
       return "too-large";
+    case "INVALID_REQUEST":
+      return "invalid";
     case "RATE_LIMITED":
       return "rate-limited";
     case "NOT_IMPLEMENTED":

@@ -803,7 +803,11 @@ const FILE_COPY = {
   off: "fileOff",
   offline: "fileOffline",
   "rate-limited": "fileRateLimited",
-} as const;
+  "not-saved": "fileNotSaved",
+  unexpected: "fileUnexpected",
+  "other-workspace": "fileOtherWorkspace",
+  invalid: "fileInvalid",
+} as const satisfies Record<FileStatus["kind"], string>;
 
 /**
  * Opening an agent's file links in one message: the links' handler, set only for an agent's text
@@ -851,6 +855,7 @@ function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | nul
         {status && (
           <>
             {t(FILE_COPY[status.kind], { name: status.name ?? status.label })}
+            {/* Only a failure with no answer may go better at once; every other one says what to do. */}
             {status.kind === "offline" && (
               <Button variant="ghost" small className="md-file-retry" onClick={() => open(status.path, status.label)}>
                 {t("fileTryAgain")}

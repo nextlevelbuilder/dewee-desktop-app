@@ -575,8 +575,8 @@ impl Api {
 
     /// Post `body` and read the file the server answers: only a 200 is a file. A redirect is
     /// never followed (`redirect::Policy::none()`) and reads as an unexpected answer, as does
-    /// any other success. The bytes are counted as they arrive: a declared length or a body
-    /// past `max` stops the read and fails as the server's own `413 file_too_large` would. Uses
+    /// any other success; a body that breaks off reads as no answer. The bytes are counted as
+    /// they arrive: a declared length or a body past `max` stops the read and fails as the server's own `413 file_too_large` would. Uses
     /// the upload client, whose bound fits a file of `max` bytes on a slow connection.
     pub async fn download(
         &self,
@@ -615,7 +615,9 @@ impl Api {
         let content_type = header(reqwest::header::CONTENT_TYPE);
         let disposition = header(reqwest::header::CONTENT_DISPOSITION);
         let mut bytes = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
+        // A body that breaks off is a lost connection, worth trying again, not an answer of
+        // the wrong kind.
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
             if bytes.len() + chunk.len() > max {
                 return Err(too_large());
             }

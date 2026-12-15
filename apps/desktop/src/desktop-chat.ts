@@ -17,6 +17,7 @@ import {
   connectorReconnectOf,
   defineMessages,
   Emitter,
+  FILE_OTHER_WORKSPACE,
   type HistoryPage,
   installedKindOf,
   knowledgeDocumentIdOf,
@@ -109,6 +110,14 @@ function fileOpened(raw: unknown): DesktopFileOpened {
     return { outcome: raw.outcome, filename: raw.filename };
   throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
 }
+
+/** A file link clicked in a workspace the app has since left: refused, never opened in the one open now. */
+const otherWorkspace = () =>
+  new ClientError("incomplete-request", {
+    code: "INVALID_REQUEST",
+    message: "This file belongs to another workspace.",
+    details: { relayCode: FILE_OTHER_WORKSPACE },
+  });
 
 /** The largest conversation offset the host passes on unchanged. */
 const MAX_OFFSET = 100_000;
@@ -419,7 +428,7 @@ export function createDesktopChat(
         // checks the params again, downloads and saves the file, and says how it gave it to them.
         case "chat.file.open": {
           const params = chatFileOpenOf(raw);
-          if ((await sideEffectWorkspace()) !== params.workspaceId) throw invalid("This file belongs to another workspace.");
+          if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
           return fileOpened(await relay.fileOpen(params)) as T;
         }
         case "installed.list": {

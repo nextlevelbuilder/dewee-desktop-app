@@ -24,6 +24,7 @@ import {
   connectorReconnectOf,
   dispositionFileName,
   Emitter,
+  FILE_OTHER_WORKSPACE,
   type HistoryPage,
   installedKindOf,
   knowledgeDocumentIdOf,
@@ -431,7 +432,11 @@ export class BffTransport implements Transport {
   private async openFile(raw: unknown, signal: AbortSignal | undefined): Promise<OpenedFile> {
     const params = chatFileOpenOf(raw);
     if (this.source.workspaceId() !== params.workspaceId)
-      throw new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "This file belongs to another workspace." });
+      throw new ClientError("incomplete-request", {
+        code: "INVALID_REQUEST",
+        message: "This file belongs to another workspace.",
+        details: { relayCode: FILE_OTHER_WORKSPACE },
+      });
     const path = `${await this.workspacePath()}/chat/files/open`;
     const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
     let blob: Blob;
