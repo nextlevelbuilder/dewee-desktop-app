@@ -33,6 +33,7 @@
     "allow-client-connectors",
     "allow-client-connector",
     "allow-client-connector-reconnect",
+    "allow-client-chat-file-open",
     "allow-client-installed",
     "allow-client-approvals",
     "allow-client-approval-decide",

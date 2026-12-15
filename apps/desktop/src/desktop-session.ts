@@ -177,6 +177,13 @@ export interface ClientRelay {
    * otherwise it fails with relay code `handoff_refused`.
    */
   connectorReconnect(request: { workspaceId: string; connectorId: string; idempotencyKey: string }): Promise<unknown>;
+  /**
+   * Opens a file an agent linked in the person's own conversation. The host downloads it with
+   * the stored bearer, saves it in the app's cache and opens a passive type with the system's
+   * viewer, or shows anything else in its folder. Answers `{filename, outcome}` only: the bytes
+   * and the bearer never reach the page.
+   */
+  fileOpen(request: { workspaceId: string; sessionKey: string; path: string }): Promise<unknown>;
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
    * The work group, each id checked by the host as one path segment: approvals read as `scope`
@@ -582,6 +589,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     connectors: (workspaceId, options) => read("client_connectors", { workspaceId }, options?.signal),
     connector: (request, options) => read("client_connector", { request }, options?.signal),
     connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
+    fileOpen: (request) => relay("client_chat_file_open", { request }),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
     approvals: (request, options) => read("client_approvals", { request }, options?.signal),
     approvalDecide: (request) => relay("client_approval_decide", { request }),

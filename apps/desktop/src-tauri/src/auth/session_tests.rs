@@ -4738,3 +4738,6 @@ async fn a_workflow_decision_is_sent_without_a_hash_or_its_type() {
     );
     assert_eq!(h.server.with(|s| s.decisions.len()), 1);
 }
+
+#[path = "session_file_tests.rs"]
+mod file_open;

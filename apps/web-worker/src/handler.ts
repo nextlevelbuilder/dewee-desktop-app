@@ -9,6 +9,7 @@
  * and its Durable Objects, and no log line ever contains one.
  */
 
+import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
 import { needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
@@ -68,6 +69,11 @@ export interface Deps {
   now: () => number;
   /** The isolate's issuer readiness check, run before a sign-in start leaves for the issuer. */
   readiness: IssuerReadiness;
+  /**
+   * The largest chat file relayed, `MAX_FILE_BYTES` when unset. Set only by tests, to a size
+   * they can stream past; never read from a request or the environment.
+   */
+  maxFileBytes?: number;
 }
 
 const LOGIN_TTL_MS = 10 * 60_000;
@@ -80,6 +86,8 @@ const RELAY_TIMEOUT_MS = 30_000;
  */
 export const UPLOAD_IDLE_MS = 60_000;
 export const UPLOAD_TIMEOUT_MS = 600_000;
+/** A chat file of up to 50 MiB downloads within the desktop host's bound for the same file. */
+export const FILE_TIMEOUT_MS = 600_000;
 
 const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
 
@@ -249,7 +257,11 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     res = new Response(res.body, res);
     res.headers.set("cache-control", "no-store");
   }
-  return applySecurityHeaders(res, views);
+  // A file answer keeps its own policy as a second one, so both apply and it runs nothing.
+  const filePolicy = res.headers.get("content-security-policy") === FILE_CSP;
+  const out = applySecurityHeaders(res, views);
+  if (filePolicy) out.headers.append("content-security-policy", FILE_CSP);
+  return out;
 }
 
 async function route(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
@@ -441,7 +453,7 @@ function uploadDeadline(upload: CountedUpload): { signal: AbortSignal; stop(): v
 async function callUpstream(op: RelayOperation, issuer: string, token: string, deps: Deps): Promise<Response | null> {
   const headers: Record<string, string> = {
     authorization: `Bearer ${token}`,
-    accept: op.stream ? "text/event-stream" : "application/json",
+    accept: op.stream ? "text/event-stream" : op.kind === "file" ? "*/*" : "application/json",
   };
   if (op.body) headers["content-type"] = "application/json";
   if (op.uploadBody) headers["content-type"] = op.uploadBody.type;
@@ -454,8 +466,9 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     headers,
     body: op.uploadBody?.stream ?? (op.body ? JSON.stringify(op.body) : undefined),
     redirect: "manual",
-    // A stream runs as long as the answer; it ends when either side closes it.
-    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(RELAY_TIMEOUT_MS)),
+    // A stream runs as long as the answer; it ends when either side closes it. A file's bytes
+    // still arrive after its headers, so the deadline covers the whole download.
+    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(op.kind === "file" ? FILE_TIMEOUT_MS : RELAY_TIMEOUT_MS)),
   };
   if (op.uploadBody) init.duplex = "half";
   try {
@@ -496,6 +509,87 @@ function relayResponse(upstream: Response): Response {
   const headers = new Headers({ "content-type": type, "cache-control": "no-store" });
   if (retryHint) headers.set("retry-after", retryHint);
   return new Response(upstream.body, { status: upstream.status, headers });
+}
+
+/** What a file answer may never be read as by the page: a document with script, frames or plugins. */
+export const FILE_CSP = "default-src 'none'; sandbox";
+
+/**
+ * Relays a chat file open. Only a 200 is a file; any other success, a redirect (never followed)
+ * and a declared length past `max` (`MAX_FILE_BYTES`) are refused, and every failure is relayed as any
+ * other. The file goes on with headers built here and nothing else of the upstream's: its type
+ * only when it is a passive one (`servedFileType`, else `application/octet-stream`), an
+ * `attachment` disposition with a safe name, `nosniff`, a policy that runs nothing, and
+ * `no-store`. Its bytes are counted as they pass, and the download fails past the cap whatever
+ * length was declared, so the page never gets more than `max` bytes. It gets exactly `max` bytes
+ * before the failure, so a page that counts them can tell a file cut off for its size from a
+ * connection that dropped.
+ */
+function fileResponse(upstream: Response, max: number): Response {
+  if (upstream.status !== 200 && upstream.status < 300) {
+    void upstream.body?.cancel();
+    return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+  }
+  if (upstream.status !== 200) return relayResponse(upstream);
+  const declared = upstream.headers.get("content-length");
+  if (declared !== null && (!/^\d{1,12}$/.test(declared) || Number(declared) > max)) {
+    void upstream.body?.cancel();
+    return errorResponse(413, "file_too_large", "This file is too large to open here.");
+  }
+  const counted = upstream.body ? cappedBody(upstream.body, max) : null;
+  return new Response(counted, {
+    status: 200,
+    headers: {
+      "content-type": servedFileType(upstream.headers.get("content-type")),
+      "content-disposition": attachmentDisposition(dispositionFileName(upstream.headers.get("content-disposition"), "file")),
+      "x-content-type-options": "nosniff",
+      "content-security-policy": FILE_CSP,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/**
+ * `body` passed on up to `max` bytes, failing at the first byte past it. Read only as the page
+ * reads (a pull per chunk it takes), so the page holds exactly `max` bytes when the failure
+ * reaches it: a page that counts them tells a file cut off for its size from a dropped connection.
+ */
+function cappedBody(body: ReadableStream<Uint8Array>, max: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  const tooLarge = () => new RangeError("The file is larger than its limit.");
+  let size = 0;
+  let over = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (over) {
+          void reader.cancel().catch(() => {});
+          controller.error(tooLarge());
+          return;
+        }
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return controller.close();
+          if (!value.byteLength) continue;
+          const room = max - size;
+          if (room <= 0) {
+            void reader.cancel().catch(() => {});
+            return controller.error(tooLarge());
+          }
+          // The rest of a chunk that crosses the cap is past it: this part goes on, and the next
+          // pull (once the page took it) fails.
+          const part = value.byteLength > room ? value.subarray(0, room) : value;
+          size += part.byteLength;
+          over = part !== value;
+          return controller.enqueue(part);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 /**
@@ -712,7 +806,9 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
         ? await capabilitiesResponse(upstream)
         : op.name === "connector.reconnect"
           ? await reconnectResponse(upstream, config.signIn.issuer, deps.fetch)
-          : relayResponse(upstream),
+          : op.kind === "file"
+            ? fileResponse(upstream, deps.maxFileBytes ?? MAX_FILE_BYTES)
+            : relayResponse(upstream),
     account,
   );
 }

@@ -144,6 +144,20 @@ describe("useChatSession outbox", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it("names its session as the person's own only in their own conversation, where agent file links open", async () => {
+    const own = harness({ "chat.history": () => ({ messages: [] }) }, "connected", { ...target, ownSession: true });
+    await waitFor(() => expect(own.result.current.historyStatus).toBe("success"));
+    expect(own.result.current.ownSessionKey).toBe("s1");
+    own.unmount();
+    // A shared room, or a conversation not in the person's own list.
+    for (const shared of [target, { ...target, ownSession: false, routing: true }]) {
+      const room = harness({ "chat.history": () => ({ messages: [] }) }, "connected", shared);
+      await waitFor(() => expect(room.result.current.historyStatus).toBe("success"));
+      expect(room.result.current.ownSessionKey).toBeUndefined();
+      room.unmount();
+    }
+  });
+
   it("never treats a colleague's identical message as my landed copy, even in my own session", async () => {
     let stored: unknown[] = [];
     const send = vi.fn(() => {

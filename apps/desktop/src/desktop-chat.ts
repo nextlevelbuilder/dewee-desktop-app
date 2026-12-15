@@ -13,9 +13,11 @@ import {
   ClientError,
   type ClientMethod,
   chatErrorShape,
+  chatFileOpenOf,
   connectorReconnectOf,
   defineMessages,
   Emitter,
+  FILE_OTHER_WORKSPACE,
   type HistoryPage,
   installedKindOf,
   knowledgeDocumentIdOf,
@@ -82,6 +84,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "activity.list",
   "connectors.list",
   "connectors.reconnect",
+  "chat.file.open",
   "installed.list",
   "activity.trace.get",
   "exec.approval.list",
@@ -94,6 +97,34 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "teams.tasks.get",
   "run.timeline.get",
 ]);
+
+/** How the host gave the person a file (`client_chat_file_open`): its saved name, opened or shown in its folder. */
+export interface DesktopFileOpened {
+  outcome: "opened" | "revealed";
+  filename: string;
+  /** Shown in its folder without the mark of a download: the system may not check it before it opens. */
+  unmarked?: true;
+}
+
+/** The host's answer to a file open, or an unexpected-answer error for anything else. */
+function fileOpened(raw: unknown): DesktopFileOpened {
+  if (
+    isRec(raw) &&
+    (raw.outcome === "opened" || raw.outcome === "revealed") &&
+    typeof raw.filename === "string" &&
+    (raw.unmarked === undefined || raw.unmarked === true)
+  )
+    return { outcome: raw.outcome, filename: raw.filename, ...(raw.unmarked ? { unmarked: true as const } : {}) };
+  throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
+}
+
+/** A file link clicked in a workspace the app has since left: refused, never opened in the one open now. */
+const otherWorkspace = () =>
+  new ClientError("incomplete-request", {
+    code: "INVALID_REQUEST",
+    message: "This file belongs to another workspace.",
+    details: { relayCode: FILE_OTHER_WORKSPACE },
+  });
 
 /** The largest conversation offset the host passes on unchanged. */
 const MAX_OFFSET = 100_000;
@@ -399,6 +430,13 @@ export function createDesktopChat(
           const params = connectorReconnectOf(raw);
           const workspaceId = await sideEffectWorkspace();
           return mapConnectorReconnect(await relay.connectorReconnect({ workspaceId, ...params })) as T;
+        }
+        // Opening an agent's file link: only in the workspace the person clicked in. The host
+        // checks the params again, downloads and saves the file, and says how it gave it to them.
+        case "chat.file.open": {
+          const params = chatFileOpenOf(raw);
+          if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
+          return fileOpened(await relay.fileOpen(params)) as T;
         }
         case "installed.list": {
           const kind = installedKindOf(raw);

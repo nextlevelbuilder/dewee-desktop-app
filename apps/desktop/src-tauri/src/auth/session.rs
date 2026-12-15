@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
 use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
+use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
 use super::managed::{ManagedConfig, PolicyView};
@@ -299,6 +300,12 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// A file opened from chat could not be saved or shown on this device.
+    pub(crate) fn file_not_saved() -> Self {
+        Self::new("UNAVAILABLE", "The file could not be saved on this device.")
+            .with_relay_code("file_not_saved")
+    }
+
     /// The app stopped waiting for this read and cancelled it. The WebView has already
     /// moved on, so nobody sees this answer.
     fn cancelled() -> Self {
@@ -369,6 +376,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // An approval no longer takes the decision as asked; `reason` says why.
         (409, "approval_conflict" | "approval_expired") => "FAILED_PRECONDITION",
         (429, _) => "RATE_LIMITED",
+        (413, _) => "REQUEST_TOO_LARGE",
         (400, _) => "INVALID_REQUEST",
         (s, _) if s >= 500 && side_effect => "INTERNAL",
         (s, _) if s >= 500 => "UNAVAILABLE",
@@ -1772,6 +1780,71 @@ impl SessionManager {
         self.get_read(path, Vec::new(), id).await
     }
 
+    /// Opens a file an agent linked in the person's own conversation: checks the conversation
+    /// and the path, posts them with the stored bearer (a refused token is refreshed once, as the
+    /// same account), reads at most `files::MAX_FILE_BYTES` and saves the file under
+    /// `cache_root`, in the signed-in account's own folder, never over another file. Nothing is
+    /// kept between opens: each asks the server again. The bytes and the token stay here; only
+    /// the saved file's place and name go back.
+    pub async fn chat_file_open(
+        &self,
+        request: &ChatFileOpenRequest,
+        cache_root: &std::path::Path,
+    ) -> Result<SavedFile, ClientError> {
+        check_session_key(&request.session_key)?;
+        if !files::is_agent_file_path(&request.path) {
+            return Err(ClientError::invalid(
+                "This link doesn't name a file Dewee can open.",
+            ));
+        }
+        let path = workspace_path(&request.workspace_id, "chat/files/open")?;
+        let before = self.snapshot();
+        let SessionView::SignedIn { account } = &before.session else {
+            return Err(ClientError::signed_out());
+        };
+        let body = json!({ "session_key": request.session_key, "path": request.path });
+        let api = &self.host.api;
+        let download = self
+            .call(Call::Read(None), |issuer, token| {
+                let (path, body) = (path.clone(), &body);
+                async move {
+                    api.download(&issuer, &path, body, &token, files::MAX_FILE_BYTES)
+                        .await
+                }
+            })
+            .await?;
+        // Saved only for the account it was opened as.
+        let same = matches!(&self.snapshot().session, SessionView::SignedIn { account: now } if now.id == account.id);
+        if !same {
+            return Err(ClientError::account_changed());
+        }
+        let fallback = files::path_base_name(&request.path);
+        let name = files::disposition_file_name(download.disposition.as_deref(), &fallback);
+        let dir = files::account_folder(cache_root, &account.id);
+        let saved =
+            files::save(&dir, &name, &download.bytes).map_err(|_| ClientError::file_not_saved())?;
+        if let Some(error) = &saved.unmarked {
+            // Still given to the person, who is told (`SavedFile::unmarked`): the mark is the
+            // system's extra check, not the only one.
+            (self.host.log)(&format!(
+                "Opened files: a saved file could not be marked as downloaded: {:?}",
+                error.kind()
+            ));
+        }
+        let unmarked = saved.unmarked.is_some();
+        let saved = saved.path;
+        let file_name = saved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(name);
+        Ok(SavedFile {
+            path: saved,
+            file_name,
+            passive_type: files::is_passive_type(download.content_type.as_deref()),
+            unmarked,
+        })
+    }
+
     /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
     /// writes an audit row) that answers a link to the Dewee console page where a workspace
     /// owner or admin authorizes the MCP server again. The server starts no OAuth flow and
@@ -2423,6 +2496,30 @@ pub struct ConnectorRequest {
 pub struct InstalledRequest {
     pub workspace_id: String,
     pub kind: String,
+}
+
+/// Opening a file an agent linked in the person's own conversation (`chat.file.open`). A
+/// PROPOSAL until the server route ships.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatFileOpenRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+    /// The path exactly as the agent wrote it (`files::is_agent_file_path`), never rewritten.
+    pub path: String,
+}
+
+/// A file opened from chat and saved on this device, in the account's own folder.
+#[derive(Debug)]
+pub struct SavedFile {
+    pub path: std::path::PathBuf,
+    /// The name it was saved under, to tell the person.
+    pub file_name: String,
+    /// The server served it as a passive type (`files::is_passive_type`).
+    pub passive_type: bool,
+    /// It could not be marked as downloaded from the internet (`files::mark_downloaded`), so the
+    /// system may not check it before it opens: said to the person when it is shown in its folder.
+    pub unmarked: bool,
 }
 
 #[derive(Debug, Deserialize)]

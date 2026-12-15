@@ -110,6 +110,12 @@ pub struct State {
     pub reconnect_link: Option<String>,
     /// Each reconnect as it arrived: its route, its `Idempotency-Key` and its body.
     pub reconnects: Vec<(String, Option<String>, String)>,
+    /// The raw HTTP answer to a chat file open; None answers a small PDF named `q3.pdf`.
+    pub file_answer: Option<Vec<u8>>,
+    /// The body of each chat file open as it arrived.
+    pub file_opens: Vec<String>,
+    /// A request reached `/followed`, where a test's redirect points.
+    pub followed: bool,
     /// The route and query of each work group read (approvals, tasks, teams, timelines).
     pub work_reads: Vec<String>,
     /// The person decides approvals (a workspace owner or admin who manages tasks); otherwise
@@ -290,6 +296,9 @@ impl FakeServer {
                 reconnect_admin: true,
                 reconnect_link: None,
                 reconnects: Vec::new(),
+                file_answer: None,
+                file_opens: Vec::new(),
+                followed: false,
                 work_reads: Vec::new(),
                 approvals_decider: true,
                 approval_conflict: None,
@@ -434,6 +443,10 @@ impl FakeServer {
                         respond(&mut stream, 404, &error("not_found", "Not found.")).await
                     }
                 }
+            }
+            (_, "/followed") => {
+                self.with(|s| s.followed = true);
+                respond(&mut stream, 200, &json!({})).await
             }
             (_, r) if r.starts_with("/api/client/v1/") => {
                 let content_type = headers.get("content-type").cloned().unwrap_or_default();
@@ -899,6 +912,18 @@ impl FakeServer {
             // `forbidden` otherwise), an `Idempotency-Key` of 1 to 128 printable characters and
             // an empty body or `{}` (400 otherwise); a channel is 400, any other id `not_found`;
             // the answer a link to the console page on this server's own address.
+            // A chat file open (a proposed route): the body as sent, then the file as a test set it.
+            ("POST", Some("chat/files/open")) => {
+                let answer = self.with(|s| {
+                    s.file_opens.push(body.to_string());
+                    s.file_answer.clone()
+                });
+                let answer = answer.unwrap_or_else(|| {
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"q3.pdf\"\r\nContent-Length: 8\r\nConnection: close\r\n\r\n%PDF-1.7".to_vec()
+                });
+                let _ = stream.write_all(&answer).await;
+                let _ = stream.shutdown().await;
+            }
             ("POST", Some(t)) if t.starts_with("connectors/") && t.ends_with("/reconnect") => {
                 self.with(|s| {
                     s.reconnects.push((

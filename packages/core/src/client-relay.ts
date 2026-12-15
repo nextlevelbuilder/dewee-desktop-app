@@ -5,6 +5,7 @@
  * the screens the same shapes.
  */
 
+import { type FileOpenParams, isAgentFilePath } from "./chat-file";
 import { RECONNECT_KEY } from "./connector-reconnect";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
@@ -908,6 +909,26 @@ export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
   if (typeof connectorId !== "string" || !CONNECTOR_ID.test(connectorId)) throw invalidRead("A connector is required.");
   if (typeof idempotencyKey !== "string" || !RECONNECT_KEY.test(idempotencyKey)) throw invalidRead("A reconnect key is required.");
   return { connectorId, idempotencyKey };
+}
+
+/**
+ * `chat.file.open` params (`{workspaceId, sessionKey, path}`): the workspace the person clicked
+ * in, their conversation (`sessionKeySegment`) and the path exactly as the agent wrote it
+ * (`isAgentFilePath`), never trimmed or rewritten; or a refusal before any request.
+ */
+export function chatFileOpenOf(raw: unknown): FileOpenParams {
+  const workspaceId = isRec(raw) ? raw.workspaceId : undefined;
+  const sessionKey = isRec(raw) ? raw.sessionKey : undefined;
+  const path = isRec(raw) ? raw.path : undefined;
+  if (typeof workspaceId !== "string" || !workspaceId) throw invalidRead("A workspace is required.");
+  if (typeof sessionKey !== "string" || !sessionKeySegment(sessionKey)) throw invalidRead("A conversation is required.");
+  if (!isAgentFilePath(path)) throw invalidRead("This link doesn't name a file Dewee can open.");
+  return { workspaceId, sessionKey, path };
+}
+
+/** The relay body of a file open (`POST …/chat/files/open`), from checked params. */
+export function chatFileOpenBody(params: FileOpenParams): { session_key: string; path: string } {
+  return { session_key: params.sessionKey, path: params.path };
 }
 
 /**

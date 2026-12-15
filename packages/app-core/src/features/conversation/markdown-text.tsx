@@ -1,6 +1,8 @@
+import { agentFileBaseName, type FileOpenFailure, fileOpenFailure, isAbortError, isAgentFilePath } from "@dewee/core";
 import { Button, Icon } from "@dewee/ui";
-import { createContext, Fragment, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
-import { useRuntime, useT } from "../../runtime";
+import { createContext, Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useSession } from "../../shell/session";
 import { useServerOrigin } from "../start/sign-in-adapter";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
@@ -22,6 +24,12 @@ import { splitMentions } from "./ui-helpers";
  * the click handler holds (`signedFileOpening`). Any other link, to any host, from anyone in
  * the room, never carries a reader's token. A file the message holds is shown as an attachment
  * under it, by name.
+ *
+ * In an agent's text in the person's own conversation, while the server offers it
+ * (`AgentFileOpening`), a server-relative agent file path (`/v1/files/...`, `isAgentFilePath`),
+ * as a link's target or as bare text, is a button named after the file that opens it through
+ * the host (`openAgentFile`). The path is never shown or put in an attribute: only the click
+ * handler holds it, and every click asks the server again.
  *
  * Text may still be arriving: every prefix of a message renders. A fence that has not closed
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
@@ -403,6 +411,85 @@ function refusedLabel(label: string, target: string): string {
   return (path.split("/").pop() ?? "").slice(0, 255);
 }
 
+/** Where agent file links open: the open workspace and the person's own conversation. */
+export interface AgentFileScope {
+  workspaceId: string;
+  sessionKey: string;
+}
+
+/**
+ * Set by the conversation view only for the person's own agent conversation while the server
+ * offers opening agent files (`agent-files`); null keeps agent file paths as text.
+ */
+export const AgentFileOpening = createContext<AgentFileScope | null>(null);
+
+/**
+ * Where agent file links in a conversation open: its workspace and `ownSessionKey`, only while
+ * the server reports opening agent files on there; null otherwise, which keeps them text.
+ */
+export function useAgentFileScope(ownSessionKey: string | undefined): AgentFileScope | null {
+  const workspaceId = useSession((s) => s.workspace?.id);
+  const live = useAvailability("agent-files") === "live";
+  return useMemo(
+    () => (live && workspaceId && ownSessionKey ? { workspaceId, sessionKey: ownSessionKey } : null),
+    [live, workspaceId, ownSessionKey],
+  );
+}
+
+/** Opens an agent's file link by its path; present only in an agent's text with opening on. */
+interface FileLinks {
+  open(path: string, label: string): void;
+  busy: ReadonlySet<string>;
+}
+const FileLinksContext = createContext<FileLinks | null>(null);
+
+/**
+ * A bare agent file path in text: on the file route, not after a host, a word or another path
+ * (`https://host/v1/files/...` stays the signed-link case above), up to whitespace or a closing mark.
+ */
+const BARE_FILE_PATH = /(?<![\p{L}\p{N}._~:/@%\\-])\/v1\/files\/[^\t\n\f\r )"'<>`*\]]+/gu;
+/** Sentence punctuation after a bare path is the sentence's, not the path's. */
+const TRAILING = /[.,;:!?]+$/;
+
+/**
+ * A file link's label: the link text, unless it is empty or itself names a file path (agents
+ * often write the path as its own label), when the file's base name stands in.
+ */
+function fileLabel(text: string | undefined, path: string): string {
+  const label = text?.trim();
+  return label && !label.includes("/v1/files") ? label : agentFileBaseName(path);
+}
+
+/** A button that opens an agent's file: its label and an icon, never its path. */
+function FileLink({ path, label }: { path: string; label: string }) {
+  const links = useContext(FileLinksContext);
+  const t = useT(markdownMessages);
+  if (!links) return <>{label}</>;
+  const busy = links.busy.has(path);
+  const open = () => links.open(path, label);
+  return (
+    <button
+      type="button"
+      className="md-file"
+      aria-label={t("fileOpen", { label })}
+      aria-busy={busy || undefined}
+      onClick={open}
+      // A middle click opens it the same way, not as the browser's own new tab.
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        open();
+      }}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+    >
+      <Icon name="knowledge" size={13} />
+      {label}
+    </button>
+  );
+}
+
 /** A link, as `INLINE` matches one: used past the nesting limit, where nothing else is formatted. */
 const LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 
@@ -426,6 +513,7 @@ const INLINE =
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
   const { openExternal } = useRuntime();
   const opening = useContext(LinkOpening);
+  const fileLinks = useContext(FileLinksContext);
   const render = (s: string, depth: number): ReactNode[] => {
     const out: ReactNode[] = [];
     let rest = s;
@@ -449,7 +537,9 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
         const href = safeHref(m[4]);
         const opens = href && opening(m[4].trim(), href);
         out.push(
-          href && opens ? (
+          !href && fileLinks && isAgentFilePath(m[4]) ? (
+            <FileLink key={key} path={m[4]} label={fileLabel(m[3], m[4])} />
+          ) : href && opens ? (
             <a
               key={key}
               href={href}
@@ -483,7 +573,22 @@ function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
     }
     return out;
   };
-  const plain = (s: string, k: number): ReactNode[] =>
+  const plain = (s: string, k: number): ReactNode[] => {
+    if (!fileLinks || !s.includes("/v1/files/")) return mentions(s, k);
+    const out: ReactNode[] = [];
+    let at = 0;
+    let n = 0;
+    for (const m of s.matchAll(BARE_FILE_PATH)) {
+      const path = m[0].replace(TRAILING, "");
+      if (!isAgentFilePath(path)) continue;
+      out.push(...mentions(s.slice(at, m.index), `${k}.${n}`));
+      out.push(<FileLink key={`f${k}.${n++}`} path={path} label={agentFileBaseName(path)} />);
+      at = m.index + path.length;
+    }
+    out.push(...mentions(s.slice(at), `${k}.${n}`));
+    return out;
+  };
+  const mentions = (s: string, k: number | string): ReactNode[] =>
     splitMentions(s, names).map((part, i) =>
       part.mention ? (
         // biome-ignore lint/suspicious/noArrayIndexKey: text segments are positional and immutable
@@ -667,6 +772,7 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
  */
 export function MarkdownText({ text, names, small, fromAgent }: { text: string; names: string[]; small?: boolean; fromAgent?: boolean }) {
   const server = useServerOrigin();
+  const files = useAgentFiles(fromAgent);
   const opening = useMemo((): Opening => {
     if (!fromAgent || !server) return asShown;
     const signed = signedFileUrls(text);
@@ -676,8 +782,99 @@ export function MarkdownText({ text, names, small, fromAgent }: { text: string; 
     <div className={small ? "md s13" : "md"} style={{ overflowWrap: "anywhere" }}>
       {/* No file token reaches a block: not the text, a link, its tooltip or what Copy returns. Only a click may open one. */}
       <LinkOpening.Provider value={opening}>
-        <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+        <FileLinksContext.Provider value={files.links}>
+          <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
+        </FileLinksContext.Provider>
       </LinkOpening.Provider>
+      {files.status}
     </div>
   );
+}
+
+/** What the status line under a message says about its last file open. */
+type FileStatus = {
+  kind: "opening" | "revealed" | "revealed-unmarked" | Exclude<FileOpenFailure, "sign-in">;
+  path: string;
+  label: string;
+  name?: string;
+};
+
+const FILE_COPY = {
+  opening: "fileOpening",
+  revealed: "fileRevealed",
+  "revealed-unmarked": "fileRevealedUnmarked",
+  denied: "fileDenied",
+  gone: "fileGone",
+  "too-large": "fileTooLarge",
+  off: "fileOff",
+  offline: "fileOffline",
+  "rate-limited": "fileRateLimited",
+  "not-saved": "fileNotSaved",
+  unexpected: "fileUnexpected",
+  "other-workspace": "fileOtherWorkspace",
+  invalid: "fileInvalid",
+} as const satisfies Record<FileStatus["kind"], string>;
+
+/**
+ * Opening an agent's file links in one message: the links' handler, set only for an agent's text
+ * in a conversation where opening is on and the host can, and the polite status line that says
+ * how the last open went. Nothing is kept between opens: every click asks the server again. A
+ * sign-in that ended says nothing here; the app's own sign-in flow takes over.
+ */
+function useAgentFiles(fromAgent: boolean | undefined): { links: FileLinks | null; status: ReactNode } {
+  const scope = useContext(AgentFileOpening);
+  const { openAgentFile } = useRuntime();
+  const t = useT(markdownMessages);
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [status, setStatus] = useState<FileStatus | null>(null);
+  const pending = useRef(new Set<string>());
+  const on = !!(fromAgent && scope && openAgentFile);
+  const open = useCallback(
+    (path: string, label: string) => {
+      if (!scope || !openAgentFile || pending.current.has(path)) return;
+      pending.current.add(path);
+      setBusy(new Set(pending.current));
+      setStatus({ kind: "opening", path, label });
+      // Called now, inside the click: the web host opens its tab before anything is awaited.
+      openAgentFile({ ...scope, path, label })
+        .then(
+          (done) =>
+            setStatus(
+              done.outcome === "revealed"
+                ? { kind: done.unmarked ? "revealed-unmarked" : "revealed", path, label, name: done.filename ?? label }
+                : null,
+            ),
+          (error: unknown) => {
+            const failure = isAbortError(error) ? "sign-in" : fileOpenFailure(error);
+            setStatus(failure === "sign-in" ? null : { kind: failure, path, label });
+          },
+        )
+        .finally(() => {
+          pending.current.delete(path);
+          setBusy(new Set(pending.current));
+        });
+    },
+    [scope, openAgentFile],
+  );
+  const links = useMemo(() => (on ? { open, busy } : null), [on, open, busy]);
+  if (!on) return { links: null, status: null };
+  return {
+    links,
+    status: (
+      // Always there while opening is on, so a screen reader hears each change.
+      <div className="md-file-status small muted" role="status">
+        {status && (
+          <>
+            {t(FILE_COPY[status.kind], { name: status.name ?? status.label })}
+            {/* Only a failure with no answer may go better at once; every other one says what to do. */}
+            {status.kind === "offline" && (
+              <Button variant="ghost" small className="md-file-retry" onClick={() => open(status.path, status.label)}>
+                {t("fileTryAgain")}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    ),
+  };
 }

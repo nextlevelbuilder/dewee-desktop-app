@@ -68,6 +68,36 @@ export interface Runtime {
    * Restart to update). Unset: updates are not offered here (web/PWA, demo builds).
    */
   updater?: UpdaterHost;
+  /**
+   * Opens a file an agent linked in this person's own conversation (`chat.file.open`). Called
+   * straight from the click, before anything is awaited, so the web host may open its tab.
+   * The web host shows a passive file in a new tab and downloads anything else; the desktop
+   * host saves it to its cache, opens a passive file with the system viewer and shows anything
+   * else in its folder, never running it. Rejects with the transport's error. Unset: agent file
+   * links stay plain text, as in a demo or a signed-out build.
+   */
+  openAgentFile?(request: AgentFileRequest): Promise<AgentFileOutcome>;
+}
+
+/** What `openAgentFile` opens: the file's path as the agent wrote it, in this workspace and conversation. */
+export interface AgentFileRequest {
+  workspaceId: string;
+  sessionKey: string;
+  path: string;
+  /** The link's text, or the file's base name: never shown as a path. */
+  label: string;
+}
+
+/** How a host gave the person the file. */
+export interface AgentFileOutcome {
+  outcome: "opened" | "downloaded" | "revealed";
+  /** The name it was saved under, when the host saved it (desktop). */
+  filename?: string;
+  /**
+   * A file shown in its folder that the host could not mark as downloaded from the internet
+   * (desktop), so the system may not check it before it opens: the person is told.
+   */
+  unmarked?: boolean;
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);

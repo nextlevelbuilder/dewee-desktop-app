@@ -13,19 +13,25 @@ import {
   AGENT_KEY,
   activityQuery,
   activitySearch,
+  agentFileBaseName,
   approvalDecisionOf,
   ClientError,
   type ClientMethod,
   type ConnectionState,
   chatErrorShape,
+  chatFileOpenBody,
+  chatFileOpenOf,
   connectorReconnectOf,
+  dispositionFileName,
   Emitter,
+  FILE_OTHER_WORKSPACE,
   type HistoryPage,
   installedKindOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
+  MAX_FILE_BYTES,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -48,6 +54,8 @@ import {
   mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
+  NoAnswerError,
+  type OpenedFile,
   parseMediaRef,
   type RelayFrame,
   type RelayTurn,
@@ -59,6 +67,7 @@ import {
   relayPosition,
   runTimelineOf,
   SESSIONS_PAGE,
+  servedFileType,
   sessionKeySegment,
   type Transport,
   takeFrame,
@@ -159,6 +168,44 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Rel
     }
   } finally {
     reader.releaseLock();
+  }
+}
+
+/** As the BFF's own refusal of a file declared too large (`file_too_large`). */
+const fileTooLarge = () =>
+  new RpcError({
+    code: "REQUEST_TOO_LARGE",
+    message: "This file is too large to open here.",
+    details: { relayCode: "file_too_large" },
+  });
+
+/**
+ * A file answer's bytes, counted as they arrive. The BFF passes on exactly `MAX_FILE_BYTES` of a
+ * file larger than that and then fails the download, as it never declares a file's length up
+ * front: a download that fails once that many bytes arrived is a file too large to open here,
+ * and one that fails earlier lost its connection. More bytes than the cap are never read.
+ */
+async function readFileBody(res: Response, signal: AbortSignal | undefined): Promise<Uint8Array<ArrayBuffer>[]> {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  if (!res.body) return parts;
+  const reader = res.body.getReader();
+  let size = 0;
+  for (;;) {
+    let read: ReadableStreamReadResult<Uint8Array<ArrayBuffer>>;
+    try {
+      read = await reader.read();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (size >= MAX_FILE_BYTES) throw fileTooLarge();
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+    }
+    if (read.done) return parts;
+    size += read.value.byteLength;
+    if (size > MAX_FILE_BYTES) {
+      void reader.cancel().catch(() => {});
+      throw fileTooLarge();
+    }
+    parts.push(read.value);
   }
 }
 
@@ -386,6 +433,8 @@ export class BffTransport implements Transport {
         const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
         return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
       }
+      case "chat.file.open":
+        return (await this.openFile(raw, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {
@@ -410,6 +459,29 @@ export class BffTransport implements Transport {
     return readHistory({ before: p.before, since: p.since }, (cursor, limit) =>
       this.client.json("POST", path, { session_key: sessionKey, cursor, limit }, signal),
     );
+  }
+
+  /**
+   * Opens a file an agent linked in this person's conversation: posts the conversation and the
+   * path as written, and resolves with the file's bytes, the safe name to save it under and the
+   * type the BFF served it as (passive, or `application/octet-stream`). Only in the workspace the
+   * click happened in: after a switch the open is refused, never sent to the new workspace.
+   * Nothing is cached; every open asks the server again.
+   */
+  private async openFile(raw: unknown, signal: AbortSignal | undefined): Promise<OpenedFile> {
+    const params = chatFileOpenOf(raw);
+    if (this.source.workspaceId() !== params.workspaceId)
+      throw new ClientError("incomplete-request", {
+        code: "INVALID_REQUEST",
+        message: "This file belongs to another workspace.",
+        details: { relayCode: FILE_OTHER_WORKSPACE },
+      });
+    const path = `${await this.workspacePath()}/chat/files/open`;
+    const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
+    const parts = await readFileBody(res, signal);
+    const mimeType = servedFileType(res.headers.get("content-type"));
+    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
+    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
   }
 
   /**
