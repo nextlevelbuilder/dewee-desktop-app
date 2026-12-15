@@ -59,10 +59,20 @@ const SHARED_KIND = {
 /** Where a path in text ends: its end, whitespace, a closing mark, a query, or sentence punctuation. */
 const PATH_END = /^(?:$|[\s)"'<>`*\]?#]|[.,;:!]+(?:$|\s))/;
 
-/** Whether `text` names `path` in full, as a file link in it would (not a longer path it begins). */
-function namesPath(text: string, path: string): boolean {
-  for (let i = text.indexOf(path); i >= 0; i = text.indexOf(path, i + 1)) {
-    if (PATH_END.test(text.slice(i + path.length, i + path.length + 8))) return true;
+/** What may not come right before a bare path the text turns into a file link (`markdown-text`'s own rule). */
+const PATH_START_BLOCKED = /[\p{L}\p{N}._~:/@%\\-]/u;
+
+/**
+ * Whether the text shows `path` as a file link of its own: a link's target, or the whole bare path
+ * outside code (not a longer path it begins, nor the end of an absolute URL). Code shows a path as
+ * text, so a path only there still needs its own control.
+ */
+function linksPath(text: string, path: string): boolean {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/(`+)[\s\S]*?\1/g, " ");
+  if (prose.includes(`](${path})`)) return true;
+  for (let i = prose.indexOf(path); i >= 0; i = prose.indexOf(path, i + 1)) {
+    if (PATH_START_BLOCKED.test(prose[i - 1] ?? "")) continue;
+    if (PATH_END.test(prose.slice(i + path.length, i + path.length + 8))) return true;
   }
   return false;
 }
@@ -73,7 +83,7 @@ function namesPath(text: string, path: string): boolean {
  */
 function deliveredFiles(m: ChatMessage): { path: string; name: string }[] {
   const text = withoutFileTokens(m.text);
-  return (m.attachments ?? []).flatMap((a) => (a.path && !namesPath(text, a.path) ? [{ path: a.path, name: a.name }] : []));
+  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path) ? [{ path: a.path, name: a.name }] : []));
 }
 
 /** The names of the files a message carried, as sent or as history lists them. */

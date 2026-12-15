@@ -83,6 +83,26 @@ describe("files a run delivered, in the conversation's state", () => {
     expect(shown[1]?.attachments).toEqual([FILE]);
   });
 
+  it("never keeps a reply of files only below a newer message", () => {
+    let s = reduce(initialChatState, history([]), ev({ type: "run.started" }), ev(completed("", signedMedia)));
+    s = reduce(s, { type: "send", id: "u2", text: "next", at: 2000, author: { kind: "me", name: "Duy" }, queued: false });
+    s = reduce(s, ev({ type: "run.started" }), ev(completed("Second answer", [])));
+    // A server that lists no files in history holds no row for the reply of files only.
+    s = reduce(s, history([{ id: "h2", author: { kind: "me", name: "Duy" }, text: "next", at: 2 }, agentRow("h3", "Second answer")]));
+    expect(visibleMessages(s).map((m) => m.text)).toEqual(["next", "Second answer"]);
+    expect(s.local.filter((m) => m.author.kind === "agent")).toHaveLength(0);
+  });
+
+  it("carries a reply's files onto its copy in a conversation whose history was never read before it", () => {
+    let s = reduce(initialChatState, ev({ type: "run.started" }), ev(completed("Saved it.", signedMedia)));
+    s = reduce(s, history([{ id: "h0", author: { kind: "me", name: "Duy" }, text: "save it", at: 1 }, agentRow("h1", "Saved it.")]));
+    expect(visibleMessages(s)[1]?.attachments).toEqual([FILE]);
+    // With an earlier reply of the same words, which copy is its own cannot be told: neither gets them.
+    let again = reduce(initialChatState, ev({ type: "run.started" }), ev(completed("Saved it.", signedMedia)));
+    again = reduce(again, history([agentRow("h0", "Saved it."), agentRow("h1", "Saved it.")]));
+    expect(visibleMessages(again).map((m) => m.attachments)).toEqual([undefined, undefined]);
+  });
+
   it("keeps history's own list when it has one, never adding the files twice", () => {
     let s = reduce(initialChatState, history([]), ev({ type: "run.started" }), ev(completed("Saved it.", signedMedia)));
     s = reduce(s, history([agentRow("h1", "Saved it.", [FILE])]));
@@ -152,10 +172,21 @@ describe("files a run delivered, under the agent's message", () => {
   });
 
   it("shows a file once when the text already links it", () => {
-    const { node } = wrap(item(agentRow("1", `Here: [the file](${PATH}).`, [FILE])));
-    render(node);
-    expect(screen.getAllByRole("button")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Open the file" })).toBeTruthy();
+    for (const text of [`Here: [the file](${PATH}).`, `Saved to ${PATH}.`]) {
+      const { node } = wrap(item(agentRow("1", text, [FILE])));
+      render(node);
+      expect(screen.getAllByRole("button")).toHaveLength(1);
+      cleanup();
+    }
+  });
+
+  it("still shows its control when the text names the path only as code or inside another URL", () => {
+    for (const text of [`Saved to \`${PATH}\`.`, `Saved to https://gw.example${PATH}`, `Saved to ${PATH}.bak`]) {
+      const { node } = wrap(item(agentRow("1", text, [FILE])));
+      render(node);
+      expect(screen.getByRole("button", { name: "Open qa-391-open.txt" })).toBeTruthy();
+      cleanup();
+    }
   });
 
   it("keeps it a named card where files cannot be opened: no scope, no host support, or not an agent's message", () => {

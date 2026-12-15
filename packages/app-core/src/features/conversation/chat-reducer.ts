@@ -228,8 +228,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "history": {
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       const retired: ChatMessage[] = [];
-      const local = state.local.flatMap((m) => {
-        const kept = m.delivery ? reconcileLocal(m, action.messages) : fileOnlyReply(m, action.messages);
+      const local = state.local.flatMap((m, i) => {
+        const last = i === state.local.length - 1;
+        const kept = m.delivery ? reconcileLocal(m, action.messages) : last ? fileOnlyReply(m, action.messages) : null;
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
@@ -347,7 +348,10 @@ function deliveredPaths(m: ChatMessage): string[] {
 /**
  * An agent reply streamed here that delivered files and said nothing, kept while history holds
  * no agent turn with any of its files: such a turn has no words to find its copy by, and a server
- * that does not list a turn's files in history would otherwise lose them at the next read. Any
+ * that does not list a turn's files in history would otherwise lose them at the next read. It is
+ * kept only while it is the newest message of this device (the caller checks), so it never sits
+ * below a newer one: once anything follows it, the next read retires it, and with a server that
+ * lists no files in history, its files go with it until a reload shows them from history. Any
  * other agent reply is retired: history holds it now. Returns null when it is retired.
  */
 function fileOnlyReply(m: ChatMessage, history: ChatMessage[]): ChatMessage | null {
@@ -367,14 +371,18 @@ function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
 /**
  * `state` remembering the run ids and delivered files of `retired` agent replies that history
  * took over. A reply streamed before history was first read has no count to tell its copy
- * apart, so nothing of it is carried over: its copy offers no steps or files rather than risk an
- * earlier reply's. A reply with no words was retired only once history listed its files.
+ * apart, so its run is not carried over: its copy offers no steps rather than risk an earlier
+ * reply's. Its files are, under the stricter count below. A reply with no words carries nothing.
  */
 function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
   const added = retired.flatMap((m): ReplyRun[] => {
     const files = sameWords(m.text) ? m.attachments?.filter((a) => a.path) : undefined;
-    if (m.author.kind !== "agent" || !m.heldCopies || (!m.runId && !files?.length)) return [];
-    return [{ words: sameWords(m.text), held: m.heldCopies, ...(m.runId ? { runId: m.runId } : {}), ...(files?.length ? { files } : {}) }];
+    const runId = m.heldCopies ? m.runId : undefined;
+    if (m.author.kind !== "agent" || (!runId && !files?.length)) return [];
+    // Files go to a copy even when history was not read before the reply (a new conversation):
+    // counted from nothing, any earlier reply with the same words makes the copies outnumber the
+    // replies, and then no copy gets them.
+    return [{ words: sameWords(m.text), held: m.heldCopies ?? [], ...(runId ? { runId } : {}), ...(files?.length ? { files } : {}) }];
   });
   return added.length ? { ...state, replyRuns: [...(state.replyRuns ?? []), ...added] } : state;
 }
