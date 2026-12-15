@@ -573,6 +573,61 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// Post `body` and read the file the server answers: only a 200 is a file. A redirect is
+    /// never followed (`redirect::Policy::none()`) and reads as an unexpected answer, as does
+    /// any other success. The bytes are counted as they arrive: a declared length or a body
+    /// past `max` stops the read and fails as the server's own `413 file_too_large` would. Uses
+    /// the upload client, whose bound fits a file of `max` bytes on a slow connection.
+    pub async fn download(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        max: usize,
+    ) -> Result<Download, ApiError> {
+        let mut resp = self
+            .clients(issuer)?
+            .upload_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .header(reqwest::header::ACCEPT, "*/*")
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        let status = resp.status();
+        if status.is_redirection() || (status.is_success() && status != reqwest::StatusCode::OK) {
+            return Err(ApiError::Unreadable);
+        }
+        if !status.is_success() {
+            return Err(read_error(resp).await);
+        }
+        if resp.content_length().is_some_and(|len| len > max as u64) {
+            return Err(too_large());
+        }
+        let header = |name: reqwest::header::HeaderName| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let content_type = header(reqwest::header::CONTENT_TYPE);
+        let disposition = header(reqwest::header::CONTENT_DISPOSITION);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
+            if bytes.len() + chunk.len() > max {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Download {
+            bytes,
+            content_type,
+            disposition,
+        })
+    }
+
     /// Send a chat turn and forward each event while `keep_going` holds. An error
     /// before any event means the turn was refused; after one, it is part of the stream.
     /// `Stopped` means `keep_going` ended the forwarding before the stream did.
@@ -669,6 +724,25 @@ async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {
     }
     let bytes = read_limited(resp, MAX_JSON).await?;
     serde_json::from_slice(&bytes).map_err(|_| ApiError::Unreadable)
+}
+
+/// A file the server answered (`Api::download`): its bytes and the type and name it gave.
+#[derive(Debug)]
+pub struct Download {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    pub disposition: Option<String>,
+}
+
+/// A file past the client's limit, refused as the server refuses one past its own.
+fn too_large() -> ApiError {
+    ApiError::Status {
+        status: 413,
+        code: "file_too_large".to_owned(),
+        message: "This file is too large to open here.".to_owned(),
+        retry_after_seconds: None,
+        reason: None,
+    }
 }
 
 async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {

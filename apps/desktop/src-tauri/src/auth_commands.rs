@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, Progress, StreamFrame};
+use crate::auth::files;
 use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::managed;
@@ -20,12 +21,12 @@ use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
-    AuthError, AuthFailure, ClientError, ConnectorReconnectRequest, ConnectorRequest,
-    HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest, KnowledgeDocumentsRequest,
-    KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView, RunStatusRequest,
-    RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionsRequest,
-    SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest,
-    WorkTaskRequest, CALLBACK_TIMEOUT,
+    AuthError, AuthFailure, ChatFileOpenRequest, ClientError, ConnectorReconnectRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
+    RunStatusRequest, RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionView,
+    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
+    TraceRequest, UsageRequest, WorkTaskRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -174,6 +175,8 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     log(&format!("Sign-in: {}", managed.describe()));
     let data_dir = app.path().app_data_dir().ok();
     let (opener, emitter) = (app.clone(), app.clone());
+    let opened_files_root = app.path().app_cache_dir().ok();
+    let opened_files_account = std::sync::Mutex::new(None);
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new().map_err(StartError::Setup)?,
         accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
@@ -191,6 +194,15 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
             )
         }),
         notify: Box::new(move |snapshot: &SessionSnapshot| {
+            // Files opened from chat belong to the account that opened them: cleared on
+            // sign-out and when another account takes its place, before the app hears of it.
+            if let Some(root) = &opened_files_root {
+                let now = match &snapshot.session {
+                    SessionView::SignedIn { account } => Some(account.id.as_str()),
+                    SessionView::SignedOut { .. } => None,
+                };
+                files::clear_on_account_change(&opened_files_account, now, root);
+            }
             let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
         }),
         resolve_issuer: Box::new(Issuer::for_choice),
@@ -512,6 +524,59 @@ pub async fn client_connector_reconnect(
     request: ConnectorReconnectRequest,
 ) -> Result<Value, ClientError> {
     session.relay()?.connector_reconnect(&request).await
+}
+
+/// What opening an agent's file did: opened it with the system's viewer, or showed it in its
+/// folder. Never the file's bytes, its full path or the token.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpened {
+    filename: String,
+    outcome: &'static str,
+}
+
+/// Open a file an agent linked in the person's own conversation (`chat.file.open`). The native
+/// session downloads it with the stored bearer and saves it in the app's cache, in the account's
+/// own folder (`auth::files`). A passive type is opened with the system's viewer; anything else
+/// is only shown in its folder, never opened or run.
+#[tauri::command]
+pub async fn client_chat_file_open(
+    app: AppHandle,
+    session: State<'_, Session>,
+    request: ChatFileOpenRequest,
+) -> Result<FileOpened, ClientError> {
+    let manager = session.relay()?;
+    let root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| ClientError::file_not_saved())?;
+    let saved = manager.chat_file_open(&request, &root).await?;
+    let opener = app.opener();
+    let outcome = match files::disposition(&saved.path, saved.passive_type) {
+        files::Disposition::Open => {
+            let shown = saved.path.to_string_lossy().into_owned();
+            match opener.open_path(shown, None::<&str>) {
+                Ok(()) => "opened",
+                // No viewer for it: show it where it was saved instead.
+                Err(_) => {
+                    opener
+                        .reveal_item_in_dir(&saved.path)
+                        .map_err(|_| ClientError::file_not_saved())?;
+                    "revealed"
+                }
+            }
+        }
+        files::Disposition::Reveal => {
+            opener
+                .reveal_item_in_dir(&saved.path)
+                .map_err(|_| ClientError::file_not_saved())?;
+            "revealed"
+        }
+    };
+    Ok(FileOpened {
+        filename: saved.file_name,
+        outcome,
+    })
 }
 
 #[tauri::command]

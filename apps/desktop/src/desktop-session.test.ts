@@ -2,6 +2,7 @@ import { SignInFailure } from "@dewee/app-core";
 import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopChat } from "./desktop-chat";
+import { createDesktopFileOpener } from "./desktop-file-opener";
 import {
   type ClientRelay,
   createDesktopSession,
@@ -1278,6 +1279,46 @@ describe("desktop chat over the relay", () => {
       .catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: "UNAVAILABLE", details: { relay_code: "handoff_refused" } });
     expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toHaveLength(1);
+  });
+
+  it("opens an agent's file through the host, which answers only the saved name and what it did", async () => {
+    const path = "/v1/files/app/u_1/q3%20final.pdf";
+    const sessionKey = "agent:super-agent:app:direct:u_1";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_chat_file_open: () => ({ filename: "q3 final.pdf", outcome: "opened" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const open = createDesktopFileOpener(transport);
+    expect(await open({ workspaceId: "ws_acme", sessionKey, path, label: "Q3" })).toEqual({ outcome: "opened", filename: "q3 final.pdf" });
+    expect(host.calls.filter((c) => c.command === "client_chat_file_open")).toEqual([
+      { command: "client_chat_file_open", args: { request: { workspaceId: "ws_acme", sessionKey, path } } },
+    ]);
+    // A path it would not send, or a click from another workspace, never reaches the host.
+    for (const params of [
+      { workspaceId: "ws_acme", sessionKey, path: "https://evil.example/v1/files/a.pdf" },
+      { workspaceId: "ws_acme", sessionKey, path: "/v1/files/a/../b" },
+      { workspaceId: "ws_acme", sessionKey: "a/b", path },
+      { workspaceId: "ws_other", sessionKey, path },
+    ]) {
+      await expect(transport.request("chat.file.open", params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command === "client_chat_file_open")).toHaveLength(1);
+  });
+
+  it("hands the host's refusal of a file open on unchanged, and refuses an answer it does not expect", async () => {
+    const path = "/v1/files/app/u_1/q3.pdf";
+    const sessionKey = "agent:super-agent:app:direct:u_1";
+    let answer: () => unknown = reject({ code: "NOT_FOUND", message: "Gone.", details: { relay_code: "file_not_found", status: 404 } });
+    const host = fakeHost({ auth_session: ready(), client_chat_file_open: () => answer() });
+    const { transport } = await createDesktopSession(host.bridge);
+    const request = { workspaceId: "ws_acme", sessionKey, path };
+    await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      details: { relay_code: "file_not_found" },
+    });
+    answer = () => ({ filename: "q3.pdf", outcome: "executed" });
+    await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
   });
 
   it("refuses an activity or installed read with a malformed outcome, cursor or kind before asking the host", async () => {

@@ -15,6 +15,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { followAppMenu } from "./app-menu";
 import { createComputerUseHost, followWorkspace } from "./computer-use";
+import { createDesktopFileOpener } from "./desktop-file-opener";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
@@ -92,6 +93,8 @@ async function boot(): Promise<void> {
     ...parts,
     preferences,
     openExternal: (url) => void openUrl(url),
+    // Agent file links open through the native session only; demo and signed-out builds keep them text.
+    ...(session && !demo ? { openAgentFile: createDesktopFileOpener(session.transport) } : {}),
     onCloseRequested,
     reportUnsent: createUnsentReporter(hostBridge.invoke),
     ...(appViewOrigin ? { appViewOrigin } : {}),
