@@ -187,12 +187,13 @@ export interface ClientRelay {
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
    * The work group, each id checked by the host as one path segment: approvals read as `scope`
-   * says (`workspace` for a decider, otherwise `mine`), always the pending ones; one approval;
+   * says (`workspace` for a decider, otherwise `mine`), the pending ones unless `status` names
+   * another (a decided status is read as `mine` only, at most 20); one approval;
    * a decision (a side effect under the person's one key, `decision` `approve` or `deny`); this
    * person's own tasks; teams and team tasks (team management only); and one run's steps. The
    * server's JSON is returned unchanged.
    */
-  approvals(request: { workspaceId: string; scope: string }, options?: ReadOptions): Promise<unknown>;
+  approvals(request: { workspaceId: string; scope: string; status?: string }, options?: ReadOptions): Promise<unknown>;
   approvalDecide(request: {
     workspaceId: string;
     approvalId: string;

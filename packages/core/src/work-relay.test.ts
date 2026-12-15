@@ -3,6 +3,9 @@ import { ClientError, RpcError } from "./transport";
 import {
   approvalDecisionOf,
   approvalIdOf,
+  approvalStatusOf,
+  DECIDED_APPROVAL_READS,
+  mapApproval,
   mapApprovalDecision,
   mapApprovalList,
   mapNativeTaskList,
@@ -10,11 +13,22 @@ import {
   mapRunTimeline,
   mapWorkTeamTasks,
   readApprovalsAs,
+  readDecidedApprovals,
   runTimelineOf,
   WORK_LIST_LIMIT,
   workTaskIdOf,
 } from "./work-relay";
-import { APPROVALS_QUERY, approvalDecisionBody, approvalDecisionInput, isApprovalId, isRunId, TASKS_QUERY, workQuery } from "./work-routes";
+import {
+  APPROVALS_QUERY,
+  approvalDecisionBody,
+  approvalDecisionInput,
+  approvalsQuery,
+  DECIDED_APPROVALS_LIMIT,
+  isApprovalId,
+  isRunId,
+  TASKS_QUERY,
+  workQuery,
+} from "./work-routes";
 
 const KEY = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";
 const TASK = "5d0c2a9e-7b1f-4e3a-8c6d-0f9e8d7c6b5a";
@@ -293,5 +307,143 @@ describe("work answers", () => {
         throw off;
       }, mapApprovalList),
     ).rejects.toBe(off);
+  });
+});
+
+describe("a requester's decided approvals", () => {
+  it("takes one of the four statuses the server filters by, pending when none is given", () => {
+    expect(approvalStatusOf(undefined)).toBe("pending");
+    for (const status of ["pending", "approved", "denied", "expired"]) expect(approvalStatusOf(status)).toBe(status);
+    for (const bad of ["", "all", "Approved", "approved ", null, 1]) {
+      expect(() => approvalStatusOf(bad), String(bad)).toThrow(ClientError);
+    }
+  });
+
+  it("relays a decided status only for the person's own approvals and at most twenty", () => {
+    const q = (pairs: [string, string][]) => approvalsQuery(pairs);
+    expect(
+      q([
+        ["scope", "mine"],
+        ["status", "approved"],
+        ["limit", "20"],
+      ]),
+    ).toBe("?scope=mine&status=approved&limit=20");
+    expect(
+      q([
+        ["status", "expired"],
+        ["scope", "mine"],
+        ["limit", "5"],
+      ]),
+    ).toBe("?status=expired&scope=mine&limit=5");
+    // The pending reads keep their shapes, a decider's workspace-wide read included.
+    expect(
+      q([
+        ["scope", "workspace"],
+        ["status", "pending"],
+        ["limit", "100"],
+      ]),
+    ).toBe("?scope=workspace&status=pending&limit=100");
+    expect(q([])).toBe("");
+    for (const refused of [
+      [
+        ["scope", "workspace"],
+        ["status", "denied"],
+        ["limit", "20"],
+      ],
+      [
+        ["status", "approved"],
+        ["limit", "20"],
+      ],
+      [
+        ["scope", "mine"],
+        ["status", "expired"],
+      ],
+      [
+        ["scope", "mine"],
+        ["status", "approved"],
+        ["limit", "21"],
+      ],
+      [
+        ["scope", "mine"],
+        ["status", "approved"],
+        ["status", "pending"],
+        ["limit", "20"],
+      ],
+      [
+        ["scope", "mine"],
+        ["status", "all"],
+        ["limit", "20"],
+      ],
+    ] as [string, string][][]) {
+      expect(q(refused), JSON.stringify(refused)).toBeNull();
+    }
+  });
+
+  it("maps the outcome fields exactly as the server sends them", () => {
+    const a = mapApproval(
+      wireApproval({
+        status: "approved",
+        display_state: "failed",
+        decision_reason: "ok for today",
+        execution_outcome: "failed",
+        resolved_at: 1_765_000_100,
+      }),
+      false,
+    );
+    expect(a).toMatchObject({
+      status: "approved",
+      displayState: "failed",
+      decisionReason: "ok for today",
+      executionOutcome: "failed",
+      resolvedAt: 1_765_000_100_000,
+      canDecide: false,
+    });
+  });
+
+  it("reads each decided status and the pending one as the person's own, keeping only what the server serves as decided", async () => {
+    const asked: string[] = [];
+    const pages: Record<string, unknown> = {
+      approved: { approvals: [wireApproval({ id: "a-1", external_id: "", status: "approved", resolved_at: 1_765_000_300 })] },
+      denied: {
+        approvals: [wireApproval({ id: "d-1", external_id: "", status: "denied", decision_reason: "not now", resolved_at: 1_765_000_500 })],
+      },
+      // A request stored as expired has no decision time: it is placed by its expiry.
+      expired: { approvals: [wireApproval({ id: "e-1", external_id: "", status: "expired", expires_at: 1_765_000_400 })] },
+      // The pending read holds a request still waiting, which stays out, and one the server
+      // serves as expired before it stored it so, which is kept.
+      pending: {
+        approvals: [
+          wireApproval({ id: "p-1", external_id: "", status: "pending" }),
+          wireApproval({ id: "p-2", external_id: "", status: "expired", expired: true, expires_at: 1_765_000_200 }),
+        ],
+      },
+    };
+    const { decided } = await readDecidedApprovals(async (status) => {
+      asked.push(status);
+      return pages[status];
+    });
+    expect(asked.sort()).toEqual([...DECIDED_APPROVAL_READS].sort());
+    expect(decided.map((a) => a.id)).toEqual(["d-1", "e-1", "a-1", "p-2"]);
+    expect(decided[0]).toMatchObject({ status: "denied", decisionReason: "not now", canDecide: false });
+  });
+
+  it("keeps one entry per approval and at most twenty, newest outcome first", async () => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      wireApproval({ id: `a-${i}`, external_id: "", status: "approved", resolved_at: 1_765_000_000 + i }),
+    );
+    const { decided } = await readDecidedApprovals(async (status) => ({ approvals: status === "approved" ? many : [many[24]] }));
+    expect(decided).toHaveLength(DECIDED_APPROVALS_LIMIT);
+    expect(decided[0]?.id).toBe("a-24");
+    expect(new Set(decided.map((a) => a.id)).size).toBe(DECIDED_APPROVALS_LIMIT);
+  });
+
+  it("fails as a whole when any read fails, so a partial list never reads as complete", async () => {
+    const down = new RpcError({ code: "UNAVAILABLE", message: "down" });
+    await expect(
+      readDecidedApprovals(async (status) => {
+        if (status === "denied") throw down;
+        return { approvals: [] };
+      }),
+    ).rejects.toBe(down);
   });
 });

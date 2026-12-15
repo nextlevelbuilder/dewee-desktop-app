@@ -9,9 +9,14 @@ import { ClientError } from "./transport";
 import {
   type ApprovalDecisionInput,
   type ApprovalDecisionKind,
+  type ApprovalStatus,
   approvalDecisionInput,
+  DECIDED_APPROVAL_STATUSES,
+  DECIDED_APPROVALS_LIMIT,
   DECISION_KEY,
   isApprovalId,
+  isApprovalStatus,
+  isDecidedApprovalStatus,
   isRunId,
   isWorkflowApprovalType,
   isWorkUuid,
@@ -41,6 +46,16 @@ export function approvalIdOf(raw: unknown): string {
   const id = isRec(raw) ? raw.id : undefined;
   if (!isApprovalId(id)) throw invalid("A valid approval is required.");
   return id;
+}
+
+/**
+ * An approvals read's `status`, checked before anything is sent: one of the four the upstream
+ * filters by, `pending` when none is given.
+ */
+export function approvalStatusOf(v: unknown): ApprovalStatus {
+  if (v === undefined) return "pending";
+  if (!isApprovalStatus(v)) throw invalid("A valid approval status is required.");
+  return v;
 }
 
 /**
@@ -153,6 +168,7 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
     requesterUserId: str(raw.requester_user_id),
     resolverUserId: str(raw.resolver_user_id),
     decisionReason: str(raw.decision_reason),
+    executionOutcome: str(raw.execution_outcome),
     createdAt: ms(raw.created_at),
     expiresAt: ms(raw.expires_at),
     resolvedAt: ms(raw.resolved_at),
@@ -216,6 +232,43 @@ export async function readApprovalsAs<T>(
     if (relayCodeOf(error) !== APPROVALS_FORBIDDEN) throw error;
   }
   return map(await read("mine"), false);
+}
+
+/**
+ * The reads behind a requester's recent outcomes, each of the person's own approvals only
+ * (`scope=mine`): one per decided status, and the pending one too, because the upstream filters
+ * by the stored status while it serves a request that ran out of time as `expired` before it is
+ * stored so. Only what the server serves as decided is kept.
+ */
+export const DECIDED_APPROVAL_READS: readonly ApprovalStatus[] = [...DECIDED_APPROVAL_STATUSES, "pending"];
+
+/** When a decided approval reached its outcome: its decision, else its expiry, else its request. */
+const decidedAt = (a: Record<string, unknown>): number =>
+  (a.resolvedAt as number) || (a.expiresAt as number) || (a.createdAt as number) || 0;
+
+/**
+ * This person's own approvals that are no longer waiting (`{decided}`), newest outcome first and
+ * at most `DECIDED_APPROVALS_LIMIT`. `read(status)` reads the person's own approvals of one status
+ * (`scope=mine`, never the workspace's), so another person's request or its decision reason is
+ * never in it. Status, display state, reason, execution outcome and times are the server's, as
+ * served: nothing is inferred from this device's clock. Any failed read fails the whole read.
+ */
+export async function readDecidedApprovals(
+  read: (status: ApprovalStatus) => Promise<unknown>,
+): Promise<{ decided: Record<string, unknown>[] }> {
+  const pages = await Promise.all(DECIDED_APPROVAL_READS.map((status) => read(status)));
+  const seen = new Set<string>();
+  const decided: Record<string, unknown>[] = [];
+  for (const page of pages) {
+    for (const item of list(page, "approvals")) {
+      const a = mapApproval(item, false);
+      if (!a || !isDecidedApprovalStatus(a.status) || seen.has(a.id as string)) continue;
+      seen.add(a.id as string);
+      decided.push(a);
+    }
+  }
+  decided.sort((a, b) => decidedAt(b) - decidedAt(a));
+  return { decided: decided.slice(0, DECIDED_APPROVALS_LIMIT) };
 }
 
 /** One of the person's own tasks, in the Gateway's native task shape. */

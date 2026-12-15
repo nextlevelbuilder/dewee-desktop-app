@@ -21,6 +21,7 @@ import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
+import { RecentlyDecided } from "./recently-decided";
 import { conversationReturnPath } from "./return-route";
 
 type Tab = "needs-me" | "waiting" | "done";
@@ -388,6 +389,8 @@ export default function InboxScreen() {
               samples={samples}
             />
           )}
+          {/* The person's own requests that someone decided, or that ran out of time. */}
+          {tab === "waiting" && <RecentlyDecided />}
         </div>
       </section>
       <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />

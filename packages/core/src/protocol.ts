@@ -72,6 +72,10 @@ export const CLIENT_METHODS = [
   "chat.feedback",
   "tenants.mine",
   "exec.approval.list",
+  // PROPOSAL (client method name): this person's own approvals that are no longer waiting
+  // (approved, denied or expired), read only as theirs (`scope=mine`). Takes nothing and answers
+  // `{decided}` (see `readDecidedApprovals`).
+  "exec.approval.decided",
   "exec.approval.approve",
   "exec.approval.deny",
   "teams.list",

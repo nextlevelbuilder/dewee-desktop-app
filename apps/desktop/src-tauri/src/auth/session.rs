@@ -1941,19 +1941,32 @@ impl SessionManager {
 
     /// The workspace's approvals as this person may see them (`GET …/approvals`): `scope` is
     /// `workspace` (a decider's read: a workspace owner or admin who manages tasks) or `mine`
-    /// (the ones this person asked for), always the pending ones, at most 100. The server checks
-    /// the scope's permission; the app falls back to `mine` when `workspace` is refused.
+    /// (the ones this person asked for), the pending ones unless `status` names another, at most
+    /// 100. A decided status (`approved`, `denied` or `expired`) is read only as `mine`, whatever
+    /// scope was asked, and at most 20, so the outcome of another person's request and its
+    /// reason are never read for a requester's view. The server checks the scope's permission;
+    /// the app falls back to `mine` when `workspace` is refused.
     pub async fn approvals(
         &self,
         request: &ApprovalsRequest,
         id: Option<&str>,
     ) -> Result<Value, ClientError> {
         let scope = approval_scope(&request.scope)?;
+        let status = approval_status(request.status.as_deref())?;
         let path = workspace_path(&request.workspace_id, "approvals")?;
+        let decided = status != "pending";
         let query = vec![
-            ("scope", scope),
-            ("status", "pending".to_owned()),
-            ("limit", "100".to_owned()),
+            ("scope", if decided { "mine".to_owned() } else { scope }),
+            ("status", status.to_owned()),
+            (
+                "limit",
+                if decided {
+                    DECIDED_APPROVALS_LIMIT
+                } else {
+                    "100"
+                }
+                .to_owned(),
+            ),
         ];
         self.get_read(path, query, id).await
     }
@@ -2818,6 +2831,9 @@ pub struct ApprovalsRequest {
     pub workspace_id: String,
     /// `mine` or `workspace`.
     pub scope: String,
+    /// `pending` (the default), `approved`, `denied` or `expired`.
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2866,6 +2882,22 @@ pub struct RunTimelineRequest {
     pub workspace_id: String,
     pub run_id: String,
     pub limit: Option<u32>,
+}
+
+/// The most decided approvals one read asks for (`DECIDED_APPROVALS_LIMIT` in
+/// packages/core/src/work-routes.ts).
+const DECIDED_APPROVALS_LIMIT: &str = "20";
+
+/// An approvals read's `status`: one of the four the server filters by, `pending` when none is
+/// given, nothing else.
+fn approval_status(status: Option<&str>) -> Result<&'static str, ClientError> {
+    match status {
+        None | Some("pending") => Ok("pending"),
+        Some("approved") => Ok("approved"),
+        Some("denied") => Ok("denied"),
+        Some("expired") => Ok("expired"),
+        Some(_) => Err(ClientError::invalid("invalid approval status")),
+    }
 }
 
 /// An approvals read's `scope`: `mine` or `workspace`, nothing else.

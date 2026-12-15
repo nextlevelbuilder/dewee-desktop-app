@@ -15,6 +15,7 @@ import {
   activitySearch,
   agentFileBaseName,
   approvalDecisionOf,
+  approvalStatusOf,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -22,6 +23,7 @@ import {
   chatFileOpenBody,
   chatFileOpenOf,
   connectorReconnectOf,
+  DECIDED_APPROVALS_LIMIT,
   dispositionFileName,
   Emitter,
   FILE_OTHER_WORKSPACE,
@@ -62,6 +64,7 @@ import {
   type RequestOptions,
   RpcError,
   readApprovalsAs,
+  readDecidedApprovals,
   readHistory,
   readUsageSummary,
   relayPosition,
@@ -397,6 +400,19 @@ export class BffTransport implements Transport {
         const read = (scope: string) =>
           this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=${WORK_LIST_LIMIT}`, undefined, signal);
         return (await readApprovalsAs(read, mapApprovalList)) as T;
+      }
+      // This person's own approvals that are no longer waiting: always `scope=mine`, never the
+      // workspace's, so a decider never reads another person's outcome or reason here.
+      case "exec.approval.decided": {
+        const ws = await this.workspacePath(fresh);
+        const read = (status: string) =>
+          this.client.json(
+            "GET",
+            `${ws}/approvals?scope=mine&status=${approvalStatusOf(status)}&limit=${DECIDED_APPROVALS_LIMIT}`,
+            undefined,
+            signal,
+          );
+        return (await readDecidedApprovals(read)) as T;
       }
       // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
       // POST, under the key of the person's one confirmed action.
