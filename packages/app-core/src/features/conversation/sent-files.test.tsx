@@ -190,6 +190,18 @@ describe("a file a message carried is shown once", () => {
     expect(sentFiles(m)).toHaveLength(1);
   });
 
+  it("matches a remembered name with a format character the server removes and this app keeps", () => {
+    // U+0600 and U+06DD are format characters the server drops from a stored name; ZWJ stays on both sides.
+    const m = own({
+      attachments: [
+        { kind: "document", name: "report.pdf" },
+        { kind: "image", name: "a\u200db.png" },
+      ],
+      fileNames: ["re\u0600port\u06dd.pdf", "a\u200db.png"],
+    });
+    expect(sentFiles(m).map((f) => f.name)).toEqual(["report.pdf", "a\u200db.png"]);
+  });
+
   it("shows a file on its way that has no type as a file, never dropping it", () => {
     const m = own({ media: [{ path: "/uploads/u1/notes.bin", filename: "notes.bin" }] });
     expect(sentFiles(m)).toEqual([{ name: "notes.bin" }]);

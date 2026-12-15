@@ -19,6 +19,9 @@ const KIND_LABEL = {
   document: "sharedDocument",
 } as const;
 
+/** Unicode format characters other than ZWNJ and ZWJ, which a name needs to read as written. */
+const FORMAT_CHARS = /(?![\u200c\u200d])\p{Cf}/gu;
+
 const KIND_ICON = { image: "image", video: "video", audio: "audio", document: "file" } as const;
 
 /** A sent file's kind by its type's major part, when that names one; otherwise none (shown as a file). */
@@ -42,8 +45,10 @@ export function sentFiles(m: ChatMessage): SentFile[] {
   const remembered: SentFile[] = m.fileNames
     ? m.fileNames.map((name) => ({ name: shownFileName(name) }))
     : (m.media ?? []).map((f) => ({ ...kindOfType(f.mimeType), name: shownFileName(f.filename) }));
-  // Compared in one Unicode composition: the server may store a name composed differently.
-  const key = (f: SentFile) => f.name.normalize("NFC");
+  // Compared in one Unicode composition and without format characters (ZWNJ and ZWJ kept): the
+  // server stores a name composed differently, and removes every format character, not only
+  // those `shownFileName` removes.
+  const key = (f: SentFile) => f.name.normalize("NFC").replace(FORMAT_CHARS, "");
   const unmatched = new Map<string, number>();
   for (const f of listed) unmatched.set(key(f), (unmatched.get(key(f)) ?? 0) + 1);
   const rest = remembered.filter((f) => {
