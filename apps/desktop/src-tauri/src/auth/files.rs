@@ -250,6 +250,9 @@ pub struct Saved {
 /// (`mark_downloaded`, best effort), then linked under its name and the partial removed: the
 /// mark is on the file before it has a name anyone can open, and a crash midway leaves no
 /// truncated file under a real name, only a partial cleared with the account's other files.
+/// A volume without hard links (FAT, exFAT) gets the name claimed as an empty file first and the
+/// partial renamed over it, which keeps all of that: the name holds an empty file only for that
+/// moment, and the claim is removed again if the rename fails.
 pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<Saved> {
     fs::create_dir_all(dir)?;
     let partial = dir.join(format!(
@@ -265,7 +268,8 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<Saved> {
     drop(file);
     let saved = written.and_then(|()| {
         let unmarked = mark_downloaded(&partial).err();
-        link_free_name(dir, name, &partial).map(|path| Saved { path, unmarked })
+        place_free_name(dir, name, &partial, |from, to| fs::hard_link(from, to))
+            .map(|path| Saved { path, unmarked })
     });
     let _ = fs::remove_file(&partial);
     saved
@@ -337,24 +341,53 @@ fn quarantine_value(now: std::time::SystemTime) -> String {
     format!("0001;{seconds:08x};Dewee;")
 }
 
-/// Links `partial` under `name` in `dir`, or the first free `name (n)`. A link is never made
-/// over an existing file, so a name taken meanwhile is skipped, not replaced.
-fn link_free_name(dir: &Path, name: &str, partial: &Path) -> io::Result<PathBuf> {
+/// Places `partial` under `name` in `dir`, or the first free `name (n)`, never over an existing
+/// file: a name taken meanwhile is skipped, not replaced. It is linked there (`link`, a hard link
+/// outside tests). A volume that makes no hard links (FAT, exFAT, some redirected folders) fails
+/// the link with an error that differs by system, so any failure but a name taken switches to
+/// claiming the name as a new empty file (`create_new`, which a taken name fails as well) and
+/// renaming the partial over that claim: the file, and the mark on it, move whole.
+fn place_free_name(
+    dir: &Path,
+    name: &str,
+    partial: &Path,
+    link: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
         _ => (name, ""),
     };
+    let mut linking = true;
     for n in 1..=1000u32 {
         let candidate = if n == 1 {
             dir.join(name)
         } else {
             dir.join(format!("{stem} ({n}){ext}"))
         };
-        match fs::hard_link(partial, &candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        if linking {
+            match link(partial, &candidate) {
+                Ok(()) => return Ok(candidate),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                // No hard links here: claim and rename, for this name and every later one.
+                Err(_) => linking = false,
+            }
+        }
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(claim) => drop(claim),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
+        return match fs::rename(partial, &candidate) {
+            Ok(()) => Ok(candidate),
+            Err(error) => {
+                let _ = fs::remove_file(&candidate);
+                Err(error)
+            }
+        };
     }
     Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name"))
 }
@@ -637,6 +670,35 @@ mod tests {
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         assert!(saved.unmarked.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_volume_without_hard_links_still_saves_under_a_free_name_never_over_a_file() {
+        let root = scratch("nolink");
+        let dir = root.join("files");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.zip"), b"theirs").unwrap();
+        let no_links = |_: &Path, _: &Path| -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no hard links"))
+        };
+        for (n, (bytes, want)) in [(b"one".as_slice(), "a (2).zip"), (b"two", "a (3).zip")]
+            .into_iter()
+            .enumerate()
+        {
+            let partial = dir.join(format!(".partial-test-{n}"));
+            fs::write(&partial, bytes).unwrap();
+            let placed = place_free_name(&dir, "a.zip", &partial, no_links).unwrap();
+            assert_eq!(placed, dir.join(want));
+            // The whole file moved: its bytes under the name, no partial left behind.
+            assert_eq!(fs::read(&placed).unwrap(), bytes);
+            assert!(!partial.exists());
+        }
+        assert_eq!(fs::read(dir.join("a.zip")).unwrap(), b"theirs");
+        // A partial that cannot be moved leaves no empty claim under the name.
+        let missing = dir.join(".partial-missing");
+        assert!(place_free_name(&dir, "b.zip", &missing, no_links).is_err());
+        assert!(!dir.join("b.zip").exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
