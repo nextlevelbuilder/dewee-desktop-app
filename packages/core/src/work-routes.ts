@@ -8,6 +8,8 @@
  * Served upstream, all behind the `work` scope and the workspace's `work` flag:
  * - `GET approvals?scope=mine|workspace&status&limit&offset` and `GET approvals/{id}?scope`:
  *   `mine` (the default) is what this person asked for; `workspace` needs task management.
+ *   This client sends `workspace` only with `status=pending`, and a decided status only with
+ *   `mine` and at most `DECIDED_APPROVALS_LIMIT` (`approvalsQuery`).
  * - `POST approvals/{id}/approve` `{command_hash, reason?}` and `/deny` `{command_hash, reason}`,
  *   each with an `Idempotency-Key`: a workspace owner or admin with task management only.
  *   `confirm_unknown_outcome` is never sent from this client. A workflow approval
