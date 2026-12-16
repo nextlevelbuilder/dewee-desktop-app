@@ -34,24 +34,24 @@
   };
 
   // The isolation check, run once before any view exists. Each channel the view policy
-  // cannot govern is aimed at host-owned loopback sinks: STUN at a UDP sink, and TURN over
-  // TCP and preconnect at a TCP sink. The host mounts the proxy only if neither sink saw
-  // anything and its egress proxy saw the TURN attempt, so the window's environment is
-  // proven to run under the proxy and the WebRTC policy, whatever the runtime or a
-  // machine policy did to the arguments.
-  const canary = async ({ udp, tcp }) => {
+  // cannot govern is aimed at host-owned loopback sinks: STUN at a UDP sink, TURN over TCP
+  // at one TCP sink and preconnect at another. The host mounts the proxy only if WebRTC
+  // was built and finished gathering, no sink saw anything, and its egress proxy saw the
+  // TURN sink's port, so the window's environment is proven to run under the proxy and the
+  // WebRTC policy, whatever the runtime or a machine policy did to the arguments.
+  const canary = async ({ udp, turn, preconnect }) => {
     const result = { webrtc: "unavailable", gathering: "none", preconnect: "added" };
     for (const scheme of ["http", "https"]) {
       const link = document.createElement("link");
       link.rel = "preconnect";
-      link.href = `${scheme}://127.0.0.1:${tcp}`;
+      link.href = `${scheme}://127.0.0.1:${preconnect}`;
       document.head.append(link);
     }
     try {
       const connection = new RTCPeerConnection({
         iceServers: [
           { urls: [`stun:127.0.0.1:${udp}`] },
-          { urls: [`turn:127.0.0.1:${tcp}?transport=tcp`], username: "dewee", credential: "dewee" },
+          { urls: [`turn:127.0.0.1:${turn}?transport=tcp`], username: "dewee", credential: "dewee" },
         ],
       });
       result.webrtc = "created";

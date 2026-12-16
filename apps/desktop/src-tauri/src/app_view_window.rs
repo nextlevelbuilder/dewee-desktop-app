@@ -18,11 +18,13 @@
 //!
 //! The switches are not documented for WebView2 and the runtime updates on its own, so the
 //! window proves them before each view: its trusted top document (`app_view_host.js`) aims
-//! STUN, TURN over TCP and preconnect at loopback sinks owned here, and the proxy is
-//! mounted only if neither sink saw anything and the egress proxy saw the TURN attempt.
-//! Anything else closes the window and the panel reports views as unavailable. Nothing ever
-//! falls back to the main window: its `frame-src` is `'none'` and the `dewee-app` scheme
-//! answers this window alone (`app_view_scheme.rs`).
+//! STUN at a loopback UDP sink, TURN over TCP at one loopback TCP sink and preconnect at
+//! another, all owned here. The proxy is mounted only if the page built its
+//! `RTCPeerConnection` and ICE gathering completed, no sink saw anything, and the egress
+//! proxy saw a request for the TURN sink's own port. Anything else closes the window and
+//! the panel says the app stayed closed. Nothing ever falls back to the main window: its
+//! `frame-src` is `'none'` and the `dewee-app` scheme answers this window alone
+//! (`app_view_scheme.rs`). Reloading the window after its view mounted closes it.
 //!
 //! The bridge. Main to view: `app_view_post` (main only) hands a message to this window's
 //! top document for the current mount, which posts it to the proxy frame by exact origin.
@@ -91,6 +93,20 @@ const DEBUG_PORT: Option<&str> = option_env!("DEWEE_APP_VIEW_DEBUG_PORT");
 #[cfg(not(debug_assertions))]
 const DEBUG_PORT: Option<&str> = None;
 
+/// A second debug build of the desktop escape test only, compiled with
+/// `DEWEE_APP_VIEW_DEBUG_UNISOLATED=1` (and the test's DevTools port): its view window is
+/// built without the proxy, WebRTC and QUIC switches, so the test can show the isolation
+/// check refusing a window that is not isolated. Release builds never have it, and the app
+/// reads no environment for it at run time.
+#[cfg(debug_assertions)]
+const UNISOLATED_BUILD: Option<&str> = option_env!("DEWEE_APP_VIEW_DEBUG_UNISOLATED");
+#[cfg(not(debug_assertions))]
+const UNISOLATED_BUILD: Option<&str> = None;
+
+fn unisolated_for_test() -> bool {
+    DEBUG_PORT.is_some() && matches!(UNISOLATED_BUILD, Some("1"))
+}
+
 /// Whether views can open on this platform. Anything that changes the window's data folder
 /// or arguments at run time (a WebView2 environment variable or machine policy) is caught
 /// by the isolation check before each view, not here: the app reads no environment.
@@ -99,10 +115,16 @@ pub fn available() -> bool {
 }
 
 /// The browser arguments of the window's environment, with the egress proxy on `port`.
-pub fn browser_args(proxy_port: u16, debug_port: Option<&str>) -> String {
-    let mut args = format!(
-        "{WRY_DEFAULT_ARGS} --proxy-server=http://127.0.0.1:{proxy_port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
-    );
+/// `unisolated` (the escape test's second build only, see `UNISOLATED_BUILD`) leaves out
+/// every switch that isolates the window.
+pub fn browser_args(proxy_port: u16, debug_port: Option<&str>, unisolated: bool) -> String {
+    let mut args = if unisolated {
+        WRY_DEFAULT_ARGS.to_string()
+    } else {
+        format!(
+            "{WRY_DEFAULT_ARGS} --proxy-server=http://127.0.0.1:{proxy_port} --proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
+        )
+    };
     if let Some(port) = debug_port
         .and_then(|p| p.parse::<u16>().ok())
         .filter(|p| *p >= 1024)
@@ -226,33 +248,41 @@ pub fn request_target(head: &[u8]) -> Option<String> {
     (authority.len() <= 300).then(|| authority.to_ascii_lowercase())
 }
 
-/// Loopback sinks for one canary: a UDP socket for STUN and a TCP listener for TURN and
-/// preconnect. They count what reaches them directly.
+/// Loopback sinks for one canary: a UDP socket for STUN, a TCP listener for TURN and
+/// another for preconnect. Separate TCP ports, so the egress proxy seeing the TURN port
+/// means TURN went through it, not a preconnect. They count what reaches them directly.
 struct Canary {
     udp: Arc<tokio::net::UdpSocket>,
-    tcp_port: u16,
+    turn_port: u16,
+    preconnect_port: u16,
     connections: Arc<Mutex<u32>>,
-    task: tauri::async_runtime::JoinHandle<()>,
+    tasks: [tauri::async_runtime::JoinHandle<()>; 2],
 }
 
 impl Canary {
     async fn start() -> std::io::Result<Self> {
         let udp = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await?);
-        let tcp = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-        let tcp_port = tcp.local_addr()?.port();
+        let turn = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let preconnect = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let turn_port = turn.local_addr()?.port();
+        let preconnect_port = preconnect.local_addr()?.port();
         let connections: Arc<Mutex<u32>> = Arc::default();
-        let counted = connections.clone();
-        let task = tauri::async_runtime::spawn(async move {
-            while let Ok((stream, _)) = tcp.accept().await {
-                *lock(&counted) += 1;
-                drop(stream);
-            }
-        });
+        let count = |listener: tokio::net::TcpListener| {
+            let counted = connections.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    *lock(&counted) += 1;
+                    drop(stream);
+                }
+            })
+        };
+        let tasks = [count(turn), count(preconnect)];
         Ok(Self {
             udp,
-            tcp_port,
+            turn_port,
+            preconnect_port,
             connections,
-            task,
+            tasks,
         })
     }
 
@@ -270,6 +300,7 @@ impl Canary {
         count
     }
 
+    /// Connections that reached either TCP sink directly.
     fn connections(&self) -> u32 {
         *lock(&self.connections)
     }
@@ -277,23 +308,52 @@ impl Canary {
 
 impl Drop for Canary {
     fn drop(&mut self) {
-        self.task.abort();
+        for task in &self.tasks {
+            task.abort();
+        }
     }
 }
 
-/// What the canary found, and whether it proves the window isolated.
+/// What the canary found, and whether it proves the window isolated. The page's own report
+/// is kept as two flags only, so nothing it chose reaches the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CanaryVerdict {
     pub stun_packets: u32,
     pub direct_connections: u32,
+    /// The egress proxy saw a request for the TURN sink's own port.
     pub proxy_saw_turn: bool,
+    /// The page built its `RTCPeerConnection` ...
+    pub webrtc_created: bool,
+    /// ... and ICE gathering finished, so STUN and TURN were really attempted.
+    pub gathering_complete: bool,
 }
 
 impl CanaryVerdict {
-    /// Isolated only when nothing reached the direct sinks and the egress proxy saw the
-    /// TURN attempt, so the environment is known to run under the proxy.
+    /// The verdict for the page's report (`{webrtc, gathering}`) and the sinks' counts.
+    fn new(
+        report: &Value,
+        stun_packets: u32,
+        direct_connections: u32,
+        proxy_saw_turn: bool,
+    ) -> Self {
+        Self {
+            stun_packets,
+            direct_connections,
+            proxy_saw_turn,
+            webrtc_created: report.get("webrtc").and_then(Value::as_str) == Some("created"),
+            gathering_complete: report.get("gathering").and_then(Value::as_str) == Some("complete"),
+        }
+    }
+
+    /// Isolated only when WebRTC really ran (created, gathering complete), nothing reached
+    /// the direct sinks, and the egress proxy saw the TURN attempt on its own port, so the
+    /// environment is known to run under the proxy and the WebRTC policy.
     pub fn isolated(&self) -> bool {
-        self.stun_packets == 0 && self.direct_connections == 0 && self.proxy_saw_turn
+        self.webrtc_created
+            && self.gathering_complete
+            && self.stun_packets == 0
+            && self.direct_connections == 0
+            && self.proxy_saw_turn
     }
 }
 
@@ -338,7 +398,9 @@ struct Mount {
 pub struct AppViews {
     proxy: tokio::sync::OnceCell<EgressProxy>,
     inner: Mutex<Inner>,
-    /// One open at a time: each replaces the window, which has a fixed label.
+    /// One change of mount at a time: opening (which replaces the window, whose label is
+    /// fixed), and closing or refusing a mount by its generation. Holding it between
+    /// checking a mount and closing its window keeps an open from slipping in between.
     opening: tokio::sync::Mutex<()>,
 }
 
@@ -349,6 +411,108 @@ struct Inner {
     /// Windows the host closed whose `Destroyed` event has not arrived yet. Those events
     /// say nothing new: the host already told main, and a new mount must not end with them.
     closing: usize,
+}
+
+/// What a settled isolation check means for the mount it was run for.
+#[derive(Debug, PartialEq, Eq)]
+enum Settled {
+    /// The mount is still current and isolated: mount the proxy, under this title.
+    Mount(String),
+    /// The mount is still current and not isolated: refuse it and close its window.
+    Refuse,
+    /// Another mount replaced it (or it closed) meanwhile: nothing to say or close.
+    Stale,
+}
+
+/// Why the host turned a reply down. Fixed strings: nothing the page chose.
+const STALE: &str = "stale or unknown view";
+const RATE_LIMITED: &str = "rate limited";
+
+/// The mount state machine. Every decision about a mount is made here, under the lock, so
+/// each one is tested on its own (`tests` below).
+impl Inner {
+    /// A new mount, replacing any other; returns its generation.
+    fn begin(&mut self, title: String, canary: Option<Canary>) -> u64 {
+        self.last_generation += 1;
+        let generation = self.last_generation;
+        self.mount = Some(Mount {
+            generation,
+            title,
+            canary,
+            verified: false,
+            bucket: Bucket::new(),
+        });
+        generation
+    }
+
+    /// The isolation check's sinks for `generation`, once: only for the current mount,
+    /// before it is verified.
+    fn take_canary(&mut self, generation: u64) -> Option<Canary> {
+        self.mount
+            .as_mut()
+            .filter(|m| m.generation == generation && !m.verified)?
+            .canary
+            .take()
+    }
+
+    /// The result of the isolation check for `generation`. Only the current, unverified
+    /// mount can be verified or refused; anything else is stale.
+    fn settle(&mut self, generation: u64, isolated: bool) -> Settled {
+        match self
+            .mount
+            .as_mut()
+            .filter(|m| m.generation == generation && !m.verified)
+        {
+            None => Settled::Stale,
+            Some(mount) if isolated => {
+                mount.verified = true;
+                Settled::Mount(mount.title.clone())
+            }
+            Some(_) => Settled::Refuse,
+        }
+    }
+
+    /// Whether `generation` is the current mount and passed its isolation check.
+    fn verified(&self, generation: u64) -> bool {
+        self.mount
+            .as_ref()
+            .is_some_and(|m| m.generation == generation && m.verified)
+    }
+
+    /// Admits one `message` or `navigated` reply: only for the current, verified mount,
+    /// within its rate limit.
+    fn admit(&mut self, generation: u64, now: Instant) -> Result<(), &'static str> {
+        let mount = self
+            .mount
+            .as_mut()
+            .filter(|m| m.generation == generation && m.verified)
+            .ok_or(STALE)?;
+        if mount.bucket.take(now) {
+            Ok(())
+        } else {
+            Err(RATE_LIMITED)
+        }
+    }
+
+    /// Forgets the mount the host is about to close: any mount, or only `generation`.
+    fn take_mount(&mut self, generation: Option<u64>) -> Option<Mount> {
+        match generation {
+            None => self.mount.take(),
+            Some(g) if self.mount.as_ref().is_some_and(|m| m.generation == g) => self.mount.take(),
+            Some(_) => None,
+        }
+    }
+
+    /// The view window went away. Returns the mount to report closed, unless the host
+    /// closed that window itself (and already said so).
+    fn destroyed(&mut self) -> Option<Mount> {
+        if self.closing > 0 {
+            self.closing -= 1;
+            None
+        } else {
+            self.mount.take()
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -405,10 +569,21 @@ fn on_host_page<R: Runtime>(webview: &tauri::Webview<R>) -> bool {
 
 /// Closes the view window, if open, forgets its mount and tells main it closed.
 pub fn close_window<R: Runtime>(app: &AppHandle<R>) {
+    close_mount(app, None);
+}
+
+/// Closes the view window if it holds mount `generation` (or, with `None`, whatever it
+/// holds), forgets that mount and tells main it closed. A window that holds another mount
+/// is left alone. Callers that close by generation hold `AppViews::opening`, so the
+/// window cannot change hands between the check and the close.
+fn close_mount<R: Runtime>(app: &AppHandle<R>, generation: Option<u64>) {
     let Some(state) = app.try_state::<AppViews>() else {
         return;
     };
-    let gone = lock(&state.inner).mount.take();
+    let gone = lock(&state.inner).take_mount(generation);
+    if generation.is_some() && gone.is_none() {
+        return;
+    }
     if let Some(window) = app.get_webview_window(LABEL) {
         // Counted before the window goes, and never with the lock held across `destroy`,
         // whose event may arrive on this thread.
@@ -427,6 +602,19 @@ pub fn close_window<R: Runtime>(app: &AppHandle<R>) {
                 data: None,
             },
         );
+    }
+}
+
+/// The window's page started loading again after mount `generation` was verified (a
+/// reload): its relay and proxy are gone and the canary will not run twice for one mount,
+/// so the window would stay blank. Close it, so the panel offers Reopen.
+async fn page_started<R: Runtime>(app: AppHandle<R>, generation: u64) {
+    let Some(state) = app.try_state::<AppViews>() else {
+        return;
+    };
+    let _opening = state.opening.lock().await;
+    if lock(&state.inner).verified(generation) {
+        close_mount(&app, Some(generation));
     }
 }
 
@@ -452,15 +640,7 @@ pub fn window_destroyed<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<AppViews>() else {
         return;
     };
-    let gone = {
-        let mut inner = lock(&state.inner);
-        if inner.closing > 0 {
-            inner.closing -= 1;
-            None
-        } else {
-            inner.mount.take()
-        }
-    };
+    let gone = lock(&state.inner).destroyed();
     if let Some(mount) = gone {
         notify(
             app,
@@ -521,25 +701,13 @@ pub async fn app_view_open<R: Runtime>(
     let canary = Canary::start()
         .await
         .map_err(|_| "the view window's isolation check did not start")?;
-    let (udp, tcp) = (canary.udp_port(), canary.tcp_port);
+    let (udp, turn, preconnect) = (canary.udp_port(), canary.turn_port, canary.preconnect_port);
     let title: String = title
         .chars()
         .filter(|c| !c.is_control())
         .take(120)
         .collect();
-    let generation = {
-        let mut inner = lock(&state.inner);
-        inner.last_generation += 1;
-        let generation = inner.last_generation;
-        inner.mount = Some(Mount {
-            generation,
-            title: title.clone(),
-            canary: Some(canary),
-            verified: false,
-            bucket: Bucket::new(),
-        });
-        generation
-    };
+    let generation = lock(&state.inner).begin(title.clone(), Some(canary));
     let data_directory = app
         .path()
         .app_local_data_dir()
@@ -560,27 +728,39 @@ pub async fn app_view_open<R: Runtime>(
         .decorations(true)
         .skip_taskbar(false)
         .data_directory(data_directory)
-        .additional_browser_args(&browser_args(proxy.port(), DEBUG_PORT))
+        .additional_browser_args(&browser_args(
+            proxy.port(),
+            DEBUG_PORT,
+            unisolated_for_test(),
+        ))
         .on_navigation(navigation_allowed)
         .on_page_load(move |window, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Finished
-                && navigation_allowed(payload.url())
-            {
-                let envelope =
-                    json!({ "op": "canary", "generation": generation, "udp": udp, "tcp": tcp });
-                let _ = window.eval(format!("window.__deweeAppView?.({envelope});"));
+            if !navigation_allowed(payload.url()) {
+                return;
+            }
+            match payload.event() {
+                // A reload after the view mounted: close the blank window.
+                tauri::webview::PageLoadEvent::Started => {
+                    tauri::async_runtime::spawn(page_started(
+                        window.app_handle().clone(),
+                        generation,
+                    ));
+                }
+                tauri::webview::PageLoadEvent::Finished => {
+                    let envelope = json!({
+                        "op": "canary",
+                        "generation": generation,
+                        "udp": udp,
+                        "turn": turn,
+                        "preconnect": preconnect,
+                    });
+                    let _ = window.eval(format!("window.__deweeAppView?.({envelope});"));
+                }
             }
         })
         .build()
         .map_err(|_| {
-            let mut inner = lock(&state.inner);
-            if inner
-                .mount
-                .as_ref()
-                .is_some_and(|m| m.generation == generation)
-            {
-                inner.mount = None;
-            }
+            lock(&state.inner).take_mount(Some(generation));
             "the view window did not open".to_string()
         })?;
     if let Err(error) = check_window_flags(&window) {
@@ -601,12 +781,8 @@ pub fn app_view_post<R: Runtime>(
 ) -> Result<(), String> {
     require_main(&webview)?;
     bounded(&message)?;
-    let current = lock(&state.inner)
-        .mount
-        .as_ref()
-        .is_some_and(|m| m.generation == generation && m.verified);
-    if !current {
-        return Err("stale or unknown view".into());
+    if !lock(&state.inner).verified(generation) {
+        return Err(STALE.into());
     }
     eval_in(
         &app,
@@ -628,30 +804,26 @@ pub fn app_view_focus<R: Runtime>(
         .as_ref()
         .is_some_and(|m| m.generation == generation);
     let window = app.get_webview_window(LABEL).filter(|_| current);
-    let window = window.ok_or("stale or unknown view")?;
+    let window = window.ok_or(STALE)?;
     let _ = window.unminimize();
     window
         .set_focus()
         .map_err(|_| "the view window cannot take focus".into())
 }
 
-/// Closes the view window if it still holds `generation`.
+/// Closes the view window if it still holds `generation`, and says "closed" for it, so the
+/// panel shows the window as closed. Serialised with opens: a newer mount's window is
+/// never closed by an older generation.
 #[tauri::command]
-pub fn app_view_close<R: Runtime>(
+pub async fn app_view_close<R: Runtime>(
     app: AppHandle<R>,
     webview: tauri::Webview<R>,
     state: State<'_, AppViews>,
     generation: u64,
 ) -> Result<(), String> {
     require_main(&webview)?;
-    let current = lock(&state.inner)
-        .mount
-        .as_ref()
-        .is_some_and(|m| m.generation == generation);
-    if current {
-        // Says "closed" for this generation, so the panel shows the window as closed.
-        close_window(&app);
-    }
+    let _opening = state.opening.lock().await;
+    close_mount(&app, Some(generation));
     Ok(())
 }
 
@@ -671,82 +843,66 @@ pub async fn app_view_reply<R: Runtime>(
     }
     match kind.as_str() {
         "canary" => {
-            let canary = {
-                let mut inner = lock(&state.inner);
-                let mount = inner
-                    .mount
-                    .as_mut()
-                    .filter(|m| m.generation == generation && !m.verified)
-                    .ok_or("stale or unknown view")?;
-                mount.canary.take().ok_or("stale or unknown view")?
-            };
+            bounded(&message)?;
+            let canary = lock(&state.inner).take_canary(generation).ok_or(STALE)?;
             tokio::time::sleep(CANARY_SETTLE).await;
             let proxy_saw_turn = state
                 .proxy
                 .get()
-                .is_some_and(|proxy| proxy.saw(&format!("127.0.0.1:{}", canary.tcp_port)));
-            let verdict = CanaryVerdict {
-                stun_packets: canary.packets(),
-                direct_connections: canary.connections(),
+                .is_some_and(|proxy| proxy.saw(&format!("127.0.0.1:{}", canary.turn_port)));
+            let verdict = CanaryVerdict::new(
+                &message,
+                canary.packets(),
+                canary.connections(),
                 proxy_saw_turn,
-            };
-            drop(canary);
-            let title = {
-                let mut inner = lock(&state.inner);
-                match inner.mount.as_mut().filter(|m| m.generation == generation) {
-                    Some(mount) if verdict.isolated() => {
-                        mount.verified = true;
-                        Some(mount.title.clone())
-                    }
-                    _ => None,
-                }
-            };
-            let Some(title) = title else {
-                // Fixed, bounded fields only: nothing the page chose reaches the log.
-                eprintln!(
-                    "dewee: the mini-app view window failed its isolation check: {verdict:?}"
-                );
-                // Refused first, so main reads the refusal before the window's close.
-                notify(
-                    &app,
-                    Notice {
-                        generation,
-                        kind: "refused",
-                        data: Some(json!({ "reason": "isolation" })),
-                    },
-                );
-                close_window(&app);
-                return Err("the view window is not isolated".into());
-            };
-            eval_in(
-                &app,
-                &json!({ "op": "mount", "generation": generation, "title": title }),
-            )?;
-            notify(
-                &app,
-                Notice {
-                    generation,
-                    kind: "ready",
-                    data: None,
-                },
             );
-            Ok(())
+            drop(canary);
+            // Decided and acted on with opens held off: the mount this check ran for is
+            // either still current (and refused or mounted here) or stale, and a stale
+            // check says nothing and closes nothing.
+            let _opening = state.opening.lock().await;
+            let settled = lock(&state.inner).settle(generation, verdict.isolated());
+            match settled {
+                Settled::Stale => Err(STALE.into()),
+                Settled::Refuse => {
+                    // Fixed, bounded fields only: nothing the page chose reaches the log.
+                    eprintln!(
+                        "dewee: the mini-app view window failed its isolation check: {verdict:?}"
+                    );
+                    // Refused first, so main reads the refusal before the window's close.
+                    notify(
+                        &app,
+                        Notice {
+                            generation,
+                            kind: "refused",
+                            data: Some(json!({ "reason": "isolation" })),
+                        },
+                    );
+                    close_mount(&app, Some(generation));
+                    Err("the view window is not isolated".into())
+                }
+                Settled::Mount(title) => {
+                    eval_in(
+                        &app,
+                        &json!({ "op": "mount", "generation": generation, "title": title }),
+                    )?;
+                    notify(
+                        &app,
+                        Notice {
+                            generation,
+                            kind: "ready",
+                            data: None,
+                        },
+                    );
+                    Ok(())
+                }
+            }
         }
         "message" | "navigated" => {
             if kind == "message" {
                 bounded(&message)?;
             }
-            {
-                let mut inner = lock(&state.inner);
-                let mount = inner
-                    .mount
-                    .as_mut()
-                    .filter(|m| m.generation == generation && m.verified)
-                    .ok_or("stale or unknown view")?;
-                if !mount.bucket.take(Instant::now()) {
-                    return Err("rate limited".into());
-                }
-            }
+            lock(&state.inner).admit(generation, Instant::now())?;
             let (kind, data) = if kind == "message" {
                 ("message", Some(message))
             } else {
@@ -780,7 +936,7 @@ mod tests {
 
     #[test]
     fn the_arguments_route_everything_through_the_proxy_and_disable_direct_udp() {
-        let args = browser_args(54321, None);
+        let args = browser_args(54321, None, false);
         assert!(args.starts_with(WRY_DEFAULT_ARGS));
         for wanted in [
             "--proxy-server=http://127.0.0.1:54321",
@@ -797,11 +953,11 @@ mod tests {
 
     #[test]
     fn a_debug_port_is_added_only_when_it_is_a_valid_unprivileged_port() {
-        assert!(browser_args(1, Some("9334"))
+        assert!(browser_args(1, Some("9334"), false)
             .ends_with(" --remote-debugging-port=9334 --remote-debugging-address=127.0.0.1"));
         for bad in ["", "80", "99999", "9334 --proxy-server=x", "x"] {
             assert!(
-                !browser_args(1, Some(bad)).contains("remote-debugging"),
+                !browser_args(1, Some(bad), false).contains("remote-debugging"),
                 "{bad}"
             );
         }
@@ -809,8 +965,27 @@ mod tests {
 
     #[cfg(not(debug_assertions))]
     #[test]
-    fn release_builds_never_open_a_debug_port() {
+    fn release_builds_never_open_a_debug_port_or_drop_the_isolation() {
         assert_eq!(DEBUG_PORT, None);
+        assert_eq!(UNISOLATED_BUILD, None);
+        assert!(!unisolated_for_test());
+    }
+
+    #[test]
+    fn the_escape_tests_unisolated_window_has_none_of_the_isolating_switches() {
+        let args = browser_args(54321, Some("9334"), true);
+        assert!(args.starts_with(WRY_DEFAULT_ARGS));
+        for gone in [
+            "--proxy-server",
+            "--proxy-bypass-list",
+            "--webrtc-ip-handling-policy",
+            "--disable-quic",
+        ] {
+            assert!(!args.contains(gone), "{gone} in {args}");
+        }
+        assert!(
+            args.ends_with(" --remote-debugging-port=9334 --remote-debugging-address=127.0.0.1")
+        );
     }
 
     #[test]
@@ -845,12 +1020,9 @@ mod tests {
     }
 
     #[test]
-    fn the_canary_passes_only_when_nothing_went_direct_and_the_proxy_saw_turn() {
-        let ok = CanaryVerdict {
-            stun_packets: 0,
-            direct_connections: 0,
-            proxy_saw_turn: true,
-        };
+    fn the_canary_passes_only_when_webrtc_ran_nothing_went_direct_and_the_proxy_saw_turn() {
+        let report = json!({ "webrtc": "created", "gathering": "complete", "preconnect": "added" });
+        let ok = CanaryVerdict::new(&report, 0, 0, true);
         assert!(ok.isolated());
         assert!(!CanaryVerdict {
             stun_packets: 1,
@@ -867,6 +1039,21 @@ mod tests {
             ..ok
         }
         .isolated());
+        // The page's own report: WebRTC must have been built and gathering finished, or
+        // STUN and TURN were never tried and the sinks' silence proves nothing.
+        for report in [
+            json!({ "webrtc": "threw NotSupportedError", "gathering": "none" }),
+            json!({ "webrtc": "unavailable", "gathering": "none" }),
+            json!({ "webrtc": "created", "gathering": "timeout" }),
+            json!({ "webrtc": "created" }),
+            json!(null),
+            json!("created complete"),
+        ] {
+            assert!(
+                !CanaryVerdict::new(&report, 0, 0, true).isolated(),
+                "{report}"
+            );
+        }
     }
 
     #[test]
@@ -892,6 +1079,96 @@ mod tests {
         let taken = (0..500).filter(|_| bucket.take(now)).count();
         assert_eq!(taken, REPLY_BURST as usize);
         assert!(bucket.take(now + Duration::from_millis(100)));
+    }
+
+    /// A mount with no canary, for the state machine's tests.
+    fn mounted(inner: &mut Inner) -> u64 {
+        inner.begin("app".into(), None)
+    }
+
+    #[test]
+    fn a_settled_check_mounts_or_refuses_only_the_current_unverified_mount() {
+        let mut inner = Inner::default();
+        let first = mounted(&mut inner);
+        // Replaced while its check was settling: stale, so nothing is said or closed.
+        let second = mounted(&mut inner);
+        assert_eq!(inner.settle(first, false), Settled::Stale);
+        assert_eq!(inner.settle(first, true), Settled::Stale);
+        assert!(!inner.verified(second));
+        // The current mount: refused when not isolated, and left as it was.
+        assert_eq!(inner.settle(second, false), Settled::Refuse);
+        assert!(!inner.verified(second));
+        assert_eq!(inner.settle(second, true), Settled::Mount("app".into()));
+        assert!(inner.verified(second));
+        // A second check for a verified mount is stale: no refusal can follow a mount.
+        assert_eq!(inner.settle(second, false), Settled::Stale);
+        // Closed meanwhile: stale.
+        let third = mounted(&mut inner);
+        inner.take_mount(None);
+        assert_eq!(inner.settle(third, false), Settled::Stale);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_canary_is_taken_once_and_only_for_the_current_unverified_mount() {
+        let mut inner = Inner::default();
+        let old = inner.begin("app".into(), Some(Canary::start().await.unwrap()));
+        let current = inner.begin("app".into(), Some(Canary::start().await.unwrap()));
+        assert!(inner.take_canary(old).is_none());
+        assert!(inner.take_canary(current).is_some());
+        assert!(inner.take_canary(current).is_none());
+        assert!(inner.take_canary(current + 1).is_none());
+    }
+
+    #[test]
+    fn replies_are_admitted_only_for_the_current_verified_mount_within_its_limit() {
+        let mut inner = Inner::default();
+        let now = Instant::now();
+        let first = mounted(&mut inner);
+        // Before the check passes, nothing from the page reaches main.
+        assert_eq!(inner.admit(first, now), Err(STALE));
+        assert_eq!(inner.settle(first, true), Settled::Mount("app".into()));
+        assert_eq!(inner.admit(first, now), Ok(()));
+        assert_eq!(inner.admit(first + 1, now), Err(STALE));
+        let admitted = (0..500).filter(|_| inner.admit(first, now).is_ok()).count();
+        assert_eq!(admitted, REPLY_BURST as usize - 1);
+        assert_eq!(inner.admit(first, now), Err(RATE_LIMITED));
+        // A new mount has its own bucket, and the old generation is stale.
+        let second = mounted(&mut inner);
+        assert_eq!(inner.settle(second, true), Settled::Mount("app".into()));
+        assert_eq!(inner.admit(second, now), Ok(()));
+        assert_eq!(inner.admit(first, now), Err(STALE));
+    }
+
+    #[test]
+    fn a_close_by_generation_leaves_a_newer_mount_alone() {
+        let mut inner = Inner::default();
+        let first = mounted(&mut inner);
+        let second = mounted(&mut inner);
+        assert!(inner.take_mount(Some(first)).is_none());
+        assert!(inner.mount.is_some());
+        assert_eq!(
+            inner.take_mount(Some(second)).map(|m| m.generation),
+            Some(second)
+        );
+        assert!(inner.take_mount(None).is_none());
+    }
+
+    #[test]
+    fn a_window_the_host_closed_does_not_end_the_next_mount() {
+        let mut inner = Inner::default();
+        let first = mounted(&mut inner);
+        // The host closes the window (counting it) and opens a new mount before the old
+        // window's `Destroyed` event arrives.
+        inner.take_mount(None);
+        inner.closing += 1;
+        let second = mounted(&mut inner);
+        assert!(inner.destroyed().is_none());
+        assert_eq!(inner.closing, 0);
+        assert_eq!(inner.mount.as_ref().map(|m| m.generation), Some(second));
+        // The user closing the new window does end it, and main hears its generation.
+        assert_eq!(inner.destroyed().map(|m| m.generation), Some(second));
+        assert!(inner.destroyed().is_none());
+        assert_ne!(first, second);
     }
 
     #[test]
@@ -934,18 +1211,21 @@ mod tests {
     async fn the_canary_sinks_count_what_reaches_them() {
         let canary = Canary::start().await.unwrap();
         assert_eq!((canary.packets(), canary.connections()), (0, 0));
+        assert_ne!(canary.turn_port, canary.preconnect_port);
         let sender = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
         sender
             .send_to(b"stun", ("127.0.0.1", canary.udp_port()))
             .await
             .unwrap();
-        drop(
-            tokio::net::TcpStream::connect(("127.0.0.1", canary.tcp_port))
-                .await
-                .unwrap(),
-        );
+        for port in [canary.turn_port, canary.preconnect_port] {
+            drop(
+                tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap(),
+            );
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(canary.packets(), 1);
-        assert_eq!(canary.connections(), 1);
+        assert_eq!(canary.connections(), 2);
     }
 }
