@@ -1,5 +1,10 @@
 export { App, createRouter } from "./app";
 export {
+  type AppViewNotice,
+  type AppViewWindowHost,
+  parseAppViewNotice,
+} from "./features/apps/panel/view-window";
+export {
   COMPUTER_USE_OFF,
   type ComputerUseHost,
   type ComputerUseView,

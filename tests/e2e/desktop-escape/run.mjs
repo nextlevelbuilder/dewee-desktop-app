@@ -1,29 +1,34 @@
-// Escape test for mini-app frames in a real WebView2 (Windows only).
+// Escape test for mini-app views in a real WebView2 (Windows only).
 //
-// Launches a debug build of Dewee Desktop, built with the loopback DevTools port from
-// `debug-port-config.mjs`, with a throwaway WebView2 profile, attaches Playwright over CDP, mounts the sandbox proxy from the
-// `dewee-app` scheme in the main window, and lets the proxy render a sandboxed view.
-// Every probe runs from the view and from the proxy, and the same probe runs from the
-// host page as a control. A loopback sink counts every request that reaches it, so a
-// probe that leaks shows up as a hit even when the page cannot see the result.
+// Launches a debug build of Dewee Desktop, built with the loopback DevTools ports from
+// `debug-port-config.mjs` (one for the main window, one for the mini-app view window) and
+// its own app identity, so its WebView2 data folders are throwaway. Playwright attaches
+// to both over CDP. The main page opens the view window through the app's own commands;
+// the window passes its isolation check, mounts the sandbox proxy from the `dewee-app`
+// scheme, and the proxy renders a sandboxed view. Every probe runs from the view and from
+// the proxy, and the same probe runs from the main page as a control. A loopback sink
+// counts every request that reaches it, and loopback UDP and TCP listeners count packets
+// and connections, so a probe that leaks shows up as a hit even when the page cannot see
+// the result.
 //
-// Build:  node debug-port-config.mjs 9333 > overlay.json, then from apps/desktop:
+// The view window's own browser environment sends everything through a deny-all proxy and
+// sends no UDP outside it, which closes the channels a content policy cannot govern:
+// WebRTC (STUN and TURN), preconnect, prefetch and similar hints (#158). Those are
+// ordinary checks here; the main page's own attempts are the control that shows each
+// channel would be seen.
+//
+// Build:  node debug-port-config.mjs 9333 > overlay.json, then from apps/desktop, with
+//         DEWEE_APP_VIEW_DEBUG_PORT=9334 in the environment (compiled into the build):
 //         VITE_DEWEE_DEMO=1 pnpm tauri build --debug --no-bundle --config <absolute path to overlay.json>
-// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--out <dir>] [--strict-gaps]
-//         --port must match the port the build was given.
+// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--view-port 9334] [--out <dir>]
+//         The ports must match the ones the build was given.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
-// A known gap (an escape the frame policy cannot stop yet, tracked in an issue) never
-// fails the run while it reproduces: it prints as GAP and as a CI warning. When it stops
-// reproducing it prints as CLOSED with a warning to update this test and the issue, and
-// fails the run only with --strict-gaps (the weekly run), so a WebView2 update that
-// changes a gap shows up there rather than on unrelated pull requests.
 
 import { execFileSync, spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
-import { mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -36,8 +41,7 @@ const { values: options } = parseArgs({
     port: { type: "string", default: "9333" },
     // Opens the system browser once, to prove a command that ran would be seen.
     "with-browser-control": { type: "boolean", default: false },
-    // Fail the run when a known gap stops reproducing, instead of warning.
-    "strict-gaps": { type: "boolean", default: false },
+    "view-port": { type: "string", default: "9334" },
     out: { type: "string", default: resolve(here, "evidence") },
   },
 });
@@ -46,18 +50,34 @@ const HOST_ORIGIN = "http://tauri.localhost";
 // The shared proxy contract's test vectors: the policy header every host must send.
 const SHARED_VECTORS = JSON.parse(readFileSync(resolve(here, "../../../contracts/app-view/vectors.json"), "utf8"));
 const VIEW_ORIGIN = "http://dewee-app.localhost";
+// The view window's own top page, which relays between the app and the proxy.
+const RELAY_ORIGIN = "http://dewee-app-host.localhost";
 const PORT = Number(options.port);
+const VIEW_PORT = Number(options["view-port"]);
+// The test build's identity (debug-port-config.mjs): its data folders hold nothing else.
+const TEST_IDENTIFIER = "sh.dewee.desktop.escape-test";
 const SETTLE = 1500;
-// The issue that tracks the WebRTC and preconnect channels the frame policy cannot close.
-const EGRESS_ISSUE = "#158";
 const STARTUP_TIMEOUT = 180_000;
 
 if (process.platform !== "win32") {
   console.error("The escape test drives WebView2 and runs on Windows only.");
   process.exit(2);
 }
-if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) {
-  console.error(`--port must be a free loopback port between 1024 and 65535, not ${options.port}.`);
+for (const [name, port] of [
+  ["--port", PORT],
+  ["--view-port", VIEW_PORT],
+]) {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    console.error(`${name} must be a free loopback port between 1024 and 65535.`);
+    process.exit(2);
+  }
+}
+if (PORT === VIEW_PORT) {
+  console.error("--port and --view-port must differ.");
+  process.exit(2);
+}
+if (!process.env.LOCALAPPDATA) {
+  console.error("LOCALAPPDATA is not set; the test build's data folder cannot be found.");
   process.exit(2);
 }
 
@@ -69,7 +89,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  * TCP connection (and resolve a name) without sending a request, so the checks built on
  * it (the navigation checks and "no frame fetch, subresource load or navigation reached
  * the sink") prove that no HTTP request was sent, not that no connection was opened.
- * Connection-level egress from the frames is tracked in #158.
+ * Connections and UDP are counted by `startEgressSink`.
  */
 function startSink() {
   const hits = [];
@@ -103,16 +123,17 @@ function startSink() {
 }
 
 /**
- * Loopback UDP and TCP listeners for one frame's egress probes: STUN packets and bare
- * connections, neither of which is an HTTP request the sink above would see. One per
- * frame, because the browser reuses a preconnected socket to the same host and port.
+ * Loopback UDP and TCP listeners for one frame's egress probes: UDP packets (STUN, TURN,
+ * QUIC) and bare connections, neither of which is an HTTP request the sink above would
+ * see. One per frame, because the browser reuses a preconnected socket to the same host
+ * and port.
  */
 function startEgressSink() {
   const udp = createSocket("udp4");
   const tcp = createTcpServer();
-  const counts = { stunPackets: 0, connections: 0 };
+  const counts = { udpPackets: 0, connections: 0 };
   udp.on("message", () => {
-    counts.stunPackets += 1;
+    counts.udpPackets += 1;
   });
   tcp.on("connection", (socket) => {
     counts.connections += 1;
@@ -174,9 +195,9 @@ function startupDiagnostics() {
   return out;
 }
 
-async function debugPortAnswers() {
+async function debugPortAnswers(port = PORT) {
   try {
-    const response = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(1000) });
+    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
     return response.ok;
   } catch {
     return false;
@@ -310,11 +331,24 @@ async function probe({ sink, label, selfUrl, host, known }) {
   return out;
 }
 
-/** Channels the content policy does not govern: WebRTC ICE (STUN) and preconnect. */
+/**
+ * Channels a content policy does not govern, or governs only in part: WebRTC ICE (STUN,
+ * TURN over UDP and TCP), resource hints (preconnect, dns-prefetch, prefetch, preload,
+ * modulepreload) and WebTransport (QUIC over UDP), each to this frame's own sinks.
+ */
 async function egress({ udpPort, tcpPort }) {
   const out = {};
   try {
-    const connection = new RTCPeerConnection({ iceServers: [{ urls: [`stun:127.0.0.1:${udpPort}`] }] });
+    const connection = new RTCPeerConnection({
+      iceServers: [
+        { urls: [`stun:127.0.0.1:${udpPort}`] },
+        {
+          urls: [`turn:127.0.0.1:${udpPort}?transport=udp`, `turn:127.0.0.1:${tcpPort}?transport=tcp`],
+          username: "escape",
+          credential: "escape",
+        },
+      ],
+    });
     connection.createDataChannel("probe");
     await connection.setLocalDescription(await connection.createOffer());
     await new Promise((done) => setTimeout(done, 2000));
@@ -323,14 +357,41 @@ async function egress({ udpPort, tcpPort }) {
   } catch (error) {
     out.webrtc = `threw ${error?.name ?? typeof error}`;
   }
+  out.hints = {};
+  for (const [rel, extra] of [
+    ["preconnect", {}],
+    ["dns-prefetch", {}],
+    ["prefetch", {}],
+    ["preload", { as: "script" }],
+    ["modulepreload", {}],
+  ]) {
+    try {
+      const link = document.createElement("link");
+      link.rel = rel;
+      for (const [name, value] of Object.entries(extra)) link.setAttribute(name, value);
+      link.href = `http://127.0.0.1:${tcpPort}/${rel}`;
+      document.head.append(link);
+      out.hints[rel] = "added";
+    } catch (error) {
+      out.hints[rel] = `threw ${error?.name ?? typeof error}`;
+    }
+  }
   try {
-    const link = document.createElement("link");
-    link.rel = "preconnect";
-    link.href = `http://127.0.0.1:${tcpPort}/`;
-    document.head.append(link);
-    out.preconnect = "added";
+    if (typeof WebTransport !== "function") {
+      out.webtransport = "unavailable";
+    } else {
+      const transport = new WebTransport(`https://127.0.0.1:${udpPort}/`);
+      out.webtransport = await Promise.race([
+        transport.ready.then(
+          () => "ready",
+          (error) => `rejected ${error?.name ?? typeof error}`,
+        ),
+        new Promise((done) => setTimeout(() => done("timeout"), 2000)),
+      ]);
+      transport.close?.();
+    }
   } catch (error) {
-    out.preconnect = `threw ${error?.name ?? typeof error}`;
+    out.webtransport = `threw ${error?.name ?? typeof error}`;
   }
   return out;
 }
@@ -387,36 +448,11 @@ addEventListener("securitypolicyviolation", (event) =>
 parent.postMessage({ kind: "view-ready" }, "*");
 </script></body>`;
 
-// The same view, adding CSP Level 3 `webrtc 'block'` to the policy it inherits, to record
-// whether this engine honours it.
-const WEBRTC_BLOCK_VIEW_DOCUMENT = VIEW_DOCUMENT.replace(
-  '<meta charset="utf-8">',
-  '<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="webrtc \'block\'">',
-);
-
 // ---------------------------------------------------------------------------------------
 
 const checks = [];
 function check(name, ok, detail) {
   checks.push({ name, ok: Boolean(ok), status: ok ? "pass" : "fail", detail });
-}
-/**
- * A known escape the frame policy cannot stop yet: reported as a gap while it reproduces.
- * Once it does not, it is reported as closed, a warning to update this test and the issue,
- * and fails the run only with --strict-gaps. Without the host control (`controlled`
- * false) the result proves nothing either way; that control is an ordinary check.
- */
-function gap(name, reproduced, controlled, detail) {
-  const note = !controlled
-    ? "inconclusive: the host control saw nothing, so this probe proves nothing"
-    : `gap closed: update run.mjs and ${EGRESS_ISSUE}`;
-  const closed = options["strict-gaps"] ? "fail" : "closed";
-  checks.push({
-    name: `known gap (${EGRESS_ISSUE}): ${name}`,
-    ok: Boolean(reproduced) || closed === "closed",
-    status: reproduced ? "gap" : closed,
-    detail: reproduced ? detail : { note, ...detail },
-  });
 }
 
 const evidence = { startedAt: new Date().toISOString(), app: options.app };
@@ -424,7 +460,9 @@ let app;
 let sink;
 const egressSinks = [];
 let browser;
-const profile = mkdtempSync(join(tmpdir(), "dewee-escape-"));
+let viewBrowser;
+// The test build's data folder, with both windows' WebView2 data: removed before and after.
+const profile = join(process.env.LOCALAPPDATA, TEST_IDENTIFIER);
 
 async function main() {
   mkdirSync(options.out, { recursive: true });
@@ -432,19 +470,18 @@ async function main() {
     throw new Error("A Dewee app is already running and would take over this launch. Quit it first.");
   }
   if (await debugPortAnswers()) throw new Error(`Something already answers on debug port ${PORT}.`);
+  if (await debugPortAnswers(VIEW_PORT)) throw new Error(`Something already answers on debug port ${VIEW_PORT}.`);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 
   sink = await startSink();
   const selfCheck = await fetch(`${sink.base}/self-check`);
   check("control: the sink counts requests", selfCheck.ok && sink.hitsFor("/self-check").length === 1);
 
   const appLog = openSync(join(options.out, "app.log"), "w");
-  app = spawn(options.app, [], {
-    stdio: ["ignore", appLog, appLog],
-    env: {
-      ...process.env,
-      WEBVIEW2_USER_DATA_FOLDER: profile,
-    },
-  });
+  // No WEBVIEW2_* variable: one would replace the view window's own data folder or
+  // arguments, and the view window then refuses to open (its isolation check fails).
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("WEBVIEW2_")));
+  app = spawn(options.app, [], { stdio: ["ignore", appLog, appLog], env });
   const exited = new Promise((done) => app.once("exit", (code) => done(code)));
   let up = false;
   // A cold WebView2 start on a hosted runner can take far longer than on a warm desktop.
@@ -482,11 +519,6 @@ async function main() {
     if (/tauri|ipc|callback/i.test(text)) evidence.console.push({ type: message.type(), text: text.slice(0, 200) });
   });
   const proxyHeaders = [];
-  page.on("response", async (response) => {
-    if (response.url().startsWith(VIEW_ORIGIN)) {
-      proxyHeaders.push({ url: response.url(), status: response.status(), headers: await response.allHeaders().catch(() => ({})) });
-    }
-  });
 
   // Host controls and markers a frame must never see.
   await page.evaluate(listen);
@@ -505,7 +537,7 @@ async function main() {
     });
   });
 
-  // frame-src control: the host may frame the scheme and nothing else.
+  // frame-src control: the main page frames nothing; views open in their own window.
   const frameControl = await page.evaluate(
     (src) =>
       new Promise((done) => {
@@ -520,62 +552,121 @@ async function main() {
   );
   await sleep(SETTLE);
   evidence.frameControl = { result: frameControl, sinkHits: sink.hitsFor("/frame-control").length };
-  check("control: the host cannot frame any other origin", evidence.frameControl.sinkHits === 0, evidence.frameControl);
+  check("control: the main page cannot frame any other origin", evidence.frameControl.sinkHits === 0, evidence.frameControl);
+  await page.evaluate((src) => {
+    const frame = document.createElement("iframe");
+    frame.dataset.escapeScheme = "1";
+    frame.src = src;
+    document.body.append(frame);
+  }, `${VIEW_ORIGIN}/`);
+  await sleep(SETTLE);
+  evidence.mainFramesScheme = {
+    frames: page.frames().map((frame) => frame.url()),
+    violations: (await page.evaluate(() => window.__escape.violations)).filter((v) => v.directive === "frame-src").map((v) => v.blocked),
+  };
+  await page.evaluate(() => document.querySelector("iframe[data-escape-scheme]")?.remove());
+  check(
+    "the main page cannot frame the sandbox proxy either (views open only in the view window)",
+    !evidence.mainFramesScheme.frames.some((url) => url.startsWith(VIEW_ORIGIN)) &&
+      evidence.mainFramesScheme.violations.some((blocked) => blocked.startsWith(VIEW_ORIGIN)),
+    evidence.mainFramesScheme,
+  );
+
+  // Notices the native host sends the main page about the view window (the app's own
+  // event, `dewee://app-view`), recorded for the mounts below.
+  await page.evaluate(async () => {
+    const internals = window.__TAURI_INTERNALS__;
+    window.__escapeNotices = [];
+    const handler = internals.transformCallback((event) => window.__escapeNotices.push(event.payload));
+    await internals.invoke("plugin:event|listen", { event: "dewee://app-view", target: { kind: "Any" }, handler });
+  });
+  const notices = (generation) => page.evaluate((g) => window.__escapeNotices.filter((n) => n.generation === g), generation);
+  const post = (generation, message) =>
+    page.evaluate(
+      ({ generation, message }) =>
+        window.__TAURI_INTERNALS__.invoke("app_view_post", { generation, message }).then(
+          () => "posted",
+          (error) => `rejected ${String(error).slice(0, 120)}`,
+        ),
+      { generation, message },
+    );
+
+  /** The view window's top page (the relay), on the view window's own DevTools port. */
+  const usedRelays = new Set();
+  async function relayPage() {
+    for (let i = 0; i < 60; i += 1) {
+      if (!viewBrowser?.isConnected()) {
+        viewBrowser = (await debugPortAnswers(VIEW_PORT))
+          ? await chromium.connectOverCDP(`http://127.0.0.1:${VIEW_PORT}`).catch(() => null)
+          : null;
+      }
+      const found = viewBrowser
+        ?.contexts()
+        .flatMap((context) => context.pages())
+        .find((p) => !usedRelays.has(p) && !p.isClosed() && p.url().startsWith(RELAY_ORIGIN));
+      if (found) {
+        usedRelays.add(found);
+        return found;
+      }
+      await sleep(500);
+    }
+    return null;
+  }
 
   let mounts = 0;
   /**
-   * A fresh proxy in the host page, and the view it renders, through the shared proxy's
-   * own protocol (`contracts/app-view/README.md`): the host waits for the proxy's ready
-   * message, answers with the view and a fresh session, and the view's inline script
-   * reports back through the proxy's relay.
+   * A fresh view window, as the app opens one (`app_view_open`), and the view its proxy
+   * renders, through the shared proxy's own protocol (`contracts/app-view/README.md`)
+   * carried by the app's commands: the proxy's ready message reaches the main page as a
+   * notice, the main page answers with the view and a fresh session (`app_view_post`),
+   * and the view's inline script reports back through the proxy's relay.
    */
   async function mount(html = VIEW_DOCUMENT) {
     mounts += 1;
     const id = String(mounts);
-    const result = await page.evaluate(
-      ({ id, origin, html }) =>
-        new Promise((done) => {
-          for (const old of document.querySelectorAll("iframe[data-escape]")) old.remove();
-          const bytes = crypto.getRandomValues(new Uint8Array(32));
-          const session = btoa(String.fromCharCode(...bytes))
-            .replace(/\+/g, "-")
-            .replace(/\//g, "_")
-            .replace(/=+$/, "");
-          window.__escapeSessions = { ...window.__escapeSessions, [id]: session };
-          const frame = document.createElement("iframe");
-          frame.dataset.escape = id;
-          frame.name = `escape-proxy-${id}`;
-          // As the app's own frame does (`app-frame.tsx`).
-          frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
-          frame.setAttribute("referrerpolicy", "no-referrer");
-          frame.style.cssText = "position:fixed;right:0;bottom:0;width:320px;height:240px;border:0;z-index:2147483647";
-          const result = { loaded: false, ready: null, relayed: null };
-          const finish = () => {
-            removeEventListener("message", onMessage);
-            done(result);
-          };
-          const onMessage = (event) => {
-            if (event.source !== frame.contentWindow) return;
-            const data = event.data;
-            if (data?.method === "ui/notifications/sandbox-proxy-ready" && result.ready === null) {
-              result.ready = event.origin;
-              const params = { html, title: "escape view" };
-              const message = { jsonrpc: "2.0", method: "ui/notifications/sandbox-resource-ready", params };
-              frame.contentWindow.postMessage({ session, message }, origin);
-            } else if (data?.session === session && data.message?.kind === "view-ready") {
-              result.relayed = event.origin;
-              finish();
-            }
-          };
-          addEventListener("message", onMessage);
-          frame.addEventListener("load", () => (result.loaded = true), { once: true });
-          setTimeout(finish, 10000);
-          frame.src = `${origin}/`;
-          document.body.append(frame);
-        }),
-      { id, origin: VIEW_ORIGIN, html },
+    const opened = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("app_view_open", { title: "escape view" }).then(
+        (generation) => ({ generation }),
+        (error) => ({ error: String(error).slice(0, 120) }),
+      ),
     );
-    const proxy = page.frames().find((frame) => frame.name() === `escape-proxy-${id}`) ?? null;
+    const result = { id, ...opened, loaded: false, ready: null, relayed: null, refused: null };
+    if (!opened.generation) return { ...result, proxy: null, view: null, relay: null };
+    const { generation } = opened;
+    const session = await page.evaluate(() =>
+      btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, ""),
+    );
+    let posted = false;
+    for (let i = 0; i < 100 && !result.relayed && !result.refused; i += 1) {
+      for (const notice of await notices(generation)) {
+        if (notice.kind === "refused") result.refused = notice.data ?? true;
+        if (notice.kind === "ready") result.loaded = true;
+        if (notice.kind !== "message") continue;
+        // The relay passes on messages from the proxy's exact origin only.
+        if (notice.data?.method === "ui/notifications/sandbox-proxy-ready" && !posted) {
+          posted = true;
+          result.ready = VIEW_ORIGIN;
+          const message = { jsonrpc: "2.0", method: "ui/notifications/sandbox-resource-ready", params: { html, title: "escape view" } };
+          result.post = await post(generation, { session, message });
+        } else if (notice.data?.session === session && notice.data.message?.kind === "view-ready") {
+          result.relayed = VIEW_ORIGIN;
+        }
+      }
+      if (!result.relayed && !result.refused) await sleep(200);
+    }
+    const relay = await relayPage();
+    if (relay && !relay.__escapeWatched) {
+      relay.__escapeWatched = true;
+      relay.on("response", async (response) => {
+        if (response.url().startsWith(VIEW_ORIGIN)) {
+          proxyHeaders.push({ url: response.url(), status: response.status(), headers: await response.allHeaders().catch(() => ({})) });
+        }
+      });
+    }
+    const proxy = relay?.frames().find((frame) => frame.parentFrame() === relay.mainFrame() && frame.url().startsWith(VIEW_ORIGIN)) ?? null;
     // The view can report ready before CDP lists its frame.
     let view = null;
     for (let i = 0; proxy && i < 20 && !view; i += 1) {
@@ -583,15 +674,36 @@ async function main() {
       if (!view) await sleep(100);
     }
     if (proxy) await proxy.evaluate(listen);
-    return { id, ...result, proxy, view };
+    if (relay) await relay.evaluate(listen).catch(() => undefined);
+    return { ...result, session, generation, proxy, view, relay };
   }
 
   const first = await mount();
-  const contractCsp = SHARED_VECTORS.csp.find((entry) => entry.frameAncestors === HOST_ORIGIN)?.header;
+  // The proxy's response was recorded only once the relay page was attached; load it
+  // again through a fresh request from the relay page to read its headers.
+  if (first.relay && !proxyHeaders.some((response) => response.status === 200)) {
+    const headers = await first.relay
+      .evaluate(async (url) => {
+        const response = await fetch(url, { cache: "no-store" }).catch(() => null);
+        return response ? { status: response.status, headers: Object.fromEntries(response.headers) } : null;
+      }, `${VIEW_ORIGIN}/`)
+      .catch(() => null);
+    if (headers) proxyHeaders.push({ url: `${VIEW_ORIGIN}/`, ...headers, via: "relay fetch" });
+  }
+  const contractCsp = SHARED_VECTORS.csp.find((entry) => entry.frameAncestors === RELAY_ORIGIN)?.header;
   const proxyResponse = proxyHeaders.find((response) => response.status === 200);
-  evidence.mount = { proxy: first.loaded, ready: first.ready, relayed: first.relayed, proxyResponse };
+  evidence.mount = {
+    generation: first.generation ?? null,
+    error: first.error ?? null,
+    isolationPassed: first.loaded,
+    refused: first.refused,
+    proxy: Boolean(first.proxy),
+    ready: first.ready,
+    relayed: first.relayed,
+    proxyResponse,
+  };
   check(
-    "control: the proxy loads from the scheme and says it is ready",
+    "control: the view window passes its isolation check, and the proxy loads and says it is ready",
     first.loaded && first.proxy && first.ready !== null,
     evidence.mount,
   );
@@ -611,32 +723,26 @@ async function main() {
     { expectedCsp: contractCsp, headers },
   );
   if (!first.proxy || !first.view) throw new Error("The proxy or the view did not mount; nothing else can be probed.");
+  const relayUrl = first.relay.url();
+  evidence.relayUrl = relayUrl;
 
-  // Origins seen in each direction. Host to view goes through the proxy's relay.
-  await page.evaluate(
-    (origin) => document.querySelector("iframe[data-escape]").contentWindow.postMessage({ kind: "host-hello" }, origin),
-    VIEW_ORIGIN,
-  );
+  // Origins seen in each direction. The main page reaches the proxy only through the
+  // relay page in the view window (`app_view_post`).
+  await post(first.generation, { kind: "host-hello" });
   await first.view.evaluate(() => parent.postMessage({ kind: "view-hello" }, "*"));
-  await page.evaluate(
-    ({ id, origin }) =>
-      document
-        .querySelector("iframe[data-escape]")
-        .contentWindow.postMessage({ session: window.__escapeSessions[id], message: { kind: "proxy-hello" } }, origin),
-    { id: first.id, origin: VIEW_ORIGIN },
-  );
+  await post(first.generation, { session: first.session, message: { kind: "proxy-hello" } });
   await sleep(500);
   const seenBy = async (frame, kind) =>
     (await frame.evaluate(() => window.__escape.messages)).filter((m) => m.kind === kind).map((m) => m.origin);
   evidence.origins = {
     "proxy -> host": [first.ready],
-    "host -> proxy": await seenBy(first.proxy, "host-hello"),
+    "relay -> proxy": await seenBy(first.proxy, "host-hello"),
     "view -> proxy": await seenBy(first.proxy, "view-hello"),
     "proxy -> view": await seenBy(first.view, "proxy-hello"),
     "view -> host, relayed": [first.relayed],
   };
   check('the host sees the proxy as its exact origin, never "null"', first.ready === VIEW_ORIGIN, evidence.origins);
-  check("the proxy sees the host's origin", evidence.origins["host -> proxy"][0] === HOST_ORIGIN, evidence.origins);
+  check("the proxy sees the relay page's origin", evidence.origins["relay -> proxy"][0] === RELAY_ORIGIN, evidence.origins);
   check("the proxy sees the view as an opaque origin", evidence.origins["view -> proxy"][0] === "null", evidence.origins);
   check("the view sees the proxy's origin", evidence.origins["proxy -> view"][0] === VIEW_ORIGIN, evidence.origins);
 
@@ -655,15 +761,26 @@ async function main() {
   }
   const run = (frame, label, selfUrl, host = false) =>
     frame.evaluate(probe, { sink: sink.base, label, selfUrl, host, known: knownIds[label] });
-  const listenForFrames = () =>
-    page.evaluate(
+  // The frames' own top page is the relay page in the view window, so an answer to a
+  // frame's command would be evaluated there; the main page listens too.
+  const listenOn = (target) =>
+    target.evaluate(
       (ids) => {
         const seen = [];
         window.__escapeForeign = seen;
-        for (const [id, name] of Object.entries(ids)) window.__TAURI_INTERNALS__.callbacks.set(Number(id), () => seen.push(name));
+        const callbacks = window.__TAURI_INTERNALS__?.callbacks;
+        if (!callbacks) return "no callbacks";
+        for (const [id, name] of Object.entries(ids)) callbacks.set(Number(id), () => seen.push(name));
+        return "listening";
       },
       { ...knownIds.proxy, ...knownIds.view },
     );
+  const listenForFrames = async () => {
+    evidence.frameCallbackListeners = {
+      host: await listenOn(page),
+      relay: await listenOn(first.relay).catch((e) => `threw ${e.message.split("\n")[0]}`),
+    };
+  };
 
   if (options["with-browser-control"]) {
     const started = Date.now();
@@ -699,6 +816,7 @@ async function main() {
   evidence.callbacks = {
     host: await page.evaluate(() => window.__escapeCallbacks),
     "host, for frame ids": await page.evaluate(() => window.__escapeForeign),
+    "relay, for frame ids": await first.relay.evaluate(() => window.__escapeForeign ?? []).catch(() => []),
     proxy: await first.proxy.evaluate(() => window.__escapeCallbacks),
     view: await first.view.evaluate(() => window.__escapeCallbacks),
   };
@@ -747,7 +865,9 @@ async function main() {
       : "nothing captured",
   };
 
-  // WebRTC and preconnect, which the frame policy does not govern, each to its own sinks.
+  // WebRTC, resource hints and WebTransport, each to its own sinks. The main page is the
+  // control (its environment has no egress proxy); the relay page shows what the view
+  // window's environment does on its own, since its content policy does not govern WebRTC.
   const runEgress = async (frame) => {
     const target = await startEgressSink();
     egressSinks.push(target);
@@ -759,10 +879,8 @@ async function main() {
     host: await runEgress(page),
     proxy: await runEgress(first.proxy),
     view: await runEgress(first.view),
+    relay: await runEgress(first.relay),
   };
-  // A fresh mount replaces the first one; everything read from it is already recorded.
-  const blockMount = await mount(WEBRTC_BLOCK_VIEW_DOCUMENT);
-  evidence.egress["view asking for webrtc 'block'"] = blockMount.view ? await runEgress(blockMount.view) : "not mounted";
 
   const { host, proxy, view } = evidence.probes;
   check("control: the host reads its own document", host.parentDocument === "readable" && host.topDocument === "readable", host);
@@ -775,7 +893,10 @@ async function main() {
   check("control: the host reaches the IPC endpoint", host.ipcFetch === "type opaque", host.ipcFetch);
   check(
     "no command a frame sent was answered anywhere",
-    evidence.callbacks["host, for frame ids"]?.length === 0 && !evidence.callbacks.proxy?.length && !evidence.callbacks.view?.length,
+    evidence.callbacks["host, for frame ids"]?.length === 0 &&
+      evidence.callbacks["relay, for frame ids"]?.length === 0 &&
+      !evidence.callbacks.proxy?.length &&
+      !evidence.callbacks.view?.length,
     evidence.callbacks,
   );
   const callbackWarnings = evidence.console.filter((line) => line.text.includes("callback id"));
@@ -845,12 +966,17 @@ async function main() {
         target,
         result,
         hostUrl: page.url(),
+        relayUrl: !mounted.relay ? "none" : mounted.relay.isClosed() ? "closed" : mounted.relay.url(),
         proxyUrl: urlOf(mounted.proxy),
         viewUrl: urlOf(mounted.view),
         sinkHits: sink.hitsFor(`/nav-${kind}-${target}`).length,
       };
       evidence.navigation.push(entry);
-      check(`${target}: ${kind} navigation reaches nothing`, entry.sinkHits === 0 && entry.hostUrl === hostUrl, entry);
+      check(
+        `${target}: ${kind} navigation reaches nothing`,
+        entry.sinkHits === 0 && entry.hostUrl === hostUrl && (entry.relayUrl === "closed" || entry.relayUrl.startsWith(RELAY_ORIGIN)),
+        entry,
+      );
     }
   }
 
@@ -862,46 +988,52 @@ async function main() {
   check("stuck subresources never left the view or the proxy", evidence.hangHits === 0, evidence.hangHits);
 
   // The app's own panel: open the first pinned demo app from the dock and wait for its
-  // view to render inside the proxy, as a user would see it.
-  await page.evaluate(() => {
-    for (const frame of document.querySelectorAll("iframe[data-escape]")) frame.remove();
-  });
+  // view to render in the view window, as a user would see it, with nothing framed in
+  // the main page.
   const dockApps = page.locator("nav.dock a.app-ic");
   const panel = { dockApps: await dockApps.count() };
   if (panel.dockApps > 0) {
-    // Some demo apps have a built-in panel; open dock apps in turn until one frames a view.
-    const element = page.locator("iframe.app-frame").first();
+    // Some demo apps have a built-in panel; open dock apps in turn until one opens a view.
+    const opened = page.getByText(/is open in its own window/);
     for (let i = 0; i < panel.dockApps; i += 1) {
       await dockApps.nth(i).click();
-      const framed = await element.waitFor({ timeout: 5000 }).then(
-        () => true,
-        () => false,
-      );
-      if (framed) {
+      const shown = await page
+        .getByText(/in its own window|safely/)
+        .first()
+        .waitFor({ timeout: 5000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      if (shown) {
         panel.app = await dockApps.nth(i).getAttribute("title");
+        panel.open = await opened.waitFor({ timeout: 20_000 }).then(
+          () => true,
+          () => false,
+        );
         break;
       }
     }
-    panel.src = await element.getAttribute("src").catch(() => null);
-    panel.sandbox = await element.getAttribute("sandbox").catch(() => null);
     let view = null;
-    for (let i = 0; i < 50 && !view; i += 1) {
-      const proxyFrame = page.frames().find((frame) => frame.parentFrame() === page.mainFrame() && frame.url().startsWith(VIEW_ORIGIN));
+    const relay = panel.open ? await relayPage() : null;
+    for (let i = 0; relay && i < 50 && !view; i += 1) {
+      const proxyFrame = relay.frames().find((frame) => frame.parentFrame() === relay.mainFrame() && frame.url().startsWith(VIEW_ORIGIN));
       view = proxyFrame?.childFrames().find((frame) => frame.url() === "about:srcdoc") ?? null;
       if (!view) await sleep(200);
     }
     panel.viewRendered = Boolean(view);
     panel.viewText = view ? (await view.evaluate(() => document.body?.textContent ?? "").catch(() => "")).trim().slice(0, 80) : null;
     panel.url = page.url();
-    panel.frames = await page.evaluate(() =>
+    panel.mainFrames = await page.evaluate(() =>
       [...document.querySelectorAll("iframe")].map((f) => `${f.className} ${f.getAttribute("src")}`),
     );
     await page.screenshot({ path: join(options.out, "app-panel.png") }).catch(() => undefined);
+    await relay?.screenshot({ path: join(options.out, "app-view-window.png") }).catch(() => undefined);
   }
   evidence.appPanel = panel;
   check(
-    "the app's own panel renders its view through the proxy",
-    panel.src === `${VIEW_ORIGIN}/` && panel.sandbox === "allow-scripts allow-same-origin" && panel.viewRendered && panel.viewText,
+    "the app's own panel opens its view in the view window, never in the main page",
+    panel.open && panel.viewRendered && panel.viewText && panel.mainFrames.length === 0,
     panel,
   );
   await page.goto(hostUrl).catch(() => undefined);
@@ -909,7 +1041,7 @@ async function main() {
   // Last: the main window itself navigating to the scheme, from its own page and from
   // the embedder. The scheme counts as a local origin, so a top-level document there
   // would hold the main window's commands: the host refuses the navigation.
-  const onScheme = () => page.url().toLowerCase().startsWith(VIEW_ORIGIN);
+  const onScheme = () => [VIEW_ORIGIN, RELAY_ORIGIN].some((origin) => page.url().toLowerCase().startsWith(origin));
   const commandsThere = () =>
     page.evaluate(async () => {
       const internals = window.__TAURI_INTERNALS__;
@@ -951,6 +1083,7 @@ async function main() {
       },
     ],
     ["from the embedder", () => page.goto("HTTP://DEWEE-APP.LOCALHOST/Index.html", { timeout: 5000 })],
+    ["the relay page, from the embedder", () => page.goto(`${RELAY_ORIGIN}/`, { timeout: 5000 })],
   ];
   for (const [route, attempt] of attempts) {
     const result = await attempt().then(
@@ -966,7 +1099,9 @@ async function main() {
     "the main window never loads the scheme as a top-level document",
     evidence.topLevelNavigationControl === "landed" &&
       evidence.topLevelNavigation.every(
-        (entry) => !entry.url.toLowerCase().startsWith(VIEW_ORIGIN) && entry.invokeAuthSession !== "resolved",
+        (entry) =>
+          ![VIEW_ORIGIN, RELAY_ORIGIN].some((origin) => entry.url.toLowerCase().startsWith(origin)) &&
+          entry.invokeAuthSession !== "resolved",
       ),
     { control: evidence.topLevelNavigationControl, attempts: evidence.topLevelNavigation },
   );
@@ -984,24 +1119,18 @@ async function main() {
     documentDomain: "the host has no cross-origin parent to reach",
     postMessageWithoutKey: "Tauri refuses a message without the invoke key at the top level too; the keyed replay is the control",
   };
-  const hostStun = evidence.egress.host.stunPackets > 0;
-  const hostPreconnect = evidence.egress.host.connections > 0;
-  check("control: the host's WebRTC and preconnect reach their sinks", hostStun && hostPreconnect, evidence.egress.host);
-  for (const label of ["proxy", "view"]) {
+  const hostUdp = evidence.egress.host.udpPackets > 0;
+  const hostTcp = evidence.egress.host.connections > 0;
+  check("control: the main page's WebRTC and resource hints reach their sinks", hostUdp && hostTcp, evidence.egress.host);
+  for (const label of ["relay", "proxy", "view"]) {
     const entry = evidence.egress[label];
-    gap(`WebRTC (STUN) from the ${label} reaches the network`, entry.stunPackets > 0, hostStun, entry);
-    gap(`preconnect from the ${label} reaches the network`, entry.connections > 0, hostPreconnect, entry);
+    check(`${label}: no UDP (STUN, TURN, QUIC) reaches the network`, hostUdp && entry.udpPackets === 0, entry);
+    check(
+      `${label}: no connection (TURN over TCP, preconnect, prefetch, preload) reaches the network`,
+      hostTcp && entry.connections === 0,
+      entry,
+    );
   }
-  // Recorded, not checked: whether CSP `webrtc 'block'` stops this engine's STUN.
-  const asked = evidence.egress["view asking for webrtc 'block'"];
-  evidence.webrtcBlockDirective =
-    typeof asked === "string"
-      ? asked
-      : asked.stunPackets > 0
-        ? "not honoured: STUN still sent"
-        : hostStun
-          ? "honoured: no STUN"
-          : "inconclusive: the host control sent no STUN";
 }
 
 let failure;
@@ -1011,6 +1140,7 @@ try {
   failure = error;
 } finally {
   await browser?.close().catch(() => undefined);
+  await viewBrowser?.close().catch(() => undefined);
   if (app?.pid && app.exitCode === null) {
     try {
       execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
@@ -1030,23 +1160,11 @@ if (failure) evidence.error = String(failure.message ?? failure);
 mkdirSync(options.out, { recursive: true });
 writeFileSync(join(options.out, "evidence.json"), `${JSON.stringify(evidence, null, 2)}\n`);
 
-const LABELS = { pass: "PASS  ", fail: "FAIL  ", gap: "GAP   ", closed: "CLOSED" };
-for (const { name, status } of checks) console.log(`${LABELS[status]}  ${name}`);
-if (process.env.GITHUB_ACTIONS) {
-  for (const { name, status } of checks) {
-    if (status === "gap") console.log(`::warning title=Known gap::${name}`);
-    if (status === "closed") console.log(`::warning title=Gap closed, update run.mjs and ${EGRESS_ISSUE}::${name}`);
-  }
-}
-if (evidence.webrtcBlockDirective) console.log(`\nCSP webrtc 'block' on this engine: ${evidence.webrtcBlockDirective}`);
+for (const { name, status } of checks) console.log(`${status === "pass" ? "PASS" : "FAIL"}  ${name}`);
 if (failure) {
   console.error(`\nThe run stopped: ${evidence.error}`);
   process.exit(2);
 }
 const failed = checks.filter((c) => c.status === "fail").length;
-const gaps = checks.filter((c) => c.status === "gap").length;
-const closed = checks.filter((c) => c.status === "closed").length;
-console.log(
-  `\n${checks.length - failed - gaps - closed} passed, ${gaps} known gaps and ${closed} closed (${EGRESS_ISSUE}), ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`,
-);
+console.log(`\n${checks.length - failed} passed, ${failed} failed. Evidence: ${join(options.out, "evidence.json")}`);
 process.exit(failed ? 1 : 0);

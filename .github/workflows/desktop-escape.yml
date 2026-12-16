@@ -1,9 +1,9 @@
 name: Desktop escape test
 
 # Builds a debug Windows app with the demo flag and drives its real WebView2 over CDP,
-# checking that mini-app frames served from the `dewee-app` scheme cannot reach the
-# host page, its storage, native commands or the network; WebRTC and preconnect, which
-# the frame policy cannot stop yet (#158), are reported as known gaps. The evidence JSON
+# checking that mini-app views, which open only in the separate view window behind its
+# deny-all egress proxy, cannot reach the main page, its storage, native commands or the
+# network, WebRTC, resource hints and WebTransport included (#158). The evidence JSON
 # is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
 #
 # The same build then gets the messages Windows sends when a session ends (logging off,
@@ -18,8 +18,7 @@ name: Desktop escape test
 #
 # Pull requests and pushes run it as the `escape` job of ci.yml, behind that workflow's
 # path filter, so `ci-ok` waits for it. The weekly run re-checks the default branch
-# against the runner's current WebView2, which updates without any change here, and is
-# the only run that fails when a known gap changes state. GitHub runs schedules only
+# against the runner's current WebView2, which updates without any change here. GitHub runs schedules only
 # from the default branch: until this file is on `main`, a WebView2 update is noticed
 # only by a pull request or push that touches the escape paths (or a manual dispatch).
 on:
@@ -63,6 +62,8 @@ jobs:
         id: build
         env:
           VITE_DEWEE_DEMO: "1"
+          # The mini-app view window's own DevTools port, compiled into this debug build.
+          DEWEE_APP_VIEW_DEBUG_PORT: "9334"
         run: |
           node tests/e2e/desktop-escape/debug-port-config.mjs 9333 > "$RUNNER_TEMP/escape-overlay.json"
           pnpm --filter @dewee/desktop tauri build --debug --no-bundle --config "$RUNNER_TEMP/escape-overlay.json"
@@ -82,13 +83,9 @@ jobs:
             }
           }
           Get-ChildItem env: | Where-Object Name -like 'WEBVIEW2*' | ForEach-Object { "env $($_.Name)" }
-      # Only the weekly run fails when a known gap stops reproducing; pull requests
-      # and pushes get a warning, so an engine update does not block unrelated work.
       - name: Run the escape test
         working-directory: tests/e2e/desktop-escape
-        env:
-          STRICT_GAPS: ${{ github.event_name == 'schedule' && '--strict-gaps' || '' }}
-        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-escape" $STRICT_GAPS
+        run: node run.mjs --port 9333 --view-port 9334 --out "$RUNNER_TEMP/desktop-escape"
       - name: Install the end-session test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: tests/e2e/desktop-end-session

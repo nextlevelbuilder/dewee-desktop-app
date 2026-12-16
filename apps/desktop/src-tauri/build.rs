@@ -1,7 +1,12 @@
 /// Every app command. Each is denied to a webview unless a file in `capabilities/` grants it.
-const COMMANDS: [&str; 59] = [
+const COMMANDS: [&str; 64] = [
     "open_external",
     "app_view_origin",
+    "app_view_open",
+    "app_view_post",
+    "app_view_focus",
+    "app_view_close",
+    "app_view_reply",
     "auth_session",
     "auth_managed_server",
     "auth_discover",

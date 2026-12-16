@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "app-view",
+  "description": "Mini-app view window (src/app_view_window.rs): its trusted top document relays the sandbox proxy's messages to the host with app_view_reply, the only command granted. No core, event or window permission: the host checks the caller, its page, the mount generation and a rate limit before main hears anything.",
+  "webviews": ["app-view"],
+  "permissions": ["allow-app-view-reply"]
+}

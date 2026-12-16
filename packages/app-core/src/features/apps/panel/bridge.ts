@@ -10,6 +10,10 @@
  * The bridge is bound to one proxy document: it mints a session value when that document
  * reports ready, sends it there once with the view, and refuses every message that does
  * not carry it. A second "ready" from the frame is a new document, and ends the session.
+ *
+ * The proxy is reached through a `BridgeTransport`: a frame in this page (`frameTransport`,
+ * the web host), or the desktop's separate mini-app view window, whose trusted top
+ * document frames the proxy and relays its messages through the native host (#158).
  */
 
 import { SANDBOX_PROXY_READY, SANDBOX_RESOURCE_READY } from "@dewee/core";
@@ -39,13 +43,61 @@ export interface HostContext {
 
 export type Violation = "source" | "origin" | "session" | "size" | "rate" | "malformed" | "unknown-method" | "early";
 
-export interface BridgeOptions {
+/**
+ * How a bridge reaches its proxy. `listen` hands over every message the transport hears,
+ * with where it came from: only `"proxy"` (the proxy document's own window, at the sandbox
+ * origin) is taken; anything else is refused as that violation.
+ */
+export interface BridgeTransport {
+  /** Sends one message to the proxy; dropped if it is gone or holds another document. */
+  post(data: unknown): void;
+  /** Starts listening; returns the function that stops it. */
+  listen(handler: (data: unknown, from: "proxy" | "source" | "origin") => void): () => void;
+}
+
+/**
+ * A proxy in a frame of this page: messages are taken only from the frame's own window at
+ * the exact sandbox `origin`, and posted to that origin alone.
+ */
+export function frameTransport(host: Window, frame: () => Window | null, origin: string): BridgeTransport {
+  return {
+    // Addressed by exact origin: if the frame now holds anything else, the browser drops it.
+    post: (data) => frame()?.postMessage(data, origin),
+    listen(handler) {
+      const onMessage = (event: MessageEvent) => {
+        const proxy = frame();
+        if (!proxy || event.source !== proxy) return handler(event.data, "source");
+        if (event.origin !== origin) return handler(event.data, "origin");
+        handler(event.data, "proxy");
+      };
+      host.addEventListener("message", onMessage);
+      return () => host.removeEventListener("message", onMessage);
+    },
+  };
+}
+
+/** The proxy in a frame of this page. */
+interface FrameEndpoint {
   /** The window that receives the frame's messages (the host page). */
   host: Window;
   /** The proxy frame's own window, or null once it is gone. Messages from any other window are ignored. */
   frame(): Window | null;
   /** The sandbox origin that serves the proxy, compared as an exact string. */
   origin: string;
+  transport?: never;
+}
+
+/** The proxy behind another transport (the desktop's view window). */
+interface TransportEndpoint {
+  transport: BridgeTransport;
+  host?: never;
+  frame?: never;
+  origin?: never;
+}
+
+export type BridgeOptions = BridgeCommonOptions & (FrameEndpoint | TransportEndpoint);
+
+export interface BridgeCommonOptions {
   /** The view document and its frame title, sent once to the proxy that reports ready. */
   view: { html: string; title: string };
   hostContext(): HostContext;
@@ -156,16 +208,7 @@ function screenMessage(data: unknown, budget: number): "size" | "malformed" | nu
 }
 
 export function createAppBridge(options: BridgeOptions): AppBridge {
-  const {
-    host,
-    frame,
-    origin,
-    hostContext,
-    initTimeoutMs = 10_000,
-    maxMessageChars = 64_000,
-    maxPerSecond = 60,
-    now = () => Date.now(),
-  } = options;
+  const { hostContext, initTimeoutMs = 10_000, maxMessageChars = 64_000, maxPerSecond = 60, now = () => Date.now() } = options;
   // Set once, when the proxy document reports ready; the only proof a message comes from it.
   let session: string | null = null;
   let answeredInitialize = false;
@@ -173,11 +216,12 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
   let disposed = false;
   let windowStart = now();
   let windowCount = 0;
+  const transport = options.transport ?? frameTransport(options.host, options.frame, options.origin);
+  let stopListening: () => void = () => {};
 
   const send = (message: Record<string, unknown>) => {
     if (session === null) return;
-    // Addressed by exact origin: if the frame now holds anything else, the browser drops it.
-    frame()?.postMessage({ session, message: { jsonrpc: "2.0", ...message } }, origin);
+    transport.post({ session, message: { jsonrpc: "2.0", ...message } });
   };
   const refuse = (kind: Violation, method?: string) => options.onViolation?.(kind, method);
 
@@ -191,11 +235,9 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     options.onNavigated?.();
   }
 
-  function onMessage(event: MessageEvent) {
+  function onMessage(data: unknown, from: "proxy" | "source" | "origin") {
     if (disposed) return;
-    const proxy = frame();
-    if (!proxy || event.source !== proxy) return refuse("source");
-    if (event.origin !== origin) return refuse("origin");
+    if (from !== "proxy") return refuse(from);
     const t = now();
     if (t - windowStart >= 1000) {
       windowStart = t;
@@ -203,17 +245,17 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
     }
     windowCount += 1;
     if (windowCount > maxPerSecond) return refuse("rate");
-    const verdict = screenMessage(event.data, maxMessageChars);
+    const verdict = screenMessage(data, maxMessageChars);
     if (verdict) return refuse(verdict);
 
-    if (isProxyReady(event.data)) {
+    if (isProxyReady(data)) {
       if (session !== null) return navigated();
       session = (options.mintSession ?? mintSession)();
       send({ method: SANDBOX_RESOURCE_READY, params: { html: options.view.html, title: options.view.title } });
       return;
     }
     if (session === null) return refuse("early");
-    const envelope = event.data as Record<string, unknown> | null;
+    const envelope = data as Record<string, unknown> | null;
     if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) || envelope.session !== session) return refuse("session");
     if (envelope.stopped === "navigated") return navigated();
 
@@ -268,10 +310,10 @@ export function createAppBridge(options: BridgeOptions): AppBridge {
   function stop() {
     disposed = true;
     clearTimeout(timer);
-    host.removeEventListener("message", onMessage);
+    stopListening();
   }
 
-  host.addEventListener("message", onMessage);
+  stopListening = transport.listen(onMessage);
 
   return {
     get initialized() {

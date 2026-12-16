@@ -10,6 +10,7 @@ use tauri_plugin_opener::OpenerExt;
 
 mod app_menu;
 mod app_view_scheme;
+mod app_view_window;
 mod auth;
 mod auth_commands;
 mod browser;
@@ -213,6 +214,9 @@ pub fn run() {
             }
             // Before any page can report unsent work.
             app.manage(end_session::Unsent::default());
+            // The mini-app view window's egress proxy and mount; nothing starts until a
+            // view opens (src/app_view_window.rs).
+            app.manage(app_view_window::AppViews::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
             // Computer Use runs only under the signed-in session; a build that cannot sign
             // in shows it as unavailable.
@@ -234,12 +238,34 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
                 end_session::page_started(webview);
+                // A reloaded main page has lost the bridge to its view: close the view.
+                if webview.label() == MAIN_WINDOW {
+                    app_view_window::close_window(webview.app_handle());
+                }
+            }
+        })
+        // The view window never outlives the main window, and main hears when it goes.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                match window.label() {
+                    MAIN_WINDOW => app_view_window::close_window(window.app_handle()),
+                    app_view_window::LABEL => {
+                        app_view_window::window_destroyed(window.app_handle())
+                    }
+                    _ => {}
+                }
             }
         })
         .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)
+        .register_uri_scheme_protocol(app_view_window::HOST_SCHEME, app_view_scheme::serve_host)
         .invoke_handler(tauri::generate_handler![
             open_external,
             app_view_scheme::app_view_origin,
+            app_view_window::app_view_open,
+            app_view_window::app_view_post,
+            app_view_window::app_view_focus,
+            app_view_window::app_view_close,
+            app_view_window::app_view_reply,
             auth_commands::auth_session,
             auth_commands::auth_managed_server,
             auth_commands::auth_discover,
