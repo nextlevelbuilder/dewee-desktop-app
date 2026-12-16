@@ -72,6 +72,7 @@ export function ApprovalOutcome({
         <p className="s13" style={{ margin: 0 }}>
           <Chip tone={OUTCOME_CHIP[outcome.kind].tone}>{t(OUTCOME_CHIP[outcome.kind].label)}</Chip> {t(`outcome.${outcome.kind}`)}
           {outcome.kind === "refused" && <> {t(`refusedWhy.${outcome.reason}`)}</>}
+          {outcome.kind === "refused" && outcome.reason === "not-accepted" && <> {t(`notAcceptedNext.${variables.kind}`)}</>}
           {outcome.kind === "stale" && outcome.reason && <> {t(`staleWhy.${outcome.reason}`)}</>}
         </p>
       )}

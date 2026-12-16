@@ -76,11 +76,15 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   // the local flag covers a device that cannot store it.
   const [approveHeldHere, setApproveHeld] = useState(false);
   const approveHeld = useApproveHeld(approval.id) || approveHeldHere;
+  // Dewee refused this approve without a cause this app can act on, so the same approve would be
+  // refused again: once that answer is reviewed, only Deny is offered in this dialog. It is not kept
+  // on the device, since the answer does not say the refusal lasts; a later read decides again.
+  const [approveRefused, setApproveRefused] = useState(false);
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = (d: Decision) => {
     if (sending.current || busy) return;
-    if (d.kind === "approve" && approveHeld) return;
+    if (d.kind === "approve" && (approveHeld || approveRefused)) return;
     // The expiry timer can trail the clock slightly; never send an approval past its expiry.
     if (d.kind === "approve" && (approval.expired || (approval.expiresAt && approval.expiresAt.getTime() <= Date.now()))) return;
     sending.current = true;
@@ -89,6 +93,9 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   const reviewAgain = () => {
     if (settled) setDismissedAt(settled.at);
     if (settled?.outcome.kind === "prior-unknown") setApproveHeld(true);
+    if (settled?.variables.kind === "approve" && settled.outcome.kind === "refused" && settled.outcome.reason === "not-accepted") {
+      setApproveRefused(true);
+    }
     const latest = list.data?.find((a) => a.id === approval.id);
     if (latest) setApproval(latest);
     sending.current = false;
@@ -98,13 +105,15 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   };
   const approveBlock = approveHeld
     ? t("approveOffPriorUnknown")
-    : expired
-      ? t("approveDisabledExpired")
-      : !approval.command && !wf
-        ? t("commandHidden")
-        : !approval.canApprove
-          ? t("approveOffNotAllowed")
-          : null;
+    : approveRefused
+      ? t("approveOffNotAccepted")
+      : expired
+        ? t("approveDisabledExpired")
+        : !approval.command && !wf
+          ? t("commandHidden")
+          : !approval.canApprove
+            ? t("approveOffNotAllowed")
+            : null;
   const riskKey = RISK_LABEL[approval.riskClass];
   // The server's rule for a reason: required to deny, at most DECISION_REASON_MAX characters once trimmed.
   const trimmedReason = reason.trim();

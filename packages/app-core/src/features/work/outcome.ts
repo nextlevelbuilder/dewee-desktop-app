@@ -10,7 +10,13 @@ export type RefusalReason =
   /** The server would not take the request as asked. */
   | "invalid"
   /** This server does not offer the operation. */
-  | "unsupported";
+  | "unsupported"
+  /**
+   * Dewee answered that the request does not take this decision as sent, while it may still be
+   * waiting (409 `approval_conflict` with `not_accepted`, or with no reason this app knows). The
+   * answer names no cause, so sending the same decision again would be refused the same way.
+   */
+  | "not-accepted";
 
 /**
  * Why an approval no longer takes a decision, as the server said. `withdrawn`: the workflow run it
@@ -128,6 +134,8 @@ function approvalConflict(err: unknown): SideEffectOutcome | undefined {
     case "idempotency_key_reused":
       return { kind: "unknown" };
     default:
-      return { kind: "stale" };
+      // `not_accepted`, no reason (an older server) or one a host dropped as unknown (a newer
+      // server's code): a definite refusal, answered before anything ran, so never "try again".
+      return { kind: "refused", reason: "not-accepted" };
   }
 }
