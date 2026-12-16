@@ -53,8 +53,8 @@ mod linux {
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-        StackMode, Window, WindowClass, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, MapState,
+        PropMode, StackMode, Window, WindowClass, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
     };
     use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::protocol::Event;
@@ -206,6 +206,7 @@ mod linux {
                     .map_err(|e| e.to_string())?;
             }
             conn.flush().map_err(|e| e.to_string())?;
+            let root = conn.setup().roots[screen].root;
             let conn = Arc::new(conn);
             let got = Arc::new(Mutex::new(Vec::new()));
             let (c, g) = (Arc::clone(&conn), Arc::clone(&got));
@@ -224,9 +225,78 @@ mod linux {
                     }
                 }
             });
-            // Let the server map it.
+            // Let the server map it, then wait (bounded) until it is viewable and, for an
+            // application window under a window manager, listed as a managed client: a
+            // manager that has only just started may not have taken it on yet.
             std::thread::sleep(Duration::from_millis(300));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !Self::ready(&conn, root, window, !popup)? {
+                if Instant::now() >= deadline {
+                    return Err("the fixture window was not viewable and managed within 5 s".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Ok(Self { conn, window, got })
+        }
+
+        /// Whether `window` is viewable and, when `managed` and a window manager runs,
+        /// listed in the root's `_NET_CLIENT_LIST`.
+        fn ready(
+            conn: &RustConnection,
+            root: Window,
+            window: Window,
+            managed: bool,
+        ) -> Result<bool, String> {
+            let viewable = conn
+                .get_window_attributes(window)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .map_state
+                == MapState::VIEWABLE;
+            if !viewable || !managed {
+                return Ok(viewable);
+            }
+            let atom = |name: &[u8]| -> Result<u32, String> {
+                Ok(conn
+                    .intern_atom(false, name)
+                    .map_err(|e| e.to_string())?
+                    .reply()
+                    .map_err(|e| e.to_string())?
+                    .atom)
+            };
+            let wm = conn
+                .get_property(
+                    false,
+                    root,
+                    atom(b"_NET_SUPPORTING_WM_CHECK")?,
+                    AtomEnum::WINDOW,
+                    0,
+                    1,
+                )
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .value_len
+                > 0;
+            if !wm {
+                return Ok(true);
+            }
+            let listed = conn
+                .get_property(
+                    false,
+                    root,
+                    atom(b"_NET_CLIENT_LIST")?,
+                    AtomEnum::WINDOW,
+                    0,
+                    u32::MAX,
+                )
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .value32()
+                .is_some_and(|mut ids| ids.any(|id| id == window));
+            Ok(listed)
         }
 
         /// Takes the pointer and keyboard, as an open menu does, reporting events on this
@@ -679,12 +749,21 @@ mod linux {
                 != x11rb::NONE;
             Ok((wm, cm))
         };
-        Some(match check() {
+        // The window and compositing managers are started in the background just before
+        // this run, so give them a bounded time to claim their selections rather than
+        // judging the first look.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut result = check();
+        while !matches!(result, Ok((true, cm)) if cm || !compositor) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(250));
+            result = check();
+        }
+        Some(match result {
             Ok((true, cm)) if cm || !compositor => {
                 Outcome::Pass(format!("window manager running, compositing manager: {cm}"))
             }
             Ok((wm, cm)) => Outcome::Fail(format!(
-                "wanted {wanted}: window manager {wm}, compositing manager {cm}"
+                "wanted {wanted} (waited up to 15 s): window manager {wm}, compositing manager {cm}"
             )),
             Err(e) => Outcome::Fail(e),
         })
