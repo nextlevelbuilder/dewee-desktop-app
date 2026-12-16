@@ -1,4 +1,4 @@
-import { formatTime, formatVnd } from "@dewee/core";
+import { formatDateTime, formatVnd } from "@dewee/core";
 import { Button, Chip } from "@dewee/ui";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
@@ -57,7 +57,7 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
     : [
         approval.workflow ? tw(`kind.${approval.workflow.kind}`) : null,
         requester === "agent" ? tw("agent") : requester === "person" ? tw("requesterPerson") : null,
-        approval.createdAt ? t("askedAt", { time: formatTime(approval.createdAt, locale) }) : null,
+        approval.createdAt ? t("askedAt", { time: formatDateTime(approval.createdAt, locale) }) : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -71,7 +71,7 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
         <>
           {approval.expiresAt && (
             <Chip tone={expired ? "bad" : "warn"}>
-              {expired ? tw("expired") : tw("expires", { time: formatTime(approval.expiresAt, locale) })}
+              {expired ? tw("expired") : tw("expires", { time: formatDateTime(approval.expiresAt, locale) })}
             </Chip>
           )}
           {deciding && (

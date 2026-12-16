@@ -36,16 +36,17 @@ function renderCard(
   handlers: Record<string, FixtureHandler>,
   approvals: Availability = "live",
   withInbox = false,
+  { demo = false, locale = "en" }: { demo?: boolean; locale?: "en" | "vi" } = {},
 ) {
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-1", name: "Shop" });
   return render(
     <RuntimeProvider
       runtime={{
         platform: "web",
-        demo: false,
+        demo,
         transport: createFixtureTransport(handlers),
         capabilities: createCapabilities({ approvals }),
-        preferences: createPreferences(memoryStorage(), "en"),
+        preferences: createPreferences(memoryStorage(), locale),
         openExternal: () => {},
       }}
     >
@@ -90,6 +91,51 @@ describe("live approval card", () => {
     fireEvent.click(screen.getByRole("link", { name: "Review in Inbox" }));
     const opener = scopeOf({ user: { id: "me-1", name: "Duy" }, workspace: { id: "ws-1", name: "Shop" } });
     expect(JSON.parse(screen.getByTestId("location-state").textContent ?? "null")).toEqual(reviewLinkState(opener));
+  });
+
+  it("dates an expiry that is not today", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 9, 0));
+    try {
+      const expiresAt = new Date(2026, 11, 30, 2, 8).getTime();
+      renderCard(
+        { approvalId: "ap-1" },
+        { "exec.approval.list": () => ({ pending: [{ id: "ap-1", commandSummary: "Publish", expiresAt }] }) },
+      );
+      expect(await screen.findByText(/· 30 Dec, 02:08$/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dates an expiry that is not today in Vietnamese", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 9, 0));
+    try {
+      const expiresAt = new Date(2027, 0, 5, 2, 8).getTime();
+      renderCard(
+        { approvalId: "ap-1" },
+        { "exec.approval.list": () => ({ pending: [{ id: "ap-1", commandSummary: "Publish", expiresAt }] }) },
+        "live",
+        false,
+        { locale: "vi" },
+      );
+      expect(await screen.findByText(/· 02:08, 5 thg 1, 2027$/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dates the demo sample's expiry when it is not today", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 9, 0));
+    try {
+      const expiresAt = new Date(2026, 11, 30, 2, 8).getTime();
+      renderCard({ action: "Send quote", deciderId: "me-1", expiresAt }, {}, "live", false, { demo: true });
+      expect(screen.getByText("30 Dec, 02:08")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says the request is no longer pending when the server does not list it", async () => {
