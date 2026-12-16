@@ -83,6 +83,11 @@ export interface ReplyRun {
   files?: HistoryAttachment[];
   /** The agent rows with these words history held when the reply was streamed (`copyKey`). */
   held: string[];
+  /**
+   * The row (`copyKey`) the newest history read that matched this reply gave its run. A later read
+   * that no longer holds it has moved its window past this reply, so the reply is set aside.
+   */
+  copy?: string;
 }
 
 /** The files of one own message that history now holds, matched to it by its words. */
@@ -234,7 +239,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withReplyRuns(withSentFiles({ ...state, history: action.messages, historyRead: true, local }, retired), retired);
+      return withCopies(withReplyRuns(withSentFiles({ ...state, history: action.messages, historyRead: true, local }, retired), retired));
     }
     case "pin":
       return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
@@ -402,16 +407,57 @@ function agentCopies(history: ChatMessage[], text: string): string[] {
 }
 
 /**
+ * `state` with each remembered reply's `copy` brought up to date with the history just read: the
+ * row it matched now; none when it matched nothing although its last row is still there (that
+ * match no longer holds, say once the reply's own copy landed beside another reply's); unchanged
+ * when its last row is gone, since the window moved past it.
+ */
+function withCopies(state: ChatState): ChatState {
+  const runs = state.replyRuns;
+  if (!runs?.length) return state;
+  const matched = matchRuns(state.history, runs);
+  const keys = new Set(state.history.map(copyKey));
+  let changed = false;
+  const next = runs.map((run, r) => {
+    const at = matched.get(r);
+    const copy = at === undefined ? (run.copy && !keys.has(run.copy) ? run.copy : undefined) : copyKey(state.history[at] as ChatMessage);
+    if (copy === run.copy) return run;
+    changed = true;
+    const { copy: _last, ...rest } = run;
+    return copy ? { ...rest, copy } : rest;
+  });
+  return changed ? { ...state, replyRuns: next } : state;
+}
+
+/**
  * History with the run ids (and the files they delivered, where history does not list them) of
- * agent replies streamed on this device: each remembered run goes
- * to the newest agent copy of its words that has none yet and that history did not hold when
- * the reply was streamed, newest run first, so two replies with the same words keep their own
- * runs. History rows carry no run id and the stream names no stored message, so a copy is
- * matched by its words and by which rows are new since the reply was streamed. Rows are told
- * apart by id, not by counting, so a read whose window no longer holds an earlier reply with
- * the same words still finds this one. The match attaches nothing rather than guess:
+ * agent replies streamed on this device, on the rows `matchRuns` gives them.
+ */
+function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
+  if (!runs?.length) return history;
+  const out = [...history];
+  for (const [r, i] of matchRuns(history, runs)) {
+    const run = runs[r] as ReplyRun;
+    const h = out[i] as ChatMessage;
+    // A copy whose history row lists the files itself keeps that list.
+    const files = run.files?.length && !deliveredPaths(h).length ? { attachments: [...(h.attachments ?? []), ...run.files] } : {};
+    out[i] = { ...h, ...(run.runId ? { runId: run.runId } : {}), ...files };
+  }
+  return out;
+}
+
+/**
+ * The history row each remembered reply's run goes to, by the reply's index in `runs`: the
+ * newest agent copy of its words that has none yet and that history did not hold when the reply
+ * was streamed, newest run first, so two replies with the same words keep their own runs.
+ * History rows carry no run id and the stream names no stored message, so a copy is matched by
+ * its words and by which rows are new since the reply was streamed. Rows are told apart by id,
+ * not by counting, so a read whose window no longer holds an earlier reply with the same words
+ * still finds this one. The match attaches nothing rather than guess:
  * - A row history held when the reply was streamed is never its copy, so an earlier reply with
  *   the same words never gets its run.
+ * - A reply whose matched row (`copy`) this read no longer holds is set aside: its copy left the
+ *   window, so it takes no other row and does not count against the replies still in it.
  * - When more new copies of these words arrived than this device streamed replies with them,
  *   another reply with the same words (a room member's, another device's) landed too, and which
  *   copy is whose cannot be told: none of them gets a run id.
@@ -423,32 +469,31 @@ function agentCopies(history: ChatMessage[], text: string): string[] {
  *   lands and the copies outnumber the runs; if it never lands, for as long as this state lasts.
  *   Its steps are this person's own run's: the server shows only runs the person may see.
  */
-function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatMessage[] {
-  if (!runs?.length) return history;
-  const out = [...history];
+function matchRuns(history: ChatMessage[], runs: ReplyRun[]): Map<number, number> {
+  const keys = new Set(history.map(copyKey));
+  const live = runs.flatMap((run, r) => (run.copy && !keys.has(run.copy) ? [] : [r]));
+  const matched = new Map<number, number>();
   // Copies already given a reply's run or files: history rows carry neither of their own.
   const claimed = new Set<number>();
-  for (const run of [...runs].reverse()) {
-    const same = runs.filter((r) => r.words === run.words);
+  for (const r of [...live].reverse()) {
+    const run = runs[r] as ReplyRun;
+    const same = live.map((x) => runs[x] as ReplyRun).filter((x) => x.words === run.words);
     // Where the agent copies of these words sit in history, oldest first.
-    const copies = out.flatMap((h, i) => (h.author.kind === "agent" && sameWords(h.text) === run.words ? [i] : []));
+    const copies = history.flatMap((h, i) => (h.author.kind === "agent" && sameWords(h.text) === run.words ? [i] : []));
     // Copies new to at least one of these replies: more of them than replies means another landed.
-    const fresh = copies.filter((i) => same.some((r) => !r.held.includes(copyKey(out[i] as ChatMessage))));
+    const fresh = copies.filter((i) => same.some((x) => !x.held.includes(copyKey(history[i] as ChatMessage))));
     if (fresh.length > same.length) continue;
     for (const i of [...copies].reverse()) {
-      const h = out[i] as ChatMessage;
-      const key = copyKey(h);
+      const key = copyKey(history[i] as ChatMessage);
       if (claimed.has(i) || run.held.includes(key)) continue;
       // Fewer copies than replies: a copy another of these replies could own too is not told apart.
-      if (fresh.length < same.length && same.some((r) => r !== run && !r.held.includes(key))) continue;
-      // A copy whose history row lists the files itself keeps that list.
-      const files = run.files?.length && !deliveredPaths(h).length ? { attachments: [...(h.attachments ?? []), ...run.files] } : {};
-      out[i] = { ...h, ...(run.runId ? { runId: run.runId } : {}), ...files };
+      if (fresh.length < same.length && same.some((x) => x !== run && !x.held.includes(key))) continue;
+      matched.set(r, i);
       claimed.add(i);
       break;
     }
   }
-  return out;
+  return matched;
 }
 
 /**

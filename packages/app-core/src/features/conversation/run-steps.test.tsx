@@ -642,6 +642,66 @@ describe("a streamed reply's run id", () => {
     ]);
   });
 
+  it("keeps a later identical reply's run on its copy once history's window drops the earlier reply's copy", () => {
+    const a = read(stream("run-aaa", "Done.", opened([agentRow("m0", "Hi")])), [agentRow("m0", "Hi"), agentRow("m1", "Done.")]);
+    const b = read(stream("run-bbb", "Done.", a), [
+      agentRow("m0", "Hi"),
+      agentRow("m1", "Done."),
+      agentRow("m2", "Hi"),
+      agentRow("m3", "Done."),
+    ]);
+    expect(runs(b)).toEqual([
+      ["m0", undefined],
+      ["m1", "run-aaa"],
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+    ]);
+    // The window moves on past m1: run-aaa's copy left it, so m3 keeps its own run.
+    const shifted = read(b, [agentRow("m2", "Hi"), agentRow("m3", "Done.")]);
+    expect(runs(shifted)).toEqual([
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+    ]);
+    // A later identical reply from someone else still leaves both copies without a run.
+    expect(runs(read(shifted, [agentRow("m2", "Hi"), agentRow("m3", "Done."), agentRow("m4", "Done.")]))).toEqual([
+      ["m2", undefined],
+      ["m3", undefined],
+      ["m4", undefined],
+    ]);
+  });
+
+  it("never gives a reply whose copy left the window another row with its words", () => {
+    const a = read(stream("run-aaa", "Done."), [agentRow("m1", "Done.")]);
+    expect(runs(a)).toEqual([["m1", "run-aaa"]]);
+    // m1 slid out and another "Done." (not streamed here) is the only copy in the window.
+    expect(runs(read(a, [agentRow("m2", "Hi"), agentRow("m3", "Done.")]))).toEqual([
+      ["m2", undefined],
+      ["m3", undefined],
+    ]);
+  });
+
+  it("forgets a reply's earlier match once its own copy lands beside another, so that copy keeps its run after the other slides out", () => {
+    const streamed = stream(RUN, "Done.");
+    // Another "Done." lands first and looks like this reply's copy (the known limit).
+    const early = read(streamed, [agentRow("m1", "Done.")]);
+    expect(runs(early)).toEqual([["m1", RUN]]);
+    const both = read(early, [agentRow("m1", "Done."), agentRow("m2", "Done.")]);
+    expect(runs(both)).toEqual([
+      ["m1", undefined],
+      ["m2", undefined],
+    ]);
+    // m1 leaves the window: m2 is this reply's only new copy, as before.
+    expect(runs(read(both, [agentRow("m2", "Done.")]))).toEqual([["m2", RUN]]);
+  });
+
+  it("is forgotten on reload: a fresh state reads the same history with no run ids", () => {
+    const shown = read(stream("run-aaa", "Done."), [agentRow("m1", "Done.")]);
+    expect(runs(shown)).toEqual([["m1", "run-aaa"]]);
+    const reloaded = read(chatReducer(shown, { type: "reset" }), [agentRow("m1", "Done.")]);
+    expect(reloaded.replyRuns).toBeUndefined();
+    expect(runs(reloaded)).toEqual([["m1", undefined]]);
+  });
+
   it("gives a stopped reply that was never stored no copy, nor a later identical reply's copy it could own too", () => {
     const base = opened([agentRow("m0", "Done.")]);
     // Stopped before it was stored: its run is remembered, its copy never comes.
