@@ -92,11 +92,12 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /**
  * A loopback HTTP server that records every request; `/hang*` paths are never answered.
- * It counts requests, not connections: a navigation the browser refuses can still open a
- * TCP connection (and resolve a name) without sending a request, so the checks built on
- * it (the navigation checks and "no frame fetch, subresource load or navigation reached
- * the sink") prove that no HTTP request was sent, not that no connection was opened.
- * Connections and UDP are counted by `startEgressSink`.
+ * It counts requests, not connections, so the checks built on it ("no frame fetch,
+ * subresource load or navigation reached the sink") prove only that no HTTP request was
+ * sent. A navigation the browser refuses can still open a TCP connection (and resolve a
+ * name) without sending a request, so the navigation probes target their own
+ * `startEgressSink`, which counts connections and UDP packets. Name lookups are counted
+ * by neither.
  */
 function startSink() {
   const hits = [];
