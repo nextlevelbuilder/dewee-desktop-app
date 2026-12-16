@@ -77,9 +77,11 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   const [approveHeldHere, setApproveHeld] = useState(false);
   const approveHeld = useApproveHeld(approval.id) || approveHeldHere;
   // Dewee refused this approve without a cause this app can act on, so the same approve would be
-  // refused again: once that answer is reviewed, only Deny is offered in this dialog. It is not kept
-  // on the device, since the answer does not say the refusal lasts; a later read decides again.
-  const [approveRefused, setApproveRefused] = useState(false);
+  // refused again: once that answer is reviewed, only Deny is offered in this dialog for the command
+  // it was refused on. It is not kept on the device, since the answer does not say the refusal
+  // lasts; a later read decides again, and a changed command is a new decision.
+  const [refusedHash, setRefusedHash] = useState<string | undefined>(undefined);
+  const approveRefused = refusedHash !== undefined && refusedHash === approval.commandHash;
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = (d: Decision) => {
@@ -94,7 +96,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
     if (settled) setDismissedAt(settled.at);
     if (settled?.outcome.kind === "prior-unknown") setApproveHeld(true);
     if (settled?.variables.kind === "approve" && settled.outcome.kind === "refused" && settled.outcome.reason === "not-accepted") {
-      setApproveRefused(true);
+      setRefusedHash(settled.variables.commandHash);
     }
     const latest = list.data?.find((a) => a.id === approval.id);
     if (latest) setApproval(latest);

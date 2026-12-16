@@ -287,6 +287,36 @@ describe("approval detail for deciders and requesters", () => {
     ]);
   });
 
+  it("blocks only the refused command after a not_accepted approve: a changed command can be approved", async () => {
+    const changed = { ...APPROVAL, command: "python send_quote.py --quote 143", commandHash: "sha256:quote-143" };
+    let current = APPROVAL;
+    const approve = vi.fn((params: unknown) => {
+      if ((params as { commandHash: string }).commandHash === APPROVAL.commandHash) {
+        current = changed;
+        throw new RpcError({
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relayCode: "approval_conflict", reason: "not_accepted" },
+        });
+      }
+      return { resolved: true, approval: { ...changed, status: "approved" } };
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [current] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Dewee didn't accept this decision for this request/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
+    expect(await within(dialog).findByText(changed.command, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/so this app won't send it again/)).toBeNull();
+    approveOnce();
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+    expect(approve.mock.calls.map(([p]) => (p as { commandHash: string }).commandHash)).toEqual([
+      APPROVAL.commandHash,
+      changed.commandHash,
+    ]);
+  });
+
   it("says authority was taken away when the server refuses a decider's decision", async () => {
     const approve = vi.fn(() => {
       throw new RpcError({ code: "PERMISSION_DENIED", message: "", details: { relayCode: "workspace_approvals_forbidden" } });
