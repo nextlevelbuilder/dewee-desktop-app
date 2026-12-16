@@ -21,6 +21,7 @@ import { useSession } from "../../shell/session";
 import { type SignInAdapter, SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { type ChatState, chatReducer, initialChatState, type RunState } from "./chat-reducer";
+import { scopeOf } from "./scope";
 import { discardUnsettled } from "./unsettled";
 import {
   type ChatTarget,
@@ -956,4 +957,56 @@ describe("how a run in flight ends for a page that re-attached to it", () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+
+  const switches = [
+    ["workspace", () => useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "ws-b", name: "B" })],
+    ["account", () => useSession.getState().setSession({ id: "other", name: "Lan" }, null)],
+  ] as const;
+  /** The owner the harness starts under, before any switch. */
+  const startScope = () => scopeOf({ user: { id: "me", name: "Duy" }, workspace: null });
+
+  it.each(switches)(
+    "stops following the previous owner's run once the %s changes, and asks only for the new one",
+    async (_name, change) => {
+      const before = startScope();
+      const asked: string[] = [];
+      const status = vi.fn(() => {
+        const scope = scopeOf(useSession.getState());
+        asked.push(scope);
+        return scope === before ? RUNNING : IDLE;
+      });
+      const send = vi.fn(() => ({ runId: "x" }));
+      const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+      await advance(0);
+      expect(result.current.run).toMatchObject({ runId: "r1", status: "running", resumed: true });
+      act(change);
+      await advance(0);
+      // The run belongs to the previous owner: it is not shown, and its follow-up reads never go out.
+      expect(result.current.run).toBeNull();
+      await advance(RUN_RECHECK_MAX_MS * 3);
+      expect(asked.filter((s) => s === before)).toHaveLength(1);
+      expect(asked.filter((s) => s !== before)).toHaveLength(1);
+      expect(result.current.run).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(switches)("ignores a running answer asked before the %s changed that arrives after it", async (_name, change) => {
+    const before = startScope();
+    let release: (v: unknown) => void = () => {};
+    const status = vi.fn(() => (scopeOf(useSession.getState()) === before ? new Promise((resolve) => (release = resolve)) : IDLE));
+    // A transport that cannot cancel: the late answer still arrives.
+    const deaf = (t: Transport): Transport => ({ ...t, request: (m, p, o) => t.request(m, p, { ...o, signal: undefined }) });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status }, LIVE, target, deaf);
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(1);
+    act(change);
+    await advance(0);
+    await act(async () => release(RUNNING));
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(result.current.run).toBeNull();
+    expect(status).toHaveBeenCalledTimes(2);
+  });
 });
