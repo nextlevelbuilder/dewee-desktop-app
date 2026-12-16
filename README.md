@@ -23,17 +23,19 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 
 ## Download and install
 
-Desktop installers are attached to each release on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases). Stable releases are tagged `vX.Y.Z`; `-rc.N` tags are public betas and `-beta.N` tags are internal builds. See [release channels](docs/RELEASE-CHANNELS.md) for what each channel ships. Dewee Chat runs in the browser and needs no download; the web build attached to a release (`dewee-chat-web-*.tar.gz`) is for deployments.
+Desktop installers are attached to each release on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases). Stable releases are tagged `vX.Y.Z`; `-rc.N` tags are public betas and `-beta.N` tags are internal builds. See [release channels](docs/RELEASE-CHANNELS.md) for what each channel ships. Dewee Chat at chat.dewee.sh is the browser client and needs no download, but sign-in there is still switched off in production; whether it is switched on for v0.1.0 is an open decision in [#411](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/411). The web build attached to a release (`dewee-chat-web-*.tar.gz`) is for deployments.
+
+Computer Use is planned and off by default: it needs a server switch that is on only in staging, plus your consent on the device (see [Computer Use](docs/COMPUTER-USE.md)). The Computer Use notes below say what it will need where it ships.
 
 | OS | File | Requirements | Signing |
 | --- | --- | --- | --- |
-| macOS | `Dewee_<version>_universal.dmg` | Apple silicon or Intel. The app declares macOS 10.13 as its minimum (the Tauri default; the repository sets none), and releases are built on a macOS 15 runner; older versions are not tested. Computer Use captures the screen only on macOS 14 or later. | Signed with a Developer ID and notarized; the release fails if Gatekeeper rejects the app or the disk image. |
-| Windows | `Dewee_<version>_x64-setup.exe` (recommended), or `.msi` on stable releases | 64-bit Windows with the Microsoft Edge WebView2 runtime. If WebView2 is missing, the installer downloads it, which needs an internet connection. | Authenticode-signed (SSL.com). |
-| Linux | `.AppImage`, `.deb` or `.rpm` (x86_64) | Built on Ubuntu 22.04; needs WebKitGTK 4.1. Computer Use needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later); on older systems the rest of the app works. | Not signed in a way the OS checks. The `.sig` files are update signatures for the in-app updater, not package signatures. |
+| macOS | `Dewee_<version>_universal.dmg` | Apple silicon or Intel. The app declares macOS 10.13 as its minimum (the Tauri default; the repository sets none), and releases are built on a macOS 15 runner; older versions are not tested. Computer Use, when available, captures the screen only on macOS 14 or later. | Signed with a Developer ID and notarized; the release fails if Gatekeeper rejects the app or the disk image. |
+| Windows | `Dewee_<version>_x64-setup.exe` (recommended), or `.msi` on stable releases | 64-bit Windows with the Microsoft Edge WebView2 runtime. If WebView2 is missing, the installer downloads it, which needs an internet connection. Computer Use is not available on Windows: Windows builds ship no device broker. | Authenticode-signed (SSL.com) on public betas and stable releases; internal beta builds are unsigned. |
+| Linux | `.AppImage`, `.deb` or `.rpm` (x86_64) | Built on Ubuntu 22.04; needs WebKitGTK 4.1 and a running Secret Service (GNOME Keyring or KWallet), without which sign-in is refused ([desktop sign-in](docs/DESKTOP-SIGN-IN.md)). Some minimal desktops and window managers do not start one; install and start GNOME Keyring or KWallet first. Computer Use, when available, needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later); on older systems the rest of the app works. | Not signed in a way the OS checks. The `.sig` files are update signatures for the in-app updater, not package signatures. |
 
 What to expect when installing:
 
-- **macOS:** open the disk image and drag Dewee to Applications. Because the app is notarized, macOS opens it after the usual confirmation for apps downloaded from the internet. Computer Use needs Screen Recording and Accessibility, which you grant in System Settings.
+- **macOS:** open the disk image and drag Dewee to Applications. Because the app is notarized, macOS opens it after the usual confirmation for apps downloaded from the internet. When Computer Use is available, it needs Screen Recording and Accessibility, which you grant in System Settings.
 - **Windows:** the setup installer installs for the current user and needs no administrator rights. Microsoft SmartScreen can still warn about a signed installer that few people have downloaded yet. Check that the publisher shown is the one you expect before you choose **Run anyway**. The `.msi` (stable only) installs for every user of the machine, and is meant for managed deployment.
 - **Linux:** install the `.deb` or `.rpm` with your package manager (for example `sudo apt install ./Dewee_<version>_amd64.deb`), or make the AppImage executable and run it.
 
@@ -41,15 +43,15 @@ Public betas (`-rc.N`) use the same app identity as stable, so they install over
 
 ### Updates
 
-The desktop app checks for updates about 20 seconds after launch and from Settings, downloads in the background, verifies the update signature, and installs only when you choose **Restart to update**. A build only follows its own channel. Details: [release channels](docs/RELEASE-CHANNELS.md#updates).
+The desktop app checks for updates about 20 seconds after launch and from Settings, downloads in the background, verifies the update signature, and installs only when you choose **Restart to update**. A build follows its own channel, with one exception: each stable release is also published to the public beta channel when it is newer than the latest public beta, so public beta (`-rc.N`) installs move on to stable. Details: [release channels](docs/RELEASE-CHANNELS.md#updates).
 
 - **macOS** and the **Windows setup installer** update themselves.
 - **Linux AppImage** updates itself. **`.deb` and `.rpm`** installs do not: download the newer package from the Releases page and install it with your package manager. There is no package repository yet.
-- **Windows `.msi`:** in-app updates use the setup installer, and updating an MSI install from inside the app has not been verified. Update an MSI install by installing the newer MSI.
+- **Windows `.msi`:** do not use **Restart to update**. The app still offers it, but the update it installs is the per-user setup installer, and running that over an MSI install has not been verified; it may add a second, per-user copy beside the MSI one. Update an MSI install by installing the newer MSI.
 
 ### Uninstall
 
-Sign out before uninstalling (**Sign out**, or **Sign out and remove** for other saved accounts), so the saved sign-in is revoked and deleted from the OS secure store (macOS Keychain, Windows Credential Manager or Linux Secret Service).
+Sign out of each account before uninstalling (**Sign out of this account** in Settings), so the saved sign-in is revoked and deleted from the OS secure store (macOS Keychain, Windows Credential Manager or Linux Secret Service). If the sign-in screen lists an account whose server your organization no longer allows, remove it there with **Sign out and remove**.
 
 - **macOS:** quit Dewee and move it from Applications to the Trash.
 - **Windows:** Settings → Apps → Installed apps → Dewee → Uninstall.
