@@ -326,7 +326,8 @@ jobs:
         # are capacity-constrained and often never start a job.
         os: [ubuntu-latest, ubuntu-24.04, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The Intel image builds both macOS halves; a cold cache there took about 12 minutes.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 20 }}
     defaults:
       run:
         shell: bash
