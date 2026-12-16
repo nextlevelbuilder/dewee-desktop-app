@@ -1,4 +1,4 @@
-import { type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
+import { APPROVAL_CONFLICT_REASONS, type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { readFailure, UnreadableReplyError } from "../../shared/read-failure";
 import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./board";
@@ -317,6 +317,29 @@ describe("side-effect outcomes", () => {
     for (const code of ["SOMETHING_NEW", "ALREADY_EXISTS", "IDEMPOTENCY_IN_PROGRESS", "CHALLENGE_REQUIRED"]) {
       expect(outcome(rpc(code, true)).kind, code).toBe("unknown");
     }
+  });
+
+  it("maps every decision conflict reason a host passes on, and treats any other as a refusal, never stale", () => {
+    const conflict = (reason?: string, relayCode = "approval_conflict") =>
+      outcome(new RpcError({ code: "FAILED_PRECONDITION", message: "", details: reason ? { relayCode, reason } : { relayCode } }));
+    const expected: Record<string, SideEffectOutcome> = {
+      already_decided: { kind: "stale", reason: "decided" },
+      command_changed: { kind: "stale", reason: "changed" },
+      approve_not_allowed: { kind: "refused", reason: "invalid" },
+      idempotency_key_reused: { kind: "unknown" },
+      confirmation_not_applicable: { kind: "refused", reason: "invalid" },
+      approval_prior_outcome_unknown: { kind: "prior-unknown" },
+      not_accepted: { kind: "refused", reason: "not-accepted" },
+      expired: { kind: "stale", reason: "expired" },
+      approval_run_not_waiting: { kind: "stale", reason: "withdrawn" },
+    };
+    // A code added to the hosts' list must get its own mapping here, not fall to the generic refusal.
+    expect(new Set(Object.keys(expected))).toEqual(APPROVAL_CONFLICT_REASONS);
+    for (const [reason, want] of Object.entries(expected)) expect(conflict(reason), reason).toEqual(want);
+    // An older server sends no reason; a host drops a newer code it does not know.
+    expect(conflict()).toEqual({ kind: "refused", reason: "not-accepted" });
+    expect(conflict("publish_requester_cannot_decide")).toEqual({ kind: "refused", reason: "not-accepted" });
+    expect(conflict(undefined, "approval_expired")).toEqual({ kind: "stale", reason: "expired" });
   });
 
   it("confirms a stop only when the server reports the task stopped", () => {
