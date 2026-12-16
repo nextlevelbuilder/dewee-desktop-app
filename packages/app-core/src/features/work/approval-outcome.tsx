@@ -46,6 +46,15 @@ export function ApprovalOutcome({
   // Not found with no reason given, yet the re-checked list still shows it waiting: the server
   // applied nothing, so this is not an out-of-date request and says so.
   const notRecorded = outcome.kind === "stale" && !outcome.reason && canReviewAgain;
+  // Not accepted, yet the re-checked list no longer shows it waiting: it was decided, expired or
+  // withdrawn meanwhile, so it is explained as out of date and no next decision is offered.
+  const goneAfterRefusal =
+    outcome.kind === "refused" &&
+    outcome.reason === "not-accepted" &&
+    list.data !== undefined &&
+    list.fetchStatus === "idle" &&
+    !list.isError &&
+    !stillPending;
   return (
     <div role="status" className="col" style={{ gap: 10 }}>
       {outcome.kind === "confirmed" ? (
@@ -63,6 +72,10 @@ export function ApprovalOutcome({
             {outcome.notApplied ? t("outcome.notApplied") : t("outcome.unknown")}{" "}
             {stillPending ? t("outcome.stillPending") : t("outcome.notPending")}
           </Recheck>
+        </p>
+      ) : goneAfterRefusal ? (
+        <p className="s13" style={{ margin: 0 }}>
+          <Chip tone={OUTCOME_CHIP.stale.tone}>{t(OUTCOME_CHIP.stale.label)}</Chip> {t("outcome.stale")}
         </p>
       ) : notRecorded ? (
         <p className="s13" style={{ margin: 0 }}>

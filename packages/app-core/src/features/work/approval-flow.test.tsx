@@ -223,6 +223,26 @@ describe("approval detail for deciders and requesters", () => {
     expect(approve).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { name: "not_accepted", details: { relayCode: "approval_conflict", reason: "not_accepted" } },
+    { name: "no known reason", details: { relayCode: "approval_conflict" } },
+  ])("explains a refused approve on a request the re-check no longer shows as out of date ($name)", async ({ details }) => {
+    let pending = [APPROVAL];
+    const approve = vi.fn(() => {
+      pending = [];
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/can't find this request for you any more/)).toBeTruthy();
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screen.queryByText("Blocked")).toBeNull();
+    expect(screen.queryByText(/You can still deny it/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review again" })).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
   it("does not offer Deny as the next step after a refused deny", async () => {
     const deny = vi.fn(() => {
       throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict", reason: "not_accepted" } });
