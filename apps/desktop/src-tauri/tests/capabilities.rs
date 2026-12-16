@@ -1,5 +1,6 @@
 //! Every capability the app is built with applies to the main webview and the app's
-//! bundled content only.
+//! bundled content only, except one: the mini-app view window's webview (`app-view`) may
+//! be granted its reply command and nothing else.
 //!
 //! Capabilities name the main webview by its label (`webviews`), the field Tauri
 //! recommends for fine-grained access control, and carry no `windows` or `remote` entry.
@@ -15,10 +16,15 @@ use std::path::{Path, PathBuf};
 /// The mini-app view scheme (`app_view_scheme::SCHEME`); no capability may name it.
 const VIEW_SCHEME: &str = "dewee-app";
 
-/// Labels of the windows the app may build in code. None today: the only window is the
-/// one in `tauri.conf.json`. Each window built in code, the lane-4 window included, needs
-/// its own reviewed entry here.
-const CODE_WINDOW_LABELS: &[&str] = &[];
+/// Labels of the windows the app may build in code. Each needs its own reviewed entry here.
+/// - `app-view`: the mini-app view window (`src/app_view_window.rs`), a separate WebView2
+///   environment behind a deny-all egress proxy, granted only `allow-app-view-reply`
+///   (`VIEW_WINDOW_PERMISSIONS`).
+const CODE_WINDOW_LABELS: &[&str] = &["app-view"];
+
+/// The mini-app view window's label, and the only permissions a capability may grant it.
+const VIEW_WINDOW: &str = "app-view";
+const VIEW_WINDOW_PERMISSIONS: &[&str] = &["allow-app-view-reply"];
 
 fn manifest_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -105,7 +111,16 @@ fn check_capability(capability: &Value, main_label: &str) -> Result<(), String> 
     {
         return Err(format!("`webviews` uses the wildcard {pattern:?}"));
     }
-    if webviews != &[json!(main_label)] {
+    if webviews == &[json!(VIEW_WINDOW)] {
+        // The view window: its reply command and nothing else.
+        let permissions = object.get("permissions").and_then(Value::as_array);
+        let expected: Vec<Value> = VIEW_WINDOW_PERMISSIONS.iter().map(|p| json!(p)).collect();
+        if permissions != Some(&expected) {
+            return Err(format!(
+                "the {VIEW_WINDOW} webview may be granted {VIEW_WINDOW_PERMISSIONS:?} only"
+            ));
+        }
+    } else if webviews != &[json!(main_label)] {
         return Err(format!("`webviews` is {webviews:?}, not [{main_label:?}]"));
     }
     if capability
@@ -119,7 +134,7 @@ fn check_capability(capability: &Value, main_label: &str) -> Result<(), String> 
 }
 
 #[test]
-fn every_capability_applies_to_the_main_webview_only() {
+fn every_capability_applies_to_the_main_webview_or_grants_the_view_window_its_reply_only() {
     let main = main_label();
     let dir = manifest_dir().join("capabilities");
     let mut checked = 0;
@@ -446,6 +461,28 @@ fn a_capability_must_name_only_the_main_webview() {
     let wrapped = json!({ "capabilities": [ok] });
     assert!(check_capability(&wrapped, "main").is_err());
     assert!(check_capability(&json!([ok]), "main").is_err());
+}
+
+#[test]
+fn the_view_window_may_hold_its_reply_command_only() {
+    let reply = json!({ "identifier": "x", "webviews": ["app-view"], "permissions": ["allow-app-view-reply"] });
+    assert_eq!(check_capability(&reply, "main"), Ok(()));
+    for permissions in [
+        json!([]),
+        json!(["allow-app-view-reply", "core:default"]),
+        json!(["core:event:allow-listen"]),
+        json!(["allow-auth-session"]),
+        json!(["allow-app-view-open"]),
+    ] {
+        let capability =
+            json!({ "identifier": "x", "webviews": ["app-view"], "permissions": permissions });
+        assert!(
+            check_capability(&capability, "main").is_err(),
+            "{permissions}"
+        );
+    }
+    let both = json!({ "identifier": "x", "webviews": ["main", "app-view"], "permissions": ["allow-app-view-reply"] });
+    assert!(check_capability(&both, "main").is_err());
 }
 
 #[test]

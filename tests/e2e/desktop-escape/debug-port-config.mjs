@@ -1,5 +1,10 @@
 // Prints a Tauri config overlay for the escape test's own build: the app's main window,
-// unchanged, plus a loopback DevTools port in its WebView2 arguments.
+// unchanged, plus a loopback DevTools port in its WebView2 arguments, and the test build's
+// own identity, so both windows' WebView2 data folders are throwaway folders that hold
+// nothing of an installed Dewee (run.mjs removes them before and after a run). The
+// mini-app view window's port is compiled in from DEWEE_APP_VIEW_DEBUG_PORT instead
+// (src-tauri/src/app_view_window.rs, debug builds only): that window builds its own
+// WebView2 arguments, and a WEBVIEW2_* variable would replace them.
 //
 // Some WebView2 runtimes ignore WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS when the app passes
 // its own arguments, as Tauri always does; the hosted Windows runner's does. Building the
@@ -32,7 +37,10 @@ if (windows[0].additionalBrowserArgs !== undefined) {
 
 // Setting the arguments replaces wry's defaults, so they are restated first.
 const defaults = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+// Must match TEST_IDENTIFIER in run.mjs.
+const identifier = "sh.dewee.desktop.escape-test";
 const overlay = {
+  identifier,
   app: {
     windows: [{ ...windows[0], additionalBrowserArgs: `${defaults} --remote-debugging-port=${port} --remote-debugging-address=127.0.0.1` }],
   },
