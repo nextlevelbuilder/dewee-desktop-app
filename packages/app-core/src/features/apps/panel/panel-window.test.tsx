@@ -115,6 +115,55 @@ describe("mini-app panel with the desktop view window", () => {
     expect(host.close).toHaveBeenCalledWith(7);
   });
 
+  it("stops and closes the window when it is not ready within 20 s, and ignores a late ready", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, notify } = fakeWindowHost();
+      showPanel({ platform: "desktop", appViewWindow: host });
+      // Not vi.waitFor: under fake timers it advances the clock while it waits.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(host.open).toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(19_999);
+      });
+      expect(screen.getByText("Opening Lịch in its own window…")).toBeTruthy();
+      expect(host.close).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByText("Lịch stopped")).toBeTruthy();
+      expect(screen.getByText("It didn't start in time, so Dewee closed it. Nothing was changed.")).toBeTruthy();
+      expect(host.close).toHaveBeenCalledWith(7);
+      // The window passing its check after the panel gave up changes nothing.
+      await notify({ generation: 7, kind: "ready" });
+      expect(screen.queryByText("Lịch is open in its own window")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not time out a window that became ready in time", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, notify } = fakeWindowHost();
+      showPanel({ platform: "desktop", appViewWindow: host });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(19_000);
+      });
+      expect(host.open).toHaveBeenCalled();
+      await notify({ generation: 7, kind: "ready" });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(screen.getByText("Lịch is open in its own window")).toBeTruthy();
+      expect(host.close).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("closes the window and stops listening when the panel goes away", async () => {
     const { host, notify, listeners } = fakeWindowHost();
     const { unmount } = showPanel({ platform: "desktop", appViewWindow: host });
