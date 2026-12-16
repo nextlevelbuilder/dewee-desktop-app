@@ -442,7 +442,10 @@ jobs:
           # The release builds the Linux broker on stock Ubuntu 24.04.
           - os: ubuntu-24.04
             triples: ""
-          - os: macos-latest
+          # The release builds the macOS app on the Intel image, because hosted arm64
+          # macOS runners are capacity-constrained and often never start a job. The Intel
+          # image cross-builds both triples.
+          - os: macos-15-intel
             triples: aarch64-apple-darwin x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
