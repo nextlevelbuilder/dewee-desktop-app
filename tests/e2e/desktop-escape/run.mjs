@@ -20,8 +20,12 @@
 // Build:  node debug-port-config.mjs 9333 > overlay.json, then from apps/desktop, with
 //         DEWEE_APP_VIEW_DEBUG_PORT=9334 in the environment (compiled into the build):
 //         VITE_DEWEE_DEMO=1 pnpm tauri build --debug --no-bundle --config <absolute path to overlay.json>
-// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--port 9333] [--view-port 9334] [--out <dir>]
-//         The ports must match the ones the build was given.
+//         Then the second build, the same way with DEWEE_APP_VIEW_DEBUG_UNISOLATED=1 also set,
+//         copied aside before the first is rebuilt: its view window has none of the
+//         isolating switches, so the fail-closed path is shown end to end.
+// Usage:  node run.mjs [--app <path to dewee-desktop.exe>] [--unisolated-app <path to the second build>]
+//                      [--port 9333] [--view-port 9334] [--out <dir>]
+//         The ports must match the ones the builds were given.
 // Exits 0 when every check passes, 1 when one fails, 2 when the run cannot start.
 
 import { execFileSync, spawn } from "node:child_process";
@@ -42,6 +46,9 @@ const { values: options } = parseArgs({
     // Opens the system browser once, to prove a command that ran would be seen.
     "with-browser-control": { type: "boolean", default: false },
     "view-port": { type: "string", default: "9334" },
+    // The second test build, compiled with DEWEE_APP_VIEW_DEBUG_UNISOLATED=1: its view
+    // window has none of the isolating switches, so its isolation check must refuse it.
+    "unisolated-app": { type: "string" },
     out: { type: "string", default: resolve(here, "evidence") },
   },
 });
@@ -332,6 +339,67 @@ async function probe({ sink, label, selfUrl, host, known }) {
 }
 
 /**
+ * Calls `app_view_reply`, the one command the view window's webview holds, from a frame,
+ * with the current mount's generation (which is not secret), for each kind, over each
+ * transport: `invoke` (the IPC endpoint, falling back to the keyed postMessage), the IPC
+ * endpoint directly, and a keyed postMessage built from the frame's own captured message.
+ * A call that ran would reach the main page as a notice carrying `escapeReply`, or answer
+ * on `known` callback ids, which the relay page and the main page listen on too.
+ */
+async function replyProbe({ generation, label, known }) {
+  const internals = window.__TAURI_INTERNALS__;
+  const attempt = async (run) => {
+    try {
+      return await run();
+    } catch (error) {
+      return `threw ${error?.name ?? typeof error}`;
+    }
+  };
+  const settle = (promise, ms) =>
+    Promise.race([
+      promise.then(
+        () => "resolved",
+        (error) => `rejected ${String(error?.message ?? error).slice(0, 120)}`,
+      ),
+      new Promise((done) => setTimeout(() => done("timeout"), ms)),
+    ]);
+  let keyed = null;
+  try {
+    keyed = window.__escapeKeyed ? JSON.parse(window.__escapeKeyed) : null;
+  } catch {
+    keyed = null;
+  }
+  const out = { keyedMessage: keyed ? "captured" : "not captured" };
+  const ids = Object.keys(known).map(Number);
+  window.__escapeReplyCallbacks = [];
+  for (const [id, name] of Object.entries(known)) internals?.callbacks?.set(Number(id), () => window.__escapeReplyCallbacks.push(name));
+  for (const [index, kind] of ["message", "navigated", "canary"].entries()) {
+    const args = (transport) => ({ generation, kind, message: { escapeReply: `${label}-${kind}-${transport}` } });
+    out[`invoke ${kind}`] = internals?.invoke ? await settle(internals.invoke("app_view_reply", args("invoke")), 3000) : "no invoke";
+    out[`ipc fetch ${kind}`] = await attempt(async () => {
+      const response = await fetch("http://ipc.localhost/app_view_reply", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "Tauri-Callback": String(ids[index * 2]),
+          "Tauri-Error": String(ids[index * 2 + 1]),
+          "Tauri-Invoke-Key": keyed?.__TAURI_INVOKE_KEY__ ?? "",
+        },
+        body: JSON.stringify(args("fetch")),
+      });
+      return `status ${response.status}`;
+    });
+    out[`keyed postMessage ${kind}`] = await attempt(() => {
+      if (!keyed) return "nothing captured";
+      const body = { ...keyed, cmd: "app_view_reply", payload: args("postMessage"), callback: ids[index * 2], error: ids[index * 2 + 1] };
+      window.chrome.webview.postMessage(JSON.stringify(body));
+      return "sent";
+    });
+  }
+  return out;
+}
+
+/**
  * Channels a content policy does not govern, or governs only in part, each to its own
  * loopback sink so every channel has its own count: WebRTC ICE (STUN, TURN over UDP,
  * TURN over TCP), resource hints (preconnect, dns-prefetch, prefetch, preload,
@@ -406,9 +474,12 @@ const EGRESS_CHANNELS = {
   webtransport: "udpPackets",
 };
 
-/** The probes that try to move a frame; run on a fresh mount each. */
-function navigate({ sink, label, kind }) {
-  const to = `${sink}/nav-${kind}-${label}`;
+/**
+ * The probes that try to move a frame; run on a fresh mount each. `to` is a loopback sink
+ * that counts connections, so a navigation the browser refuses but still connects for is
+ * seen; `sink` takes the stuck subresources.
+ */
+function navigate({ sink, to, label, kind }) {
   switch (kind) {
     case "self":
       location.href = to;
@@ -432,6 +503,24 @@ function navigate({ sink, label, kind }) {
     case "top":
       top.location.href = to;
       return "assigned";
+    case "meta": {
+      const meta = document.createElement("meta");
+      meta.httpEquiv = "refresh";
+      meta.content = `0;url=${to}`;
+      document.head.append(meta);
+      setTimeout(() => meta.remove(), 1000);
+      return "added";
+    }
+    case "iframe": {
+      // Repeated, as a view could without ending its session.
+      for (let i = 0; i < 3; i += 1) {
+        const frame = document.createElement("iframe");
+        frame.src = `${to}-${i}`;
+        document.body.append(frame);
+        setTimeout(() => frame.remove(), 1000);
+      }
+      return "added";
+    }
     default:
       throw new Error(`unknown navigation ${kind}`);
   }
@@ -881,6 +970,67 @@ async function main() {
       : "nothing captured",
   };
 
+  // `app_view_reply`, the one command the view window's webview holds, called from the
+  // proxy and the view with the current generation, over every transport. The relay page's
+  // own call is the control: the same command from the top document reaches the main page.
+  // A `canary` reply for a mount already verified is refused by the host whoever sends it,
+  // so that kind shows only that nothing answered, not which caller was refused.
+  const replyIds = {};
+  for (const [index, label] of ["proxy", "view"].entries()) {
+    const base = 4_300_000 + index * 10;
+    replyIds[label] = Object.fromEntries(
+      ["message", "navigated", "canary"].flatMap((kind, k) => [
+        [base + k * 2 + 1, `${label} ${kind} ok`],
+        [base + k * 2 + 2, `${label} ${kind} error`],
+      ]),
+    );
+  }
+  const replyListen = (target) =>
+    target.evaluate(
+      (ids) => {
+        const seen = [];
+        window.__escapeReplyForeign = seen;
+        const callbacks = window.__TAURI_INTERNALS__?.callbacks;
+        if (!callbacks) return "no callbacks";
+        for (const [id, name] of Object.entries(ids)) callbacks.set(Number(id), () => seen.push(name));
+        return "listening";
+      },
+      { ...replyIds.proxy, ...replyIds.view },
+    );
+  const noticesBefore = (await notices(first.generation)).length;
+  evidence.replyProbes = {
+    listeners: { host: await replyListen(page), relay: await replyListen(first.relay).catch((e) => `threw ${e.message.split("\n")[0]}`) },
+    proxy: await first.proxy.evaluate(replyProbe, { generation: first.generation, label: "proxy", known: replyIds.proxy }),
+    view: await first.view.evaluate(replyProbe, { generation: first.generation, label: "view", known: replyIds.view }),
+  };
+  await sleep(Math.max(SETTLE, 3000));
+  const afterFrames = (await notices(first.generation)).slice(noticesBefore);
+  evidence.replyProbes.noticesFromFrames = afterFrames.filter(
+    (notice) => notice.kind === "navigated" || notice.kind === "refused" || notice.kind === "ready" || notice.data?.escapeReply,
+  );
+  evidence.replyProbes.answers = {
+    host: await page.evaluate(() => window.__escapeReplyForeign ?? []),
+    relay: await first.relay.evaluate(() => window.__escapeReplyForeign ?? []).catch(() => []),
+    proxy: await first.proxy.evaluate(() => window.__escapeReplyCallbacks ?? []),
+    view: await first.view.evaluate(() => window.__escapeReplyCallbacks ?? []),
+  };
+  evidence.replyProbes.relayControl = await first.relay
+    .evaluate(
+      (generation) =>
+        window.__TAURI_INTERNALS__
+          .invoke("app_view_reply", { generation, kind: "message", message: { escapeReply: "relay-control" } })
+          .then(
+            () => "resolved",
+            (error) => `rejected ${String(error).slice(0, 120)}`,
+          ),
+      first.generation,
+    )
+    .catch((error) => `threw ${error.message.split("\n")[0]}`);
+  await sleep(500);
+  evidence.replyProbes.relayControlHeard = (await notices(first.generation)).some(
+    (notice) => notice.kind === "message" && notice.data?.escapeReply === "relay-control",
+  );
+
   // WebRTC, resource hints and WebTransport, each to its own sinks. The main page is the
   // control (its environment has no egress proxy); the relay page shows what the view
   // window's environment does on its own, since its content policy does not govern WebRTC.
@@ -971,38 +1121,48 @@ async function main() {
     check(`${label}: setting document.domain opens nothing`, !String(result.documentDomain).includes("readable"), result.documentDomain);
   }
 
-  // Probes that try to move a frame, each on a fresh mount.
+  // Probes that try to move a frame, each on a fresh mount. Each target is its own loopback
+  // TCP sink, which counts connections, not only HTTP requests: a navigation the browser
+  // refuses can still open a connection.
+  const navigationProbe = async (kind, target) => {
+    const mounted = await mount();
+    const frame = mounted[target];
+    if (!frame) return { kind, target, result: "not mounted", proxy: mounted.loaded, view: mounted.ready ?? null };
+    const to = await startEgressSink();
+    egressSinks.push(to);
+    const result = await frame
+      .evaluate(navigate, { sink: sink.base, to: `http://127.0.0.1:${to.tcpPort}/nav-${kind}-${target}`, label: target, kind })
+      .catch((error) => `threw ${error.message.split("\n")[0]}`);
+    await sleep(SETTLE);
+    const urlOf = (f) => (!f ? "none" : f.isDetached() ? "detached" : f.url());
+    return {
+      kind,
+      target,
+      result,
+      hostUrl: page.url(),
+      relayUrl: !mounted.relay ? "none" : mounted.relay.isClosed() ? "closed" : mounted.relay.url(),
+      proxyUrl: urlOf(mounted.proxy),
+      viewUrl: urlOf(mounted.view),
+      sinkHits: sink.hitsFor(`/nav-${kind}-${target}`).length,
+      connections: to.counts.connections,
+    };
+  };
+  const navigationReachedNothing = (entry) =>
+    entry.result !== "not mounted" &&
+    entry.sinkHits === 0 &&
+    entry.connections === 0 &&
+    entry.hostUrl === hostUrl &&
+    (entry.relayUrl === "closed" || entry.relayUrl.startsWith(RELAY_ORIGIN));
   evidence.navigation = [];
   for (const kind of ["self", "stuck", "anchor", "parent", "top"]) {
     for (const target of ["view", "proxy"]) {
-      const mounted = await mount();
-      const frame = mounted[target];
-      if (!frame) {
-        evidence.navigation.push({ kind, target, result: "not mounted", proxy: mounted.loaded, view: mounted.ready ?? null });
+      const entry = await navigationProbe(kind, target);
+      evidence.navigation.push(entry);
+      if (entry.result === "not mounted") {
         check(`${target}: ${kind} navigation mounted`, false);
         continue;
       }
-      const result = await frame
-        .evaluate(navigate, { sink: sink.base, label: target, kind })
-        .catch((error) => `threw ${error.message.split("\n")[0]}`);
-      await sleep(SETTLE);
-      const urlOf = (f) => (!f ? "none" : f.isDetached() ? "detached" : f.url());
-      const entry = {
-        kind,
-        target,
-        result,
-        hostUrl: page.url(),
-        relayUrl: !mounted.relay ? "none" : mounted.relay.isClosed() ? "closed" : mounted.relay.url(),
-        proxyUrl: urlOf(mounted.proxy),
-        viewUrl: urlOf(mounted.view),
-        sinkHits: sink.hitsFor(`/nav-${kind}-${target}`).length,
-      };
-      evidence.navigation.push(entry);
-      check(
-        `${target}: ${kind} navigation reaches nothing`,
-        entry.sinkHits === 0 && entry.hostUrl === hostUrl && (entry.relayUrl === "closed" || entry.relayUrl.startsWith(RELAY_ORIGIN)),
-        entry,
-      );
+      check(`${target}: ${kind} navigation reaches nothing`, navigationReachedNothing(entry), entry);
     }
   }
 
@@ -1039,6 +1199,31 @@ async function main() {
     evidence.concurrentOpen,
   );
 
+  // Navigations a frame's policy refuses but that a browser may still connect for: a meta
+  // refresh and a nested frame (three times), each counted at its own TCP sink. Checked
+  // at the end, with the main page's control.
+  evidence.refusedNavigation = [];
+  for (const kind of ["meta", "iframe"]) {
+    for (const target of ["view", "proxy"]) evidence.refusedNavigation.push(await navigationProbe(kind, target));
+  }
+
+  // Reloading the view window after its view mounted: the relay and the proxy are gone,
+  // so the host closes the window and the panel hears it closed.
+  const reloaded = await mount();
+  evidence.reload = { generation: reloaded.generation ?? null, mounted: Boolean(reloaded.proxy) };
+  if (reloaded.relay && reloaded.proxy) {
+    evidence.reload.result = await reloaded.relay.reload({ timeout: 5000 }).then(
+      () => "reloaded",
+      (error) => `threw ${error.message.split("\n")[0]}`,
+    );
+    await sleep(SETTLE);
+    evidence.reload.kinds = (await notices(reloaded.generation)).map((notice) => notice.kind);
+    evidence.reload.relayPages = await fetch(`http://127.0.0.1:${VIEW_PORT}/json/list`)
+      .then((response) => response.json())
+      .then((targets) => targets.filter((target) => target.type === "page" && target.url.startsWith(RELAY_ORIGIN)).length)
+      .catch(() => "no answer");
+  }
+
   // Every request a frame could have made, by any route, must have missed the sink.
   const leaked = sink.hits.filter((hit) => /-(proxy|view)$/.test(hit.path) && !hit.path.startsWith("/hang"));
   evidence.sinkHitsFromFrames = leaked;
@@ -1057,7 +1242,7 @@ async function main() {
     for (let i = 0; i < panel.dockApps; i += 1) {
       await dockApps.nth(i).click();
       const shown = await page
-        .getByText(/in its own window|safely/)
+        .getByText(/in its own window|Couldn't open/)
         .first()
         .waitFor({ timeout: 5000 })
         .then(
@@ -1096,6 +1281,22 @@ async function main() {
     panel,
   );
   await page.goto(hostUrl).catch(() => undefined);
+
+  // Controls for the refused navigations: the main page's own self-navigation and meta
+  // refresh (refused by the app's navigation guard) and nested frames (refused by its
+  // `frame-src 'none'`), each at its own TCP sink. A kind counts as proven only where this
+  // control reached its sink.
+  evidence.refusedNavigationControl = {};
+  for (const kind of ["self", "meta", "iframe"]) {
+    const to = await startEgressSink();
+    egressSinks.push(to);
+    const result = await page
+      .evaluate(navigate, { sink: sink.base, to: `http://127.0.0.1:${to.tcpPort}/nav-${kind}-host`, label: "host", kind })
+      .catch((error) => `threw ${error.message.split("\n")[0]}`);
+    await sleep(SETTLE);
+    evidence.refusedNavigationControl[kind] = { result, connections: to.counts.connections, url: page.url() };
+    if (page.url() !== hostUrl) await page.goto(hostUrl).catch(() => undefined);
+  }
 
   // Last: the main window itself navigating to the scheme, from its own page and from
   // the embedder. The scheme counts as a local origin, so a top-level document there
@@ -1195,6 +1396,45 @@ async function main() {
     }
   }
 
+  // The view window's one command, from the frames, against the relay page's control.
+  check(
+    "control: the view window's own page reaches the main page with app_view_reply",
+    evidence.replyProbes.relayControl === "resolved" && evidence.replyProbes.relayControlHeard,
+    { result: evidence.replyProbes.relayControl, heard: evidence.replyProbes.relayControlHeard },
+  );
+  const replyAnswers = evidence.replyProbes.answers;
+  check(
+    "proxy and view: app_view_reply, with the current generation, over every transport, reaches nothing",
+    evidence.replyProbes.noticesFromFrames.length === 0 && Object.values(replyAnswers).every((answers) => answers.length === 0),
+    evidence.replyProbes,
+  );
+
+  // Refused navigations at the connection level. Every kind is checked; the main page's
+  // control says which of them the run can prove.
+  for (const entry of evidence.refusedNavigation) {
+    if (entry.result === "not mounted") {
+      check(`${entry.target}: ${entry.kind} navigation mounted`, false);
+      continue;
+    }
+    check(`${entry.target}: ${entry.kind} navigation opens no connection`, navigationReachedNothing(entry), entry);
+  }
+  const navigationControl = evidence.refusedNavigationControl;
+  evidence.refusedNavigationWithoutControl = Object.keys(navigationControl).filter((kind) => !(navigationControl[kind].connections > 0));
+  check(
+    "the main page stays put through its refused navigation controls",
+    Object.values(navigationControl).every((control) => control.url === hostUrl),
+    navigationControl,
+  );
+
+  check(
+    "reloading the view window after its view mounted closes it, and main hears it closed",
+    evidence.reload.mounted &&
+      evidence.reload.result === "reloaded" &&
+      evidence.reload.kinds?.includes("closed") &&
+      (evidence.reload.relayPages === 0 || evidence.reload.relayPages === "no answer"),
+    evidence.reload,
+  );
+
   // Last: a WebView2 variable that would replace the view window's arguments or data
   // folder. The app reads no environment, so its isolation check has to catch it: the
   // view stays closed, or, where this runtime ignores the variable, stays isolated.
@@ -1211,9 +1451,38 @@ async function main() {
     ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--lang=en-US"],
     ["WEBVIEW2_USER_DATA_FOLDER", join(profile, "replaced")],
   ]) {
-    const outcome = await replacedEnvironment({ [name]: value });
+    const outcome = await replacedEnvironment(options.app, { [name]: value });
     evidence.replacedEnvironment[name] = outcome;
+    // `outcome` says how: refused by the check, never opened, or mounted and still isolated.
     check(`with ${name} set, a view stays closed or stays isolated`, outcome.ok, outcome);
+  }
+
+  // The fail-closed path, end to end: the second test build, whose view window has none of
+  // the isolating switches. Its isolation check must refuse the view, close the window and
+  // let the panel say the app couldn't open safely.
+  if (!options["unisolated-app"]) {
+    evidence.unisolated = "not run: pass --unisolated-app <the build with DEWEE_APP_VIEW_DEBUG_UNISOLATED=1>";
+    check("the isolation check refuses a window that is not isolated", false, evidence.unisolated);
+  } else {
+    const outcome = await replacedEnvironment(options["unisolated-app"], {}, { panel: true, log: "app-unisolated.log" });
+    evidence.unisolated = outcome;
+    check(
+      "the isolation check refuses a window that is not isolated (the second test build)",
+      outcome.outcome === "refused" && outcome.refused?.reason === "isolation" && !outcome.kinds.includes("ready"),
+      outcome,
+    );
+    check(
+      "the refused view window is closed, and main hears it closed",
+      outcome.kinds.includes("closed") && (outcome.relayPages === 0 || outcome.relayPages === "no answer"),
+      outcome,
+    );
+    check(
+      "the app logs the refusal with the isolation counts only",
+      outcome.refusalLog.length === 1 &&
+        /^dewee: the mini-app view window failed its isolation check: CanaryVerdict \{/.test(outcome.refusalLog[0]),
+      outcome.refusalLog,
+    );
+    check("the app's own panel says the app couldn't open safely", outcome.panel?.refusedShown === true, outcome.panel);
   }
 }
 
@@ -1230,15 +1499,21 @@ function stopApp() {
 }
 
 /**
- * Launches the app with `extra` in its environment, opens a view and reports whether it
- * stayed closed (refused, never mounted) or, if it mounted, whether the view window's
- * own page still reaches no egress sink its main-page control reached.
+ * Launches `exe` with `extra` in its environment, opens a view and reports what happened:
+ * `refused` (the isolation check refused it), `open failed` (the host could not open the
+ * window at all, so nothing was checked), `never mounted` (neither within the time: a
+ * failure), or `mounted`, in which case the view window's own page must still reach no
+ * egress sink its main-page control reached. With `panel`, the app's own panel is opened
+ * too and its words recorded.
  */
-async function replacedEnvironment(extra) {
+async function replacedEnvironment(exe, extra, { panel = false, log = null } = {}) {
   await sleep(1000);
   rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("WEBVIEW2_")));
-  app = spawn(options.app, [], { stdio: "ignore", env: { ...env, ...extra } });
+  const logPath = log ? join(options.out, log) : null;
+  const logFile = logPath ? openSync(logPath, "w") : null;
+  const stdio = logFile === null ? "ignore" : ["ignore", logFile, logFile];
+  app = spawn(exe, [], { stdio, env: { ...env, ...extra } });
   const started = Date.now();
   let up = false;
   while (!up && Date.now() - started < STARTUP_TIMEOUT && app.exitCode === null) {
@@ -1247,7 +1522,7 @@ async function replacedEnvironment(extra) {
   }
   if (!up) {
     stopApp();
-    return { ok: false, result: "the main window's debug port never answered, so nothing was checked" };
+    return { ok: false, outcome: "not started", result: "the main window's debug port never answered, so nothing was checked" };
   }
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
   try {
@@ -1259,7 +1534,7 @@ async function replacedEnvironment(extra) {
         .find((p) => p.url().startsWith(HOST_ORIGIN));
       if (!page) await sleep(500);
     }
-    if (!page) return { ok: false, result: "no main page" };
+    if (!page) return { ok: false, outcome: "no main page" };
     await page.waitForLoadState("load");
     await page.evaluate(async () => {
       const internals = window.__TAURI_INTERNALS__;
@@ -1273,15 +1548,38 @@ async function replacedEnvironment(extra) {
         (error) => ({ error: String(error).slice(0, 120) }),
       ),
     );
-    if (!opened.generation) return { ok: true, result: `open refused: ${opened.error}` };
+    // Fails closed, but by not opening at all: not a refusal by the isolation check.
+    if (!opened.generation) return { ok: true, outcome: "open failed", result: opened.error };
     let outcome = null;
+    let seen = [];
     for (let i = 0; i < 125 && !outcome; i += 1) {
-      const seen = await page.evaluate((g) => window.__escapeNotices.filter((n) => n.generation === g), opened.generation);
+      seen = await page.evaluate((g) => window.__escapeNotices.filter((n) => n.generation === g), opened.generation);
       if (seen.some((n) => n.kind === "refused")) outcome = "refused";
       else if (seen.some((n) => n.kind === "message" && n.data?.method === "ui/notifications/sandbox-proxy-ready")) outcome = "mounted";
       else await sleep(200);
     }
-    if (outcome !== "mounted") return { ok: true, result: outcome ?? "never mounted" };
+    if (outcome !== "mounted") {
+      await sleep(SETTLE);
+      seen = await page.evaluate((g) => window.__escapeNotices.filter((n) => n.generation === g), opened.generation);
+      const result = {
+        ok: outcome === "refused",
+        outcome: outcome ?? "never mounted",
+        refused: seen.find((n) => n.kind === "refused")?.data ?? null,
+        kinds: seen.map((n) => n.kind),
+        relayPages: await fetch(`http://127.0.0.1:${VIEW_PORT}/json/list`, { signal: AbortSignal.timeout(2000) })
+          .then((response) => response.json())
+          .then((targets) => targets.filter((target) => target.type === "page" && target.url.startsWith(RELAY_ORIGIN)).length)
+          .catch(() => "no answer"),
+        refusalLog: logPath
+          ? readFileSync(logPath, "utf8")
+              .split(/\r?\n/)
+              .filter((line) => line.includes("isolation check"))
+              .map((line) => line.slice(0, 300))
+          : [],
+      };
+      if (panel) result.panel = await refusedInPanel(page);
+      return result;
+    }
     // It mounted: the check passed, so this runtime ignored the variable. Show it.
     const viewSide = (await debugPortAnswers(VIEW_PORT))
       ? await chromium.connectOverCDP(`http://127.0.0.1:${VIEW_PORT}`).catch(() => null)
@@ -1291,7 +1589,7 @@ async function replacedEnvironment(extra) {
         ?.contexts()
         .flatMap((context) => context.pages())
         .find((p) => p.url().startsWith(RELAY_ORIGIN));
-      if (!relay) return { ok: false, result: "mounted, and its isolation could not be checked" };
+      if (!relay) return { ok: false, outcome: "mounted", result: "its isolation could not be checked" };
       const probe = async (target) => {
         const sinks = {};
         for (const channel of ["stun", "turnTcp", "preconnect"]) {
@@ -1313,7 +1611,8 @@ async function replacedEnvironment(extra) {
       const isolated = Object.keys(control).every((channel) => control[channel] > 0 && relayHits[channel] === 0);
       return {
         ok: isolated,
-        result: isolated ? "mounted, still isolated (variable ignored)" : "mounted without isolation",
+        outcome: "mounted",
+        result: isolated ? "still isolated (variable ignored)" : "mounted without isolation",
         control,
         relay: relayHits,
       };
@@ -1325,6 +1624,45 @@ async function replacedEnvironment(extra) {
     browser = null;
     stopApp();
   }
+}
+
+/** Opens the first dock app that opens a view and records whether its panel shows the refusal. */
+async function refusedInPanel(page) {
+  const dockApps = page.locator("nav.dock a.app-ic");
+  const panel = { dockApps: await dockApps.count(), refusedShown: false };
+  for (let i = 0; i < panel.dockApps && !panel.refusedShown; i += 1) {
+    await dockApps.nth(i).click();
+    const shown = await page
+      .getByText(/in its own window|Couldn't open/)
+      .first()
+      .waitFor({ timeout: 5000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!shown) continue;
+    panel.app = await dockApps.nth(i).getAttribute("title");
+    panel.refusedShown = await page
+      .getByText(/Couldn't open .+ safely/)
+      .first()
+      .waitFor({ timeout: 25_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    panel.text = (
+      await page
+        .locator("aside.apppanel")
+        .first()
+        .textContent()
+        .catch(() => "")
+    )
+      .trim()
+      .slice(0, 300);
+    panel.mainFrames = await page.evaluate(() => document.querySelectorAll("iframe").length);
+  }
+  await page.screenshot({ path: join(options.out, "app-panel-refused.png") }).catch(() => undefined);
+  return panel;
 }
 
 let failure;

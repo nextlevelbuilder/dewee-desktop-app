@@ -3,8 +3,9 @@ name: Desktop escape test
 # Builds a debug Windows app with the demo flag and drives its real WebView2 over CDP,
 # checking that mini-app views, which open only in the separate view window behind its
 # deny-all egress proxy, cannot reach the main page, its storage, native commands or the
-# network, WebRTC, resource hints and WebTransport included (#158). The evidence JSON
-# is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
+# network, WebRTC, resource hints and WebTransport included (#158), and that a second
+# build whose view window is not isolated is refused by its isolation check. The evidence
+# JSON is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
 #
 # The same build then gets the messages Windows sends when a session ends (logging off,
 # shutting down), with and without unsent work: tests/e2e/desktop-end-session/run.mjs.
@@ -37,7 +38,7 @@ concurrency:
 jobs:
   webview2:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -56,6 +57,20 @@ jobs:
           workspaces: apps/desktop/src-tauri
           key: desktop-escape
       - run: pnpm install --frozen-lockfile
+      # The second test build first: the same app with DEWEE_APP_VIEW_DEBUG_UNISOLATED=1
+      # compiled in, so its view window has none of the isolating switches and the escape
+      # test can show the isolation check refusing it. Copied aside, then the main build
+      # below replaces it (only the app crate and the frontend are rebuilt). Never shipped.
+      - name: Build the unisolated escape build
+        env:
+          VITE_DEWEE_DEMO: "1"
+          DEWEE_APP_VIEW_DEBUG_PORT: "9334"
+          DEWEE_APP_VIEW_DEBUG_UNISOLATED: "1"
+        run: |
+          node tests/e2e/desktop-escape/debug-port-config.mjs 9333 > "$RUNNER_TEMP/escape-overlay.json"
+          pnpm --filter @dewee/desktop tauri build --debug --no-bundle --config "$RUNNER_TEMP/escape-overlay.json"
+          mkdir -p "$RUNNER_TEMP/unisolated"
+          cp apps/desktop/src-tauri/target/debug/dewee-desktop.exe "$RUNNER_TEMP/unisolated/dewee-desktop.exe"
       # The test build carries a loopback DevTools port in its WebView2 arguments; the
       # runner's WebView2 ignores the environment variable for them. Never shipped.
       - name: Build the debug demo app with a DevTools port
@@ -85,7 +100,7 @@ jobs:
           Get-ChildItem env: | Where-Object Name -like 'WEBVIEW2*' | ForEach-Object { "env $($_.Name)" }
       - name: Run the escape test
         working-directory: tests/e2e/desktop-escape
-        run: node run.mjs --port 9333 --view-port 9334 --out "$RUNNER_TEMP/desktop-escape"
+        run: node run.mjs --port 9333 --view-port 9334 --unisolated-app "$RUNNER_TEMP/unisolated/dewee-desktop.exe" --out "$RUNNER_TEMP/desktop-escape"
       - name: Install the end-session test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: tests/e2e/desktop-end-session
