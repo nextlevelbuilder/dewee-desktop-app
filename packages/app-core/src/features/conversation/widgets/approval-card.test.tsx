@@ -92,6 +92,21 @@ describe("live approval card", () => {
     expect(JSON.parse(screen.getByTestId("location-state").textContent ?? "null")).toEqual(reviewLinkState(opener));
   });
 
+  it("dates an expiry that is not today", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 16, 9, 0));
+    try {
+      const expiresAt = new Date(2026, 11, 30, 2, 8).getTime();
+      renderCard(
+        { approvalId: "ap-1" },
+        { "exec.approval.list": () => ({ pending: [{ id: "ap-1", commandSummary: "Publish", expiresAt }] }) },
+      );
+      expect(await screen.findByText(/· 30 Dec, 02:08$/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says the request is no longer pending when the server does not list it", async () => {
     renderCard({ approvalId: "ap-9" }, { "exec.approval.list": () => ({ pending: [] }) });
     expect(await screen.findByText("No longer pending. Check Inbox for what happened.")).toBeTruthy();

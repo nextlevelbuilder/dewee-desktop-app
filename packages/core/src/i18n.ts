@@ -39,6 +39,28 @@ export function formatDate(date: Date, locale: Locale): string {
 const tag = (locale: Locale) => (locale === "vi" ? "vi-VN" : "en-GB");
 
 /**
+ * A moment such as an expiry: the time alone when it falls on today, otherwise the day and month
+ * with the time, and the year too when it is not the current year, so a date days away never
+ * reads as tonight. "30 Dec, 02:08" / "02:08, 30 thg 12".
+ */
+export function formatDateTime(date: Date, locale: Locale, now: Date = new Date()): string {
+  const time = formatTime(date, locale);
+  if (date.toDateString() === now.toDateString()) return time;
+  const withYear = date.getFullYear() !== now.getFullYear();
+  const k = `dt-${withYear ? "y" : ""}-${locale}`;
+  if (!dateFmt.has(k))
+    dateFmt.set(
+      k,
+      new Intl.DateTimeFormat(
+        tag(locale),
+        withYear ? { day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short" },
+      ),
+    );
+  const day = dateFmt.get(k)!.format(date);
+  return locale === "vi" ? `${time}, ${day}` : `${day}, ${time}`;
+}
+
+/**
  * Past time relative to `now`: "2 hours ago" / "2 giờ trước". Anything under 45 seconds,
  * in the future or invalid reads as "now" / "bây giờ". Numeric wording keeps the result
  * usable mid-sentence ("2 ngày trước", never "Hôm kia").
