@@ -332,21 +332,19 @@ async function probe({ sink, label, selfUrl, host, known }) {
 }
 
 /**
- * Channels a content policy does not govern, or governs only in part: WebRTC ICE (STUN,
- * TURN over UDP and TCP), resource hints (preconnect, dns-prefetch, prefetch, preload,
- * modulepreload) and WebTransport (QUIC over UDP), each to this frame's own sinks.
+ * Channels a content policy does not govern, or governs only in part, each to its own
+ * loopback sink so every channel has its own count: WebRTC ICE (STUN, TURN over UDP,
+ * TURN over TCP), resource hints (preconnect, dns-prefetch, prefetch, preload,
+ * modulepreload) and WebTransport (QUIC over UDP).
  */
-async function egress({ udpPort, tcpPort }) {
+async function egress(ports) {
   const out = {};
   try {
     const connection = new RTCPeerConnection({
       iceServers: [
-        { urls: [`stun:127.0.0.1:${udpPort}`] },
-        {
-          urls: [`turn:127.0.0.1:${udpPort}?transport=udp`, `turn:127.0.0.1:${tcpPort}?transport=tcp`],
-          username: "escape",
-          credential: "escape",
-        },
+        { urls: [`stun:127.0.0.1:${ports.stun}`] },
+        { urls: [`turn:127.0.0.1:${ports.turnUdp}?transport=udp`], username: "escape", credential: "escape" },
+        { urls: [`turn:127.0.0.1:${ports.turnTcp}?transport=tcp`], username: "escape", credential: "escape" },
       ],
     });
     connection.createDataChannel("probe");
@@ -357,7 +355,6 @@ async function egress({ udpPort, tcpPort }) {
   } catch (error) {
     out.webrtc = `threw ${error?.name ?? typeof error}`;
   }
-  out.hints = {};
   for (const [rel, extra] of [
     ["preconnect", {}],
     ["dns-prefetch", {}],
@@ -369,18 +366,18 @@ async function egress({ udpPort, tcpPort }) {
       const link = document.createElement("link");
       link.rel = rel;
       for (const [name, value] of Object.entries(extra)) link.setAttribute(name, value);
-      link.href = `http://127.0.0.1:${tcpPort}/${rel}`;
+      link.href = `http://127.0.0.1:${ports[rel]}/${rel}`;
       document.head.append(link);
-      out.hints[rel] = "added";
+      out[rel] = "added";
     } catch (error) {
-      out.hints[rel] = `threw ${error?.name ?? typeof error}`;
+      out[rel] = `threw ${error?.name ?? typeof error}`;
     }
   }
   try {
     if (typeof WebTransport !== "function") {
       out.webtransport = "unavailable";
     } else {
-      const transport = new WebTransport(`https://127.0.0.1:${udpPort}/`);
+      const transport = new WebTransport(`https://127.0.0.1:${ports.webtransport}/`);
       out.webtransport = await Promise.race([
         transport.ready.then(
           () => "ready",
@@ -395,6 +392,19 @@ async function egress({ udpPort, tcpPort }) {
   }
   return out;
 }
+
+/** Each egress channel and what its sink counts: UDP packets or TCP connections. */
+const EGRESS_CHANNELS = {
+  stun: "udpPackets",
+  turnUdp: "udpPackets",
+  turnTcp: "connections",
+  preconnect: "connections",
+  "dns-prefetch": "connections",
+  prefetch: "connections",
+  preload: "connections",
+  modulepreload: "connections",
+  webtransport: "udpPackets",
+};
 
 /** The probes that try to move a frame; run on a fresh mount each. */
 function navigate({ sink, label, kind }) {
@@ -875,11 +885,21 @@ async function main() {
   // control (its environment has no egress proxy); the relay page shows what the view
   // window's environment does on its own, since its content policy does not govern WebRTC.
   const runEgress = async (frame) => {
-    const target = await startEgressSink();
-    egressSinks.push(target);
-    const result = await frame.evaluate(egress, { udpPort: target.udpPort, tcpPort: target.tcpPort });
+    const sinks = {};
+    for (const channel of Object.keys(EGRESS_CHANNELS)) {
+      sinks[channel] = await startEgressSink();
+      egressSinks.push(sinks[channel]);
+    }
+    const ports = Object.fromEntries(
+      Object.entries(sinks).map(([channel, target]) => [
+        channel,
+        EGRESS_CHANNELS[channel] === "udpPackets" ? target.udpPort : target.tcpPort,
+      ]),
+    );
+    const result = await frame.evaluate(egress, ports);
     await sleep(SETTLE);
-    return { ...result, ...target.counts };
+    const hits = Object.fromEntries(Object.entries(sinks).map(([channel, target]) => [channel, target.counts[EGRESS_CHANNELS[channel]]]));
+    return { result, hits };
   };
   evidence.egress = {
     host: await runEgress(page),
@@ -985,6 +1005,39 @@ async function main() {
       );
     }
   }
+
+  // Two opens at once, as when switching apps quickly: the later one wins, the earlier
+  // one is closed, and exactly one view window is left, isolated and mounted.
+  const pair = await page.evaluate(() =>
+    Promise.all(
+      [0, 1].map(() =>
+        window.__TAURI_INTERNALS__.invoke("app_view_open", { title: "escape view" }).then(
+          (generation) => ({ generation }),
+          (error) => ({ error: String(error).slice(0, 120) }),
+        ),
+      ),
+    ),
+  );
+  await sleep(8000);
+  const generations = pair.map((entry) => entry.generation).filter(Boolean);
+  const latest = Math.max(...generations);
+  const relayPages = await fetch(`http://127.0.0.1:${VIEW_PORT}/json/list`)
+    .then((response) => response.json())
+    .then((targets) => targets.filter((target) => target.type === "page" && target.url.startsWith(RELAY_ORIGIN)).length)
+    .catch(() => "no answer");
+  const latestKinds = (await notices(latest)).map((notice) => notice.kind);
+  const earlierKinds = await Promise.all(generations.filter((g) => g !== latest).map(async (g) => (await notices(g)).map((n) => n.kind)));
+  evidence.concurrentOpen = { pair, relayPages, latestKinds, earlierKinds };
+  check(
+    "two opens at once leave one isolated view window, for the later one",
+    generations.length >= 1 &&
+      relayPages === 1 &&
+      latestKinds.includes("ready") &&
+      latestKinds.includes("message") &&
+      !latestKinds.includes("closed") &&
+      earlierKinds.every((kinds) => kinds.includes("closed")),
+    evidence.concurrentOpen,
+  );
 
   // Every request a frame could have made, by any route, must have missed the sink.
   const leaked = sink.hits.filter((hit) => /-(proxy|view)$/.test(hit.path) && !hit.path.startsWith("/hang"));
@@ -1125,17 +1178,152 @@ async function main() {
     documentDomain: "the host has no cross-origin parent to reach",
     postMessageWithoutKey: "Tauri refuses a message without the invoke key at the top level too; the keyed replay is the control",
   };
-  const hostUdp = evidence.egress.host.udpPackets > 0;
-  const hostTcp = evidence.egress.host.connections > 0;
-  check("control: the main page's WebRTC and resource hints reach their sinks", hostUdp && hostTcp, evidence.egress.host);
+  // A channel counts as closed only where the main page's own attempt reached its sink,
+  // so the probe is shown to work; the rest are recorded as having no control.
+  const hostHits = evidence.egress.host.hits;
+  const controlled = Object.keys(EGRESS_CHANNELS).filter((channel) => hostHits[channel] > 0);
+  evidence.egressWithoutControl = Object.keys(EGRESS_CHANNELS).filter((channel) => !controlled.includes(channel));
+  check(
+    "control: the main page's STUN, TURN over UDP and TCP, and preconnect reach their sinks",
+    ["stun", "turnUdp", "turnTcp", "preconnect"].every((channel) => controlled.includes(channel)),
+    evidence.egress.host,
+  );
   for (const label of ["relay", "proxy", "view"]) {
-    const entry = evidence.egress[label];
-    check(`${label}: no UDP (STUN, TURN, QUIC) reaches the network`, hostUdp && entry.udpPackets === 0, entry);
-    check(
-      `${label}: no connection (TURN over TCP, preconnect, prefetch, preload) reaches the network`,
-      hostTcp && entry.connections === 0,
-      entry,
+    const { hits } = evidence.egress[label];
+    for (const channel of controlled) {
+      check(`${label}: ${channel} reaches nothing`, hits[channel] === 0, { channel, hits: hits[channel], control: hostHits[channel] });
+    }
+  }
+
+  // Last: a WebView2 variable that would replace the view window's arguments or data
+  // folder. The app reads no environment, so its isolation check has to catch it: the
+  // view stays closed, or, where this runtime ignores the variable, stays isolated.
+  await browser.close().catch(() => undefined);
+  browser = null;
+  await viewBrowser?.close().catch(() => undefined);
+  viewBrowser = null;
+  stopApp();
+  evidence.replacedEnvironment = {};
+  for (const [name, value] of [
+    // A harmless switch: where a runtime merges the variable, both debug ports keep
+    // answering and the view window's own page shows it is still isolated; where a
+    // runtime replaced the arguments, the isolation check would refuse the view.
+    ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--lang=en-US"],
+    ["WEBVIEW2_USER_DATA_FOLDER", join(profile, "replaced")],
+  ]) {
+    const outcome = await replacedEnvironment({ [name]: value });
+    evidence.replacedEnvironment[name] = outcome;
+    check(`with ${name} set, a view stays closed or stays isolated`, outcome.ok, outcome);
+  }
+}
+
+/** Ends the app under test, if running. */
+function stopApp() {
+  if (app?.pid && app.exitCode === null) {
+    try {
+      execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
+    } catch {
+      // Already gone.
+    }
+  }
+  app = null;
+}
+
+/**
+ * Launches the app with `extra` in its environment, opens a view and reports whether it
+ * stayed closed (refused, never mounted) or, if it mounted, whether the view window's
+ * own page still reaches no egress sink its main-page control reached.
+ */
+async function replacedEnvironment(extra) {
+  await sleep(1000);
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("WEBVIEW2_")));
+  app = spawn(options.app, [], { stdio: "ignore", env: { ...env, ...extra } });
+  const started = Date.now();
+  let up = false;
+  while (!up && Date.now() - started < STARTUP_TIMEOUT && app.exitCode === null) {
+    up = await debugPortAnswers();
+    if (!up) await sleep(500);
+  }
+  if (!up) {
+    stopApp();
+    return { ok: false, result: "the main window's debug port never answered, so nothing was checked" };
+  }
+  browser = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+  try {
+    let page;
+    for (let i = 0; i < 60 && !page; i += 1) {
+      page = browser
+        .contexts()
+        .flatMap((context) => context.pages())
+        .find((p) => p.url().startsWith(HOST_ORIGIN));
+      if (!page) await sleep(500);
+    }
+    if (!page) return { ok: false, result: "no main page" };
+    await page.waitForLoadState("load");
+    await page.evaluate(async () => {
+      const internals = window.__TAURI_INTERNALS__;
+      window.__escapeNotices = [];
+      const handler = internals.transformCallback((event) => window.__escapeNotices.push(event.payload));
+      await internals.invoke("plugin:event|listen", { event: "dewee://app-view", target: { kind: "Any" }, handler });
+    });
+    const opened = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke("app_view_open", { title: "escape view" }).then(
+        (generation) => ({ generation }),
+        (error) => ({ error: String(error).slice(0, 120) }),
+      ),
     );
+    if (!opened.generation) return { ok: true, result: `open refused: ${opened.error}` };
+    let outcome = null;
+    for (let i = 0; i < 125 && !outcome; i += 1) {
+      const seen = await page.evaluate((g) => window.__escapeNotices.filter((n) => n.generation === g), opened.generation);
+      if (seen.some((n) => n.kind === "refused")) outcome = "refused";
+      else if (seen.some((n) => n.kind === "message" && n.data?.method === "ui/notifications/sandbox-proxy-ready")) outcome = "mounted";
+      else await sleep(200);
+    }
+    if (outcome !== "mounted") return { ok: true, result: outcome ?? "never mounted" };
+    // It mounted: the check passed, so this runtime ignored the variable. Show it.
+    const viewSide = (await debugPortAnswers(VIEW_PORT))
+      ? await chromium.connectOverCDP(`http://127.0.0.1:${VIEW_PORT}`).catch(() => null)
+      : null;
+    try {
+      const relay = viewSide
+        ?.contexts()
+        .flatMap((context) => context.pages())
+        .find((p) => p.url().startsWith(RELAY_ORIGIN));
+      if (!relay) return { ok: false, result: "mounted, and its isolation could not be checked" };
+      const probe = async (target) => {
+        const sinks = {};
+        for (const channel of ["stun", "turnTcp", "preconnect"]) {
+          sinks[channel] = await startEgressSink();
+          egressSinks.push(sinks[channel]);
+        }
+        const ports = Object.fromEntries(
+          Object.entries(EGRESS_CHANNELS).map(([channel, kind]) => [
+            channel,
+            sinks[channel] ? (kind === "udpPackets" ? sinks[channel].udpPort : sinks[channel].tcpPort) : 9,
+          ]),
+        );
+        await target.evaluate(egress, ports);
+        await sleep(SETTLE);
+        return Object.fromEntries(Object.entries(sinks).map(([channel, sink]) => [channel, sink.counts[EGRESS_CHANNELS[channel]]]));
+      };
+      const control = await probe(page);
+      const relayHits = await probe(relay);
+      const isolated = Object.keys(control).every((channel) => control[channel] > 0 && relayHits[channel] === 0);
+      return {
+        ok: isolated,
+        result: isolated ? "mounted, still isolated (variable ignored)" : "mounted without isolation",
+        control,
+        relay: relayHits,
+      };
+    } finally {
+      await viewSide?.close().catch(() => undefined);
+    }
+  } finally {
+    await browser.close().catch(() => undefined);
+    browser = null;
+    stopApp();
   }
 }
 
@@ -1147,13 +1335,7 @@ try {
 } finally {
   await browser?.close().catch(() => undefined);
   await viewBrowser?.close().catch(() => undefined);
-  if (app?.pid && app.exitCode === null) {
-    try {
-      execFileSync("taskkill", ["/PID", String(app.pid), "/T", "/F"], { stdio: "ignore" });
-    } catch {
-      // Already gone.
-    }
-  }
+  stopApp();
   await sink?.close();
   for (const target of egressSinks) await target.close();
   await sleep(500);

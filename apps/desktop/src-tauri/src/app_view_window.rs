@@ -338,6 +338,8 @@ struct Mount {
 pub struct AppViews {
     proxy: tokio::sync::OnceCell<EgressProxy>,
     inner: Mutex<Inner>,
+    /// One open at a time: each replaces the window, which has a fixed label.
+    opening: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -508,6 +510,7 @@ pub async fn app_view_open<R: Runtime>(
     if !available() {
         return Err("views are off on this device".into());
     }
+    let _opening = state.opening.lock().await;
     let proxy = state
         .proxy
         .get_or_try_init(EgressProxy::start)
@@ -570,7 +573,14 @@ pub async fn app_view_open<R: Runtime>(
         })
         .build()
         .map_err(|_| {
-            lock(&state.inner).mount = None;
+            let mut inner = lock(&state.inner);
+            if inner
+                .mount
+                .as_ref()
+                .is_some_and(|m| m.generation == generation)
+            {
+                inner.mount = None;
+            }
             "the view window did not open".to_string()
         })?;
     if let Err(error) = check_window_flags(&window) {
