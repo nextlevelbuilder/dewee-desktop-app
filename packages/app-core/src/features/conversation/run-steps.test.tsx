@@ -234,6 +234,19 @@ describe("an agent reply's steps", () => {
     expect(within(panel).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("says no steps are recorded yet when only the run's start is, without claiming it ended", async () => {
+    const started = { items: [{ id: "s0", seq: 0, item_type: "run.status", status: "started", created_at: "2026-12-15T01:00:00Z" }] };
+    setup({ "run.timeline.get": () => started });
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    const panel = screen.getByRole("complementary", { name: "Steps of this reply" });
+    expect(await within(panel).findByText("No steps yet")).toBeTruthy();
+    expect(within(panel).getByText(/hasn't recorded any steps for this reply yet/)).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
   it("says when no steps are recorded, from an empty answer and from not_found, and checks again", async () => {
     // Only the run's start and end so far: none of it is a step, and the rest may still be saving.
     const ends = { items: TIMELINE.items.filter((i) => i.item_type === "run.status") };
@@ -659,6 +672,16 @@ describe("a streamed reply's run id", () => {
     // The window moves on past m1: run-aaa's copy left it, so m3 keeps its own run.
     const shifted = read(b, [agentRow("m2", "Hi"), agentRow("m3", "Done.")]);
     expect(runs(shifted)).toEqual([
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+    ]);
+    // Read again: the same window keeps it, and a read that holds m1 again gives each its own run.
+    expect(runs(read(shifted, [agentRow("m2", "Hi"), agentRow("m3", "Done.")]))).toEqual([
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+    ]);
+    expect(runs(read(shifted, [agentRow("m1", "Done."), agentRow("m2", "Hi"), agentRow("m3", "Done.")]))).toEqual([
+      ["m1", "run-aaa"],
       ["m2", undefined],
       ["m3", "run-bbb"],
     ]);
