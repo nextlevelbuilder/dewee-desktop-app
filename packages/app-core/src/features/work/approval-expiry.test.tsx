@@ -2,6 +2,7 @@
 import { cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalItem } from "../../screens/inbox/cards";
+import TasksScreen from "../../screens/tasks";
 import { ApprovalDialog } from "./approval-dialog";
 import { type Approval, parseApproval } from "./parse";
 import { renderScreen } from "./test-utils";
@@ -66,6 +67,34 @@ describe("approval expiry and asked-at labels", () => {
     renderScreen(item(approval({ expiresAt: new Date(2026, 11, 16, 8, 0) })), { path: "/inbox" });
     expect(screen.getByText("expired")).toBeTruthy();
     expect(screen.queryByText(/^expires/)).toBeNull();
+  });
+
+  it("still says expired in Vietnamese once the expiry has passed", () => {
+    renderScreen(item(approval({ expiresAt: new Date(2026, 11, 16, 8, 0) })), { path: "/inbox", locale: "vi" });
+    expect(screen.getByText("đã hết hạn")).toBeTruthy();
+    expect(screen.queryByText(/^hết hạn/)).toBeNull();
+  });
+
+  it("dates an approval's expiry on the Tasks board", async () => {
+    const wire = {
+      id: "ap-1",
+      commandSummary: "Publish the price list",
+      command: "publish",
+      approveAllowed: true,
+      status: "pending",
+      createdAt: new Date(2026, 11, 16, 8, 30).getTime(),
+      expiresAt: new Date(2026, 11, 30, 2, 8).getTime(),
+      commandHash: "sha256:x",
+    };
+    renderScreen(TasksScreen, {
+      path: "/tasks",
+      handlers: {
+        "exec.approval.list": () => ({ pending: [wire] }),
+        "native_task.list": () => ({ tasks: [], count: 0 }),
+        "teams.list": () => ({ teams: [], count: 0 }),
+      },
+    });
+    expect(await screen.findByText("expires 30 Dec, 02:08")).toBeTruthy();
   });
 
   it("dates the expiry in the approval dialog", () => {
