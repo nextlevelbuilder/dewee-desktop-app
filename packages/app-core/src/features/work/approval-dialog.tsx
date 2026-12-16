@@ -1,4 +1,4 @@
-import { DECISION_REASON_MAX, formatTime, formatVnd } from "@dewee/core";
+import { DECISION_REASON_MAX, formatDateTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
@@ -136,7 +136,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
         <span className="eyebrow grow">{t("trustedTitle")}</span>
         {approval.expiresAt && (
           <Chip tone={expired ? "bad" : "warn"}>
-            {expired ? t("expired") : t("expires", { time: formatTime(approval.expiresAt, locale) })}
+            {expired ? t("expired") : t("expires", { time: formatDateTime(approval.expiresAt, locale) })}
           </Chip>
         )}
       </div>

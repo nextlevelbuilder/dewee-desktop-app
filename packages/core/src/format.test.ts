@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDayMonth, formatDayMonthYear, formatRelativeTime, formatVnd } from "./i18n";
+import { formatDateTime, formatDayMonth, formatDayMonthYear, formatRelativeTime, formatVnd } from "./i18n";
 
 const now = new Date(2026, 11, 2, 10, 0, 0);
 const ago = (ms: number) => new Date(now.getTime() - ms);
@@ -36,5 +36,33 @@ describe("calendar and money formatters", () => {
   });
   it("formats VND with Vietnamese grouping", () => {
     expect(formatVnd(142500000)).toBe("142.500.000 ₫");
+  });
+});
+
+describe("formatDateTime", () => {
+  // 16 Dec 2026, 09:00 local time.
+  const today = new Date(2026, 11, 16, 9, 0);
+  const at = (y: number, m: number, d: number) => new Date(y, m, d, 2, 8);
+
+  it("shows the time alone for a moment later today", () => {
+    expect(formatDateTime(new Date(2026, 11, 16, 23, 30), "en", today)).toBe("23:30");
+    expect(formatDateTime(new Date(2026, 11, 16, 23, 30), "vi", today)).toBe("23:30");
+  });
+
+  it("adds the day and month for tomorrow and 14 days out", () => {
+    expect(formatDateTime(at(2026, 11, 17), "en", today)).toBe("17 Dec, 02:08");
+    expect(formatDateTime(at(2026, 11, 17), "vi", today)).toBe("02:08, 17 thg 12");
+    expect(formatDateTime(at(2026, 11, 30), "en", today)).toBe("30 Dec, 02:08");
+    expect(formatDateTime(at(2026, 11, 30), "vi", today)).toBe("02:08, 30 thg 12");
+  });
+
+  it("adds the year when it is not the current year", () => {
+    expect(formatDateTime(at(2027, 0, 5), "en", today)).toBe("5 Jan 2027, 02:08");
+    expect(formatDateTime(at(2027, 0, 5), "vi", today)).toBe("02:08, 5 thg 1, 2027");
+  });
+
+  it("dates a past day too, so it never reads as later today", () => {
+    expect(formatDateTime(at(2026, 11, 15), "en", today)).toBe("15 Dec, 02:08");
+    expect(formatDateTime(at(2026, 11, 15), "vi", today)).toBe("02:08, 15 thg 12");
   });
 });
