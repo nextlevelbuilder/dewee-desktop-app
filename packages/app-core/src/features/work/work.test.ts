@@ -36,6 +36,22 @@ describe("approval parsing", () => {
     expect(a?.summary).toBe("send quote");
   });
 
+  it("keeps why the workflow withholds approve only for a known code while approve is not allowed", () => {
+    const parse = (over: Record<string, unknown>) => parseApprovalList({ pending: [{ ...row, ...over }] })[0]!;
+    for (const reason of ["requester_cannot_decide", "draft_changed", "optimizer_draft", "invalid_scope"]) {
+      expect(parse({ approveAllowed: false, approveBlockedReason: reason })).toMatchObject({
+        canApprove: false,
+        approveBlockedReason: reason,
+      });
+    }
+    // A newer server's code, server text, or a reason sent with approve allowed: no reason is kept.
+    expect(parse({ approveAllowed: false, approveBlockedReason: "some_new_code" }).approveBlockedReason).toBeUndefined();
+    expect(parse({ approveAllowed: false, approveBlockedReason: "You asked for it." }).approveBlockedReason).toBeUndefined();
+    expect(parse({ approveAllowed: true, approveBlockedReason: "requester_cannot_decide" })).toMatchObject({ canApprove: true });
+    expect(parse({ approveAllowed: true, approveBlockedReason: "requester_cannot_decide" }).approveBlockedReason).toBeUndefined();
+    expect(parse({ approveAllowed: false }).approveBlockedReason).toBeUndefined();
+  });
+
   it("skips rows without an id and rejects a malformed envelope", () => {
     expect(parseApprovalList({ pending: [{ commandSummary: "x" }, null, row] })).toHaveLength(1);
     expect(() => parseApprovalList({ items: [] })).toThrow(WireError);
@@ -332,6 +348,10 @@ describe("side-effect outcomes", () => {
       not_accepted: { kind: "refused", reason: "not-accepted" },
       expired: { kind: "stale", reason: "expired" },
       approval_run_not_waiting: { kind: "stale", reason: "withdrawn" },
+      requester_cannot_decide: { kind: "refused", reason: "not-accepted", workflowReason: "requester_cannot_decide" },
+      draft_changed: { kind: "refused", reason: "not-accepted", workflowReason: "draft_changed" },
+      optimizer_draft: { kind: "refused", reason: "not-accepted", workflowReason: "optimizer_draft" },
+      invalid_scope: { kind: "refused", reason: "not-accepted", workflowReason: "invalid_scope" },
     };
     // A code added to the hosts' list must get its own mapping here, not fall to the generic refusal.
     expect(new Set(Object.keys(expected))).toEqual(APPROVAL_CONFLICT_REASONS);
@@ -339,6 +359,7 @@ describe("side-effect outcomes", () => {
     // An older server sends no reason; a host drops a newer code it does not know.
     expect(conflict()).toEqual({ kind: "refused", reason: "not-accepted" });
     expect(conflict("publish_requester_cannot_decide")).toEqual({ kind: "refused", reason: "not-accepted" });
+    expect(conflict("draft_withdrawn_by_policy")).toEqual({ kind: "refused", reason: "not-accepted" });
     expect(conflict(undefined, "approval_expired")).toEqual({ kind: "stale", reason: "expired" });
   });
 

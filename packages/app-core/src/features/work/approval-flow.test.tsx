@@ -949,6 +949,161 @@ describe("workflow approvals", () => {
     expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /doesn't allow approving this request/, request);
   });
 
+  const LOCALES = {
+    en: {
+      review: "Review",
+      dialog: "Dewee approval",
+      approve: "Approve once…",
+      confirm: "Approve",
+      again: "Review again",
+      deny: { open: "Deny…", reason: "Reason (required)", send: "Deny request", done: "Denied" },
+      chip: "Blocked",
+      notRecorded: /couldn't record this decision|Try again|didn't accept this decision/,
+    },
+    vi: {
+      review: "Xem xét",
+      dialog: "Phê duyệt Dewee",
+      approve: "Duyệt một lần…",
+      confirm: "Duyệt",
+      again: "Xem xét lại",
+      deny: { open: "Từ chối…", reason: "Lý do (bắt buộc)", send: "Từ chối yêu cầu", done: "Đã từ chối" },
+      chip: "Bị chặn",
+      notRecorded: /chưa ghi nhận được|Hãy thử lại|không chấp nhận quyết định/,
+    },
+  } as const;
+
+  /** Each workflow refusal code with what the dialog says when approve is withheld, and after a refused approve. */
+  const WORKFLOW_REASONS = [
+    {
+      locale: "en" as const,
+      reason: "requester_cannot_decide",
+      blocked: "You asked for this publish, so another workspace owner or admin must approve it. You can still deny it.",
+      why: "Reason: you asked for this publish, so another workspace owner or admin must approve it. You can still deny it.",
+    },
+    {
+      locale: "en" as const,
+      reason: "draft_changed",
+      blocked:
+        "The workflow changed after this publish was requested, so it can't be approved. Ask the agent to request the publish again. You can still deny this one.",
+      why: "Reason: the workflow changed after this publish was requested. Ask the agent to request the publish again. You can still deny this one.",
+    },
+    {
+      locale: "en" as const,
+      reason: "optimizer_draft",
+      blocked:
+        "This draft came from the optimizer, so it's published by approving its improvement suggestion, not here. You can still deny this one.",
+      why: "Reason: this draft came from the optimizer, so it's published by approving its improvement suggestion, not here. You can still deny this one.",
+    },
+    {
+      locale: "en" as const,
+      reason: "invalid_scope",
+      blocked: "This request no longer matches anything in this workspace, so it can't be approved. You can still deny it.",
+      why: "Reason: this request no longer matches anything in this workspace. You can still deny it.",
+    },
+    {
+      locale: "vi" as const,
+      reason: "requester_cannot_decide",
+      blocked:
+        "Bạn là người yêu cầu xuất bản này, nên một chủ sở hữu hoặc quản trị viên khác của không gian làm việc phải duyệt. Bạn vẫn có thể từ chối.",
+      why: "Lý do: bạn là người yêu cầu xuất bản này, nên một chủ sở hữu hoặc quản trị viên khác của không gian làm việc phải duyệt. Bạn vẫn có thể từ chối.",
+    },
+    {
+      locale: "vi" as const,
+      reason: "draft_changed",
+      blocked:
+        "Quy trình đã thay đổi sau khi yêu cầu xuất bản này được gửi, nên không thể duyệt. Hãy nhờ agent gửi lại yêu cầu xuất bản. Bạn vẫn có thể từ chối yêu cầu này.",
+      why: "Lý do: quy trình đã thay đổi sau khi yêu cầu xuất bản này được gửi. Hãy nhờ agent gửi lại yêu cầu xuất bản. Bạn vẫn có thể từ chối yêu cầu này.",
+    },
+    {
+      locale: "vi" as const,
+      reason: "optimizer_draft",
+      blocked:
+        "Bản nháp này do trình tối ưu tạo, nên được xuất bản bằng cách duyệt đề xuất cải tiến của nó, không phải ở đây. Bạn vẫn có thể từ chối yêu cầu này.",
+      why: "Lý do: bản nháp này do trình tối ưu tạo, nên được xuất bản bằng cách duyệt đề xuất cải tiến của nó, không phải ở đây. Bạn vẫn có thể từ chối yêu cầu này.",
+    },
+    {
+      locale: "vi" as const,
+      reason: "invalid_scope",
+      blocked: "Yêu cầu này không còn khớp với nội dung nào trong không gian làm việc này, nên không thể duyệt. Bạn vẫn có thể từ chối.",
+      why: "Lý do: yêu cầu này không còn khớp với nội dung nào trong không gian làm việc này. Bạn vẫn có thể từ chối.",
+    },
+  ];
+
+  function renderLocale(locale: "en" | "vi", handlers: Partial<Record<ClientMethod, FixtureHandler>>) {
+    return renderScreen(InboxScreen, {
+      path: "/inbox",
+      locale,
+      handlers: { "native_task.list": () => ({ tasks: [], count: 0 }), ...handlers },
+    });
+  }
+
+  async function denyIn(l: (typeof LOCALES)["en" | "vi"]) {
+    fireEvent.click(screen.getByRole("button", { name: l.deny.open }));
+    fireEvent.change(screen.getByLabelText(l.deny.reason), { target: { value: "Not this draft" } });
+    fireEvent.click(screen.getByRole("button", { name: l.deny.send }));
+    expect(await screen.findByText(l.deny.done)).toBeTruthy();
+  }
+
+  it.each(WORKFLOW_REASONS)("says why approve is withheld ($reason, $locale) and still denies", async ({ locale, reason, blocked }) => {
+    const l = LOCALES[locale];
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    const { request } = renderLocale(locale, {
+      "exec.approval.list": () => ({ pending: [{ ...WORKFLOW_PUBLISH, approveAllowed: false, approveBlockedReason: reason }] }),
+      "exec.approval.deny": deny,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: l.review }));
+    await screen.findByRole("dialog", { name: l.dialog });
+    expectBlocked(screen.getByRole("button", { name: l.approve }), blocked, request);
+    await denyIn(l);
+    expect(deny).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls.some(([method]) => method === "exec.approval.approve")).toBe(false);
+  });
+
+  it("gives the generic line for a withheld approve whose reason this app does not know, and still denies", async () => {
+    const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+    const { request } = renderInbox({
+      "exec.approval.list": () => ({ pending: [{ ...WORKFLOW_PUBLISH, approveAllowed: false, approveBlockedReason: "a_newer_code" }] }),
+      "exec.approval.deny": deny,
+    });
+    await openApproval();
+    expectBlocked(
+      screen.getByRole("button", { name: "Approve once…" }),
+      "Dewee doesn't allow approving this request from this app. You can still deny it.",
+      request,
+    );
+    await denyIn(LOCALES.en);
+    expect(deny).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(WORKFLOW_REASONS)(
+    "explains an approve the workflow refused ($reason, $locale), never inviting a retry, and offers only Deny after",
+    async ({ locale, reason, blocked, why }) => {
+      const l = LOCALES[locale];
+      const approve = vi.fn(() => {
+        throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict", reason } });
+      });
+      const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+      // An older read that still offers approve: the refusal itself names the reason.
+      const { request } = renderLocale(locale, {
+        "exec.approval.list": () => ({ pending: [WORKFLOW_PUBLISH] }),
+        "exec.approval.approve": approve,
+        "exec.approval.deny": deny,
+      });
+      fireEvent.click(await screen.findByRole("button", { name: l.review }));
+      await screen.findByRole("dialog", { name: l.dialog });
+      fireEvent.click(screen.getByRole("button", { name: l.approve }));
+      fireEvent.click(screen.getByRole("button", { name: l.confirm }));
+      expect(await screen.findByText(why, { exact: false })).toBeTruthy();
+      expect(screen.getByText(l.chip)).toBeTruthy();
+      expect(screen.queryByText(l.notRecorded)).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: l.again }));
+      expectBlocked(screen.getByRole("button", { name: l.approve }), blocked, request);
+      await denyIn(l);
+      expect(approve).toHaveBeenCalledTimes(1);
+      expect(deny).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("keeps an exec_shell approval without its full command unapprovable", async () => {
     const { request } = renderInbox({
       "exec.approval.list": () => ({ pending: [{ ...APPROVAL, approvalType: "exec_shell", command: "", commandHash: "" }] }),
@@ -1417,6 +1572,22 @@ describe("a decision is addressed by the approval's row id", () => {
     ...over,
   });
   const served = (raw: Record<string, unknown>) => () => mapApprovalList({ approvals: [raw] }, true);
+
+  it("explains a withheld approve from the served approve_blocked_reason", async () => {
+    const { request } = renderInbox({
+      "exec.approval.list": served(
+        wire({
+          external_id: `wfpub:${RUN}:abc:1`,
+          approval_type: "workflow_publish",
+          approve_allowed: false,
+          approve_blocked_reason: "requester_cannot_decide",
+        }),
+      ),
+    });
+    await openApproval();
+    expectBlocked(screen.getByRole("button", { name: "Approve once…" }), /another workspace owner or admin must approve it/, request);
+    expect(screen.getByRole("button", { name: "Deny…" }).getAttribute("aria-disabled")).toBeNull();
+  });
 
   it.each([
     ["approve", "workflow_node"],

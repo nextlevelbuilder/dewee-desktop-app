@@ -238,13 +238,35 @@ export function approvalsQuery(entries: Iterable<[string, string]>): string | nu
 export const APPROVAL_CONFLICT_CODES: ReadonlySet<string> = new Set(["approval_conflict", "approval_expired"]);
 
 /**
+ * Why the workflow will not let this person approve a workflow approval (nextlevelbuilder/dewee#4427).
+ * The read's `approve_blocked_reason` (sent with `approve_allowed: false`) and the `details.reason`
+ * of a refused approve (409 `approval_conflict`) use the same codes. `requester_cannot_decide`: they
+ * asked for this publish, so another owner or admin must approve it. `draft_changed`: the workflow
+ * changed after the publish was requested. `optimizer_draft`: the draft is published by approving
+ * its improvement suggestion. `invalid_scope`: the approval no longer names anything in the
+ * workspace. Deny stays possible for each. Any other value is dropped, so a newer server's code
+ * reads as a generic refusal.
+ */
+export const APPROVE_BLOCKED_REASONS = ["requester_cannot_decide", "draft_changed", "optimizer_draft", "invalid_scope"] as const;
+export type ApproveBlockedReason = (typeof APPROVE_BLOCKED_REASONS)[number];
+
+/** `value` when it is one of `APPROVE_BLOCKED_REASONS`, otherwise undefined. */
+export function approveBlockedReasonOf(value: unknown): ApproveBlockedReason | undefined {
+  return typeof value === "string" && (APPROVE_BLOCKED_REASONS as readonly string[]).includes(value)
+    ? (value as ApproveBlockedReason)
+    : undefined;
+}
+
+/**
  * The `details.reason` codes a decision conflict carries, the only ones a host passes on (never
  * the server's text): someone else decided first, the command changed since it was reviewed, the
  * command may not be approved, the key was used for another decision, an earlier run of the same
- * command never reported, the server would not take it, it expired, or the workflow run it
- * belonged to was cancelled or ended so it was withdrawn (`approval_run_not_waiting`).
+ * command never reported, the server would not take it, it expired, the workflow run it belonged
+ * to was cancelled or ended so it was withdrawn (`approval_run_not_waiting`), or the workflow
+ * refused this person's approve (`APPROVE_BLOCKED_REASONS`).
  */
 export const APPROVAL_CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  ...APPROVE_BLOCKED_REASONS,
   "already_decided",
   "command_changed",
   "approve_not_allowed",

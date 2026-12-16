@@ -11,6 +11,7 @@ import {
   type ApprovalDecisionKind,
   type ApprovalStatus,
   approvalDecisionInput,
+  approveBlockedReasonOf,
   DECIDED_APPROVAL_STATUSES,
   DECIDED_APPROVALS_LIMIT,
   DECISION_KEY,
@@ -149,6 +150,7 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
   const external = str(raw.external_id);
   const id = isApprovalId(external) ? external : rowId;
   if (!isApprovalId(id)) return null;
+  const blocked = raw.approve_allowed === true ? undefined : approveBlockedReasonOf(raw.approve_blocked_reason);
   return {
     id,
     rowId,
@@ -157,6 +159,9 @@ export function mapApproval(raw: unknown, canDecide: boolean): Record<string, un
     command: str(raw.command),
     commandHash: str(raw.command_hash),
     approveAllowed: raw.approve_allowed === true,
+    // Why the workflow withholds approve from this person: a known code only, and only while
+    // approve is not allowed. Any other value is dropped, so the screen gives its generic line.
+    ...(blocked ? { approveBlockedReason: blocked } : {}),
     agentId: str(raw.agent_id),
     riskClass: str(raw.risk_class),
     status: str(raw.status),

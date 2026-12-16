@@ -1,4 +1,4 @@
-import { isApprovalId, isWorkflowApprovalType } from "@dewee/core";
+import { type ApproveBlockedReason, approveBlockedReasonOf, isApprovalId, isWorkflowApprovalType } from "@dewee/core";
 import { clampPct, list, opt, rec, str, toDate, WireError } from "./wire";
 
 /**
@@ -49,6 +49,11 @@ export interface Approval {
    * workflow approval has none and follows the server alone.
    */
   canApprove: boolean;
+  /**
+   * Why the workflow withholds approve from this person, when the server said with a code this app
+   * knows (`approve_blocked_reason`): only set while approve is not allowed. Deny stays possible.
+   */
+  approveBlockedReason?: ApproveBlockedReason;
   /** The server's `approval_type` (`exec_shell`, `workflow_node`, `workflow_publish`, …); empty when not sent. */
   approvalType: string;
   /** Set for a workflow approval (`workflow_node` or `workflow_publish`). */
@@ -121,12 +126,15 @@ export function parseApproval(v: unknown): Approval | null {
   const command = str(r.command);
   const approvalType = str(r.approvalType);
   const workflow = workflowOf(approvalType, r.evidence);
+  const canApprove = r.approveAllowed === true && (command !== "" || workflow !== undefined);
+  const blocked = r.approveAllowed === true ? undefined : approveBlockedReasonOf(r.approveBlockedReason);
   return {
     id,
     ...(isApprovalId(r.rowId) ? { rowId: r.rowId } : {}),
     summary: str(r.commandSummary) || command,
     command,
-    canApprove: r.approveAllowed === true && (command !== "" || workflow !== undefined),
+    canApprove,
+    ...(blocked ? { approveBlockedReason: blocked } : {}),
     approvalType,
     ...(workflow ? { workflow } : {}),
     agentId: str(r.agentId),

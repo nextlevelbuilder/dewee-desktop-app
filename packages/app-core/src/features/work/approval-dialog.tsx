@@ -1,4 +1,4 @@
-import { DECISION_REASON_MAX, formatDateTime, formatVnd } from "@dewee/core";
+import { type ApproveBlockedReason, DECISION_REASON_MAX, formatDateTime, formatVnd } from "@dewee/core";
 import { Button, Chip, Dialog, Icon } from "@dewee/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
@@ -76,12 +76,13 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
   // the local flag covers a device that cannot store it.
   const [approveHeldHere, setApproveHeld] = useState(false);
   const approveHeld = useApproveHeld(approval.id) || approveHeldHere;
-  // Dewee refused this approve without a cause this app can act on, so the same approve would be
-  // refused again: once that answer is reviewed, only Deny is offered in this dialog for the command
-  // it was refused on. It is not kept on the device, since the answer does not say the refusal
-  // lasts; a later read decides again, and a changed command is a new decision.
-  const [refusedHash, setRefusedHash] = useState<string | undefined>(undefined);
-  const approveRefused = refusedHash !== undefined && refusedHash === approval.commandHash;
+  // Dewee refused this approve (without a cause this app can act on, or for a workflow reason it
+  // named), so the same approve would be refused again: once that answer is reviewed, only Deny is
+  // offered in this dialog for the command it was refused on, with the reason when one was named.
+  // It is not kept on the device, since the answer does not say the refusal lasts; a later read
+  // decides again, and a changed command is a new decision.
+  const [refused, setRefused] = useState<{ hash: string; reason?: ApproveBlockedReason } | undefined>(undefined);
+  const approveRefused = refused !== undefined && refused.hash === approval.commandHash;
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
   const send = (d: Decision) => {
@@ -96,7 +97,7 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
     if (settled) setDismissedAt(settled.at);
     if (settled?.outcome.kind === "prior-unknown") setApproveHeld(true);
     if (settled?.variables.kind === "approve" && settled.outcome.kind === "refused" && settled.outcome.reason === "not-accepted") {
-      setRefusedHash(settled.variables.commandHash);
+      setRefused({ hash: settled.variables.commandHash, reason: settled.outcome.workflowReason });
     }
     const latest = list.data?.find((a) => a.id === approval.id);
     if (latest) setApproval(latest);
@@ -105,17 +106,24 @@ function ApprovalFlow({ approval: opened, onClose, returnAction }: { approval: A
     setReason("");
     setStep("review");
   };
+  // The workflow's named reason, from a refused approve or from the read, says why and what to do.
+  const refusedFor = approveRefused ? refused.reason : undefined;
+  const blockedFor = approval.canApprove ? undefined : approval.approveBlockedReason;
   const approveBlock = approveHeld
     ? t("approveOffPriorUnknown")
-    : approveRefused
-      ? t("approveOffNotAccepted")
-      : expired
-        ? t("approveDisabledExpired")
-        : !approval.command && !wf
-          ? t("commandHidden")
-          : !approval.canApprove
-            ? t("approveOffNotAllowed")
-            : null;
+    : refusedFor
+      ? t(`approveBlocked.${refusedFor}`)
+      : approveRefused
+        ? t("approveOffNotAccepted")
+        : expired
+          ? t("approveDisabledExpired")
+          : !approval.command && !wf
+            ? t("commandHidden")
+            : blockedFor
+              ? t(`approveBlocked.${blockedFor}`)
+              : !approval.canApprove
+                ? t("approveOffNotAllowed")
+                : null;
   const riskKey = RISK_LABEL[approval.riskClass];
   // The server's rule for a reason: required to deny, at most DECISION_REASON_MAX characters once trimmed.
   const trimmedReason = reason.trim();

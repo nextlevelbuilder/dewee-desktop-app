@@ -1312,6 +1312,24 @@ describe("transport", () => {
     ]);
   });
 
+  it("carries why the workflow withholds approve on the approvals read, as a known code only", async () => {
+    const blocked = (reason: string) => ({ ...WIRE_APPROVAL, approve_allowed: false, approve_blocked_reason: reason });
+    const { parts } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () =>
+        Response.json({
+          approvals: [
+            blocked("requester_cannot_decide"),
+            { ...blocked("a_newer_code"), id: "6f1c0f4e-1111-4c2b-9d3e-bbbbbbbbbbbb", external_id: "exec-2" },
+          ],
+          total: 2,
+        }),
+    });
+    const { pending } = await parts.parts.transport.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending[0]).toMatchObject({ id: "exec-1", approveAllowed: false, approveBlockedReason: "requester_cannot_decide" });
+    expect(pending[1]).toMatchObject({ id: "exec-2", approveAllowed: false });
+    expect(pending[1]).not.toHaveProperty("approveBlockedReason");
+  });
+
   it("reads a requester's decided approvals as their own only, never workspace-wide, even for a decider", async () => {
     const own = (status: string, over: Record<string, unknown> = {}) =>
       Response.json({ approvals: [{ ...WIRE_APPROVAL, id: `row-${status}`, external_id: "", status, ...over }], total: 1 });
@@ -1423,6 +1441,17 @@ describe("transport", () => {
     await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
       details: { relayCode: "approval_conflict", reason: "approval_run_not_waiting" },
     });
+    // The workflow's reason for refusing this person's approve keeps its code.
+    for (const reason of ["requester_cannot_decide", "draft_changed", "optimizer_draft", "invalid_scope"]) {
+      answer = () =>
+        Response.json(
+          { error: { code: "approval_conflict", message: "You asked for it.", details: { reason } }, approval: {} },
+          { status: 409 },
+        );
+      await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
+        details: { relayCode: "approval_conflict", reason },
+      });
+    }
     // The server's text is never a reason.
     answer = () =>
       Response.json({ error: { code: "approval_conflict", message: "", details: { reason: "Someone did" } } }, { status: 409 });
