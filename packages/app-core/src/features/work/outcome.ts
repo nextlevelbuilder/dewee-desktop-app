@@ -1,4 +1,11 @@
-import { APPROVAL_CONFLICT_CODES, type ConnectionState, clientReasonOf, relayCodeOf } from "@dewee/core";
+import {
+  APPROVAL_CONFLICT_CODES,
+  type ApproveBlockedReason,
+  approveBlockedReasonOf,
+  type ConnectionState,
+  clientReasonOf,
+  relayCodeOf,
+} from "@dewee/core";
 import { classifyEffect } from "../../shared/effect-failure";
 
 /** Why the server refused a side effect, as the shared classifier explains it. */
@@ -38,8 +45,13 @@ export type SideEffectOutcome =
    * changed after it was reviewed, or its workflow run ended and it was withdrawn.
    */
   | { kind: "stale"; reason?: StaleReason }
-  /** The server refused: no authority, or the request cannot be taken as asked. */
-  | { kind: "refused"; reason: RefusalReason }
+  /**
+   * The server refused: no authority, or the request cannot be taken as asked. `workflowReason`
+   * comes only with `not-accepted`: the workflow named why it will not let this person approve
+   * (409 `approval_conflict` with `requester_cannot_decide`, `draft_changed`, …), so the screen can
+   * say why and what to do instead.
+   */
+  | { kind: "refused"; reason: RefusalReason; workflowReason?: ApproveBlockedReason }
   /**
    * Never sent: this app refused the request itself because it is not one the server takes (for
    * example a decision missing what the server needs). Nothing reached the server, so it must
@@ -119,6 +131,8 @@ function approvalConflict(err: unknown): SideEffectOutcome | undefined {
   if (code === undefined || !APPROVAL_CONFLICT_CODES.has(code)) return undefined;
   const reason = reasonOf(err);
   if (code === "approval_expired" || reason === "expired") return { kind: "stale", reason: "expired" };
+  const blocked = approveBlockedReasonOf(reason);
+  if (blocked) return { kind: "refused", reason: "not-accepted", workflowReason: blocked };
   switch (reason) {
     case "already_decided":
       return { kind: "stale", reason: "decided" };

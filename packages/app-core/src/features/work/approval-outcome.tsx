@@ -46,8 +46,9 @@ export function ApprovalOutcome({
   // Not found with no reason given, yet the re-checked list still shows it waiting: the server
   // applied nothing, so this is not an out-of-date request and says so.
   const notRecorded = outcome.kind === "stale" && !outcome.reason && canReviewAgain;
-  // Not accepted, yet the re-checked list no longer shows it waiting: it was decided, expired or
-  // withdrawn meanwhile, so it is explained as out of date and no next decision is offered.
+  // Not accepted (with or without a workflow reason), yet the re-checked list no longer shows it
+  // waiting: it was decided, expired or withdrawn meanwhile, so it is explained as out of date and
+  // no next decision is offered.
   const goneAfterRefusal =
     outcome.kind === "refused" &&
     outcome.reason === "not-accepted" &&
@@ -84,8 +85,17 @@ export function ApprovalOutcome({
       ) : (
         <p className="s13" style={{ margin: 0 }}>
           <Chip tone={OUTCOME_CHIP[outcome.kind].tone}>{t(OUTCOME_CHIP[outcome.kind].label)}</Chip> {t(`outcome.${outcome.kind}`)}
-          {outcome.kind === "refused" && <> {t(`refusedWhy.${outcome.reason}`)}</>}
-          {outcome.kind === "refused" && outcome.reason === "not-accepted" && <> {t(`notAcceptedNext.${variables.kind}`)}</>}
+          {outcome.kind === "refused" &&
+            (outcome.workflowReason ? (
+              // The workflow named why: its copy says the reason and the one next action.
+              <> {t(`refusedWhy.${outcome.workflowReason}`)}</>
+            ) : (
+              <>
+                {" "}
+                {t(`refusedWhy.${outcome.reason}`)}
+                {outcome.reason === "not-accepted" && <> {t(`notAcceptedNext.${variables.kind}`)}</>}
+              </>
+            ))}
           {outcome.kind === "stale" && outcome.reason && <> {t(`staleWhy.${outcome.reason}`)}</>}
         </p>
       )}

@@ -1293,6 +1293,30 @@ describe("desktop chat over the relay", () => {
     expect(refused).toMatchObject({ details: { relay_code: "approval_conflict", reason: "already_decided" } });
   });
 
+  it("hands on the workflow's reason for refusing an approve, and carries why the read withholds approve", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: () => ({
+        approvals: [{ ...APPROVAL, approve_allowed: false, approve_blocked_reason: "requester_cannot_decide" }],
+        total: 1,
+      }),
+      client_approval_decide: reject({
+        code: "FAILED_PRECONDITION",
+        message: "",
+        details: { relay_code: "approval_conflict", status: 409, reason: "requester_cannot_decide" },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const { pending } = await transport.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending).toEqual([
+      expect.objectContaining({ id: "exec-1", approveAllowed: false, approveBlockedReason: "requester_cannot_decide" }),
+    ]);
+    const refused = await transport
+      .request("exec.approval.approve", { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY })
+      .catch((e: unknown) => e);
+    expect(refused).toMatchObject({ details: { relay_code: "approval_conflict", reason: "requester_cannot_decide" } });
+  });
+
   it("maps the person's tasks, team tasks and run steps, and checks ids before asking the host", async () => {
     const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
     const host = fakeHost({

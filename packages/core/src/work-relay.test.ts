@@ -20,6 +20,7 @@ import {
 } from "./work-relay";
 import {
   APPROVALS_QUERY,
+  APPROVE_BLOCKED_REASONS,
   approvalDecisionBody,
   approvalDecisionInput,
   approvalsQuery,
@@ -227,6 +228,22 @@ describe("work answers", () => {
     expect(a).toMatchObject({ approvalType: "workflow_node", commandHash: "", approveAllowed: true });
     expect(a?.evidence).toEqual({ workflow_id: "wf-1", version: "1", run_id: "run-1", node_id: "approve_step", attempt_group: "1" });
     expect(mapApprovalList({ approvals: [wireApproval({ evidence: ["x"] })] }, true).pending[0]?.evidence).toEqual({});
+  });
+
+  it("passes on why the workflow withholds approve only as a known code, and only with approve not allowed", () => {
+    const one = (over: Record<string, unknown>) =>
+      mapApprovalList({ approvals: [wireApproval({ approval_type: "workflow_publish", ...over })] }, true).pending[0];
+    for (const reason of APPROVE_BLOCKED_REASONS) {
+      expect(one({ approve_allowed: false, approve_blocked_reason: reason })).toMatchObject({
+        approveAllowed: false,
+        approveBlockedReason: reason,
+      });
+    }
+    // A code this client does not know, or server text, is dropped; so is a reason beside approve allowed.
+    expect(one({ approve_allowed: false, approve_blocked_reason: "new_code" })).not.toHaveProperty("approveBlockedReason");
+    expect(one({ approve_allowed: false, approve_blocked_reason: "You asked for it" })).not.toHaveProperty("approveBlockedReason");
+    expect(one({ approve_allowed: true, approve_blocked_reason: "requester_cannot_decide" })).not.toHaveProperty("approveBlockedReason");
+    expect(one({ approve_allowed: false })).not.toHaveProperty("approveBlockedReason");
   });
 
   it("says when a list holds more than the page it carries", () => {

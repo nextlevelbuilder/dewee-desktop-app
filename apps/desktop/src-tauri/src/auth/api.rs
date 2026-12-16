@@ -792,7 +792,13 @@ pub const APPROVAL_CONFLICT_CODES: [&str; 2] = ["approval_conflict", "approval_e
 
 /// The codes such a conflict gives as `details.reason`; any other value is dropped. Keep in step
 /// with `APPROVAL_CONFLICT_REASONS` in packages/core/src/work-routes.ts.
-const APPROVAL_CONFLICT_REASONS: [&str; 9] = [
+/// The first four are the workflow's reasons for refusing this person's approve
+/// (`APPROVE_BLOCKED_REASONS` there).
+const APPROVAL_CONFLICT_REASONS: [&str; 13] = [
+    "requester_cannot_decide",
+    "draft_changed",
+    "optimizer_draft",
+    "invalid_scope",
     "already_decided",
     "command_changed",
     "approve_not_allowed",

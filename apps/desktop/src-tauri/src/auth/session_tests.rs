@@ -4804,6 +4804,23 @@ async fn a_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_reason() 
     assert_eq!(details["reason"], json!("already_decided"));
     assert_eq!(h.server.with(|s| s.decisions.len()), 1);
 
+    // The workflow's reason for refusing this person's approve is passed on as its code.
+    for code in [
+        "requester_cannot_decide",
+        "draft_changed",
+        "optimizer_draft",
+        "invalid_scope",
+    ] {
+        h.server.with(|s| s.approval_conflict = Some(code.into()));
+        let refused = h
+            .manager
+            .approval_decide(&decision("exec-1", "approve", None))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "FAILED_PRECONDITION");
+        assert_eq!(refused.details.unwrap()["reason"], json!(code));
+    }
+
     // A reason code the client does not know is dropped, never the server's text passed on.
     h.server
         .with(|s| s.approval_conflict = Some("Someone else did it".into()));

@@ -92,6 +92,13 @@ export const workMessages = defineMessages({
     "notAcceptedNext.approve":
       "Another workspace owner or admin may need to approve it, or the agent may need to ask for it again. You can still deny it.",
     "notAcceptedNext.deny": "Check the request again before deciding.",
+    "refusedWhy.requester_cannot_decide":
+      "Reason: you asked for this publish, so another workspace owner or admin must approve it. You can still deny it.",
+    "refusedWhy.draft_changed":
+      "Reason: the workflow changed after this publish was requested. Ask the agent to request the publish again. You can still deny this one.",
+    "refusedWhy.optimizer_draft":
+      "Reason: this draft came from the optimizer, so it's published by approving its improvement suggestion, not here. You can still deny this one.",
+    "refusedWhy.invalid_scope": "Reason: this request no longer matches anything in this workspace. You can still deny it.",
     "outcome.prior-unknown":
       "Dewee reports that an earlier attempt of this request may not have finished, so it may already have run. This app won't approve it again. Check the task or its conversation; you can still deny it.",
     "outcome.unknown": "Dewee didn't confirm the outcome. We checked again:",
@@ -105,6 +112,14 @@ export const workMessages = defineMessages({
     reasonTooLong: "Shorten the reason to {max} characters or fewer.",
     approveOffNotAllowed: "Dewee doesn't allow approving this request from this app. You can still deny it.",
     approveOffNotAccepted: "Dewee didn't accept approving this request, so this app won't send it again. You can still deny it.",
+    "approveBlocked.requester_cannot_decide":
+      "You asked for this publish, so another workspace owner or admin must approve it. You can still deny it.",
+    "approveBlocked.draft_changed":
+      "The workflow changed after this publish was requested, so it can't be approved. Ask the agent to request the publish again. You can still deny this one.",
+    "approveBlocked.optimizer_draft":
+      "This draft came from the optimizer, so it's published by approving its improvement suggestion, not here. You can still deny this one.",
+    "approveBlocked.invalid_scope":
+      "This request no longer matches anything in this workspace, so it can't be approved. You can still deny it.",
     approveOffPriorUnknown:
       "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.",
     unreadable: "This reply couldn't be read",
@@ -243,6 +258,13 @@ export const workMessages = defineMessages({
     "notAcceptedNext.approve":
       "Có thể cần một chủ sở hữu hoặc quản trị viên khác của không gian làm việc duyệt, hoặc agent cần gửi lại yêu cầu. Bạn vẫn có thể từ chối.",
     "notAcceptedNext.deny": "Hãy kiểm tra lại yêu cầu trước khi quyết định.",
+    "refusedWhy.requester_cannot_decide":
+      "Lý do: bạn là người yêu cầu xuất bản này, nên một chủ sở hữu hoặc quản trị viên khác của không gian làm việc phải duyệt. Bạn vẫn có thể từ chối.",
+    "refusedWhy.draft_changed":
+      "Lý do: quy trình đã thay đổi sau khi yêu cầu xuất bản này được gửi. Hãy nhờ agent gửi lại yêu cầu xuất bản. Bạn vẫn có thể từ chối yêu cầu này.",
+    "refusedWhy.optimizer_draft":
+      "Lý do: bản nháp này do trình tối ưu tạo, nên được xuất bản bằng cách duyệt đề xuất cải tiến của nó, không phải ở đây. Bạn vẫn có thể từ chối yêu cầu này.",
+    "refusedWhy.invalid_scope": "Lý do: yêu cầu này không còn khớp với nội dung nào trong không gian làm việc này. Bạn vẫn có thể từ chối.",
     "outcome.prior-unknown":
       "Dewee báo rằng một lần thử trước của yêu cầu này có thể chưa hoàn tất, nên có thể nó đã chạy. Ứng dụng này sẽ không duyệt lại yêu cầu. Hãy kiểm tra công việc hoặc cuộc trò chuyện của nó; bạn vẫn có thể từ chối.",
     "outcome.unknown": "Dewee chưa xác nhận kết quả. Chúng tôi đã kiểm tra lại:",
@@ -256,6 +278,14 @@ export const workMessages = defineMessages({
     reasonTooLong: "Hãy rút gọn lý do còn tối đa {max} ký tự.",
     approveOffNotAllowed: "Dewee không cho phép duyệt yêu cầu này từ ứng dụng này. Bạn vẫn có thể từ chối.",
     approveOffNotAccepted: "Dewee không chấp nhận việc duyệt yêu cầu này nên ứng dụng này sẽ không gửi lại. Bạn vẫn có thể từ chối.",
+    "approveBlocked.requester_cannot_decide":
+      "Bạn là người yêu cầu xuất bản này, nên một chủ sở hữu hoặc quản trị viên khác của không gian làm việc phải duyệt. Bạn vẫn có thể từ chối.",
+    "approveBlocked.draft_changed":
+      "Quy trình đã thay đổi sau khi yêu cầu xuất bản này được gửi, nên không thể duyệt. Hãy nhờ agent gửi lại yêu cầu xuất bản. Bạn vẫn có thể từ chối yêu cầu này.",
+    "approveBlocked.optimizer_draft":
+      "Bản nháp này do trình tối ưu tạo, nên được xuất bản bằng cách duyệt đề xuất cải tiến của nó, không phải ở đây. Bạn vẫn có thể từ chối yêu cầu này.",
+    "approveBlocked.invalid_scope":
+      "Yêu cầu này không còn khớp với nội dung nào trong không gian làm việc này, nên không thể duyệt. Bạn vẫn có thể từ chối.",
     approveOffPriorUnknown: "Một lần thử trước của yêu cầu này có thể đã chạy nên ứng dụng này sẽ không duyệt lại. Bạn vẫn có thể từ chối.",
     unreadable: "Không đọc được phản hồi",
     unreadableBody: "Dewee gửi dữ liệu mà phiên bản ứng dụng này không đọc được. Cập nhật ứng dụng thường sẽ khắc phục.",
