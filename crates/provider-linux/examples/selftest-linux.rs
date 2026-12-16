@@ -679,7 +679,16 @@ mod linux {
                 != x11rb::NONE;
             Ok((wm, cm))
         };
-        Some(match check() {
+        // The window and compositing managers are started in the background just before
+        // this run, so give them a bounded time to claim their selections rather than
+        // judging the first look.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut result = check();
+        while !matches!(result, Ok((true, cm)) if cm || !compositor) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(250));
+            result = check();
+        }
+        Some(match result {
             Ok((true, cm)) if cm || !compositor => {
                 Outcome::Pass(format!("window manager running, compositing manager: {cm}"))
             }
