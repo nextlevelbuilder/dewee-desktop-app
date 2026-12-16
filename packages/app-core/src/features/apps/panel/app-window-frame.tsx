@@ -13,7 +13,11 @@ type State =
   | { kind: "opening" }
   | { kind: "open"; generation: number }
   | { kind: "closed" }
-  | { kind: "unavailable" }
+  // The isolation check refused the window.
+  | { kind: "refused" }
+  // The host could not open the window at all (it did not build, the previous one did not
+  // close, the network guard did not start): nothing was checked, so nothing is claimed.
+  | { kind: "failed" }
   | { kind: "stopped"; why: "navigated" | "timeout" };
 
 function currentTheme(): HostContext["theme"] {
@@ -26,7 +30,8 @@ function currentTheme(): HostContext["theme"] {
  * where the view is and keeps the controls: show the window, close it, reopen it. The
  * window closes when the panel unmounts (switching apps or rooms, signing out, leaving
  * the workspace). Nothing falls back to rendering the view in this window: if the host
- * cannot open an isolated window, the panel says so.
+ * refuses the window because it failed its isolation check, or cannot open it at all, the
+ * panel says which.
  */
 export function AppWindowFrame({
   name,
@@ -114,7 +119,7 @@ export function AppWindowFrame({
         case "closed":
           return finish({ kind: "closed" }, false);
         case "refused":
-          return finish({ kind: "unavailable" }, false);
+          return finish({ kind: "refused" }, false);
         default:
           return;
       }
@@ -132,7 +137,7 @@ export function AppWindowFrame({
         }
         for (const notice of early.splice(0)) onNotice(notice);
       } catch {
-        finish({ kind: "unavailable" }, true);
+        finish({ kind: "failed" }, true);
       }
     })();
 
@@ -188,10 +193,16 @@ export function AppWindowFrame({
           <StateNotice title={t("windowClosedTitle", { name })} body={t("windowClosedBody")} action={reopen} />
         </div>
       );
-    case "unavailable":
+    case "refused":
       return (
         <div style={{ padding: 12 }}>
           <StateNotice tone="bad" title={t("windowUnsafeTitle", { name })} body={t("windowUnsafeBody")} action={reopen} />
+        </div>
+      );
+    case "failed":
+      return (
+        <div style={{ padding: 12 }}>
+          <StateNotice tone="bad" title={t("windowFailedTitle", { name })} body={t("windowFailedBody")} action={reopen} />
         </div>
       );
     case "stopped":

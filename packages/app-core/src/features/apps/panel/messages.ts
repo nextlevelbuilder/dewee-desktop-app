@@ -27,6 +27,8 @@ export const panelHostMessages = defineMessages({
     windowUnsafeTitle: "Couldn't open {name} safely",
     windowUnsafeBody:
       "Dewee couldn't confirm that the app's window is cut off from the network on this device, so it stayed closed. Nothing was changed.",
+    windowFailedTitle: "Couldn't open {name}",
+    windowFailedBody: "Its window didn't open. Nothing was changed. Try opening it again.",
   },
   vi: {
     frameTitle: "Mini-app {name}",
@@ -53,5 +55,7 @@ export const panelHostMessages = defineMessages({
     windowUnsafeTitle: "Không mở được {name} một cách an toàn",
     windowUnsafeBody:
       "Dewee chưa xác nhận được cửa sổ của app đã bị cắt khỏi mạng trên thiết bị này nên app vẫn đóng. Chưa có gì bị thay đổi.",
+    windowFailedTitle: "Không mở được {name}",
+    windowFailedBody: "Cửa sổ của app chưa mở được. Chưa có gì bị thay đổi. Hãy thử mở lại.",
   },
 });

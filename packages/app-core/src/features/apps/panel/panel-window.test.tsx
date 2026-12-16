@@ -77,10 +77,12 @@ describe("mini-app panel with the desktop view window", () => {
     expect(document.querySelector("iframe")).toBeNull();
   });
 
-  it("says the app stayed closed when the host cannot open the window", async () => {
-    const { host } = fakeWindowHost({ open: () => Promise.reject(new Error("views are off on this device")) });
+  it("says the window didn't open, without claiming an isolation failure, when the host cannot open it", async () => {
+    const { host } = fakeWindowHost({ open: () => Promise.reject(new Error("the previous view window did not close")) });
     showPanel({ platform: "desktop", appViewWindow: host });
-    expect(await screen.findByText("Couldn't open Lịch safely")).toBeTruthy();
+    expect(await screen.findByText("Couldn't open Lịch")).toBeTruthy();
+    expect(screen.queryByText("Couldn't open Lịch safely")).toBeNull();
+    expect(screen.queryByText(/cut off from the network/)).toBeNull();
     expect(document.querySelector("iframe")).toBeNull();
     // Try again asks the host again.
     fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
