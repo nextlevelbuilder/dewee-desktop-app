@@ -4,7 +4,7 @@
 
 Dewee client is designed to be the everyday collaboration surface for teams: chat, tasks, agent runs, approvals, knowledge, remote development environments and controlled Computer Use across Dewee Desktop (macOS, Windows, Linux) and Dewee Chat (chat.dewee.sh, including mobile PWA).
 
-> Status: design / pre-alpha. This repository currently contains the product and engineering specifications, not a working application. API names, performance targets and integrations in the documents are proposals until implemented and tested.
+> Status: first stable preview. The desktop app and the Dewee Chat web client are built and released from this repository. The first stable release, v0.1.0, is being prepared in [#411](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/411); until it is published, only prereleases are available. The MVP milestone gates have not passed yet: [milestone evidence](plans/EVIDENCE.md) lists G1 as blocked and the other gates as not tested. Features without a working server path are shown as unavailable with the reason. API names, performance targets and integrations in the documents are proposals until implemented and tested.
 
 ## What we are building
 
@@ -17,9 +17,47 @@ Dewee client is designed to be the everyday collaboration surface for teams: cha
 - DevBox Workbench: a resizable right sidebar for remote terminal/TUI and structured coding-agent chat, with session-aware handoff and artifacts.
 - Planned collaborative, delegated and isolated Computer Use, capability-based macOS/Windows/Linux, scoped resources and explicit consent/revocation through a separate broker.
 - Plugin-first architecture: built-in modules and third-party declarative extensions share versioned contribution contracts.
-- Simultaneous web/PWA and signed macOS, Windows and Linux desktop releases from the same application core; native iOS/iPadOS and Android develop in parallel in [dewee-mobile-app](https://github.com/nextlevelbuilder/dewee-mobile-app) with independent release gates. Hosted, dedicated and self-hosted connections.
+- Simultaneous web/PWA and macOS, Windows and Linux desktop releases from the same application core (signed on macOS and Windows; see [Download and install](#download-and-install)); native iOS/iPadOS and Android develop in parallel in [dewee-mobile-app](https://github.com/nextlevelbuilder/dewee-mobile-app) with independent release gates. Hosted, dedicated and self-hosted connections.
 
 This is a new project, not a fork. Dewee is the authoritative service for identity, authorization, orchestration and shared data. The client does not embed a second agent gateway.
+
+## Download and install
+
+Desktop installers are attached to each release on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases). Stable releases are tagged `vX.Y.Z`; `-rc.N` tags are public betas and `-beta.N` tags are internal builds. See [release channels](docs/RELEASE-CHANNELS.md) for what each channel ships. Dewee Chat runs in the browser and needs no download; the web build attached to a release (`dewee-chat-web-*.tar.gz`) is for deployments.
+
+| OS | File | Requirements | Signing |
+| --- | --- | --- | --- |
+| macOS | `Dewee_<version>_universal.dmg` | Apple silicon or Intel. The app declares macOS 10.13 as its minimum (the Tauri default; the repository sets none), and releases are built on a macOS 15 runner; older versions are not tested. Computer Use captures the screen only on macOS 14 or later. | Signed with a Developer ID and notarized; the release fails if Gatekeeper rejects the app or the disk image. |
+| Windows | `Dewee_<version>_x64-setup.exe` (recommended), or `.msi` on stable releases | 64-bit Windows with the Microsoft Edge WebView2 runtime. If WebView2 is missing, the installer downloads it, which needs an internet connection. | Authenticode-signed (SSL.com). |
+| Linux | `.AppImage`, `.deb` or `.rpm` (x86_64) | Built on Ubuntu 22.04; needs WebKitGTK 4.1. Computer Use needs PipeWire 1.0 or later (Ubuntu 24.04, Fedora 40 or later); on older systems the rest of the app works. | Not signed in a way the OS checks. The `.sig` files are update signatures for the in-app updater, not package signatures. |
+
+What to expect when installing:
+
+- **macOS:** open the disk image and drag Dewee to Applications. Because the app is notarized, macOS opens it after the usual confirmation for apps downloaded from the internet. Computer Use needs Screen Recording and Accessibility, which you grant in System Settings.
+- **Windows:** the setup installer installs for the current user and needs no administrator rights. Microsoft SmartScreen can still warn about a signed installer that few people have downloaded yet. Check that the publisher shown is the one you expect before you choose **Run anyway**. The `.msi` (stable only) installs for every user of the machine, and is meant for managed deployment.
+- **Linux:** install the `.deb` or `.rpm` with your package manager (for example `sudo apt install ./Dewee_<version>_amd64.deb`), or make the AppImage executable and run it.
+
+Public betas (`-rc.N`) use the same app identity as stable, so they install over stable. Internal beta builds are a separate app, **Dewee Beta**, that installs beside stable and signs in to staging.
+
+### Updates
+
+The desktop app checks for updates about 20 seconds after launch and from Settings, downloads in the background, verifies the update signature, and installs only when you choose **Restart to update**. A build only follows its own channel. Details: [release channels](docs/RELEASE-CHANNELS.md#updates).
+
+- **macOS** and the **Windows setup installer** update themselves.
+- **Linux AppImage** updates itself. **`.deb` and `.rpm`** installs do not: download the newer package from the Releases page and install it with your package manager. There is no package repository yet.
+- **Windows `.msi`:** in-app updates use the setup installer, and updating an MSI install from inside the app has not been verified. Update an MSI install by installing the newer MSI.
+
+### Uninstall
+
+Sign out before uninstalling (**Sign out**, or **Sign out and remove** for other saved accounts), so the saved sign-in is revoked and deleted from the OS secure store (macOS Keychain, Windows Credential Manager or Linux Secret Service).
+
+- **macOS:** quit Dewee and move it from Applications to the Trash.
+- **Windows:** Settings → Apps → Installed apps → Dewee → Uninstall.
+- **Linux:** remove the package with the package manager you installed it with, or delete the AppImage file.
+
+### Changelog
+
+There is no `CHANGELOG.md`. Each release's notes on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases) are the changelog: they are generated by [git-cliff](cliff.toml) from the Conventional Commit titles merged since the previous release (for a stable release, since the previous stable tag).
 
 ## Start here
 
@@ -40,6 +78,7 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 | [API and data contracts](docs/CONTRACTS.md) | Proposed HTTP, events, schemas, auth and error handling |
 | [Realtime and storage](docs/REALTIME.md) | Delivery, offline sync, queues, cache and media |
 | [Infrastructure](docs/INFRASTRUCTURE.md) | Deployment profiles, sizing, SLOs, operations |
+| [Release channels](docs/RELEASE-CHANNELS.md) | Beta, public beta and stable channels, signing and in-app updates |
 | [macOS signing](docs/MACOS-SIGNING.md) | Developer ID signing, notarization secrets, owner checklist |
 | [Extension platform](docs/EXTENSIONS.md) | SDK, lifecycle, permissions, distribution and profiles |
 | [DevBox Workbench](docs/DEVBOX.md) | Remote TUI, structured agent chat, sessions and compute isolation |
