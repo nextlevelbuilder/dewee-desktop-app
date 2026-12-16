@@ -230,7 +230,10 @@ mod linux {
             // manager that has only just started may not have taken it on yet.
             std::thread::sleep(Duration::from_millis(300));
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !Self::ready(&*conn, root, window, !popup)? && Instant::now() < deadline {
+            while !Self::ready(&conn, root, window, !popup)? {
+                if Instant::now() >= deadline {
+                    return Err("the fixture window was not viewable and managed within 5 s".into());
+                }
                 std::thread::sleep(Duration::from_millis(100));
             }
             Ok(Self { conn, window, got })
