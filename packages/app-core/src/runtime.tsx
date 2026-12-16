@@ -16,6 +16,7 @@ import { UiLocaleContext } from "@dewee/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { StoreApi, UseBoundStore } from "zustand";
+import type { AppViewWindowHost } from "./features/apps/panel/view-window";
 import type { ComputerUseHost } from "./features/computer-use/host";
 import type { ManagedServer } from "./features/start/managed-server";
 import type { UpdaterHost } from "./features/updates/host";
@@ -53,6 +54,13 @@ export interface Runtime {
    * proxy is served and its isolation has passed review for that platform.
    */
   appViewOrigin?: string;
+  /**
+   * Desktop only: the separate mini-app view window. When set, panels open views there
+   * and never in this page, because only a separate browser environment can close the
+   * network channels a view's content policy cannot govern (#158). The desktop host sets
+   * it together with `appViewOrigin`, and only where it can open that window.
+   */
+  appViewWindow?: AppViewWindowHost;
   /**
    * Desktop only: the server policy the organization set for this device, as the native
    * host read it at start. The host enforces it; screens only show it. Unset: no policy.

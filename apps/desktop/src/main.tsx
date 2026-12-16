@@ -14,6 +14,7 @@ import { createPreferences, detectLocale, type Locale, type PreferenceStorage } 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { followAppMenu } from "./app-menu";
+import { createAppViewWindowHost } from "./app-view-window";
 import { createComputerUseHost, followWorkspace } from "./computer-use";
 import { createDesktopFileOpener } from "./desktop-file-opener";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
@@ -75,8 +76,10 @@ async function boot(): Promise<void> {
   const demo = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
   const preferences = createPreferences(storage, detectLocale(navigator.languages));
   const session = demo ? null : await loadSession(() => preferences.getState().locale);
-  // Mini-app views open only where the host serves their sandbox origin (Windows today).
+  // Mini-app views open only where the host serves their sandbox origin (Windows today),
+  // and only in the host's separate view window, never in this page (#158).
   const appViewOrigin = await loadAppViewOrigin(hostBridge, window.location.origin);
+  const appViewWindow = appViewOrigin ? createAppViewWindowHost(hostBridge) : null;
   // The organization's server policy, read by the host at start; a demo build keeps none.
   const managedServer = demo ? null : await loadManagedServer(hostBridge);
   const computerUse = await loadComputerUse(session, () => preferences.getState().locale);
@@ -97,7 +100,7 @@ async function boot(): Promise<void> {
     ...(session && !demo ? { openAgentFile: createDesktopFileOpener(session.transport) } : {}),
     onCloseRequested,
     reportUnsent: createUnsentReporter(hostBridge.invoke),
-    ...(appViewOrigin ? { appViewOrigin } : {}),
+    ...(appViewOrigin && appViewWindow ? { appViewOrigin, appViewWindow } : {}),
     ...(managedServer ? { managedServer } : {}),
     ...(computerUse ? { computerUse } : {}),
     ...(updater ? { updater } : {}),

@@ -21,9 +21,11 @@ export const APP_VIEW_HOST_PLACEHOLDER = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
 /**
  * The view's content policy, without `frame-ancestors`. Inline script and style, and
  * `data:` images, media and fonts only: no fetch, subresource or navigation requests
- * (WebRTC and preconnect are outside CSP; see #158), no frames and no navigation of
- * frames (a view that navigates itself sends no HTTP request, though the refused navigation
- * can still open a connection and a DNS lookup; see #158), no workers, plugins, base
+ * (WebRTC and preconnect are outside CSP; only a host that runs views in a browser
+ * environment with no network of its own closes them, as the desktop view window does),
+ * no frames and no navigation of frames (a view that navigates itself sends no HTTP
+ * request, though the refused navigation can still open a connection and a DNS lookup),
+ * no workers, plugins, base
  * URL or form targets. `'self'` appears nowhere, so the view cannot load from the proxy's
  * origin either. A view's own policy can only narrow this.
  */

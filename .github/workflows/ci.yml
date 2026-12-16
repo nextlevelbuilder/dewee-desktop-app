@@ -64,6 +64,11 @@ jobs:
               - 'packages/core/src/app-view*'
               - 'packages/app-core/src/features/apps/panel/app-frame.tsx'
               - 'packages/app-core/src/features/apps/panel/bridge.ts'
+              # The panel side of the view window: the window frame, its host transport and
+              # the words the test reads from the panel.
+              - 'packages/app-core/src/features/apps/panel/app-window-frame.tsx'
+              - 'packages/app-core/src/features/apps/panel/view-window.ts'
+              - 'packages/app-core/src/features/apps/panel/messages.ts'
               # Applies the view origin and mounts the frame (check 42), and the bundled
               # demo view it renders.
               - 'packages/app-core/src/features/apps/panel/panel-body.tsx'
@@ -494,8 +499,8 @@ jobs:
             echo "$FIRST_LINE" | jq -e '.type == "ready" or (.type == "error" and .code == "provider_unavailable")' >/dev/null
           fi
 
-  # Mini-app frames in a real WebView2 on Windows (desktop-escape.yml), when what it
-  # exercises changes. A known gap, open or closed, is a warning here, not a failure.
+  # Mini-app views in a real WebView2 on Windows (desktop-escape.yml), when what it
+  # exercises changes.
   escape:
     needs: changes
     if: needs.changes.outputs.escape == 'true'
