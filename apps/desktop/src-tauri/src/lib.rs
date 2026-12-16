@@ -212,11 +212,11 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.set_title(&app.package_info().name)?;
             }
-            // Before any page can report unsent work.
-            app.manage(end_session::Unsent::default());
             // The mini-app view window's egress proxy and mount; nothing starts until a
             // view opens (src/app_view_window.rs).
             app.manage(app_view_window::AppViews::default());
+            // Before any page can report unsent work.
+            app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
             // Computer Use runs only under the signed-in session; a build that cannot sign
             // in shows it as unavailable.
@@ -238,10 +238,10 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
                 end_session::page_started(webview);
-                // A reloaded main page has lost the bridge to its view: close the view.
-                if webview.label() == MAIN_WINDOW {
-                    app_view_window::close_window(webview.app_handle());
-                }
+            }
+            // A reloaded main page has lost the bridge to its view: close the view.
+            if payload.event() == PageLoadEvent::Started && webview.label() == MAIN_WINDOW {
+                app_view_window::close_window(webview.app_handle());
             }
         })
         // The view window never outlives the main window, and main hears when it goes.
