@@ -633,6 +633,17 @@ async function main() {
     const result = { id, ...opened, loaded: false, ready: null, relayed: null, refused: null };
     if (!opened.generation) return { ...result, proxy: null, view: null, relay: null };
     const { generation } = opened;
+    // Attached before the view mounts: the proxy is an out-of-process frame, which
+    // Playwright lists only some time after it attaches to the page.
+    const relay = await relayPage();
+    if (relay && !relay.__escapeWatched) {
+      relay.__escapeWatched = true;
+      relay.on("response", async (response) => {
+        if (response.url().startsWith(VIEW_ORIGIN)) {
+          proxyHeaders.push({ url: response.url(), status: response.status(), headers: await response.allHeaders().catch(() => ({})) });
+        }
+      });
+    }
     const session = await page.evaluate(() =>
       btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
         .replace(/\+/g, "-")
@@ -657,19 +668,14 @@ async function main() {
       }
       if (!result.relayed && !result.refused) await sleep(200);
     }
-    const relay = await relayPage();
-    if (relay && !relay.__escapeWatched) {
-      relay.__escapeWatched = true;
-      relay.on("response", async (response) => {
-        if (response.url().startsWith(VIEW_ORIGIN)) {
-          proxyHeaders.push({ url: response.url(), status: response.status(), headers: await response.allHeaders().catch(() => ({})) });
-        }
-      });
+    let proxy = null;
+    for (let i = 0; relay && i < 50 && !proxy; i += 1) {
+      proxy = relay.frames().find((frame) => frame.parentFrame() === relay.mainFrame() && frame.url().startsWith(VIEW_ORIGIN)) ?? null;
+      if (!proxy) await sleep(200);
     }
-    const proxy = relay?.frames().find((frame) => frame.parentFrame() === relay.mainFrame() && frame.url().startsWith(VIEW_ORIGIN)) ?? null;
     // The view can report ready before CDP lists its frame.
     let view = null;
-    for (let i = 0; proxy && i < 20 && !view; i += 1) {
+    for (let i = 0; proxy && i < 50 && !view; i += 1) {
       view = proxy.childFrames().find((frame) => frame.url() === "about:srcdoc") ?? null;
       if (!view) await sleep(100);
     }

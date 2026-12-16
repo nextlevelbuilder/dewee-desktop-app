@@ -344,6 +344,9 @@ pub struct AppViews {
 struct Inner {
     last_generation: u64,
     mount: Option<Mount>,
+    /// Windows the host closed whose `Destroyed` event has not arrived yet. Those events
+    /// say nothing new: the host already told main, and a new mount must not end with them.
+    closing: usize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -398,22 +401,64 @@ fn on_host_page<R: Runtime>(webview: &tauri::Webview<R>) -> bool {
     webview.label() == LABEL && webview.url().is_ok_and(|url| navigation_allowed(&url))
 }
 
-/// Closes the view window, if open, and forgets its mount.
+/// Closes the view window, if open, forgets its mount and tells main it closed.
 pub fn close_window<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(state) = app.try_state::<AppViews>() {
-        lock(&state.inner).mount = None;
-    }
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.destroy();
-    }
-}
-
-/// The view window went away (closed by the user, or by the host): tell main.
-pub fn window_destroyed<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<AppViews>() else {
         return;
     };
     let gone = lock(&state.inner).mount.take();
+    if let Some(window) = app.get_webview_window(LABEL) {
+        // Counted before the window goes, and never with the lock held across `destroy`,
+        // whose event may arrive on this thread.
+        lock(&state.inner).closing += 1;
+        if window.destroy().is_err() {
+            let mut inner = lock(&state.inner);
+            inner.closing = inner.closing.saturating_sub(1);
+        }
+    }
+    if let Some(mount) = gone {
+        notify(
+            app,
+            Notice {
+                generation: mount.generation,
+                kind: "closed",
+                data: None,
+            },
+        );
+    }
+}
+
+/// Waits until a window the host closed is gone, so a new one can take its label and
+/// its late `Destroyed` event cannot end the new mount.
+async fn closed<R: Runtime>(app: &AppHandle<R>, state: &AppViews) -> Result<(), String> {
+    for _ in 0..150 {
+        if app.get_webview_window(LABEL).is_none() && lock(&state.inner).closing == 0 {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if app.get_webview_window(LABEL).is_none() {
+        // The window is gone and its event never came; nothing is left to wait for.
+        lock(&state.inner).closing = 0;
+        return Ok(());
+    }
+    Err("the previous view window did not close".into())
+}
+
+/// The view window went away: tell main, unless the host closed it (and said so).
+pub fn window_destroyed<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<AppViews>() else {
+        return;
+    };
+    let gone = {
+        let mut inner = lock(&state.inner);
+        if inner.closing > 0 {
+            inner.closing -= 1;
+            None
+        } else {
+            inner.mount.take()
+        }
+    };
     if let Some(mount) = gone {
         notify(
             app,
@@ -469,6 +514,7 @@ pub async fn app_view_open<R: Runtime>(
         .await
         .map_err(|_| "the view window's network guard did not start")?;
     close_window(&app);
+    closed(&app, &state).await?;
     let canary = Canary::start()
         .await
         .map_err(|_| "the view window's isolation check did not start")?;
@@ -593,6 +639,7 @@ pub fn app_view_close<R: Runtime>(
         .as_ref()
         .is_some_and(|m| m.generation == generation);
     if current {
+        // Says "closed" for this generation, so the panel shows the window as closed.
         close_window(&app);
     }
     Ok(())
@@ -649,7 +696,7 @@ pub async fn app_view_reply<R: Runtime>(
                 eprintln!(
                     "dewee: the mini-app view window failed its isolation check: {verdict:?}"
                 );
-                close_window(&app);
+                // Refused first, so main reads the refusal before the window's close.
                 notify(
                     &app,
                     Notice {
@@ -658,6 +705,7 @@ pub async fn app_view_reply<R: Runtime>(
                         data: Some(json!({ "reason": "isolation" })),
                     },
                 );
+                close_window(&app);
                 return Err("the view window is not isolated".into());
             };
             eval_in(
