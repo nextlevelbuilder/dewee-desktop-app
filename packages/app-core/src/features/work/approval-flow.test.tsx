@@ -133,6 +133,132 @@ describe("approval detail for deciders and requesters", () => {
     await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(1));
   });
 
+  it.each([
+    {
+      locale: "en" as const,
+      labels: {
+        review: "Review",
+        dialog: "Dewee approval",
+        approve: "Approve once…",
+        confirm: "Approve and run once",
+        again: "Review again",
+      },
+      deny: { open: "Deny…", reason: "Reason (required)", send: "Deny request", done: "Denied" },
+      chip: "Blocked",
+      why: "Reason: Dewee didn't accept this decision for this request. Sending it again won't change that.",
+      next: "Another workspace owner or admin may need to approve it, or the agent may need to ask for it again. You can still deny it.",
+      held: "Dewee didn't accept approving this request, so this app won't send it again. You can still deny it.",
+      notRecorded: /couldn't record this decision|Try again/,
+    },
+    {
+      locale: "vi" as const,
+      labels: {
+        review: "Xem xét",
+        dialog: "Phê duyệt Dewee",
+        approve: "Duyệt một lần…",
+        confirm: "Duyệt và chạy một lần",
+        again: "Xem xét lại",
+      },
+      deny: { open: "Từ chối…", reason: "Lý do (bắt buộc)", send: "Từ chối yêu cầu", done: "Đã từ chối" },
+      chip: "Bị chặn",
+      why: "Lý do: Dewee không chấp nhận quyết định này cho yêu cầu này. Gửi lại cũng sẽ không thay đổi kết quả.",
+      next: "Có thể cần một chủ sở hữu hoặc quản trị viên khác của không gian làm việc duyệt, hoặc agent cần gửi lại yêu cầu. Bạn vẫn có thể từ chối.",
+      held: "Dewee không chấp nhận việc duyệt yêu cầu này nên ứng dụng này sẽ không gửi lại. Bạn vẫn có thể từ chối.",
+      notRecorded: /chưa ghi nhận được|Hãy thử lại/,
+    },
+  ])(
+    "explains an approve Dewee refused (not_accepted) on a request still waiting, never inviting a retry ($locale)",
+    async ({ locale, labels, deny: d, chip, why, next, held, notRecorded }) => {
+      const list = vi.fn(() => ({ pending: [APPROVAL] }));
+      const approve = vi.fn(() => {
+        throw new RpcError({
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relayCode: "approval_conflict", reason: "not_accepted" },
+        });
+      });
+      const deny = vi.fn(() => ({ resolved: true, decision: "deny" }));
+      const { request } = renderScreen(InboxScreen, {
+        path: "/inbox",
+        locale,
+        handlers: {
+          "native_task.list": () => ({ tasks: [], count: 0 }),
+          "exec.approval.list": list,
+          "exec.approval.approve": approve,
+          "exec.approval.deny": deny,
+        },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: labels.review }));
+      await screen.findByRole("dialog", { name: labels.dialog });
+      fireEvent.click(screen.getByRole("button", { name: labels.approve }));
+      fireEvent.click(screen.getByRole("button", { name: labels.confirm }));
+      expect(await screen.findByText(why, { exact: false })).toBeTruthy();
+      expect(screen.getByText(next, { exact: false })).toBeTruthy();
+      expect(screen.getByText(chip)).toBeTruthy();
+      expect(screen.queryByText(notRecorded)).toBeNull();
+      expect(approve).toHaveBeenCalledTimes(1);
+      // Review again offers Deny only: the same approve would be refused again.
+      fireEvent.click(await screen.findByRole("button", { name: labels.again }));
+      expectBlocked(screen.getByRole("button", { name: labels.approve }), held, request);
+      expect(screen.queryByRole("button", { name: labels.confirm })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: d.open }));
+      fireEvent.change(screen.getByLabelText(d.reason), { target: { value: "Not this draft" } });
+      fireEvent.click(screen.getByRole("button", { name: d.send }));
+      expect(await screen.findByText(d.done)).toBeTruthy();
+      expect(deny).toHaveBeenCalledTimes(1);
+      expect(approve).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("explains a conflict with no reason this app knows (an older server, or a newer code) as refused, never 'try again'", async () => {
+    const approve = vi.fn(() => {
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict" } });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Dewee didn't accept this decision for this request/)).toBeTruthy();
+    expect(screen.getByText("Blocked")).toBeTruthy();
+    expect(screen.queryByText(/couldn't record this decision|Try again/)).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { name: "not_accepted", details: { relayCode: "approval_conflict", reason: "not_accepted" } },
+    { name: "no known reason", details: { relayCode: "approval_conflict" } },
+  ])("explains a refused approve on a request the re-check no longer shows as out of date ($name)", async ({ details }) => {
+    let pending = [APPROVAL];
+    const approve = vi.fn(() => {
+      pending = [];
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/can't find this request for you any more/)).toBeTruthy();
+    expect(screen.getByText("Stale")).toBeTruthy();
+    expect(screen.queryByText("Blocked")).toBeNull();
+    expect(screen.queryByText(/You can still deny it/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Review again" })).toBeNull();
+    expect(approve).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer Deny as the next step after a refused deny", async () => {
+    const deny = vi.fn(() => {
+      throw new RpcError({ code: "FAILED_PRECONDITION", message: "", details: { relayCode: "approval_conflict", reason: "not_accepted" } });
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [APPROVAL] }), "exec.approval.deny": deny });
+    await openApproval();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    fireEvent.change(screen.getByLabelText("Reason (required)"), { target: { value: "Wrong supplier" } });
+    fireEvent.click(screen.getByRole("button", { name: "Deny request" }));
+    expect(await screen.findByText(/Dewee didn't accept this decision for this request/)).toBeTruthy();
+    expect(screen.getByText(/Check the request again before deciding/)).toBeTruthy();
+    expect(screen.queryByText(/You can still deny it/)).toBeNull();
+    expect(screen.queryByText(/couldn't record this decision|Try again/)).toBeNull();
+    expect(deny).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the changed command on Review again, and decides on its new hash", async () => {
     const changed = { ...APPROVAL, command: "python send_quote.py --quote 143", commandHash: "sha256:quote-143" };
     let current = APPROVAL;
@@ -153,6 +279,36 @@ describe("approval detail for deciders and requesters", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
     const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
     expect(await within(dialog).findByText(changed.command, { exact: false })).toBeTruthy();
+    approveOnce();
+    await waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
+    expect(approve.mock.calls.map(([p]) => (p as { commandHash: string }).commandHash)).toEqual([
+      APPROVAL.commandHash,
+      changed.commandHash,
+    ]);
+  });
+
+  it("blocks only the refused command after a not_accepted approve: a changed command can be approved", async () => {
+    const changed = { ...APPROVAL, command: "python send_quote.py --quote 143", commandHash: "sha256:quote-143" };
+    let current = APPROVAL;
+    const approve = vi.fn((params: unknown) => {
+      if ((params as { commandHash: string }).commandHash === APPROVAL.commandHash) {
+        current = changed;
+        throw new RpcError({
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relayCode: "approval_conflict", reason: "not_accepted" },
+        });
+      }
+      return { resolved: true, approval: { ...changed, status: "approved" } };
+    });
+    renderInbox({ "exec.approval.list": () => ({ pending: [current] }), "exec.approval.approve": approve });
+    await openApproval();
+    approveOnce();
+    expect(await screen.findByText(/Dewee didn't accept this decision for this request/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Review again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Dewee approval" });
+    expect(await within(dialog).findByText(changed.command, { exact: false })).toBeTruthy();
+    expect(screen.queryByText(/so this app won't send it again/)).toBeNull();
     approveOnce();
     await waitFor(() => expect(approve).toHaveBeenCalledTimes(2));
     expect(approve.mock.calls.map(([p]) => (p as { commandHash: string }).commandHash)).toEqual([

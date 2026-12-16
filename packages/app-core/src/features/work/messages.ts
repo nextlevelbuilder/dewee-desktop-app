@@ -88,6 +88,10 @@ export const workMessages = defineMessages({
     "refusedWhy.membership": "Reason: your access to this workspace was removed.",
     "refusedWhy.invalid": "Reason: Dewee couldn't take the decision as sent. The request may have changed.",
     "refusedWhy.unsupported": "Reason: this Dewee server doesn't offer deciding requests from this app.",
+    "refusedWhy.not-accepted": "Reason: Dewee didn't accept this decision for this request. Sending it again won't change that.",
+    "notAcceptedNext.approve":
+      "Another workspace owner or admin may need to approve it, or the agent may need to ask for it again. You can still deny it.",
+    "notAcceptedNext.deny": "Check the request again before deciding.",
     "outcome.prior-unknown":
       "Dewee reports that an earlier attempt of this request may not have finished, so it may already have run. This app won't approve it again. Check the task or its conversation; you can still deny it.",
     "outcome.unknown": "Dewee didn't confirm the outcome. We checked again:",
@@ -100,6 +104,7 @@ export const workMessages = defineMessages({
     addReason: "Add a reason to deny this request.",
     reasonTooLong: "Shorten the reason to {max} characters or fewer.",
     approveOffNotAllowed: "Dewee doesn't allow approving this request from this app. You can still deny it.",
+    approveOffNotAccepted: "Dewee didn't accept approving this request, so this app won't send it again. You can still deny it.",
     approveOffPriorUnknown:
       "An earlier attempt of this request may already have run, so this app won't approve it again. You can still deny it.",
     unreadable: "This reply couldn't be read",
@@ -234,6 +239,10 @@ export const workMessages = defineMessages({
     "refusedWhy.membership": "Lý do: quyền truy cập của bạn vào không gian làm việc này đã bị thu hồi.",
     "refusedWhy.invalid": "Lý do: Dewee không thể nhận quyết định này như đã gửi. Có thể yêu cầu đã thay đổi.",
     "refusedWhy.unsupported": "Lý do: máy chủ Dewee này chưa hỗ trợ quyết định yêu cầu từ ứng dụng này.",
+    "refusedWhy.not-accepted": "Lý do: Dewee không chấp nhận quyết định này cho yêu cầu này. Gửi lại cũng sẽ không thay đổi kết quả.",
+    "notAcceptedNext.approve":
+      "Có thể cần một chủ sở hữu hoặc quản trị viên khác của không gian làm việc duyệt, hoặc agent cần gửi lại yêu cầu. Bạn vẫn có thể từ chối.",
+    "notAcceptedNext.deny": "Hãy kiểm tra lại yêu cầu trước khi quyết định.",
     "outcome.prior-unknown":
       "Dewee báo rằng một lần thử trước của yêu cầu này có thể chưa hoàn tất, nên có thể nó đã chạy. Ứng dụng này sẽ không duyệt lại yêu cầu. Hãy kiểm tra công việc hoặc cuộc trò chuyện của nó; bạn vẫn có thể từ chối.",
     "outcome.unknown": "Dewee chưa xác nhận kết quả. Chúng tôi đã kiểm tra lại:",
@@ -246,6 +255,7 @@ export const workMessages = defineMessages({
     addReason: "Hãy thêm lý do để từ chối yêu cầu này.",
     reasonTooLong: "Hãy rút gọn lý do còn tối đa {max} ký tự.",
     approveOffNotAllowed: "Dewee không cho phép duyệt yêu cầu này từ ứng dụng này. Bạn vẫn có thể từ chối.",
+    approveOffNotAccepted: "Dewee không chấp nhận việc duyệt yêu cầu này nên ứng dụng này sẽ không gửi lại. Bạn vẫn có thể từ chối.",
     approveOffPriorUnknown: "Một lần thử trước của yêu cầu này có thể đã chạy nên ứng dụng này sẽ không duyệt lại. Bạn vẫn có thể từ chối.",
     unreadable: "Không đọc được phản hồi",
     unreadableBody: "Dewee gửi dữ liệu mà phiên bản ứng dụng này không đọc được. Cập nhật ứng dụng thường sẽ khắc phục.",
