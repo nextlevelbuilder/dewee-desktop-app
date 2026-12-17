@@ -748,6 +748,40 @@ describe("a streamed reply's run id", () => {
     expect(runs(read(landed, [agentRow("m3", "Done.")]))).toEqual([["m3", undefined]]);
   });
 
+  it("keeps a matched reply on its own copy when a third identical reply lands as the first copy leaves the window", () => {
+    const a = read(stream("run-aaa", "Done.", opened([agentRow("m0", "Hi")])), [agentRow("m0", "Hi"), agentRow("m1", "Done.")]);
+    const b = read(stream("run-bbb", "Done.", a), [
+      agentRow("m0", "Hi"),
+      agentRow("m1", "Done."),
+      agentRow("m2", "Hi"),
+      agentRow("m3", "Done."),
+    ]);
+    // run-ccc is streamed while history holds m1 and m3.
+    const c = stream("run-ccc", "Done.", b);
+    // Control: with m1 still in the window, each copy gets its own run.
+    expect(runs(read(c, [agentRow("m1", "Done."), agentRow("m2", "Hi"), agentRow("m3", "Done."), agentRow("m5", "Done.")]))).toEqual([
+      ["m1", "run-aaa"],
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+      ["m5", "run-ccc"],
+    ]);
+    // m1 leaves in the same read in which m5 lands: run-bbb keeps m3, and m5, which could be
+    // run-ccc's or run-aaa's real copy, gets no run rather than another reply's.
+    const shifted = read(c, [agentRow("m2", "Hi"), agentRow("m3", "Done."), agentRow("m5", "Done.")]);
+    expect(runs(shifted)).toEqual([
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+      ["m5", undefined],
+    ]);
+    const again = read(shifted, [agentRow("m3", "Done."), agentRow("m5", "Done.")]);
+    expect(runs(again)).toEqual([
+      ["m3", "run-bbb"],
+      ["m5", undefined],
+    ]);
+    // m3 leaves too: run-bbb is set aside and m5 still gets no other reply's run.
+    expect(runs(read(again, [agentRow("m5", "Done.")]))).toEqual([["m5", undefined]]);
+  });
+
   it("forgets a reply's earlier match once its own copy lands beside another, so that copy keeps its run after the other slides out", () => {
     const streamed = stream(RUN, "Done.");
     // Another "Done." lands first and looks like this reply's copy (the known limit).

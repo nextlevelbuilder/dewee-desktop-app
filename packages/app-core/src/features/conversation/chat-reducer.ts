@@ -457,6 +457,8 @@ function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatM
  * still finds this one. The match attaches nothing rather than guess:
  * - A row history held when the reply was streamed is never its copy, so an earlier reply with
  *   the same words never gets its run.
+ * - A reply whose matched row (`copy`) this read still holds keeps that row and takes no other,
+ *   and no other reply takes it; the counts below can still take it from the reply.
  * - A reply whose matched row (`copy`) this read no longer holds is set aside: its copy left the
  *   window, so it takes no other row. It stops counting against a later reply with the same words
  *   only once that reply's own matched row is in the window. A later reply that holds no row yet
@@ -477,6 +479,9 @@ function matchRuns(history: ChatMessage[], runs: ReplyRun[]): Map<number, number
   const keys = new Set(history.map(copyKey));
   const inWindow = (run: ReplyRun) => run.copy !== undefined && keys.has(run.copy);
   const live = runs.flatMap((run, r) => (run.copy && !inWindow(run) ? [] : [r]));
+  // Rows a live reply matched on an earlier read and this read still holds: each is kept by that
+  // reply, so no other reply takes it and that reply takes no other.
+  const anchored = new Set(live.flatMap((r) => (inWindow(runs[r] as ReplyRun) ? [runs[r]?.copy as string] : [])));
   const matched = new Map<number, number>();
   // Copies already given a reply's run or files: history rows carry neither of their own.
   const claimed = new Set<number>();
@@ -494,6 +499,7 @@ function matchRuns(history: ChatMessage[], runs: ReplyRun[]): Map<number, number
     for (const i of [...copies].reverse()) {
       const key = copyKey(history[i] as ChatMessage);
       if (claimed.has(i) || run.held.includes(key)) continue;
+      if (inWindow(run) ? key !== run.copy : anchored.has(key)) continue;
       // Fewer copies than replies: a copy another of these replies could own too is not told apart.
       if (fresh.length < guard.length && guard.some((x) => x !== run && !x.held.includes(key))) continue;
       matched.set(r, i);
