@@ -313,6 +313,22 @@ describe("an agent reply's steps", () => {
     expect(screen.getByRole("complementary", { name: "Các bước của câu trả lời này" })).toBeTruthy();
   });
 
+  it("says in Vietnamese that no steps are recorded yet when only the run's start is", async () => {
+    const started = { items: [{ id: "s0", seq: 0, item_type: "run.status", status: "started", created_at: "2026-12-15T01:00:00Z" }] };
+    setup({ "run.timeline.get": () => started }, WORK_ON, "vi");
+    await flush(50);
+    const box = await screen.findByRole("textbox");
+    fireEvent.change(box, { target: { value: "Gửi báo giá" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await flush(50);
+    fireEvent.click(await screen.findByRole("button", { name: "Xem các bước" }));
+    await flush(50);
+    const panel = screen.getByRole("complementary", { name: "Các bước của câu trả lời này" });
+    expect(await within(panel).findByText("Chưa có bước nào")).toBeTruthy();
+    expect(within(panel).getByText(/chưa ghi nhận bước nào cho câu trả lời này, ngoài lúc bắt đầu và kết thúc/)).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Kiểm tra lại" })).toBeTruthy();
+  });
+
   it("opens as a dialog on a narrow window", async () => {
     setup({ "run.timeline.get": () => TIMELINE }, WORK_ON, "en", true);
     await flush(50);
@@ -701,6 +717,35 @@ describe("a streamed reply's run id", () => {
       ["m2", undefined],
       ["m3", undefined],
     ]);
+  });
+
+  it("keeps a later identical reply that holds no row yet from taking one alone once an earlier reply's copy left the window", () => {
+    const a = read(stream("run-aaa", "Done."), [agentRow("m1", "Done.")]);
+    expect(runs(a)).toEqual([["m1", "run-aaa"]]);
+    // run-bbb is streamed while history holds m1, and is not stored yet.
+    const b = stream("run-bbb", "Done.", a);
+    // m1 slid out and m3 is a "Done." new to both replies: someone else's, or run-bbb's own copy
+    // landing in the same read in which m1 leaves. Which cannot be told, so it gets no run.
+    const shifted = read(b, [agentRow("m2", "Hi"), agentRow("m3", "Done.")]);
+    expect(runs(shifted)).toEqual([
+      ["m2", undefined],
+      ["m3", undefined],
+    ]);
+    // A read that holds m1 again gives run-aaa its copy back; m3 is then the one new copy for the
+    // one reply not stored yet, which is the documented limit with both copies in the window.
+    expect(runs(read(shifted, [agentRow("m1", "Done."), agentRow("m2", "Hi"), agentRow("m3", "Done.")]))).toEqual([
+      ["m1", "run-aaa"],
+      ["m2", undefined],
+      ["m3", "run-bbb"],
+    ]);
+    // Two new copies against the one reply still in the window: another landed, so neither gets a run.
+    const landed = read(shifted, [agentRow("m3", "Done."), agentRow("m4", "Done.")]);
+    expect(runs(landed)).toEqual([
+      ["m3", undefined],
+      ["m4", undefined],
+    ]);
+    // run-bbb was stopped or never stored: m3 stays without its steps on every later read.
+    expect(runs(read(landed, [agentRow("m3", "Done.")]))).toEqual([["m3", undefined]]);
   });
 
   it("forgets a reply's earlier match once its own copy lands beside another, so that copy keeps its run after the other slides out", () => {
