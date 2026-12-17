@@ -96,6 +96,15 @@ export const CLIENT_METHODS = [
   "devices.grants.list",
   "devices.grants.revoke",
   "run.timeline.get",
+  // PROPOSAL (client method names): the interaction cases of the open workspace, the questions
+  // and approvals an agent asked a person (`…/interactions`). `interaction.list` takes nothing and
+  // answers `{cases, more}` (see `mapInteractionPages`); `interaction.get` takes `{caseId}` and
+  // answers `{case}`; `interaction.resolve` takes `{caseId, decision, expectedActionHash,
+  // response?, idempotencyKey}` (see `interactionResolveOf`) and answers `{resolved, case}`. A host
+  // sends `idempotencyKey` as the `Idempotency-Key` header.
+  "interaction.list",
+  "interaction.get",
+  "interaction.resolve",
   // PROPOSAL (client method names): the Knowledge Base reads of the open workspace, both
   // served by the client relay. `knowledge.documents.list` takes `{filter?, cursor?}` (see
   // `knowledgeDocumentsQuery`), `knowledge.documents.get` takes `{documentId}`.

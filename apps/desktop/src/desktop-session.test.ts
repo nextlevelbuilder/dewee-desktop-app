@@ -485,6 +485,12 @@ describe("desktop session", () => {
         ),
     ],
     ["run timeline", "client_run_timeline", (relay, signal) => relay.runTimeline({ workspaceId: "ws_acme", runId: "run-1" }, { signal })],
+    ["case list", "client_interactions", (relay, signal) => relay.interactions({ workspaceId: "ws_acme", kind: "approval" }, { signal })],
+    [
+      "case",
+      "client_interaction",
+      (relay, signal) => relay.interaction({ workspaceId: "ws_acme", caseId: "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b" }, { signal }),
+    ],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -1354,6 +1360,96 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.length).toBe(before);
     // Stopping a task is not relayed.
     await expect(transport.request("native_task.stop", { taskId: DOC })).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
+  });
+
+  describe("interaction cases", () => {
+    const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+    const wire = (over: Record<string, unknown> = {}) => ({
+      id: CASE,
+      kind: "approval",
+      state: "pending",
+      agent_name: "Billing agent",
+      action_hash: "ah-1",
+      action_summary: "Send the invoice",
+      can_decide: true,
+      ...over,
+    });
+
+    it("lists each shown kind through its own host read, and leaves out a takeover and an exec approval", async () => {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_interactions: (args) =>
+          (args?.request as { kind?: string } | undefined)?.kind === "approval"
+            ? { cases: [wire(), wire({ id: DOC, action_kind: "exec.command" })] }
+            : { cases: [wire({ id: "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e", kind: "takeover" })], truncated: true },
+      });
+      const { transport } = await createDesktopSession(host.bridge);
+      const listed = await transport.request<{ cases: Array<Record<string, unknown>>; more: boolean }>("interaction.list", {});
+      expect(listed.cases.map((c) => c.id)).toEqual([CASE]);
+      expect(listed.more).toBe(true);
+      expect(
+        host.calls
+          .filter((c) => c.command === "client_interactions")
+          .map((c) => c.args?.request)
+          .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+      ).toEqual([
+        { workspaceId: "ws_acme", kind: "approval" },
+        { workspaceId: "ws_acme", kind: "consultation" },
+      ]);
+    });
+
+    it("resolves a case as one host side effect with the key and the reviewed hash, and no request id", async () => {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_interaction: () => ({ case: wire() }),
+        client_interaction_resolve: () => ({ case: wire({ state: "denied" }) }),
+      });
+      const { transport } = await createDesktopSession(host.bridge);
+      expect(await transport.request("interaction.get", { caseId: CASE })).toMatchObject({ case: { id: CASE, state: "pending" } });
+      const params = { caseId: CASE, decision: "deny", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY };
+      expect(await transport.request("interaction.resolve", params)).toMatchObject({ resolved: true, case: { state: "denied" } });
+      expect(host.calls.filter((c) => c.command === "client_interaction_resolve")).toEqual([
+        {
+          command: "client_interaction_resolve",
+          args: {
+            request: { workspaceId: "ws_acme", caseId: CASE, decision: "deny", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+          },
+        },
+      ]);
+      expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([]);
+    });
+
+    it("hands a case conflict on with its reason and the case, and refuses a malformed decision before the host", async () => {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_interaction_resolve: reject({
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relay_code: "interaction_conflict", status: 409, reason: "action_mismatch", case: wire({ action_hash: "ah-2" }) },
+        }),
+      });
+      const { transport } = await createDesktopSession(host.bridge);
+      const refused = await transport
+        .request("interaction.resolve", { caseId: CASE, decision: "approve", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY })
+        .catch((e: unknown) => e);
+      expect(refused).toMatchObject({
+        details: { relay_code: "interaction_conflict", reason: "action_mismatch", case: { action_hash: "ah-2" } },
+      });
+      const before = host.calls.length;
+      for (const params of [
+        { caseId: CASE, decision: "approve", expectedActionHash: "ah-1" },
+        { caseId: "x", decision: "approve", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+        { caseId: CASE, decision: "ask_more", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+        { caseId: CASE, decision: "respond", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+        { caseId: CASE, decision: "deny", expectedActionHash: "ah-1", response: "no", idempotencyKey: RECONNECT_KEY },
+      ]) {
+        await expect(transport.request("interaction.resolve", params), JSON.stringify(params)).rejects.toMatchObject({
+          code: "INVALID_REQUEST",
+        });
+      }
+      await expect(transport.request("interaction.get", { caseId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(host.calls.length).toBe(before);
+    });
   });
 
   it("reconnects a connector through the host as a side effect: one command, the key, no request id", async () => {

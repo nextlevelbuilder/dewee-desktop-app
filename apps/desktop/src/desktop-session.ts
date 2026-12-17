@@ -221,6 +221,23 @@ export interface ClientRelay {
   teamTask(request: { workspaceId: string; teamId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
   runTimeline(request: { workspaceId: string; runId: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   /**
+   * Interaction cases, the case id checked by the host as one UUID path segment: one page of
+   * pending cases of one kind (`approval` or `consultation`; a takeover is answered in the
+   * console), one case, and a decision (a side effect under the person's one key, `decision`
+   * `approve`, `deny` or `respond`, never `ask_more`). A refusal (409 `interaction_conflict`)
+   * carries the case as it stands in its details (`case`). The server's JSON is returned unchanged.
+   */
+  interactions(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
+  interaction(request: { workspaceId: string; caseId: string }, options?: ReadOptions): Promise<unknown>;
+  interactionResolve(request: {
+    workspaceId: string;
+    caseId: string;
+    decision: "approve" | "deny" | "respond";
+    expectedActionHash: string;
+    response?: string;
+    idempotencyKey: string;
+  }): Promise<unknown>;
+  /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
    */
@@ -610,6 +627,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     teamTasks: (request, options) => read("client_team_tasks", { request }, options?.signal),
     teamTask: (request, options) => read("client_team_task", { request }, options?.signal),
     runTimeline: (request, options) => read("client_run_timeline", { request }, options?.signal),
+    interactions: (request, options) => read("client_interactions", { request }, options?.signal),
+    interaction: (request, options) => read("client_interaction", { request }, options?.signal),
+    interactionResolve: (request) => relay("client_interaction_resolve", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,

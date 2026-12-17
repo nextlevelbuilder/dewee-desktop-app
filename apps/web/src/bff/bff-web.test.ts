@@ -1502,6 +1502,103 @@ describe("transport", () => {
     expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });
 
+  describe("interaction cases", () => {
+    const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+    const wire = (over: Record<string, unknown> = {}) => ({
+      id: CASE,
+      code: "IC-1",
+      kind: "approval",
+      state: "pending",
+      agent_name: "Billing agent",
+      action_kind: "invoice.send",
+      action_hash: "ah-1",
+      action_summary: "Send the invoice",
+      action_facts: [{ label: "Recipient", value: "billing@acme.example" }],
+      can_decide: true,
+      created_at: "2026-12-17T00:00:00Z",
+      ...over,
+    });
+
+    it("lists the shown kinds' pending cases, one read per kind, without a takeover or an exec approval twice", async () => {
+      const { parts, bff } = await boot({
+        [`GET ${WS}/interactions?kind=approval&state=pending&limit=100`]: () =>
+          Response.json({ cases: [wire(), wire({ id: DOC, action_kind: "exec.command" })], next_cursor: "n1" }),
+        [`GET ${WS}/interactions?kind=consultation&state=pending&limit=100`]: () =>
+          Response.json({ cases: [wire({ id: "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e", kind: "takeover" })] }),
+      });
+      const listed = (await parts.parts.transport.request("interaction.list", {})) as {
+        cases: Array<Record<string, unknown>>;
+        more: boolean;
+      };
+      expect(listed.cases.map((c) => [c.id, c.kind, c.actionSummary, c.actionHash])).toEqual([
+        [CASE, "approval", "Send the invoice", "ah-1"],
+      ]);
+      expect(listed.more).toBe(true);
+      const reads = bff.calls.filter((c) => c.path.includes("/interactions")).map((c) => [c.method, c.path]);
+      expect(reads.sort()).toEqual([
+        ["GET", `${WS}/interactions?kind=approval&state=pending&limit=100`],
+        ["GET", `${WS}/interactions?kind=consultation&state=pending&limit=100`],
+      ]);
+    });
+
+    it("reads one case and resolves it as one keyed POST, keeping a conflict's reason and case", async () => {
+      let answer = () => Response.json({ case: wire({ state: "responded", response: "Hanoi" }) });
+      const { parts, bff } = await boot({
+        [`GET ${WS}/interactions/${CASE}`]: () => Response.json({ case: wire() }),
+        [`POST ${WS}/interactions/${CASE}/resolve`]: () => answer(),
+      });
+      const t = parts.parts.transport;
+      expect(await t.request("interaction.get", { caseId: CASE })).toMatchObject({ case: { id: CASE, state: "pending" } });
+      const params = { caseId: CASE, decision: "respond", expectedActionHash: "ah-1", response: " Hanoi ", idempotencyKey: RECONNECT_KEY };
+      expect(await t.request("interaction.resolve", params)).toMatchObject({ resolved: true, case: { state: "responded" } });
+      const sent = bff.calls.filter((c) => c.path.endsWith("/resolve"));
+      expect(sent.map((c) => [c.method, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+        ["POST", { decision: "respond", expected_action_hash: "ah-1", response: "Hanoi" }, CSRF, RECONNECT_KEY],
+      ]);
+      answer = () =>
+        Response.json(
+          {
+            error: { code: "interaction_conflict", message: "Taken.", details: { reason: "already_resolved" } },
+            case: wire({ state: "denied" }),
+          },
+          { status: 409 },
+        );
+      await expect(t.request("interaction.resolve", params)).rejects.toMatchObject({
+        code: "FAILED_PRECONDITION",
+        details: { relayCode: "interaction_conflict", reason: "already_resolved", case: { id: CASE, state: "denied" } },
+      });
+      // The server's text is never a reason.
+      answer = () =>
+        Response.json({ error: { code: "interaction_conflict", message: "", details: { reason: "Someone did" } } }, { status: 409 });
+      const unknown = (await t.request("interaction.resolve", params).catch((e: unknown) => e)) as { details?: Record<string, unknown> };
+      expect(unknown.details).toEqual({ relayCode: "interaction_conflict" });
+      // A refusal names who may decide only by a reason this app knows.
+      answer = () =>
+        Response.json(
+          { error: { code: "interaction_forbidden", message: "No.", details: { reason: "approver_not_authorized" } } },
+          { status: 403 },
+        );
+      await expect(t.request("interaction.resolve", params)).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+        details: { relayCode: "interaction_forbidden", reason: "approver_not_authorized" },
+      });
+    });
+
+    it.each([
+      ["interaction.get", { caseId: "not-a-uuid" }],
+      ["interaction.resolve", { caseId: CASE, decision: "approve", expectedActionHash: "h" }],
+      ["interaction.resolve", { caseId: CASE, decision: "ask_more", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
+      ["interaction.resolve", { caseId: CASE, decision: "approve", expectedActionHash: "", idempotencyKey: RECONNECT_KEY }],
+      ["interaction.resolve", { caseId: CASE, decision: "respond", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
+      ["interaction.resolve", { caseId: "x", decision: "deny", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
+    ] as const)("refuses %s with %j before any request", async (method, params) => {
+      const { parts, bff } = await boot({});
+      const before = bff.calls.length;
+      await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(bff.calls.length).toBe(before);
+    });
+  });
+
   it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to a refused link", async () => {
     let answer = () => Response.json({ error: { code: "handoff_refused", message: "No." } }, { status: 502 });
     const { parts } = await boot({ [`POST ${RECONNECT}`]: () => answer() });

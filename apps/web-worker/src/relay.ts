@@ -24,7 +24,10 @@ import {
   approvalsQuery,
   DECISION_BODY_MAX,
   DECISION_KEY,
+  interactionResolveBody,
+  interactionsQuery,
   isApprovalId,
+  isInteractionCaseId,
   isRunId,
   isWorkUuid,
   type QueryRules,
@@ -647,8 +650,10 @@ function workRead(method: string, search: URLSearchParams, rules: QueryRules, na
  * only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
  * for a workflow approval the client named (`approval_type`), which the Gateway serves without a
  * hash; the type is checked and never forwarded (`approvalDecisionBody`). An approval is named by
- * the id the client sends, which is its row id whenever the client has one. The session, origin
- * and CSRF checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
+ * the id the client sends, which is its row id whenever the client has one. An interaction case
+ * decision is the group's other write, under the same key rule, its body rebuilt as `{decision,
+ * expected_action_hash, response?}` (`interactionResolveBody`). The session, origin and CSRF
+ * checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
  */
 async function workOperation(
   request: Request,
@@ -705,6 +710,39 @@ async function workOperation(
     const task = segment(subId, isWorkUuid);
     if (task === null) return badRequest();
     return workRead(method, search, {}, "team.task", `${path}/${encodeURIComponent(task)}`);
+  }
+  // Interaction cases: approval and consultation reads only (a takeover is answered in the
+  // console), and a decision rebuilt as `{decision, expected_action_hash, response?}` under the
+  // person's one UUID key, the only header passed on.
+  if (group === "interactions") {
+    if (parts.length === 3) {
+      if (method !== "GET") return wrongMethod();
+      const q = interactionsQuery(search.entries());
+      if (q === null) return badRequest();
+      return { name: "interactions", method: "GET", upstreamPath: `${base}/interactions${q}`, stream: false };
+    }
+    if (parts.length > 5) return undefined;
+    const kase = segment(id, isInteractionCaseId);
+    if (kase === null) return badRequest();
+    const path = `${base}/interactions/${encodeURIComponent(kase)}`;
+    if (parts.length === 4) return workRead(method, search, {}, "interaction", path);
+    if (sub !== "resolve") return undefined;
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !DECISION_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, DECISION_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = interactionResolveBody(raw);
+    if (!body) return badRequest();
+    return {
+      name: "interaction.resolve",
+      method: "POST",
+      upstreamPath: `${path}/resolve`,
+      body: { ...body },
+      idempotencyKey: key,
+      stream: false,
+    };
   }
   if (group === "runs" && parts.length === 5 && sub === "timeline") {
     const run = segment(id, isRunId);

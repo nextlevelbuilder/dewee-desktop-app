@@ -49,6 +49,10 @@ pub enum ApiError {
         /// approval no longer takes says why with (`known_reason`); the server's free text is
         /// never kept.
         reason: Option<String>,
+        /// The case a refused interaction decision answers as it stands (409
+        /// `interaction_conflict`, the body's `case` beside `error`), passed on for the app to
+        /// rebuild from named fields; None for any other answer.
+        conflict_case: Option<Value>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
     /// TLS, a timeout before the status line, or a connection reset). A timeout while the
@@ -744,6 +748,7 @@ fn too_large() -> ApiError {
         message: "This file is too large to open here.".to_owned(),
         retry_after_seconds: None,
         reason: None,
+        conflict_case: None,
     }
 }
 
@@ -761,6 +766,9 @@ async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>
 #[derive(Deserialize)]
 struct Envelope {
     error: EnvelopeError,
+    /// An interaction conflict's case as it stands; read only for that code.
+    #[serde(default)]
+    case: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -810,27 +818,65 @@ const APPROVAL_CONFLICT_REASONS: [&str; 13] = [
     "approval_run_not_waiting",
 ];
 
+/// The relay code of a decision an interaction case no longer takes as asked (409); the answer
+/// carries the case as it stands. Keep in step with `INTERACTION_CONFLICT` in
+/// packages/core/src/work-routes.ts.
+pub const INTERACTION_CONFLICT: &str = "interaction_conflict";
+
+/// The relay code of a case this person may not see or decide (403). Keep in step with
+/// `INTERACTION_FORBIDDEN` in packages/core/src/work-routes.ts.
+pub const INTERACTION_FORBIDDEN: &str = "interaction_forbidden";
+
+/// The codes an interaction conflict gives as `details.reason`. Keep in step with
+/// `INTERACTION_CONFLICT_REASONS` in packages/core/src/work-routes.ts.
+const INTERACTION_CONFLICT_REASONS: [&str; 5] = [
+    "action_mismatch",
+    "case_expired",
+    "already_resolved",
+    "idempotency_key_reused",
+    "invalid_transition",
+];
+
+/// The codes a refused case gives as `details.reason`. Keep in step with
+/// `INTERACTION_FORBIDDEN_REASONS` in packages/core/src/work-routes.ts.
+const INTERACTION_FORBIDDEN_REASONS: [&str; 3] = [
+    "approver_not_authorized",
+    "live_handle_required",
+    "forbidden",
+];
+
 /// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
-/// or why an approval no longer takes a decision), never the server's text.
+/// why an approval or an interaction case no longer takes a decision, or why a case was
+/// refused), never the server's text.
 fn known_reason(code: &str, reason: &str) -> bool {
     if APPROVAL_CONFLICT_CODES.contains(&code) {
         APPROVAL_CONFLICT_REASONS.contains(&reason)
+    } else if code == INTERACTION_CONFLICT {
+        INTERACTION_CONFLICT_REASONS.contains(&reason)
+    } else if code == INTERACTION_FORBIDDEN {
+        INTERACTION_FORBIDDEN_REASONS.contains(&reason)
     } else {
         MEDIA_REFUSAL_REASONS.contains(&reason)
     }
 }
 
+/// The largest error answer read.
+const ERROR_BODY_MAX: usize = 2 * 1024 * 1024;
+
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
 /// code made from the status when the body is not one.
 async fn read_error(resp: reqwest::Response) -> ApiError {
     let status = resp.status().as_u16();
-    let parsed = read_limited(resp, 64 * 1024)
+    // Large enough for an interaction conflict's case, whose facts the server bounds at 16 of
+    // 64 KiB each and which is passed on whole or not at all.
+    let parsed = read_limited(resp, ERROR_BODY_MAX)
         .await
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Envelope>(&bytes).ok());
     match parsed {
-        Some(Envelope { error }) => ApiError::Status {
+        Some(Envelope { error, case }) => ApiError::Status {
             status,
+            conflict_case: case.filter(|c| error.code == INTERACTION_CONFLICT && c.is_object()),
             reason: error
                 .details
                 .as_ref()
@@ -849,6 +895,7 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             message: String::new(),
             retry_after_seconds: None,
             reason: None,
+            conflict_case: None,
         },
     }
 }
