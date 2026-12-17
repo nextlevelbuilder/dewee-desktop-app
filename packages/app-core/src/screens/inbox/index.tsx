@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
-import { useActionableApprovals } from "../../features/work/clock";
+import { useActionableApprovals, useActionableCases } from "../../features/work/clock";
 import {
   canQuery,
   useApprovals,
@@ -15,7 +15,7 @@ import {
   type WorkScope,
   workKeys,
 } from "../../features/work/hooks";
-import type { InteractionCase } from "../../features/work/interactions";
+import { type InteractionCase, isCaseListNotServed } from "../../features/work/interactions";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, WorkDemoBadge } from "../../features/work/parts";
@@ -63,6 +63,9 @@ export default function InboxScreen() {
   // Inbox's work routes: never from demo fixtures.
   const casesOn = useAvailability("inbox") === "live";
   const cases = useInteractionCases(casesOn);
+  // A server without the case routes leaves the section out; it never hides what the others answered.
+  const casesServed = casesOn && !(cases.isError && isCaseListNotServed(cases.error));
+  const actionableCases = useActionableCases(cases.data);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
   const location = useLocation();
@@ -253,7 +256,7 @@ export default function InboxScreen() {
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
-  const openCases = casesOn && cases.isSuccess ? (cases.data?.length ?? 0) : 0;
+  const openCases = casesServed && cases.isSuccess ? actionableCases.length : 0;
   const needsCount = actionable.length + split.needsMe.length + openCases + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   // A source whose failure is held on screen during a retry is failed, not loading.
@@ -261,7 +264,7 @@ export default function InboxScreen() {
   const listFailed = approvalsOn && approvalsShown.failed;
   const tasksLoading = tasksOn && tasks.isPending && !tasksShown.failed;
   const tasksFailed = tasksOn && tasksShown.failed;
-  const casesUnknown = casesOn && !cases.isSuccess;
+  const casesUnknown = casesServed && !cases.isSuccess;
   const anyOn = approvalsOn || tasksOn || casesOn;
   // The count is a claim about every enabled source; make it only when all of them answered.
   const known = anyOn && !approvalsLoading && !tasksLoading && !listFailed && !tasksFailed && !casesUnknown;
@@ -375,7 +378,7 @@ export default function InboxScreen() {
               ) : (
                 actionable.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
-              {casesOn && <CaseSection cases={cases} onOpen={(kase) => setPickedCase({ scope, kase })} />}
+              {casesServed && <CaseSection cases={cases} items={actionableCases} onOpen={(kase) => setPickedCase({ scope, kase })} />}
               {tasksLoading ? (
                 <Skeleton lines={2} />
               ) : tasksFailed ? (

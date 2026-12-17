@@ -1,4 +1,4 @@
-import { type ConnectionState, INTERACTION_CONFLICT, interactionConflictCase, relayCodeOf } from "@dewee/core";
+import { type ConnectionState, INTERACTION_CONFLICT, interactionConflictCase, RpcError, relayCodeOf } from "@dewee/core";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
 
 /**
@@ -127,4 +127,16 @@ export function caseOutcome(err: unknown, connection: ConnectionState): CaseOutc
   const outcome = sideEffectOutcome(err, connection);
   // A prior-run hold belongs to exec approvals; a case refusal this app cannot read is re-checked.
   return outcome.kind === "confirmed" || outcome.kind === "prior-unknown" ? { kind: "unknown" } : outcome;
+}
+
+/**
+ * The server does not serve the case list (a Gateway without the interaction routes answers it as
+ * not found or not implemented). The Inbox then leaves the section out instead of reporting a
+ * failure that would also hide what approvals and tasks already answered; a removed member is
+ * told so by those reads.
+ */
+export function isCaseListNotServed(err: unknown): boolean {
+  return (
+    err instanceof RpcError && (err.code === "NOT_FOUND" || err.code === "NOT_IMPLEMENTED") && relayCodeOf(err) !== "interaction_forbidden"
+  );
 }

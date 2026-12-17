@@ -44,11 +44,19 @@ const isRisk = (v: string): v is Risk => (RISKS as readonly string[]).includes(v
  * the server's cases are listed: a list that failed or was refused says so, and nothing is
  * invented while it loads.
  */
-export function CaseSection({ cases, onOpen }: { cases: ReturnType<typeof useInteractionCases>; onOpen: (c: InteractionCase) => void }) {
+export function CaseSection({
+  cases,
+  items,
+  onOpen,
+}: {
+  cases: ReturnType<typeof useInteractionCases>;
+  /** The listed cases this person can decide now (`useActionableCases`). */
+  items: readonly InteractionCase[];
+  onOpen: (c: InteractionCase) => void;
+}) {
   const t = useT(caseMessages);
   const locale = useLocale();
   const shown = useRetryInPlace(cases);
-  const items = cases.data ?? [];
   return (
     <section aria-labelledby="inbox-cases-title" className="col" style={{ gap: 8 }}>
       <div className="row" style={{ gap: 8, alignItems: "baseline" }}>

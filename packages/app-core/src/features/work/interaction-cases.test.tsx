@@ -341,32 +341,60 @@ describe("deciding a case", () => {
     expect(await within(dialog).findByText(/This request is no longer available/)).toBeTruthy();
   });
 
-  it("offers only deny when part of the action is withheld, and reads only for someone else's case", async () => {
+  it("offers only deny when part of the action is withheld", async () => {
+    const withheld = kase(CASE_A, { actionFacts: [{ label: "Plan", value: "90000 bytes", withheld: true }] });
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: LIVE,
+      handlers: handlers({
+        "interaction.list": () => ({ cases: [withheld], more: false }),
+        "interaction.get": () => ({ case: withheld }),
+      }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    expect(within(dialog).getByText("Too large to show here (90000 bytes). You can only deny it.")).toBeTruthy();
+    expectBlocked(within(dialog).getByRole("button", { name: "Approve" }), /too large to show/);
+    expect(within(dialog).getByRole("button", { name: "Deny" })).toBeTruthy();
+  });
+
+  it("lists and counts only cases this person can still decide", async () => {
     renderScreen(InboxScreen, {
       path: "/inbox",
       capabilities: LIVE,
       handlers: handlers({
         "interaction.list": () => ({
-          cases: [kase(CASE_A, { actionFacts: [{ label: "Plan", value: "90000 bytes", withheld: true }] }), question({ canDecide: false })],
+          cases: [
+            kase(CASE_A),
+            question({ canDecide: false }),
+            kase("1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d", { actionSummary: "Past due", deadline: Date.now() - 1000 }),
+          ],
           more: false,
-        }),
-        "interaction.get": (p: unknown) => ({
-          case:
-            (p as { caseId: string }).caseId === CASE_Q
-              ? question({ canDecide: false })
-              : kase(CASE_A, { actionFacts: [{ label: "Plan", value: "90000 bytes", withheld: true }] }),
         }),
       }),
     });
-    let dialog = await openCase("Send the March invoice to Acme");
-    expect(within(dialog).getByText("Too large to show here (90000 bytes). You can only deny it.")).toBeTruthy();
-    expectBlocked(within(dialog).getByRole("button", { name: "Approve" }), /too large to show/);
-    expect(within(dialog).getByRole("button", { name: "Deny" })).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    dialog = await openCase("Which address should the invoice use?");
-    expect(within(dialog).getByText("Someone else decides this")).toBeTruthy();
-    expect(within(dialog).queryByLabelText("Your answer")).toBeNull();
+    expect(await screen.findByText("Send the March invoice to Acme")).toBeTruthy();
+    expect(screen.queryByText("Which address should the invoice use?")).toBeNull();
+    expect(screen.queryByText("Past due")).toBeNull();
+    expect(screen.getByRole("tab", { name: "Needs me 1" })).toBeTruthy();
+  });
+
+  it("leaves the section out, and keeps the others' count, when the server does not serve cases", async () => {
+    for (const code of ["NOT_FOUND", "NOT_IMPLEMENTED"] as const) {
+      const { unmount } = renderScreen(InboxScreen, {
+        path: "/inbox",
+        capabilities: LIVE,
+        handlers: handlers({
+          "interaction.list": () => {
+            throw new RpcError({ code, message: "not served" });
+          },
+        }),
+      });
+      expect(await screen.findByText("Nothing needs you", undefined, { timeout: 4000 })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Needs me 0" })).toBeTruthy();
+      expect(screen.queryByText("Asked by agents")).toBeNull();
+      expect(screen.queryByText("Couldn't load this")).toBeNull();
+      unmount();
+    }
   });
 
   it("shows a pending state while Dewee confirms, and nothing as decided", async () => {
