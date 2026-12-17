@@ -5111,6 +5111,45 @@ async fn a_case_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_case
     assert_eq!(h.server.with(|s| s.calls.len()), before);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_conflict_answer_is_read_past_the_error_body_limit() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A conflict whose case is larger than any other error answer is read still keeps the case.
+    h.server.with(|s| {
+        s.interaction_conflict = Some("already_resolved".into());
+        s.interaction_padding = 200 * 1024;
+    });
+    let conflict = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("interaction_conflict"));
+    assert_eq!(details["case"]["state"], json!("approved"));
+
+    // A refusal of the same size is not read whole: no code from its body is passed on.
+    h.server.with(|s| s.interaction_read_refused = true);
+    let read = InteractionRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.to_string(),
+    };
+    let large = h.manager.interaction(&read, None).await.unwrap_err();
+    assert_eq!(large.code, "PERMISSION_DENIED");
+    assert_ne!(
+        large.details.unwrap()["relay_code"],
+        json!("interaction_forbidden")
+    );
+    // Within the limit, its code is passed on.
+    h.server.with(|s| s.interaction_padding = 0);
+    let small = h.manager.interaction(&read, None).await.unwrap_err();
+    assert_eq!(
+        small.details.unwrap()["relay_code"],
+        json!("interaction_forbidden")
+    );
+}
+
 #[test]
 fn a_case_conflicts_case_is_kept_only_for_that_code() {
     let conflict = |code: &str| ApiError::Status {
@@ -5119,7 +5158,7 @@ fn a_case_conflicts_case_is_kept_only_for_that_code() {
         message: "server text".to_string(),
         retry_after_seconds: None,
         reason: Some("already_resolved".into()),
-        conflict_case: Some(json!({ "id": FAKE_CASE, "state": "approved" })),
+        conflict_case: Some(Box::new(json!({ "id": FAKE_CASE, "state": "approved" }))),
     };
     let mapped = map_api_error(&conflict("interaction_conflict"), true);
     assert_eq!(mapped.code, "FAILED_PRECONDITION");

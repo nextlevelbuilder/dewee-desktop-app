@@ -14,6 +14,7 @@ import {
 import { type CaseOutcome, hasWithheldFact, type InteractionCase } from "../../features/work/interactions";
 import { GuardedButton, LoadError, TechDetails } from "../../features/work/parts";
 import { useLocale, useT } from "../../runtime";
+import { useReadFailure } from "../../shared/read-failure";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { caseMessages } from "./case-messages";
 
@@ -120,6 +121,30 @@ export function CaseDialog({ opened, onClose }: { opened: InteractionCase | null
 
 type Step = "review" | "approve" | "deny" | "respond";
 
+/** Why an opened case can no longer be decided, as its detail read answered. */
+type ReadBlock = "gone" | "refused.access" | "openNotMember";
+
+/**
+ * The case is gone (not found, or an answer that is not a case) or not this person's to see (403,
+ * or no longer a member), as its detail read answered; null while that read has not said so. Any
+ * other failure leaves the opened case shown, and the server still checks the decision.
+ */
+function useReadBlock(detail: ReturnType<typeof useInteractionCase>): ReadBlock | null {
+  const failure = useReadFailure(detail.error);
+  if (detail.isSuccess) return detail.data === null ? "gone" : null;
+  if (!detail.isError) return null;
+  switch (failure.kind) {
+    case "not-found":
+      return "gone";
+    case "denied":
+      return "refused.access";
+    case "not-member":
+      return "openNotMember";
+    default:
+      return null;
+  }
+}
+
 function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () => void }) {
   const t = useT(caseMessages);
   const locale = useLocale();
@@ -127,6 +152,7 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
   // the server only when they review again, so a changed action is shown before they decide on it.
   const [kase, setKase] = useState(opened);
   const detail = useInteractionCase(kase.id, true);
+  const blocked = useReadBlock(detail);
   const [step, setStep] = useState<Step>("review");
   const [answer, setAnswer] = useState("");
   const answerId = useId();
@@ -138,12 +164,15 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
   const last = useLastResolve(kase.id);
   const [dismissedAt, setDismissedAt] = useState(-1);
   const settled = last && last.at > dismissedAt ? last : undefined;
+  // A refused decision shows the case as Dewee returned it with the refusal. A new decision still
+  // follows `kase`, which takes that case only when the person reviews it again.
+  const shown = (settled?.outcome.kind === "conflict" ? settled.outcome.case : null) ?? kase;
   const pastLocally = useIsPast(kase.deadline);
   const now = detail.data ?? null;
   // The server's current word on the state, once read; the opened snapshot until then.
   const state = now?.state ?? kase.state;
   const expired = state === "expired" || (state === "pending" && pastLocally);
-  const agent = kase.agentName || t("agentUnnamed");
+  const agent = shown.agentName || t("agentUnnamed");
   const sending = useRef(false);
 
   const trimmed = answer.trim();
@@ -178,29 +207,29 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
           <Icon name="close" size={16} />
         </Button>
         <Icon name="shield" size={18} />
-        <span className="eyebrow grow">{t(`kind.${kase.kind}`)}</span>
-        {kase.deadline && (
+        <span className="eyebrow grow">{t(`kind.${shown.kind}`)}</span>
+        {shown.deadline && (
           <Chip tone={expired ? "bad" : "warn"}>
-            {expired ? t("expiredChip") : t("due", { time: formatDateTime(kase.deadline, locale) })}
+            {expired ? t("expiredChip") : t("due", { time: formatDateTime(shown.deadline, locale) })}
           </Chip>
         )}
       </div>
       <div className="small sub">{t("authority")}</div>
       <span className="small muted">{t("asks", { agent })}</span>
       <h2 className="h2" style={{ margin: 0, overflowWrap: "anywhere" }}>
-        {kase.actionSummary}
+        {shown.actionSummary}
       </h2>
-      {kase.risk && isRisk(kase.risk) && (
+      {shown.risk && isRisk(shown.risk) && (
         <div className="row s13" style={{ gap: 10 }}>
           <span className="muted">{t("risk")}</span>
-          <span>{t(`risk.${kase.risk}`)}</span>
+          <span>{t(`risk.${shown.risk}`)}</span>
         </div>
       )}
-      {kase.actionFacts.length > 0 && (
+      {shown.actionFacts.length > 0 && (
         <div className="col" style={{ gap: 6 }}>
           <span className="small muted">{t("facts")}</span>
           <dl className="col s13" style={{ gap: 6, margin: 0 }}>
-            {kase.actionFacts.map((f, i) => (
+            {shown.actionFacts.map((f, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: facts are shown in the server's order and may repeat a label
               <div key={i} className="col" style={{ gap: 2 }}>
                 {f.label !== MORE_FACTS_LABEL && <dt className="muted">{f.label}</dt>}
@@ -218,7 +247,7 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
           </dl>
         </div>
       )}
-      <TechDetails rows={[{ label: "Case", value: kase.code || kase.id }]} />
+      <TechDetails rows={[{ label: "Case", value: shown.code || shown.id }]} />
 
       {busy ? (
         <div role="status" className="col" style={{ gap: 6 }} aria-busy="true">
@@ -230,9 +259,19 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
           outcome={settled.outcome}
           decision={settled.variables}
           detail={detail}
+          blocked={blocked}
           onClose={onClose}
           onReviewAgain={reviewAgain}
         />
+      ) : blocked ? (
+        <section role="status" aria-live="polite" className="card pad col">
+          <p className="s13" style={{ margin: 0 }}>
+            {t(blocked)}
+          </p>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("close")}</Button>
+          </div>
+        </section>
       ) : state !== "pending" ? (
         <section role="status" className="card pad col" aria-label={stateLabel(t, state)}>
           <p className="s13" style={{ margin: 0 }}>
@@ -364,12 +403,14 @@ function CaseOutcomeView({
   outcome,
   decision,
   detail,
+  blocked,
   onClose,
   onReviewAgain,
 }: {
   outcome: CaseOutcome;
   decision: CaseDecision;
   detail: ReturnType<typeof useInteractionCase>;
+  blocked: ReadBlock | null;
   onClose: () => void;
   onReviewAgain: (from?: InteractionCase | null) => void;
 }) {
@@ -436,7 +477,7 @@ function CaseOutcomeView({
         </>,
       );
     default:
-      return <UnknownOutcome detail={detail} onClose={onClose} onReviewAgain={onReviewAgain} />;
+      return <UnknownOutcome detail={detail} blocked={blocked} onClose={onClose} onReviewAgain={onReviewAgain} />;
   }
 }
 
@@ -446,10 +487,12 @@ function CaseOutcomeView({
  */
 function UnknownOutcome({
   detail,
+  blocked,
   onClose,
   onReviewAgain,
 }: {
   detail: ReturnType<typeof useInteractionCase>;
+  blocked: ReadBlock | null;
   onClose: () => void;
   onReviewAgain: (from?: InteractionCase | null) => void;
 }) {
@@ -461,6 +504,16 @@ function UnknownOutcome({
       <section role="status" aria-live="polite" className="card pad col">
         <p className="s13" style={{ margin: 0 }}>
           {t(offline ? "unknownOffline" : "unknownChecking")}
+        </p>
+        <div className="row wrap">{close}</div>
+      </section>
+    );
+  }
+  if (blocked) {
+    return (
+      <section role="status" aria-live="polite" className="card pad col">
+        <p className="s13" style={{ margin: 0 }}>
+          {t(blocked)}
         </p>
         <div className="row wrap">{close}</div>
       </section>

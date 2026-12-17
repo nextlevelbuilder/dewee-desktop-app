@@ -198,7 +198,20 @@ describe("deciding a case", () => {
           throw new RpcError({
             code: "FAILED_PRECONDITION",
             message: "This case was already decided.",
-            details: { relayCode: "interaction_conflict", reason: "already_resolved", case: kase(CASE_A, { state: "denied" }) },
+            details: {
+              relayCode: "interaction_conflict",
+              reason: "already_resolved",
+              // As the server answers it (snake_case), which every host passes on.
+              case: {
+                id: CASE_A,
+                kind: "approval",
+                state: "denied",
+                action_hash: "ah-1",
+                action_summary: "Send the March invoice to Acme",
+                action_facts: [{ label: "Recipient", value: "billing@other.example" }],
+                can_decide: true,
+              },
+            },
           });
         },
       }),
@@ -208,11 +221,43 @@ describe("deciding a case", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Yes, approve" }));
     expect(await within(dialog).findByText("Someone already decided this request, so your decision was not recorded.")).toBeTruthy();
     expect(within(dialog).getByText("Now: Denied")).toBeTruthy();
+    expect(within(dialog).getByText("billing@other.example")).toBeTruthy();
+    expect(within(dialog).queryByText("billing@acme.example")).toBeNull();
     // The one next step is to close; nothing offers the same decision again.
     expect(within(dialog).queryByRole("button", { name: "Approve" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Review again" })).toBeNull();
     expect(sends).toBe(1);
   });
+
+  for (const [label, error, copy] of [
+    ["not found", () => new RpcError({ code: "NOT_FOUND", message: "gone" }), caseMessages.en.gone],
+    [
+      "refused",
+      () =>
+        new RpcError({ code: "PERMISSION_DENIED", message: "no", details: { relayCode: "interaction_forbidden", reason: "forbidden" } }),
+      caseMessages.en["refused.access"],
+    ],
+    ["no longer a member", () => new RpcError({ code: "TENANT_ACCESS_REVOKED", message: "removed" }), caseMessages.en.openNotMember],
+  ] as const) {
+    it(`says so when the opened case's read answers ${label}, and offers no decision`, async () => {
+      const { request } = renderScreen(InboxScreen, {
+        path: "/inbox",
+        capabilities: LIVE,
+        handlers: handlers({
+          "interaction.get": () => {
+            throw error();
+          },
+        }),
+      });
+      const dialog = await openCase("Send the March invoice to Acme");
+      expect(await within(dialog).findByText(copy, undefined, { timeout: 4000 })).toBeTruthy();
+      expect(within(dialog).queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: "Deny" })).toBeNull();
+      fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1) as HTMLElement);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(request.mock.calls.filter(([m]) => m === "interaction.resolve")).toHaveLength(0);
+    });
+  }
 
   it("offers a review of the changed case, whose new hash a new decision sends under a new key", async () => {
     const sent: Record<string, unknown>[] = [];
@@ -251,6 +296,11 @@ describe("deciding a case", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Deny" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Yes, deny" }));
     expect(await within(dialog).findByText(/This request changed after you opened it/)).toBeTruthy();
+    // The refusal shows the case as the server returned it, not the one opened.
+    expect(within(dialog).getByRole("heading", { name: "Send the April invoice to Acme" })).toBeTruthy();
+    expect(within(dialog).queryByRole("heading", { name: "Send the March invoice to Acme" })).toBeNull();
+    expect(within(dialog).queryByText("billing@acme.example")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Deny" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Review again" }));
     expect(await within(dialog).findByRole("heading", { name: "Send the April invoice to Acme" })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Deny" }));

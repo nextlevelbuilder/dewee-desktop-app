@@ -129,6 +129,11 @@ pub struct State {
     /// A case decision answers 409 `interaction_conflict` with this `details.reason`, and the
     /// case as it stands, when set.
     pub interaction_conflict: Option<String>,
+    /// A case read answers 403 `interaction_forbidden` when set.
+    pub interaction_read_refused: bool,
+    /// Bytes of padding added to the case a case conflict answers with, and to the message of a
+    /// refused case read, so an answer can be made larger than an error body is read.
+    pub interaction_padding: usize,
     /// The server check's answer (`GET /api/client/v1/meta`); None answers 404, as a server
     /// without it.
     pub meta: Option<Value>,
@@ -311,6 +316,8 @@ impl FakeServer {
                 approval_conflict: None,
                 decisions: Vec::new(),
                 interaction_conflict: None,
+                interaction_read_refused: false,
+                interaction_padding: 0,
                 meta: None,
                 meta_page: None,
                 meta_reads: Vec::new(),
@@ -932,7 +939,8 @@ impl FakeServer {
                     return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
                 }
                 if let Some(reason) = self.with(|s| s.interaction_conflict.clone()) {
-                    let case = json!({ "id": FAKE_CASE, "kind": "approval", "state": "approved", "action_hash": "ah-1", "decided_by": "someone-else" });
+                    let padding = "x".repeat(self.with(|s| s.interaction_padding));
+                    let case = json!({ "id": FAKE_CASE, "kind": "approval", "state": "approved", "action_hash": "ah-1", "decided_by": "someone-else", "padding": padding });
                     let conflict = json!({ "error": { "code": "interaction_conflict", "message": "This case was already decided.", "details": { "reason": reason } }, "case": case });
                     return respond(stream, 409, &conflict).await;
                 }
@@ -946,6 +954,11 @@ impl FakeServer {
             }
             ("GET", Some(t)) if t == "interactions" || t.starts_with("interactions/") => {
                 self.with(|s| s.work_reads.push(target.to_string()));
+                if self.with(|s| s.interaction_read_refused) {
+                    let padding = "x".repeat(self.with(|s| s.interaction_padding));
+                    let refused = json!({ "error": { "code": "interaction_forbidden", "message": padding, "details": { "reason": "forbidden" } } });
+                    return respond(stream, 403, &refused).await;
+                }
                 let case = json!({ "id": FAKE_CASE, "kind": "approval", "state": "pending", "action_hash": "ah-1", "action_summary": "Send the invoice", "can_decide": true });
                 let answer = if t == "interactions" {
                     json!({ "cases": [case] })

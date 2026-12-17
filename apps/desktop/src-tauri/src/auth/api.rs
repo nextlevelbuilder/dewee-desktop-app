@@ -51,8 +51,8 @@ pub enum ApiError {
         reason: Option<String>,
         /// The case a refused interaction decision answers as it stands (409
         /// `interaction_conflict`, the body's `case` beside `error`), passed on for the app to
-        /// rebuild from named fields; None for any other answer.
-        conflict_case: Option<Value>,
+        /// rebuild from named fields; None for any other answer. Boxed to keep the error small.
+        conflict_case: Option<Box<Value>>,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
     /// TLS, a timeout before the status line, or a connection reset). A timeout while the
@@ -861,22 +861,31 @@ fn known_reason(code: &str, reason: &str) -> bool {
 }
 
 /// The largest error answer read.
-const ERROR_BODY_MAX: usize = 2 * 1024 * 1024;
+const ERROR_BODY_MAX: usize = 64 * 1024;
+
+/// The largest 409 answer read: large enough for an interaction conflict's case, whose facts the
+/// server bounds at 16 of 64 KiB each and which is passed on whole or not at all.
+const CONFLICT_BODY_MAX: usize = 2 * 1024 * 1024;
 
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
 /// code made from the status when the body is not one.
 async fn read_error(resp: reqwest::Response) -> ApiError {
     let status = resp.status().as_u16();
-    // Large enough for an interaction conflict's case, whose facts the server bounds at 16 of
-    // 64 KiB each and which is passed on whole or not at all.
-    let parsed = read_limited(resp, ERROR_BODY_MAX)
+    let max = if status == 409 {
+        CONFLICT_BODY_MAX
+    } else {
+        ERROR_BODY_MAX
+    };
+    let parsed = read_limited(resp, max)
         .await
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Envelope>(&bytes).ok());
     match parsed {
         Some(Envelope { error, case }) => ApiError::Status {
             status,
-            conflict_case: case.filter(|c| error.code == INTERACTION_CONFLICT && c.is_object()),
+            conflict_case: case
+                .filter(|c| error.code == INTERACTION_CONFLICT && c.is_object())
+                .map(Box::new),
             reason: error
                 .details
                 .as_ref()

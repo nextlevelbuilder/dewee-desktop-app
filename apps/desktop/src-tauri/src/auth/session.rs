@@ -403,7 +403,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         details["reason"] = json!(reason);
     }
     if let Some(case) = conflict_case {
-        details["case"] = case.clone();
+        details["case"] = (**case).clone();
     }
     out.details = Some(details);
     out
