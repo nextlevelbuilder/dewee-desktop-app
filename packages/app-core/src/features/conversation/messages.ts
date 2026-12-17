@@ -476,8 +476,7 @@ export const runStepsMessages = defineMessages({
     intro: "What the agent did for this reply, as Dewee recorded it. Tool results and message content aren't shown here.",
     close: "Close steps ({key})",
     emptyTitle: "No steps yet",
-    empty:
-      "Dewee hasn't recorded any steps for this reply yet, beyond its start and end. Steps are saved shortly after a reply, so some may still be on their way.",
+    empty: "Dewee hasn't recorded any steps for this reply yet. Steps are saved shortly after a reply, so some may still be on their way.",
     unreadable: "Dewee answered, but none of the steps it sent could be read here.",
     notFoundTitle: "No steps to show",
     notFoundBody: "Dewee has no recorded steps for this reply that you can see. They may still be saving, so check again in a moment.",
@@ -499,8 +498,7 @@ export const runStepsMessages = defineMessages({
     intro: "Những gì agent đã làm cho câu trả lời này, theo ghi nhận của Dewee. Kết quả công cụ và nội dung tin nhắn không hiển thị ở đây.",
     close: "Đóng các bước ({key})",
     emptyTitle: "Chưa có bước nào",
-    empty:
-      "Dewee chưa ghi nhận bước nào cho câu trả lời này, ngoài lúc bắt đầu và kết thúc. Các bước được lưu ngay sau câu trả lời nên có thể vẫn đang được gửi về.",
+    empty: "Dewee chưa ghi nhận bước nào cho câu trả lời này. Các bước được lưu ngay sau câu trả lời nên có thể vẫn đang được gửi về.",
     unreadable: "Dewee đã phản hồi, nhưng không đọc được bước nào trong số các bước được gửi về.",
     notFoundTitle: "Chưa có bước nào để hiển thị",
     notFoundBody:

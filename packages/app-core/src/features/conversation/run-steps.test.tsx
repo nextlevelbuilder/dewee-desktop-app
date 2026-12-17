@@ -244,6 +244,7 @@ describe("an agent reply's steps", () => {
     const panel = screen.getByRole("complementary", { name: "Steps of this reply" });
     expect(await within(panel).findByText("No steps yet")).toBeTruthy();
     expect(within(panel).getByText(/hasn't recorded any steps for this reply yet/)).toBeTruthy();
+    expect(within(panel).queryByText(/\bend\b/)).toBeNull();
     expect(within(panel).getByRole("button", { name: "Check again" })).toBeTruthy();
   });
 
@@ -325,7 +326,7 @@ describe("an agent reply's steps", () => {
     await flush(50);
     const panel = screen.getByRole("complementary", { name: "Các bước của câu trả lời này" });
     expect(await within(panel).findByText("Chưa có bước nào")).toBeTruthy();
-    expect(within(panel).getByText(/chưa ghi nhận bước nào cho câu trả lời này, ngoài lúc bắt đầu và kết thúc/)).toBeTruthy();
+    expect(within(panel).getByText(/chưa ghi nhận bước nào cho câu trả lời này\. Các bước/)).toBeTruthy();
     expect(within(panel).getByRole("button", { name: "Kiểm tra lại" })).toBeTruthy();
   });
 
