@@ -1,5 +1,5 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopChat, DESKTOP_CHAT_METHODS } from "./desktop-chat";
 import { createDesktopFileOpener } from "./desktop-file-opener";
@@ -77,6 +77,7 @@ function fakeHost(handlers: Record<string, Handler>) {
 }
 
 const reject = (value: unknown) => () => Promise.reject(value);
+const refusalOf = (relay_code: string, status: number) => ({ code: "FAILED_PRECONDITION", message: "x", details: { relay_code, status } });
 
 const SERVER = {
   origin: "https://dewee.acme.example",
@@ -1859,7 +1860,12 @@ describe("desktop chat over the relay", () => {
     await transport.request("connectors.google.confirm", {});
     expect(host.calls.at(-1)).toEqual({
       command: "client_sources_step",
-      args: { request: { workspaceId: "ws_acme", op: "google_confirm", scope: "personal" } },
+      args: { request: { workspaceId: "ws_acme", op: "google_confirm" } },
+    });
+    await transport.request("connectors.google.disconnect", {});
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_step",
+      args: { request: { workspaceId: "ws_acme", op: "google_disconnect" } },
     });
     // A request the shared rules refuse never reaches the host.
     const before = host.calls.length;
@@ -1870,6 +1876,40 @@ describe("desktop chat over the relay", () => {
       code: "INVALID_REQUEST",
     });
     expect(host.calls.length).toBe(before);
+  });
+
+  it("reads the host's connected-source refusals into the problem the screens show", async () => {
+    const refusals: Record<string, unknown> = {
+      "sources.rows.read": {
+        code: "FAILED_PRECONDITION",
+        message: "x",
+        details: { relay_code: "source_not_connected", status: 409, reason: "account_changed", owner_can_reconnect: true },
+      },
+      "sources.events.list": {
+        code: "RATE_LIMITED",
+        message: "x",
+        retryAfterMs: 7000,
+        details: { relay_code: "source_rate_limited", status: 429 },
+      },
+      "connectors.google.status": { code: "PERMISSION_DENIED", message: "x", details: { relay_code: "scope_required", status: 403 } },
+    };
+    let next: unknown;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" } } }),
+      client_sources_read: () => Promise.reject(next),
+      client_sources_step: () => Promise.reject(next),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const ask = async (method: keyof typeof refusals | "connectors.google.confirm", params: object) => {
+      next = method === "connectors.google.confirm" ? refusalOf("google_client_not_configured", 409) : refusals[method];
+      return sourceProblem(await transport.request(method as never, params as never).catch((e: unknown) => e));
+    };
+    expect(await ask("sources.rows.read", { bindingId: ID })).toEqual({ kind: "not-connected", reason: "account_changed", ownerCanReconnect: true });
+    expect(await ask("sources.events.list", { bindingId: ID })).toEqual({ kind: "rate-limited", retryAfterSeconds: 7 });
+    expect(await ask("connectors.google.status", {})).toEqual({ kind: "sign-in-again" });
+    expect(await ask("connectors.google.confirm", {})).toEqual({ kind: "not-set-up" });
   });
 
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {

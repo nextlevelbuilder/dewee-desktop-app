@@ -19,6 +19,7 @@ pub enum SourcesOp {
     GoogleConnect,
     GoogleConfirm,
     GoogleCancel,
+    GoogleDisconnect,
     SheetsPick,
     SheetsPickStatus,
 }
@@ -47,14 +48,14 @@ pub struct SourcesRequest {
     pub to: Option<String>,
     pub limit: Option<u32>,
     pub offset: Option<u32>,
-    pub scope: Option<String>,
     pub products: Option<Vec<String>>,
     pub name: Option<String>,
     pub preset: Option<String>,
     pub pick_id: Option<String>,
 }
 
-/// What a checked request becomes: a read with its query, or a step with its body.
+/// What a checked request becomes: a read with its query, a step with its body, or the
+/// person's own Google disconnect (a `DELETE` with no body).
 #[derive(Debug, PartialEq)]
 pub enum Planned {
     Read {
@@ -64,6 +65,9 @@ pub enum Planned {
     Step {
         path: String,
         body: Value,
+    },
+    Delete {
+        path: String,
     },
 }
 
@@ -90,25 +94,55 @@ fn source_id(value: Option<&String>, what: &str) -> Result<String, ClientError> 
     Ok(v.to_ascii_lowercase())
 }
 
-/// An RFC 3339 instant as the events read takes it: digits and the date/time punctuation only.
+/// An RFC 3339 instant as the events read takes it, the same shape the shared client rules
+/// accept: `YYYY-MM-DDTHH:MM`, optional seconds with an optional 1 to 9 digit fraction, then
+/// `Z` or a `±HH:MM` offset.
 fn instant(value: &str) -> Result<String, ClientError> {
-    let ok = (16..=40).contains(&value.len())
-        && value.as_bytes()[4] == b'-'
-        && value.as_bytes()[10] == b'T'
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '-' | ':' | 'T' | 'Z' | '+' | '.'));
-    if !ok {
-        return Err(invalid("time range"));
+    if instant_shape(value.as_bytes()) {
+        Ok(value.to_string())
+    } else {
+        Err(invalid("time range"))
     }
-    Ok(value.to_string())
 }
 
-fn scope(value: Option<&String>) -> Result<&'static str, ClientError> {
-    match value.map(String::as_str) {
-        None | Some("personal") => Ok("personal"),
-        Some("workspace") => Ok("workspace"),
-        Some(_) => Err(invalid("connection scope")),
+fn instant_shape(b: &[u8]) -> bool {
+    let digits = |s: &[u8]| !s.is_empty() && s.iter().all(u8::is_ascii_digit);
+    if b.len() > 40 || b.len() < 17 {
+        return false;
+    }
+    // YYYY-MM-DDTHH:MM
+    let head = digits(&b[0..4])
+        && b[4] == b'-'
+        && digits(&b[5..7])
+        && b[7] == b'-'
+        && digits(&b[8..10])
+        && b[10] == b'T'
+        && digits(&b[11..13])
+        && b[13] == b':'
+        && digits(&b[14..16]);
+    if !head {
+        return false;
+    }
+    let mut rest = &b[16..];
+    if rest.first() == Some(&b':') {
+        if rest.len() < 3 || !digits(&rest[1..3]) {
+            return false;
+        }
+        rest = &rest[3..];
+        if rest.first() == Some(&b'.') {
+            let n = rest[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+            if !(1..=9).contains(&n) {
+                return false;
+            }
+            rest = &rest[1 + n..];
+        }
+    }
+    match rest {
+        [b'Z'] => true,
+        [sign, h1, h2, b':', m1, m2] if matches!(sign, b'+' | b'-') => {
+            digits(&[*h1, *h2, *m1, *m2])
+        }
+        _ => false,
     }
 }
 
@@ -140,13 +174,12 @@ pub fn plan(request: &SourcesRequest) -> Result<Planned, ClientError> {
     use SourcesOp::*;
     let r = request;
     let only = |allowed: &[&str]| -> Result<(), ClientError> {
-        let present: [(&str, bool); 10] = [
+        let present: [(&str, bool); 9] = [
             ("bindingId", r.binding_id.is_some()),
             ("from", r.from.is_some()),
             ("to", r.to.is_some()),
             ("limit", r.limit.is_some()),
             ("offset", r.offset.is_some()),
-            ("scope", r.scope.is_some()),
             ("products", r.products.is_some()),
             ("name", r.name.is_some()),
             ("preset", r.preset.is_some()),
@@ -213,8 +246,9 @@ pub fn plan(request: &SourcesRequest) -> Result<Planned, ClientError> {
             }
         }
         GoogleConnect => {
-            only(&["scope", "products"])?;
-            let mut body = json!({ "scope": scope(r.scope.as_ref())? });
+            only(&["products"])?;
+            // The relay sets the connection's scope itself and refuses any other key.
+            let mut body = json!({});
             if let Some(products) = &r.products {
                 let mut out: Vec<&str> = Vec::new();
                 for p in products {
@@ -238,7 +272,7 @@ pub fn plan(request: &SourcesRequest) -> Result<Planned, ClientError> {
             }
         }
         GoogleConfirm | GoogleCancel => {
-            only(&["scope"])?;
+            only(&[])?;
             let tail = if r.op == GoogleConfirm {
                 "connectors/google/confirm"
             } else {
@@ -246,18 +280,23 @@ pub fn plan(request: &SourcesRequest) -> Result<Planned, ClientError> {
             };
             Planned::Step {
                 path: ws(tail)?,
-                body: json!({ "scope": scope(r.scope.as_ref())? }),
+                body: json!({}),
+            }
+        }
+        GoogleDisconnect => {
+            only(&[])?;
+            Planned::Delete {
+                path: ws("connectors/google")?,
             }
         }
         SheetsPick => {
-            only(&["scope", "name", "preset"])?;
+            only(&["name", "preset"])?;
             let preset = match r.preset.as_deref() {
                 Some("stock") => "stock",
                 Some("orders") => "orders",
                 _ => return Err(invalid("table kind")),
             };
             let body = json!({
-                "scope": scope(r.scope.as_ref())?,
                 "name": binding_name(r.name.as_ref())?,
                 "preset": preset,
             });
@@ -279,6 +318,7 @@ impl SessionManager {
         match plan(request)? {
             Planned::Read { path, query } => self.relay_get(path, query, id).await,
             Planned::Step { path, body } => self.relay_step(path, body).await,
+            Planned::Delete { path } => self.relay_delete(path).await,
         }
     }
 }
@@ -296,7 +336,6 @@ mod tests {
             to: None,
             limit: None,
             offset: None,
-            scope: None,
             products: None,
             name: None,
             preset: None,
@@ -360,7 +399,7 @@ mod tests {
             plan(&r).unwrap(),
             Planned::Step {
                 path: "/api/client/v1/workspaces/ws_acme/connectors/google/sheets/pick".into(),
-                body: json!({ "scope": "personal", "name": "stock", "preset": "stock" }),
+                body: json!({ "name": "stock", "preset": "stock" }),
             }
         );
         r.name = Some("Stock list".into());
@@ -378,7 +417,7 @@ mod tests {
             plan(&r).unwrap(),
             Planned::Step {
                 path: "/api/client/v1/workspaces/ws_acme/connectors/google/connect".into(),
-                body: json!({ "scope": "personal", "products": ["calendar", "sheets"] }),
+                body: json!({ "products": ["calendar", "sheets"] }),
             }
         );
         r.products = Some(vec!["gmail".into()]);
@@ -386,8 +425,75 @@ mod tests {
         r.products = Some(vec![]);
         assert!(plan(&r).is_err());
         r.products = None;
-        r.scope = Some("everyone".into());
+        assert_eq!(
+            plan(&r).unwrap(),
+            Planned::Step {
+                path: "/api/client/v1/workspaces/ws_acme/connectors/google/connect".into(),
+                body: json!({}),
+            }
+        );
+    }
+
+    #[test]
+    fn confirm_and_cancel_send_an_empty_body() {
+        for (op, tail) in [
+            (SourcesOp::GoogleConfirm, "confirm"),
+            (SourcesOp::GoogleCancel, "cancel"),
+        ] {
+            assert_eq!(
+                plan(&req(op)).unwrap(),
+                Planned::Step {
+                    path: format!("/api/client/v1/workspaces/ws_acme/connectors/google/{tail}"),
+                    body: json!({}),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_scope_from_the_webview_is_refused() {
+        let raw = json!({ "workspaceId": "ws_acme", "op": "google_confirm", "scope": "personal" });
+        assert!(serde_json::from_value::<SourcesRequest>(raw).is_err());
+    }
+
+    #[test]
+    fn disconnect_is_a_delete_of_the_google_connection() {
+        assert_eq!(
+            plan(&req(SourcesOp::GoogleDisconnect)).unwrap(),
+            Planned::Delete {
+                path: "/api/client/v1/workspaces/ws_acme/connectors/google".into(),
+            }
+        );
+        let mut r = req(SourcesOp::GoogleDisconnect);
+        r.name = Some("stock".into());
         assert!(plan(&r).is_err());
+        assert!(!SourcesOp::GoogleDisconnect.is_read());
+    }
+
+    #[test]
+    fn an_instant_has_the_shared_rules_shape() {
+        for ok in [
+            "2026-12-18T00:00Z",
+            "2026-12-18T00:00:00Z",
+            "2026-12-18T00:00:00.123456789+07:00",
+            "2026-12-18T23:59:59-05:30",
+        ] {
+            assert!(instant(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "2026-12-18T00:00",
+            "2026-12-18T00:00:00",
+            "2026-12-18T0:00:00Z",
+            "2026-12-18T00:00:00.Z",
+            "2026-12-18T00:00:00.1234567890Z",
+            "2026-12-18T00:00:00+0700",
+            "2026-12-18T00:00:00ZZ",
+            "2026-12-18T00:00:00+07:00:00",
+            "2026--2-18T00:00:00Z",
+            "tomorrow",
+        ] {
+            assert!(instant(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

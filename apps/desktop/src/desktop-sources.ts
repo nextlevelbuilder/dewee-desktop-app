@@ -16,6 +16,7 @@ const OPS: Partial<Record<ClientMethod, SourcesOp>> = {
   "connectors.google.connect": "google_connect",
   "connectors.google.confirm": "google_confirm",
   "connectors.google.cancel": "google_cancel",
+  "connectors.google.disconnect": "google_disconnect",
   "connectors.google.sheets.pick": "sheets_pick",
   "connectors.google.sheets.pick.status": "sheets_pick_status",
 };
@@ -28,6 +29,7 @@ export type SourcesOp =
   | "google_connect"
   | "google_confirm"
   | "google_cancel"
+  | "google_disconnect"
   | "sheets_pick"
   | "sheets_pick_status";
 
@@ -40,18 +42,17 @@ export interface HostSourcesRequest {
   to?: string;
   limit?: number;
   offset?: number;
-  scope?: string;
   products?: string[];
   name?: string;
   preset?: string;
   pickId?: string;
 }
 
-const KEYS = ["bindingId", "from", "to", "limit", "offset", "scope", "products", "name", "preset", "pickId"] as const;
+const KEYS = ["bindingId", "from", "to", "limit", "offset", "products", "name", "preset", "pickId"] as const;
 
 /**
  * One connected-source call through the host. Reads take the signal; a step (connect, confirm,
- * cancel, pick) takes none, because one that was sent cannot be withdrawn.
+ * cancel, disconnect, pick) takes none, because one that was sent cannot be withdrawn.
  */
 export async function desktopSourcesRequest(
   relay: ClientRelay,
@@ -67,8 +68,6 @@ export async function desktopSourcesRequest(
   const p = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
   const fields: Partial<HostSourcesRequest> = {};
   for (const key of KEYS) if (p[key] !== undefined) (fields as Record<string, unknown>)[key] = p[key];
-  // Defaults the shared rules applied (the personal scope) go to the host as sent upstream.
-  if (call.body && typeof call.body.scope === "string") fields.scope = call.body.scope;
   if (call.method === "GET") {
     const workspaceId = await workspace(options.signal);
     return relay.sources({ workspaceId, op, ...fields }, { signal: options.signal });
