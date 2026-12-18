@@ -234,6 +234,20 @@ describe("an agent reply's steps", () => {
     expect(within(panel).queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
+  it("says no steps are recorded yet when only the run's start is, without claiming it ended", async () => {
+    const started = { items: [{ id: "s0", seq: 0, item_type: "run.status", status: "started", created_at: "2026-12-15T01:00:00Z" }] };
+    setup({ "run.timeline.get": () => started });
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    const panel = screen.getByRole("complementary", { name: "Steps of this reply" });
+    expect(await within(panel).findByText("No steps yet")).toBeTruthy();
+    expect(within(panel).getByText(/hasn't recorded any steps for this reply yet/)).toBeTruthy();
+    expect(within(panel).queryByText(/\bend\b/)).toBeNull();
+    expect(within(panel).getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
   it("says when no steps are recorded, from an empty answer and from not_found, and checks again", async () => {
     // Only the run's start and end so far: none of it is a step, and the rest may still be saving.
     const ends = { items: TIMELINE.items.filter((i) => i.item_type === "run.status") };
@@ -298,6 +312,22 @@ describe("an agent reply's steps", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Xem các bước" }));
     await flush(50);
     expect(screen.getByRole("complementary", { name: "Các bước của câu trả lời này" })).toBeTruthy();
+  });
+
+  it("says in Vietnamese that no steps are recorded yet when only the run's start is", async () => {
+    const started = { items: [{ id: "s0", seq: 0, item_type: "run.status", status: "started", created_at: "2026-12-15T01:00:00Z" }] };
+    setup({ "run.timeline.get": () => started }, WORK_ON, "vi");
+    await flush(50);
+    const box = await screen.findByRole("textbox");
+    fireEvent.change(box, { target: { value: "Gửi báo giá" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await flush(50);
+    fireEvent.click(await screen.findByRole("button", { name: "Xem các bước" }));
+    await flush(50);
+    const panel = screen.getByRole("complementary", { name: "Các bước của câu trả lời này" });
+    expect(await within(panel).findByText("Chưa có bước nào")).toBeTruthy();
+    expect(within(panel).getByText(/chưa ghi nhận bước nào cho câu trả lời này\. Các bước/)).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Kiểm tra lại" })).toBeTruthy();
   });
 
   it("opens as a dialog on a narrow window", async () => {
@@ -640,6 +670,14 @@ describe("a streamed reply's run id", () => {
       ["m1", "run-a"],
       ["m2", "run-b"],
     ]);
+  });
+
+  it("is forgotten on reload: a fresh state reads the same history with no run ids", () => {
+    const shown = read(stream("run-aaa", "Done."), [agentRow("m1", "Done.")]);
+    expect(runs(shown)).toEqual([["m1", "run-aaa"]]);
+    const reloaded = read(chatReducer(shown, { type: "reset" }), [agentRow("m1", "Done.")]);
+    expect(reloaded.replyRuns).toBeUndefined();
+    expect(runs(reloaded)).toEqual([["m1", undefined]]);
   });
 
   it("gives a stopped reply that was never stored no copy, nor a later identical reply's copy it could own too", () => {
