@@ -3914,6 +3914,7 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         message: "busy".to_string(),
         retry_after_seconds: None,
         reason: None,
+        owner_can_reconnect: false,
     };
     for side_effect in [false, true] {
         assert_ne!(map_api_error(&answered, side_effect).details, marked);
@@ -3928,6 +3929,7 @@ fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
         message: "This file type is not allowed.".to_string(),
         retry_after_seconds: None,
         reason: reason.map(str::to_owned),
+        owner_can_reconnect: false,
     };
     let mapped = map_api_error(&refused(Some("content_mismatch")), true);
     assert_eq!(mapped.code, "INVALID_REQUEST");

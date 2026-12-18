@@ -17,6 +17,7 @@ pub mod reads;
 pub mod search;
 pub mod secret;
 pub mod session;
+pub mod sources;
 pub mod store;
 pub mod tls_pins;
 pub mod tombstones;

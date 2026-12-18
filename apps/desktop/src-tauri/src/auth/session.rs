@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
+use super::api::{
+    Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, SOURCE_NOT_CONNECTED,
+};
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
@@ -332,6 +334,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         message,
         retry_after_seconds,
         reason,
+        owner_can_reconnect,
     } = error
     else {
         if matches!(error, ApiError::CertificateChanged) {
@@ -394,10 +397,15 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // The server will not take this kind of file: sending it again cannot help.
         out.retryable = Some(false);
     }
-    out.details = Some(match reason {
-        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
-        None => json!({ "relay_code": code, "status": status }),
-    });
+    let mut details = json!({ "relay_code": code, "status": status });
+    if let Some(reason) = reason {
+        details["reason"] = json!(reason);
+    }
+    if code == SOURCE_NOT_CONNECTED {
+        // Whether this person may reconnect the source, so the screen offers the right step.
+        details["owner_can_reconnect"] = json!(owner_can_reconnect);
+    }
+    out.details = Some(details);
     out
 }
 
@@ -2146,6 +2154,32 @@ impl SessionManager {
         .await
     }
 
+    /// A read of `path` (already built from validated parts) with `query`, cancellable by `id`.
+    pub(crate) async fn relay_get(
+        &self,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        self.get_read(path, query, id).await
+    }
+
+    /// A step (a side effect) at `path` (already built from validated parts) with `body`.
+    pub(crate) async fn relay_step(&self, path: String, body: Value) -> Result<Value, ClientError> {
+        self.post(path, body, Call::SideEffect).await
+    }
+
+    /// The person's own Google disconnect at `path` (already built from validated parts): a
+    /// side effect with no body.
+    pub(crate) async fn relay_delete(&self, path: String) -> Result<Value, ClientError> {
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let path = path.clone();
+            async move { api.delete_json(&issuer, &path, &token).await }
+        })
+        .await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
         check_session_key(&request.session_key)?;
@@ -3020,7 +3054,7 @@ fn approval_decision_body(
     Some(Value::Object(body))
 }
 
-fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
+pub(crate) fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
     if !valid_segment(workspace_id) {
         return Err(ClientError::invalid("invalid workspace id"));
     }
@@ -3329,6 +3363,7 @@ mod computer_tests {
             message: "server text rk_secret_value".into(),
             retry_after_seconds: None,
             reason: Some("computer_use_disabled".into()),
+            owner_can_reconnect: false,
         };
         let refused = computer_error(map_api_error(&server, true));
         assert_eq!(refused.code, "NOT_IMPLEMENTED");

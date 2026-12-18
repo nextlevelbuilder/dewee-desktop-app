@@ -33,6 +33,7 @@ export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export {
   type AgentFileOutcome,
   type AgentFileRequest,
+  type ExternalTab,
   type Platform,
   type Runtime,
   RuntimeProvider,

@@ -24,6 +24,14 @@ import type { PwaHost } from "./shell/pwa";
 
 export type Platform = "web" | "desktop";
 
+/** A tab opened ahead of the link it will show (`Runtime.reserveExternal`). */
+export interface ExternalTab {
+  /** Sends the tab to `url`; a tab the person already closed opens a new one. */
+  go(url: string): void;
+  /** Closes the tab, when the step that would have filled it failed. */
+  close(): void;
+}
+
 export interface Runtime {
   platform: Platform;
   /** Demo builds render labelled fixtures; production builds never set this. */
@@ -33,6 +41,13 @@ export interface Runtime {
   preferences: UseBoundStore<StoreApi<PreferencesState>>;
   /** Opens a URL in the system browser (desktop) or a new tab (web). */
   openExternal(url: string): void;
+  /**
+   * Web only: opens an empty tab now, inside the click that asked for it, so a link that
+   * only arrives after a server answer can still open there (Safari and iOS block a
+   * window opened later). The tab must be sent to a URL or closed. Desktop leaves it
+   * unset: the system browser opens whenever asked.
+   */
+  reserveExternal?(): ExternalTab | null;
   /**
    * Desktop only: the host calls `confirm` when the user asks to close the window, and
    * closes it only if that resolves true, so the app can warn before in-memory work is
