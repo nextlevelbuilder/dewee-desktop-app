@@ -82,6 +82,16 @@ export const CLIENT_METHODS = [
   "quota.usage",
   "browser.device.list",
   "run.timeline.get",
+  // Connected sources (Google sign-in handoff and the source-agnostic typed reads): see `sources.ts`.
+  "sources.bindings.list",
+  "sources.events.list",
+  "sources.rows.read",
+  "connectors.google.status",
+  "connectors.google.connect",
+  "connectors.google.confirm",
+  "connectors.google.cancel",
+  "connectors.google.sheets.pick",
+  "connectors.google.sheets.pick.status",
 ] as const;
 
 export type ClientMethod = (typeof CLIENT_METHODS)[number];

@@ -23,6 +23,7 @@ use crate::auth::session::{
     ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
     SessionsRequest, SignedOutNotice, StreamRequest, CALLBACK_TIMEOUT,
 };
+use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
 use crate::auth::tombstones::{self, Tombstones};
@@ -376,6 +377,36 @@ pub async fn client_run_status(
         .relay()?
         .run_status(&request, request_id.as_deref())
         .await
+}
+
+/// A connected-source read (bindings, events, rows, Google status, pick status), cancellable
+/// under `request_id`. A step sent here is refused: it goes through `client_sources_step`.
+#[tauri::command]
+pub async fn client_sources_read(
+    session: State<'_, Session>,
+    request: SourcesRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    if !request.op.is_read() {
+        return Err(ClientError::invalid("not a read"));
+    }
+    session
+        .relay()?
+        .sources(&request, request_id.as_deref())
+        .await
+}
+
+/// A connected-source step (Google connect, confirm, cancel, sheet pick). Never cancelled:
+/// one that was sent cannot be withdrawn.
+#[tauri::command]
+pub async fn client_sources_step(
+    session: State<'_, Session>,
+    request: SourcesRequest,
+) -> Result<Value, ClientError> {
+    if request.op.is_read() {
+        return Err(ClientError::invalid("not a step"));
+    }
+    session.relay()?.sources(&request, None).await
 }
 
 /// Stop waiting for the read started with `request_id`, or the one that starts with it

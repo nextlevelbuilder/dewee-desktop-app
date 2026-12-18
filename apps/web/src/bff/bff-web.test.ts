@@ -576,6 +576,26 @@ describe("transport", () => {
     expect(sessions.sessions[0]).toMatchObject({ key: "agent:super-agent:app:direct:u_1-1", agentId: "super-agent", title: "Plan" });
   });
 
+  it("reaches the connected-source routes under the workspace, with checked parts only", async () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" } } }),
+      [`GET /bff/api/workspaces/ws_1/sources/rows?binding=${ID}&limit=10`]: () => Response.json({ snapshot_at: "t", rows: [] }),
+      "POST /bff/api/workspaces/ws_1/connectors/google/connect": () =>
+        Response.json({ authorization_url: "https://accounts.google.com/x" }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("sources.rows.read", { bindingId: ID, limit: 10 })).toEqual({ snapshot_at: "t", rows: [] });
+    expect(await t.request("connectors.google.connect", { products: ["calendar"] })).toEqual({
+      authorization_url: "https://accounts.google.com/x",
+    });
+    const step = bff.calls.find((c) => c.path === "/bff/api/workspaces/ws_1/connectors/google/connect");
+    expect(step?.body).toEqual({ scope: "personal", products: ["calendar"] });
+    const before = bff.calls.length;
+    await expect(t.request("sources.rows.read", { bindingId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
   it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
     const key = "agent:super-agent:app:direct:u_1-1";
     const path = `/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;

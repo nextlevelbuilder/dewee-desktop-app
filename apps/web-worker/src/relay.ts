@@ -285,6 +285,9 @@ export async function resolveOperation(request: Request, path: string, search: U
     return { name: "chat.media", method: "POST", upstreamPath: `${base}/chat/media`, stream: false, upload: true };
   }
 
+  const sources = await resolveSources(request, parts.slice(2), search, base);
+  if (sources) return sources;
+
   const chat: Record<string, Shape> = { "chat/history": HISTORY, "chat/stream": STREAM, "chat/abort": ABORT };
   const shape = Object.hasOwn(chat, tail) ? chat[tail] : undefined;
   if (!shape) return notFound();
@@ -296,4 +299,115 @@ export async function resolveOperation(request: Request, path: string, search: U
   if (!body) return badRequest();
   if (tail === "chat/stream" && body.message === "" && body.setup_action_id === undefined) return badRequest();
   return { name: tail.replace("/", "."), method: "POST", upstreamPath: `${base}/${tail}`, body, stream: tail === "chat/stream" };
+}
+
+// ---- connected sources ----
+
+/** An RFC 3339 instant, as the events read takes `from` and `to`. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+const SCOPE = /^(personal|workspace)$/;
+const BINDING_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+const SCOPE_BODY: Shape = { scope: { kind: "text", max: 16, pattern: SCOPE } };
+const PICK_BODY: Shape = {
+  scope: { kind: "text", max: 16, pattern: SCOPE },
+  name: { kind: "text", max: 64, required: true, pattern: BINDING_NAME },
+  preset: { kind: "text", max: 16, required: true, pattern: /^(stock|orders)$/ },
+};
+
+/**
+ * A read query of exactly the allowed keys, each at most once, each checked; the upstream query
+ * is rebuilt from the checked values only.
+ */
+function sourcesQuery(search: URLSearchParams, rules: Record<string, (v: string) => boolean>, required: string[]): string | null {
+  const seen = new Set<string>();
+  const out = new URLSearchParams();
+  for (const [key, value] of search) {
+    const rule = Object.hasOwn(rules, key) ? rules[key] : undefined;
+    if (!rule || seen.has(key) || !rule(value)) return null;
+    seen.add(key);
+    out.set(key, key === "binding" ? value.toLowerCase() : value);
+  }
+  if (required.some((k) => !seen.has(k))) return null;
+  const q = out.toString();
+  return q ? `?${q}` : "";
+}
+
+const isUuid = (v: string) => UUID.test(v);
+const isInstant = (v: string) => v.length <= 40 && INSTANT.test(v);
+const intIn = (min: number, max: number) => (v: string) => intParam(v, min, max) !== null;
+
+/**
+ * The connected-source routes (Google sign-in handoff and the source-agnostic reads), or null
+ * when `tail` is not one of them. Google tokens never pass through here: the server answers
+ * with a browser link the person opens.
+ */
+async function resolveSources(
+  request: Request,
+  tail: string[],
+  search: URLSearchParams,
+  base: string,
+): Promise<RelayOperation | Response | null> {
+  const method = request.method;
+  const path = tail.join("/");
+  const read = (name: string, upstream: string, q: string | null): RelayOperation | Response => {
+    if (method !== "GET") return wrongMethod();
+    if (q === null) return badRequest();
+    return { name, method: "GET", upstreamPath: `${base}/${upstream}${q}`, stream: false };
+  };
+  switch (path) {
+    case "sources/bindings":
+      return read("sources.bindings", path, [...search.keys()].length ? null : "");
+    case "sources/events":
+      return read(
+        "sources.events",
+        path,
+        sourcesQuery(search, { binding: isUuid, from: isInstant, to: isInstant, limit: intIn(1, 250) }, ["binding"]),
+      );
+    case "sources/rows":
+      return read(
+        "sources.rows",
+        path,
+        sourcesQuery(search, { binding: isUuid, offset: intIn(0, 1_000_000), limit: intIn(1, 1000) }, ["binding"]),
+      );
+    case "connectors/google":
+      return read("connectors.google", path, [...search.keys()].length ? null : "");
+  }
+  if (tail.length === 5 && path.startsWith("connectors/google/sheets/pick/")) {
+    const id = tail[4] ?? "";
+    if (!UUID.test(id)) return badRequest();
+    return read(
+      "connectors.google.sheets.pick.status",
+      `connectors/google/sheets/pick/${id.toLowerCase()}`,
+      [...search.keys()].length ? null : "",
+    );
+  }
+  const steps: Record<string, Shape> = {
+    "connectors/google/confirm": SCOPE_BODY,
+    "connectors/google/cancel": SCOPE_BODY,
+    "connectors/google/sheets/pick": PICK_BODY,
+  };
+  if (path !== "connectors/google/connect" && !Object.hasOwn(steps, path)) return null;
+  if (method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const raw = await readBody(request);
+  if (raw instanceof Response) return raw;
+  let body: Record<string, unknown> | null;
+  if (path === "connectors/google/connect") {
+    const { products, ...rest } = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : { "": 1 }) as Record<
+      string,
+      unknown
+    >;
+    body = validateBody(rest, SCOPE_BODY);
+    if (body && products !== undefined) {
+      const ok =
+        Array.isArray(products) && products.length > 0 && products.length <= 2 && products.every((p) => p === "calendar" || p === "sheets");
+      if (!ok) return badRequest();
+      body.products = [...new Set(products as string[])];
+    }
+  } else {
+    body = validateBody(raw, steps[path] as Shape);
+  }
+  if (!body) return badRequest();
+  return { name: path.replaceAll("/", "."), method: "POST", upstreamPath: `${base}/${path}`, body, stream: false };
 }

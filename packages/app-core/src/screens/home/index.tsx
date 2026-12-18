@@ -2,6 +2,7 @@ import { formatDate } from "@dewee/core";
 import { mascotUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate } from "react-router";
+import { SourceTodayCard } from "../../features/sources/today-card";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
@@ -95,15 +96,20 @@ export default function HomeScreen() {
             <SuggestedCard {...props} />
           </div>
         ) : (
-          <StateNotice
-            title={t("unavailableTitle")}
-            body={t("unavailableBody")}
-            action={
-              <Link className="btn" to="/chat">
-                {t("openChat")}
-              </Link>
-            }
-          />
+          <>
+            <div className="st-grid">
+              <SourceTodayCard />
+            </div>
+            <StateNotice
+              title={t("unavailableTitle")}
+              body={t("unavailableBody")}
+              action={
+                <Link className="btn" to="/chat">
+                  {t("openChat")}
+                </Link>
+              }
+            />
+          </>
         )}
       </div>
     </main>

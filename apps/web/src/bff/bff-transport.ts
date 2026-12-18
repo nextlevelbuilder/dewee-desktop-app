@@ -14,6 +14,7 @@ import {
   chatErrorShape,
   Emitter,
   type HistoryPage,
+  isSourcesMethod,
   type MediaRef,
   mapAgents,
   mapSessionsPage,
@@ -28,6 +29,7 @@ import {
   relayPosition,
   SESSIONS_PAGE,
   sessionKeySegment,
+  sourcesCall,
   type Transport,
   takeFrame,
   uploadOfParams,
@@ -252,6 +254,13 @@ export class BffTransport implements Transport {
         return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
       }
       default:
+        if (isSourcesMethod(method)) {
+          // The shared rules build the relay path from checked parts; the BFF checks them again.
+          const call = sourcesCall(method, raw);
+          if (call.method === "GET")
+            return (await this.client.json("GET", `${await this.workspacePath(fresh)}/${call.path}`, undefined, signal)) as T;
+          return (await this.client.json("POST", `${await this.workspacePath()}/${call.path}`, call.body)) as T;
+        }
         throw new ClientError("not-on-web", { code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
     }
   }

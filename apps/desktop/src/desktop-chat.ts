@@ -14,6 +14,7 @@ import {
   defineMessages,
   Emitter,
   type HistoryPage,
+  isSourcesMethod,
   type Locale,
   type MediaRef,
   mapAgents,
@@ -34,6 +35,7 @@ import {
   uploadOfParams,
 } from "@dewee/core";
 import type { ClientRelay, StreamFrame } from "./desktop-session";
+import { desktopSourcesRequest } from "./desktop-sources";
 
 /** The methods this module serves; every other method stays unavailable on desktop. */
 export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMethod>([
@@ -310,6 +312,8 @@ export function createDesktopChat(
           return (await relay.abort({ workspaceId, sessionKey: p.sessionKey, ...(agentKey ? { agentKey } : {}) })) as T;
         }
         default:
+          if (isSourcesMethod(method))
+            return (await desktopSourcesRequest(relay, method, raw, options, workspace, sideEffectWorkspace)) as T;
           throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
       }
     },

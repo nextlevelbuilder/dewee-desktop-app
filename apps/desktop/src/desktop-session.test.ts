@@ -844,6 +844,37 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.length).toBe(before);
   });
 
+  it("sends connected-source reads and steps to the host as typed requests, never a path", async () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" } } }),
+      client_sources_read: () => ({ bindings: [] }),
+      client_sources_step: () => ({ authorization_url: "https://accounts.google.com/x" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const signal = new AbortController().signal;
+    await transport.request("sources.events.list", { bindingId: ID, limit: 5 }, { signal });
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_read",
+      args: { request: { workspaceId: "ws_acme", op: "events", bindingId: ID, limit: 5 }, requestId: expect.any(String) },
+    });
+    await transport.request("connectors.google.confirm", {});
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_step",
+      args: { request: { workspaceId: "ws_acme", op: "google_confirm", scope: "personal" } },
+    });
+    // A request the shared rules refuse never reaches the host.
+    const before = host.calls.length;
+    await expect(transport.request("sources.rows.read", { bindingId: "../x" }, { signal })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    await expect(transport.request("connectors.google.sheets.pick", { name: "x", preset: "payroll" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(host.calls.length).toBe(before);
+  });
+
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {
     const log = Array.from({ length: 3 }, (_, i) => ({
       id: `m${i}`,

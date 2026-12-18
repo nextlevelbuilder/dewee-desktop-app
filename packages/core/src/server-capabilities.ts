@@ -39,7 +39,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
-  "apps-business": ["connectors.google", "packages.install"],
+  // The calendar, stock and orders apps are first-party screens over the connected-source reads,
+  // not installed packages, so they need only the Google connector entry.
+  "apps-business": ["connectors.google"],
   "widget-refund": ["work.approvals", "work.refund_adapter"],
   "room-pins": ["chat.pins"],
   "room-widgets": ["chat.widgets"],

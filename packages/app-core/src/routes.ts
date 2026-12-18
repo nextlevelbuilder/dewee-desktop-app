@@ -21,6 +21,7 @@ export type ScreenId =
   | "app-detail"
   | "app-install"
   | "app-sdk"
+  | "business-app"
   | "audit"
   | "compact"
   | "control-modes"
@@ -70,6 +71,7 @@ export const ROUTES: ScreenRoute[] = [
   s("plugins", "/plugins", () => import("./screens/plugins"), { feature: "plugins" }),
   s("app-store", "/apps", () => import("./screens/app-store"), { feature: "apps" }),
   s("app-sdk", "/apps/sdk", () => import("./screens/app-sdk"), { feature: "apps" }),
+  s("business-app", "/apps/business/:appId", () => import("./screens/business-app"), { feature: "apps-business" }),
   s("app-detail", "/apps/:appId", () => import("./screens/app-detail"), { feature: "apps" }),
   s("app-install", "/apps/:appId/install", () => import("./screens/app-install"), { feature: "app-install" }),
   s("audit", "/audit", () => import("./screens/audit"), { feature: "audit" }),

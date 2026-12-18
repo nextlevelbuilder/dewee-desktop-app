@@ -1623,6 +1623,27 @@ impl SessionManager {
         .await
     }
 
+    /// A read of `path` (already built from validated parts) with `query`, cancellable by `id`.
+    pub(crate) async fn relay_get(
+        &self,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, query) = (path.clone(), query.clone());
+            async move { api.get_json(&issuer, &path, &query, &token).await }
+        })
+        .await
+    }
+
+    /// A step (a side effect) at `path` (already built from validated parts) with `body`.
+    pub(crate) async fn relay_step(&self, path: String, body: Value) -> Result<Value, ClientError> {
+        self.post(path, body, Call::SideEffect).await
+    }
+
     pub async fn abort(&self, request: &AbortRequest) -> Result<Value, ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/abort")?;
         check_session_key(&request.session_key)?;
@@ -1787,7 +1808,7 @@ pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
         })
 }
 
-fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
+pub(crate) fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
     if !valid_segment(workspace_id) {
         return Err(ClientError::invalid("invalid workspace id"));
     }

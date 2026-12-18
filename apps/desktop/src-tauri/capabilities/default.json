@@ -22,6 +22,8 @@
     "allow-client-sessions",
     "allow-client-history",
     "allow-client-run-status",
+    "allow-client-sources-read",
+    "allow-client-sources-step",
     "allow-client-cancel",
     "allow-client-abort",
     "allow-client-stream",
