@@ -326,13 +326,13 @@ describe("business mini-apps over connected sources", () => {
     expect(screen.getByRole("button", { name: "Start again" })).toBeTruthy();
   });
 
-  it("says an owner or admin sets up Google when the server has no Google sign-in", async () => {
+  it("says the Dewee server has not turned Google sign-in on, without sending anyone to an admin", async () => {
     show(<BusinessAppView appId="kho" />, {
       "sources.bindings.list": () => ({ bindings: [] }),
       "connectors.google.status": () => ({ connections: [], handoff_available: false }),
     });
-    expect(await screen.findByText("Google isn't set up for this workspace yet")).toBeTruthy();
-    expect(screen.getByText(/An owner or admin of this workspace sets up Google sign-in/)).toBeTruthy();
+    expect(await screen.findByText("Google sign-in isn't turned on for this Dewee server yet")).toBeTruthy();
+    expect(screen.getByText(/the people who run this server turn on/)).toBeTruthy();
     cleanup();
     show(<BusinessAppView appId="kho" />, {
       "sources.bindings.list": () => ({ bindings: [] }),
@@ -340,7 +340,7 @@ describe("business mini-apps over connected sources", () => {
       "connectors.google.connect": relayRefusal("FAILED_PRECONDITION", "google_client_not_configured"),
     });
     fireEvent.click(await screen.findByRole("button", { name: "Connect Google" }));
-    expect(await screen.findByText("Google isn't set up for this workspace yet")).toBeTruthy();
+    expect(await screen.findByText("Google sign-in isn't turned on for this Dewee server yet")).toBeTruthy();
   });
 
   it("explains a picker the server does not offer and an old sign-in without the sources scope", async () => {
@@ -441,6 +441,39 @@ describe("business mini-apps over connected sources", () => {
     });
     expect(await screen.findByText("Your calendar is connected")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+  });
+
+  it("a connected calendar that never gets bound can connect again", async () => {
+    const connect = vi.fn(() => ({
+      authorization_url: "https://accounts.google.com/o/oauth2/v2/auth?state=x",
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    }));
+    show(<BusinessAppView appId="lich" />, {
+      "sources.bindings.list": () => ({ bindings: [] }),
+      "connectors.google.status": () => ({
+        connections: [{ scope: "personal", status: "connected", products: ["calendar"] }],
+        handoff_available: true,
+      }),
+      "connectors.google.connect": connect,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect again" }));
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledWith({ products: ["calendar"] }, expect.anything(), expect.anything()));
+  });
+
+  it("treats a cancel with nothing left to cancel as done, not as an expired sign-in", async () => {
+    const cancel = vi.fn(relayRefusal("NOT_FOUND", "google_no_pending_connection"));
+    show(<BusinessAppView appId="lich" />, {
+      "sources.bindings.list": () => ({ bindings: [] }),
+      "connectors.google.status": () => ({
+        connections: [{ scope: "personal", status: "pending_authorization", products: ["calendar"] }],
+        handoff_available: true,
+      }),
+      "connectors.google.cancel": cancel,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("That sign-in has ended")).toBeNull();
   });
 
   it("shows stock rows with the source and snapshot time, flags low stock and counts unreadable cells", async () => {

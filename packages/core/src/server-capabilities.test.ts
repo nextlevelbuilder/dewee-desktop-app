@@ -337,6 +337,44 @@ describe("resolving an id from a read", () => {
   });
 });
 
+describe("connected sources (apps-business)", () => {
+  /** The capability read exactly as the relay serializes the `sources` group. */
+  const server = (sources: unknown) => parseCapabilityRead({ contract_version: "2026-12-02", features: { sources } }) ?? {};
+
+  it("is live only when the group and its google child are on", () => {
+    expect(resolveFeature("apps-business", server({ state: "on", children: { google: { state: "on" } } }))).toEqual({
+      availability: "live",
+    });
+  });
+
+  it("follows the group when the server turned it off, lacks the scope or predates it", () => {
+    expect(resolveFeature("apps-business", server({ state: "off", reason: "client_unavailable" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("apps-business", server({ state: "scope_required", reason: "scope_required" }))).toEqual({
+      availability: "gated",
+      reason: "scope-required",
+    });
+    expect(resolveFeature("apps-business", server({ state: "unsupported", reason: "unsupported" }))).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+    expect(resolveFeature("apps-business", parseCapabilityRead({ contract_version: "2026-12-02", features: {} }) ?? {})).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+  });
+
+  it("stays gated when the group is on but its google child is off or missing", () => {
+    expect(resolveFeature("apps-business", server({ state: "on", children: { google: { state: "off" } } }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("apps-business", server({ state: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+  });
+});
+
 describe("the Computer Use switch", () => {
   const read = (extra: Record<string, unknown>) => ({ contract_version: "2026-12-02", features: { chat: { state: "on" } }, ...extra });
 

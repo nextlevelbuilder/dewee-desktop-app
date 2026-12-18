@@ -373,16 +373,34 @@ function OwnGoogleAccount() {
 }
 
 /** "Check again" for a step the server is still finishing. */
-function StillSettingUp({ title, body, onCheck }: { title: string; body: string; onCheck(): void }) {
+function StillSettingUp({
+  title,
+  body,
+  onCheck,
+  again,
+}: {
+  title: string;
+  body: string;
+  onCheck(): void;
+  /** A way back when the server never finishes: start the step again. */
+  again?: { onClick(): void; disabled: boolean };
+}) {
   const t = useT(sourcesMessages);
   return (
     <StateNotice
       title={title}
       body={body}
       action={
-        <button type="button" className="btn btn-sm" onClick={onCheck}>
-          {t("checkSources")}
-        </button>
+        <div className="row wrap" style={{ gap: 8 }}>
+          <button type="button" className="btn btn-sm" onClick={onCheck}>
+            {t("checkSources")}
+          </button>
+          {again ? (
+            <button type="button" className="btn btn-sm" disabled={again.disabled} onClick={again.onClick}>
+              {t("connectAgain")}
+            </button>
+          ) : null}
+        </div>
       }
     />
   );
@@ -524,7 +542,19 @@ export function ConnectSource({ need }: { need: BusinessNeed }) {
   // Connected for calendar: the server binds the person's main calendar at confirm, so the
   // bindings read shows it once it is ready.
   if (need.kind === "calendar") {
-    return <StillSettingUp title={t("calendarWaitTitle")} body={t("calendarWaitBody")} onCheck={() => void refresh()} />;
+    // Connecting again and confirming binds the main calendar anew, so a binding that was removed
+    // for good has a way back.
+    return (
+      <div className="col" style={{ gap: 8 }}>
+        <StillSettingUp
+          title={t("calendarWaitTitle")}
+          body={t("calendarWaitBody")}
+          onCheck={() => void refresh()}
+          again={{ onClick: startConnect, disabled: steps.connect.isPending }}
+        />
+        {stepNotice}
+      </div>
+    );
   }
 
   if (!s.pickerAvailable) return <StateNotice title={t("pickerUnavailableTitle")} body={t("pickerUnavailableBody")} />;

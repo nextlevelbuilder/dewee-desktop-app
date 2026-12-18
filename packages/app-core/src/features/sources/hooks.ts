@@ -10,6 +10,7 @@ import {
   parsePick,
   parsePickStatus,
   parseRows,
+  relayCodeOf,
   type SourceBinding,
   type TablePreset,
 } from "@dewee/core";
@@ -145,7 +146,16 @@ export function useSourceSteps() {
     onSettled: refresh,
   });
   const cancel = useMutation({
-    mutationFn: async () => transport.request("connectors.google.cancel", {}),
+    // Nothing left to cancel (it already ended, or this cancel raced the server's own expiry) is
+    // the outcome the person asked for, not a failure to show.
+    mutationFn: async () => {
+      try {
+        return await transport.request("connectors.google.cancel", {});
+      } catch (error) {
+        if (relayCodeOf(error) === "google_no_pending_connection") return { cancelled: true };
+        throw error;
+      }
+    },
     onSettled: refresh,
   });
   const disconnect = useMutation({
