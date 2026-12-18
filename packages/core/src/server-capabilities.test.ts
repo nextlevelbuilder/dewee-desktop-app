@@ -101,7 +101,7 @@ const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
-  "apps-business": ["connectors.google"],
+  "apps-business": ["sources.google"],
   "widget-refund": ["work.approvals", "work.refund_adapter"],
   "room-pins": ["chat.pins"],
   "room-widgets": ["chat.widgets"],
