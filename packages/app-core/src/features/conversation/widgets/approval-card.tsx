@@ -1,4 +1,4 @@
-import { formatTime, formatVnd } from "@dewee/core";
+import { formatDateTime, formatVnd } from "@dewee/core";
 import { Chip, Icon } from "@dewee/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
@@ -109,7 +109,7 @@ function DemoApprovalCard({ data, action }: { data: ApprovalWidgetData; action: 
         {data.expiresAt !== undefined && (
           <>
             <dt className="muted">{t("expires")}</dt>
-            <dd style={{ margin: 0 }}>{formatTime(new Date(data.expiresAt), locale)}</dd>
+            <dd style={{ margin: 0 }}>{formatDateTime(new Date(data.expiresAt), locale)}</dd>
           </>
         )}
       </dl>
@@ -167,7 +167,7 @@ function LiveApprovalCard({ approvalId }: { approvalId: string }) {
         {found.summary && <b style={{ fontSize: 15 }}>{found.summary}</b>}
         {expiresAt !== undefined && (
           <div className="s13 muted">
-            {t("expires")} · {formatTime(new Date(expiresAt), locale)}
+            {t("expires")} · {formatDateTime(new Date(expiresAt), locale)}
           </div>
         )}
         <div className="small muted">{t("liveApprovalBody")}</div>

@@ -11,7 +11,7 @@
  * (a refusal, an answer for another account, or a session read), it sends nothing more,
  * never adopts the other account's CSRF token, and discards answers for that account.
  */
-import { ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import { APPROVAL_CONFLICT_CODES, APPROVAL_CONFLICT_REASONS, ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
@@ -24,6 +24,11 @@ export interface BffSessionInfo {
   signIn: "available" | "unavailable";
   /** The Dewee server this BFF signs in to; null while sign-in is unavailable. */
   issuer: string | null;
+  /**
+   * Who runs that issuer, as the BFF reports it: Dewee Cloud or a self-hosted server. Only
+   * names the server on the sign-in screen; unset (a BFF that does not say) reads as Dewee Cloud.
+   */
+  issuerKind?: "cloud" | "self-hosted";
   session: { user: BffUser; expiresAt: string } | null;
   csrfToken: string | null;
   /** The origin this deployment serves mini-app views from; null while views are off. The panel validates it again. */
@@ -48,7 +53,8 @@ export function parseSessionInfo(v: unknown): BffSessionInfo {
     u && id && csrf
       ? { user: { id, email: str(u.email) ?? "", displayName: str(u.displayName) ?? "" }, expiresAt: str(s?.expiresAt) ?? "" }
       : null;
-  return { signIn: "available", issuer, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };
+  const issuerKind = v.issuerKind === "self-hosted" ? "self-hosted" : "cloud";
+  return { signIn: "available", issuer, issuerKind, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };
 }
 
 /**
@@ -90,9 +96,16 @@ const CODE_MAP: Record<string, string> = {
   // The server does not take this kind of file (`details.reason` says why, as a code).
   media_type_refused: "INVALID_REQUEST",
   request_too_large: "REQUEST_TOO_LARGE",
+  // A chat file open: the server's own reasons (the relay code stays in `details` for the copy).
+  file_forbidden: "PERMISSION_DENIED",
+  file_not_found: "NOT_FOUND",
+  file_too_large: "REQUEST_TOO_LARGE",
   method_not_allowed: "METHOD_NOT_FOUND",
   rate_limited: "RATE_LIMITED",
   run_in_progress: "SESSION_CONFLICT",
+  // An approval no longer takes the decision as asked (`details.reason` says why, as a code).
+  approval_conflict: "FAILED_PRECONDITION",
+  approval_expired: "FAILED_PRECONDITION",
   // The desktop host's code for the same outcome: the request was not made for this account.
   [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
   [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
@@ -135,9 +148,11 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
-  // Only a known refusal code is passed on, never the server's text.
+  // Only a known refusal code is passed on, never the server's text: why a file was refused, or
+  // why an approval no longer takes the decision as asked.
   const given = isRec(e.details) ? str(e.details.reason) : undefined;
-  const reason = given !== undefined && MEDIA_REFUSAL_REASONS.has(given) ? given : undefined;
+  const known = APPROVAL_CONFLICT_CODES.has(relayCode) ? APPROVAL_CONFLICT_REASONS : MEDIA_REFUSAL_REASONS;
+  const reason = given !== undefined && known.has(given) ? given : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)
@@ -178,6 +193,12 @@ export interface BffClientOptions {
   onClientOutdated?: () => void;
   /** Makes the request an upload is sent with (an `XMLHttpRequest`, which reports upload progress). */
   xhr?: () => XMLHttpRequest;
+}
+
+/** What a call carries beyond its method, path and body. */
+export interface CallOptions {
+  /** A POST that takes one (the connector reconnect): the key of the person's one action, sent again on its Try again. */
+  idempotencyKey?: string;
 }
 
 /** How an upload reports and stops. */
@@ -320,13 +341,14 @@ export class BffClient {
    * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
-  async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
+  async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, options: CallOptions = {}): Promise<Response> {
     if (this.changed) throw accountChangedError();
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
     if (method === "POST") {
       headers["content-type"] = "application/json";
       if (this.csrf) headers["x-dewee-csrf"] = this.csrf;
+      if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     }
     let res: Response;
     try {
@@ -444,8 +466,14 @@ export class BffClient {
     });
   }
 
-  async json<T = unknown>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const res = await this.call(method, path, body, signal);
+  async json<T = unknown>(
+    method: "GET" | "POST",
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    options: CallOptions = {},
+  ): Promise<T> {
+    const res = await this.call(method, path, body, signal, options);
     try {
       return (await res.json()) as T;
     } catch {

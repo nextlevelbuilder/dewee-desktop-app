@@ -1,4 +1,4 @@
-import type { Availability, FeatureId } from "@dewee/core";
+import type { Availability, FeatureId, GateReason } from "@dewee/core";
 import type { IconName } from "@dewee/ui";
 import { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "../routes";
 
@@ -14,6 +14,8 @@ export interface NavItem {
 export interface NavEntry extends NavItem {
   /** Visible but switched off in this build (privileged, ships dark). */
   off: boolean;
+  /** Visible, but this sign-in does not cover it; its page explains and offers to sign in again. */
+  signInAgain: boolean;
 }
 
 /** The feature behind a navigation target, taken from the route table so both never drift. */
@@ -42,13 +44,21 @@ export const COMPACT_ITEMS: NavItem[] = COMPACT.map(withFeature);
  * Apply capability negotiation to navigation. A feature the server does not offer
  * (`gated`) leaves the navigation; its page stays reachable and explains why. A
  * privileged surface shipped dark stays visible with an "off in this build" marker.
+ * A feature this sign-in does not cover (`scope-required`) stays visible with a
+ * "sign in again" marker, so it never vanishes without a word: its page explains
+ * the missing access and offers to sign in again.
  */
-export function navEntries(items: readonly NavItem[], availability: (feature: FeatureId) => Availability): NavEntry[] {
+export function navEntries(
+  items: readonly NavItem[],
+  availability: (feature: FeatureId) => Availability,
+  reason: (feature: FeatureId) => GateReason | undefined = () => undefined,
+): NavEntry[] {
   const out: NavEntry[] = [];
   for (const item of items) {
     const state = item.feature ? availability(item.feature) : "live";
-    if (state === "gated") continue;
-    out.push({ ...item, off: state === "dark" });
+    const signInAgain = state === "gated" && item.feature !== undefined && reason(item.feature) === "scope-required";
+    if (state === "gated" && !signInAgain) continue;
+    out.push({ ...item, off: state === "dark", signInAgain });
   }
   return out;
 }

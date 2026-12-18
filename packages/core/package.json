@@ -6,8 +6,14 @@
   "exports": {
     ".": "./src/index.ts",
     "./app-view": "./src/app-view.ts",
+    "./core-catalog-test": "./src/core-catalog-test-fixture.ts",
     "./session-key": "./src/session-key.ts",
-    "./chat-media": "./src/chat-media.ts"
+    "./chat-media": "./src/chat-media.ts",
+    "./chat-file": "./src/chat-file.ts",
+    "./knowledge-search": "./src/knowledge-search.ts",
+    "./workspace-search": "./src/workspace-search.ts",
+    "./connector-reconnect": "./src/connector-reconnect.ts",
+    "./work-routes": "./src/work-routes.ts"
   },
   "scripts": {
     "typecheck": "tsc -p .",

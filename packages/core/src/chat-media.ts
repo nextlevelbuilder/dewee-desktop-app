@@ -105,6 +105,16 @@ export function mediaFileName(name: string): string {
   return cut ? cut + ext : cutTo(clean, MAX_MEDIA_FILENAME);
 }
 
+/**
+ * A file name as a message shows it: `mediaFileName`'s safe name, or empty when nothing of the
+ * name is left to show (it held only characters a name never keeps), so the file can be named
+ * by its kind instead of a made-up name.
+ */
+export function shownFileName(name: string): string {
+  const clean = (name.split(/[/\\]/).pop() ?? "").replace(NAME_UNSAFE_ALL, "").trim();
+  return !clean || clean === "." || clean === ".." ? "" : mediaFileName(clean);
+}
+
 /** A reference from an upload answer (`{path, filename, mime_type}`), or null when it is not one. */
 export function parseMediaRef(raw: unknown): MediaRef | null {
   if (!isRec(raw) || !bounded(raw.path, MAX_MEDIA_PATH) || !bounded(raw.filename, MAX_MEDIA_FILENAME)) return null;

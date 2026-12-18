@@ -95,7 +95,23 @@ describe("method classification", () => {
   it("treats only side-effect-free methods as reads", () => {
     expect(isReadMethod("chat.history")).toBe(true);
     expect(isReadMethod("agents.list")).toBe(true);
-    for (const m of ["chat.send", "chat.abort", "sessions.patch", "exec.approval.approve", "native_task.stop"] as ClientMethod[]) {
+    expect(isReadMethod("devices.grants.list")).toBe(true);
+    expect(isReadMethod("knowledge.documents.list")).toBe(true);
+    expect(isReadMethod("knowledge.documents.get")).toBe(true);
+    // A read: it goes out while the workspace is being confirmed, and its wait is bounded.
+    expect(isReadMethod("knowledge.documents.search")).toBe(true);
+    expect(isReadMethod("search.query")).toBe(true);
+    for (const m of ["activity.list", "connectors.list", "installed.list"] as const) expect(isReadMethod(m), m).toBe(true);
+    for (const m of [
+      "chat.send",
+      "chat.abort",
+      "sessions.patch",
+      "exec.approval.approve",
+      "native_task.stop",
+      "devices.grants.revoke",
+      // A side effect: held while the workspace is being confirmed.
+      "connectors.reconnect",
+    ] as ClientMethod[]) {
       expect(isReadMethod(m)).toBe(false);
     }
   });
@@ -103,6 +119,12 @@ describe("method classification", () => {
     expect(areaForMethod("chat.send")).toBe("chat");
     expect(areaForMethod("exec.approval.list")).toBe("approvals");
     expect(areaForMethod("quota.usage")).toBe("usage");
+    expect(areaForMethod("devices.grants.list")).toBe("devices");
+    expect(areaForMethod("devices.grants.revoke")).toBe("devices");
+    expect(areaForMethod("knowledge.documents.get")).toBe("knowledge");
+    expect(areaForMethod("activity.list")).toBe("audit");
+    expect(areaForMethod("connectors.list")).toBe("connectors");
+    expect(areaForMethod("installed.list")).toBe("connectors");
   });
 });
 
@@ -117,6 +139,18 @@ function harness(handler: (method: ClientMethod) => unknown, unsupported = false
     "chat.send": () => {
       calls.push("chat.send");
       return handler("chat.send");
+    },
+    "knowledge.documents.search": () => {
+      calls.push("knowledge.documents.search");
+      return handler("knowledge.documents.search");
+    },
+    "search.query": () => {
+      calls.push("search.query");
+      return handler("search.query");
+    },
+    "connectors.reconnect": () => {
+      calls.push("connectors.reconnect");
+      return handler("connectors.reconnect");
     },
   });
   const sleep = vi.fn(async () => {});
@@ -176,6 +210,44 @@ describe("withAppStatus", () => {
     expect(h.calls).toEqual(["chat.send"]);
     expect(h.sleep).not.toHaveBeenCalled();
     expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+  });
+
+  it("never sends a rate-limited Knowledge search again by itself, even when the failure says it may be", async () => {
+    for (const error of [rateLimited(), rateLimited({ retryable: true })]) {
+      const h = harness(() => {
+        throw error;
+      });
+      await expect(h.transport.request("knowledge.documents.search", { query: "returns" })).rejects.toBe(error);
+      expect(h.calls).toEqual(["knowledge.documents.search"]);
+      expect(h.sleep).not.toHaveBeenCalled();
+      // The banner does not promise a retry that will not come.
+      expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+    }
+  });
+
+  it("never sends a failed workspace search again by itself, whatever the failure says", async () => {
+    for (const error of [rateLimited(), rateLimited({ retryable: true })]) {
+      const h = harness(() => {
+        throw error;
+      });
+      await expect(h.transport.request("search.query", { q: "returns" })).rejects.toBe(error);
+      expect(h.calls).toEqual(["search.query"]);
+      expect(h.sleep).not.toHaveBeenCalled();
+      expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+    }
+  });
+
+  it("never sends a rate-limited connector reconnect again by itself, even when the desktop host marks it retryable", async () => {
+    for (const error of [rateLimited(), rateLimited({ retryable: true })]) {
+      const h = harness(() => {
+        throw error;
+      });
+      const params = { connectorId: "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", idempotencyKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7" };
+      await expect(h.transport.request("connectors.reconnect", params)).rejects.toBe(error);
+      expect(h.calls).toEqual(["connectors.reconnect"]);
+      expect(h.sleep).not.toHaveBeenCalled();
+      expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+    }
   });
 
   it("retries a side effect only when the server marks it retryable, and gives up after two retries", async () => {

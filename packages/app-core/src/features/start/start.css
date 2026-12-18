@@ -22,6 +22,12 @@
   position: relative;
   min-width: 0;
 }
+/* Sign in: the column starts at a fixed place instead of centring, so opening the self-hosted
+   server grows it downward and the toggle the person pressed stays where it was. */
+.st-bare-left.st-bare-top {
+  justify-content: flex-start;
+  padding-top: max(44px, 10vh);
+}
 .st-bare-right {
   flex: 1 1 420px;
   padding: 44px 48px;
@@ -152,6 +158,9 @@
   .st-bare-right {
     padding: 28px 20px;
     flex-basis: 100%;
+  }
+  .st-bare-left.st-bare-top {
+    padding-top: 28px;
   }
   .st-hero {
     font-size: 34px;

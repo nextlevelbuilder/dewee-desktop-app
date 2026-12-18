@@ -1,4 +1,4 @@
-import { formatDate } from "@dewee/core";
+import { formatDate, type GateReason } from "@dewee/core";
 import { mascotUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate } from "react-router";
@@ -6,7 +6,8 @@ import { SourceTodayCard } from "../../features/sources/today-card";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
-import { useLocale, useRuntime, useT } from "../../runtime";
+import { SignInAgain } from "../../features/work/parts";
+import { useGateReason, useLocale, useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
@@ -28,16 +29,37 @@ function useHomeSummary() {
   });
 }
 
+/**
+ * Why approvals and tasks are missing, for each work reason that is not about the app's
+ * version. Every other state (on, unsupported, a fixed map) keeps the app-version notice,
+ * since no client read serves the live Home summary yet.
+ */
+const WORK_NOTICE = {
+  off: ["workOffTitle", "workOffBody"],
+  forbidden: ["workForbiddenTitle", "workForbiddenBody"],
+  unreachable: ["workUnreachableTitle", "workUnreachableBody"],
+  "no-workspace": ["workNoWorkspaceTitle", "workNoWorkspaceBody"],
+  "no-access": ["workNoAccessTitle", "workNoAccessBody"],
+} as const satisfies Partial<Record<GateReason, readonly [string, string]>>;
+
+function workNotice(reason: GateReason | undefined): (typeof WORK_NOTICE)[keyof typeof WORK_NOTICE] | null {
+  return reason !== undefined && reason in WORK_NOTICE ? WORK_NOTICE[reason as keyof typeof WORK_NOTICE] : null;
+}
+
 /** Home · today (design board 03). */
 export default function HomeScreen() {
   const t = useT(homeMessages);
   const locale = useLocale();
-  const { demo } = useRuntime();
+  const { demo, capabilities } = useRuntime();
   const { session } = useSignInSession();
   // The greeting names the adapter's current account; the session observer keeps the shell in step.
   const user = session.status === "signed-in" ? session.account.user : null;
   const summary = useHomeSummary();
   const summaryShown = useRetryInPlace({ ...summary, queryKey: SUMMARY_KEY });
+  // Approvals and tasks (the work group) decide which notice a live Home shows: a sign-in
+  // that lacks their scope is told to sign in again, never that the app is out of date.
+  const workReason = useGateReason("approvals");
+  const notice = workNotice(workReason);
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
   if (session.status === "signed-out") return <Navigate to="/login" replace />;
@@ -95,6 +117,27 @@ export default function HomeScreen() {
             <RoomsCard {...props} />
             <SuggestedCard {...props} />
           </div>
+        ) : workReason === "pending" ? (
+          // Never the app-version notice before the capability read answers.
+          <Skeleton lines={2} />
+        ) : workReason === "scope-required" ? (
+          <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />
+        ) : notice ? (
+          <StateNotice
+            title={t(notice[0])}
+            body={t(notice[1])}
+            action={
+              (workReason === "unreachable" || workReason === "no-workspace") && capabilities.refresh ? (
+                <button type="button" className="btn" onClick={() => capabilities.refresh?.()}>
+                  {t("retry")}
+                </button>
+              ) : workReason === "no-access" ? undefined : (
+                <Link className="btn" to="/chat">
+                  {t("openChat")}
+                </Link>
+              )
+            }
+          />
         ) : (
           <>
             <div className="st-grid">

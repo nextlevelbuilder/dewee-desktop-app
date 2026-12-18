@@ -35,7 +35,32 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   chat: ["chat"],
   agents: ["chat"],
   sessions: ["chat"],
+  // The work group: approvals (what this person asked for; deciders also read the whole
+  // workspace's), the person's own tasks and their run timelines. The Inbox is made of the two.
+  // Every route re-checks its scope, permission and flag; deciding also needs task management
+  // and a workspace owner or admin, which the decision route checks. The conversation's
+  // "View steps" gate reads `tasks` for the run timeline (app-core run-steps-panel): moving
+  // `tasks` off this entry means moving that gate too.
+  approvals: ["work"],
+  tasks: ["work"],
+  inbox: ["work"],
+  // Team task reads need team management, reported as the work group's `teams` child.
+  "team-tasks": ["work.teams"],
+  // The Usage & budget screen: the usage group (usage, quota and spend caps reads).
+  usage: ["usage"],
+  // The Knowledge screen: the knowledge group (document list and detail reads). The server
+  // reports it by the document read rule, so a member it reports `on` may read documents.
+  knowledge: ["knowledge"],
+  // The Audit log screen: the activity group (the workspace activity feed read and the trace
+  // detail behind its rows; the server reports no separate entry for traces).
+  audit: ["activity"],
+  // The Connectors & MCP screen: the connectors group (connector list and installed inventory
+  // reads). Each installed kind also needs its own permission, which its read re-checks.
+  plugins: ["connectors"],
   attachments: ["chat.attachments"],
+  // PROPOSAL: opening a file an agent linked in this person's own conversation
+  // (`chat.file.open`). The server reports it as the chat group's `files` child.
+  "agent-files": ["chat.files"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
@@ -69,6 +94,11 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The workspace's Computer Use switch. The server reports it at the top level of the read,
   // beside `features`, as `computer_use: {state}`; `parseCapabilityRead` files it under this name.
   "computer-use": ["computer_use"],
+  // Desktop (Computer Use) grants on the Devices screen, behind the same top-level switch.
+  "desktop-grants": ["computer_use"],
+  // PROPOSAL: the device grants read and revoke (`devices.grants.list/revoke`). No Gateway
+  // route or capability entry exists yet, so this stays unreported and the grants stay dark.
+  "device-grants": ["devices.grants"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

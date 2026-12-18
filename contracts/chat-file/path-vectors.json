@@ -1,0 +1,43 @@
+{
+  "description": "Agent file paths the client sends to the chat file open operation. `accept`: paths every host passes on as written. `refuse`: paths every host refuses before any request. Shared by packages/core (chat-file.test.ts) and the desktop host (auth/files.rs).",
+  "accept": [
+    "/v1/files/app/user-1/report.pdf",
+    "/v1/files/a",
+    "/v1/files/app/u/b%C3%A1o-c%C3%A1o.pdf",
+    "/v1/files/app/u/notes%20v2.md",
+    "/v1/files/app/u/ảnh.png",
+    "/v1/files/app/u/data.v2.csv",
+    "/v1/files/app/u/a-b_c~d.txt"
+  ],
+  "refuse": [
+    { "path": "", "why": "empty" },
+    { "path": "/v1/files/", "why": "no file after the route" },
+    { "path": "v1/files/app/a.pdf", "why": "not absolute" },
+    { "path": "https://dewee.sh/v1/files/app/a.pdf", "why": "absolute URL" },
+    { "path": "//evil.example/v1/files/a.pdf", "why": "protocol-relative" },
+    { "path": "/v1/media/app/a.png", "why": "another route" },
+    { "path": "/v1/FILES/app/a.pdf", "why": "route not as written" },
+    { "path": "/v1/files//a.pdf", "why": "empty segment" },
+    { "path": "/v1/files/app/../secret", "why": "dot-dot segment" },
+    { "path": "/v1/files/app/a..pdf", "why": "dot-dot anywhere" },
+    { "path": "/v1/files/app/a.pdf?ft=abc", "why": "query" },
+    { "path": "/v1/files/app/a.pdf#x", "why": "fragment" },
+    { "path": "/v1/files/app\\a.pdf", "why": "backslash" },
+    { "path": "/v1/files/app/a\u0000.pdf", "why": "NUL" },
+    { "path": "/v1/files/app/a\n.pdf", "why": "newline" },
+    { "path": "/v1/files/app/a\u007f.pdf", "why": "DEL" },
+    { "path": "/v1/files/app/a\u0085.pdf", "why": "C1 control" },
+    { "path": "/v1/files/app/a b.pdf", "why": "raw space" },
+    { "path": "/v1/files/app%2fa.pdf", "why": "encoded slash" },
+    { "path": "/v1/files/app%2Fa.pdf", "why": "encoded slash, upper case" },
+    { "path": "/v1/files/app%5ca.pdf", "why": "encoded backslash" },
+    { "path": "/v1/files/app/%2e%2e/a.pdf", "why": "encoded dot-dot" },
+    { "path": "/v1/files/app/a%00.pdf", "why": "encoded NUL" },
+    { "path": "/v1/files/app/a%3F.pdf", "why": "encoded query mark" },
+    { "path": "/v1/files/app/a%23.pdf", "why": "encoded fragment mark" },
+    { "path": "/v1/files/app/a%.pdf", "why": "malformed escape" },
+    { "path": "/v1/files/app/a%zz.pdf", "why": "malformed escape" },
+    { "path": "/v1/files/app/a%C3.pdf", "why": "escape that is not UTF-8" }
+  ],
+  "maxLength": 1024
+}

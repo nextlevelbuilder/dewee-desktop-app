@@ -37,6 +37,8 @@ const SOURCES_READS: ReadonlySet<SourcesOp> = new Set<SourcesOp>(["bindings", "e
 const NO_ANSWER = "no_answer";
 /** The host's relay code for a call whose answer came but could not be read. */
 const UNEXPECTED_ANSWER = "unexpected_answer";
+/** The host's relay code for a side effect it refused itself before sending anything. */
+const NOT_SENT = "not_sent";
 
 /**
  * What this module needs from the native host. `main.tsx` passes the Tauri functions;
@@ -118,6 +120,115 @@ export interface ClientRelay {
   /** Whether a run is in flight in one conversation: the server's `{running, run_id}`. */
   runStatus(request: { workspaceId: string; sessionKey: string }, options?: ReadOptions): Promise<unknown>;
   abort(request: { workspaceId: string; sessionKey: string; runId?: string; agentKey?: string }): Promise<unknown>;
+  /**
+   * The usage group's reads: the workspace's usage for a period (`from`/`to` UTC dates or
+   * RFC 3339 times, `groupBy` agent, provider, model or channel, `agentId` one agent), today's
+   * quota, and the spend caps (owner or admin only). The server's JSON, unchanged.
+   */
+  usage(
+    request: { workspaceId: string; from?: string; to?: string; groupBy?: string; agentId?: string },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  usageQuota(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  usageCaps(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  /**
+   * The knowledge group's reads: one page of the Knowledge Base documents (`filter` shared,
+   * team or personal, `limit` 1 to 100, the server's opaque `cursor`), one document with its
+   * masked text (`documentId` a UUID), and the knowledge graph's entities (`query` at most 200
+   * characters, `limit` 1 to 500). The server's JSON, unchanged.
+   */
+  knowledgeDocuments(
+    request: { workspaceId: string; filter?: string; limit?: number; cursor?: string },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  knowledgeDocument(request: { workspaceId: string; documentId: string }, options?: ReadOptions): Promise<unknown>;
+  knowledgeEntities(request: { workspaceId: string; query?: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * The Knowledge Base search, a read the server takes as a POST: `query` not empty once trimmed
+   * and at most 500 characters after trimming, `limit` 1 to 50 when sent (the host checks both
+   * again). Sent once; the server's JSON, unchanged.
+   */
+  knowledgeSearch(request: { workspaceId: string; query: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * The workspace search, a read the server takes as a POST: `q` 2 to 200 characters once trimmed,
+   * `scopes` known sections each once, `limit` 1 to 50 and `cursor` with exactly one scope, when
+   * sent (the host checks them again). Sent once; the server's JSON, unchanged.
+   */
+  workspaceSearch(
+    request: { workspaceId: string; q: string; scopes?: string[]; limit?: number; cursor?: string },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  /**
+   * The activity group's read: one page of the workspace activity feed (`from`/`to` a date or
+   * RFC 3339 time, `outcome` succeeded, failed, denied or unknown, `actor`, `action`, the
+   * server's opaque `cursor`, `limit` 1 to 100). The server's JSON, unchanged.
+   */
+  activity(
+    request: {
+      workspaceId: string;
+      from?: string;
+      to?: string;
+      outcome?: string;
+      actor?: string;
+      action?: string;
+      cursor?: string;
+      limit?: number;
+    },
+    options?: ReadOptions,
+  ): Promise<unknown>;
+  /**
+   * The connectors group's reads: the workspace's MCP servers and channels, one of them
+   * (`connectorId` `mcp_<uuid>` or `channel_<uuid>`), and the installed skills or packages
+   * (`kind`). The server's JSON, unchanged.
+   */
+  connectors(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  connector(request: { workspaceId: string; connectorId: string }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * Reconnect one connector: a side effect, so it takes no signal and is never sent again here
+   * (`idempotencyKey` a UUID, the person's one action's). The host sends `{}` under that key and
+   * answers `{handoff_url, expires_at}` only when the link is https on the signed-in server;
+   * otherwise it fails with relay code `handoff_refused`.
+   */
+  connectorReconnect(request: { workspaceId: string; connectorId: string; idempotencyKey: string }): Promise<unknown>;
+  /**
+   * Opens a file an agent linked in the person's own conversation. The host downloads it with
+   * the stored bearer, saves it in the app's cache and opens a passive type with the system's
+   * viewer, or shows anything else in its folder. Answers `{filename, outcome}` only: the bytes
+   * and the bearer never reach the page.
+   */
+  fileOpen(request: { workspaceId: string; sessionKey: string; path: string }): Promise<unknown>;
+  installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * The work group, each id checked by the host as one path segment: approvals read as `scope`
+   * says (`workspace` for a decider, otherwise `mine`), the pending ones unless `status` names
+   * another (a decided status is read as `mine` only, at most 20); one approval;
+   * a decision (a side effect under the person's one key, `decision` `approve` or `deny`); this
+   * person's own tasks; teams and team tasks (team management only); and one run's steps. The
+   * server's JSON is returned unchanged.
+   */
+  approvals(request: { workspaceId: string; scope: string; status?: string }, options?: ReadOptions): Promise<unknown>;
+  approvalDecide(request: {
+    workspaceId: string;
+    approvalId: string;
+    decision: "approve" | "deny";
+    /** The reviewed command's hash; absent only for a workflow approval served without one. */
+    commandHash?: string;
+    /** `workflow_node` or `workflow_publish`, sent only in place of a hash the server never served. */
+    approvalType?: string;
+    reason?: string;
+    idempotencyKey: string;
+  }): Promise<unknown>;
+  workTasks(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  workTask(request: { workspaceId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
+  teams(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  teamTasks(request: { workspaceId: string; teamId: string }, options?: ReadOptions): Promise<unknown>;
+  teamTask(request: { workspaceId: string; teamId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
+  runTimeline(request: { workspaceId: string; runId: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
+   * redacted span summary, its JSON unchanged.
+   */
+  trace(request: { workspaceId: string; traceId: string }, options?: ReadOptions): Promise<unknown>;
   /**
    * Send a chat turn; resolves when the turn's stream ends, after its last frame was
    * delivered. Never resent on failure.
@@ -213,7 +324,8 @@ function toSignInError(error: unknown): Error {
  * in the app's language. A call the host marks `no_answer` (no answer came from the
  * server) becomes a `NoAnswerError`, and one it marks `unexpected_answer` (an answer
  * came but could not be read) the `unexpected-answer` client error the web client uses;
- * both keep the host's code.
+ * both keep the host's code. A call the host refused itself before sending (`not_sent`) is the
+ * `incomplete-request` client error, so a screen never presents it as the server's refusal.
  *
  * Anything else is the IPC layer refusing the call (a permission the app lacks, arguments
  * the command does not accept, an unknown command): the host did answer, and asking again
@@ -227,6 +339,7 @@ function toRpcError(error: unknown, locale: Locale): RpcError {
     const relayCode = typeof details === "object" && details !== null ? (details as { relay_code?: unknown }).relay_code : undefined;
     if (relayCode === NO_ANSWER) return new NoAnswerError(shape);
     if (relayCode === UNEXPECTED_ANSWER) return new ClientError("unexpected-answer", shape);
+    if (relayCode === NOT_SENT) return new ClientError("incomplete-request", shape);
     return new RpcError(shape);
   }
   return new RpcError({ code: "", message: typeof error === "string" ? error : "The app's native host refused the call." });
@@ -485,6 +598,29 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     history: (request, options) => read("client_history", { request }, options?.signal),
     runStatus: (request, options) => read("client_run_status", { request }, options?.signal),
     abort: (request) => relay("client_abort", { request }),
+    usage: (request, options) => read("client_usage", { request }, options?.signal),
+    usageQuota: (workspaceId, options) => read("client_usage_quota", { workspaceId }, options?.signal),
+    usageCaps: (workspaceId, options) => read("client_usage_caps", { workspaceId }, options?.signal),
+    knowledgeDocuments: (request, options) => read("client_knowledge_documents", { request }, options?.signal),
+    knowledgeDocument: (request, options) => read("client_knowledge_document", { request }, options?.signal),
+    knowledgeEntities: (request, options) => read("client_knowledge_entities", { request }, options?.signal),
+    knowledgeSearch: (request, options) => read("client_knowledge_search", { request }, options?.signal),
+    workspaceSearch: (request, options) => read("client_workspace_search", { request }, options?.signal),
+    activity: (request, options) => read("client_activity", { request }, options?.signal),
+    connectors: (workspaceId, options) => read("client_connectors", { workspaceId }, options?.signal),
+    connector: (request, options) => read("client_connector", { request }, options?.signal),
+    connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
+    fileOpen: (request) => relay("client_chat_file_open", { request }),
+    installed: (request, options) => read("client_installed", { request }, options?.signal),
+    approvals: (request, options) => read("client_approvals", { request }, options?.signal),
+    approvalDecide: (request) => relay("client_approval_decide", { request }),
+    workTasks: (workspaceId, options) => read("client_work_tasks", { workspaceId }, options?.signal),
+    workTask: (request, options) => read("client_work_task", { request }, options?.signal),
+    teams: (workspaceId, options) => read("client_teams", { workspaceId }, options?.signal),
+    teamTasks: (request, options) => read("client_team_tasks", { request }, options?.signal),
+    teamTask: (request, options) => read("client_team_task", { request }, options?.signal),
+    runTimeline: (request, options) => read("client_run_timeline", { request }, options?.signal),
+    trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
     sources: (request, options) =>

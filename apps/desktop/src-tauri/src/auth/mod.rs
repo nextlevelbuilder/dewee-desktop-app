@@ -5,6 +5,8 @@
 //! against a local fake server. `auth_commands` adapts it to typed Tauri commands.
 
 pub mod api;
+pub mod file_tokens;
+pub mod files;
 pub mod issuer;
 pub mod loopback;
 pub mod managed;
@@ -12,6 +14,7 @@ pub mod media;
 pub mod peer;
 pub mod pinning;
 pub mod reads;
+pub mod search;
 pub mod secret;
 pub mod session;
 pub mod sources;

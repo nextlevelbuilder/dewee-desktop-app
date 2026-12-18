@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { type RequestOptions, RpcError } from "@dewee/core";
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InboxScreen from "../../screens/inbox";
@@ -187,6 +187,69 @@ describe("tasks board links into the Inbox", () => {
     // StrictMode's practice unmount cancels a read it started, and cancelling it aborts the
     // request; exactly one read on arrival is left to answer.
     expect(signals.slice(reads).filter((s) => !s?.aborted)).toHaveLength(1);
+  });
+});
+
+describe("tasks board Waiting column holds only requests that can still be decided", () => {
+  const item = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    commandSummary: `Request ${id}`,
+    command: "run",
+    approveAllowed: true,
+    status: "pending",
+    createdAt: Date.now() - 60_000,
+    expiresAt: Date.now() + 3_600_000,
+    commandHash: "sha256:x",
+    ...over,
+  });
+  const render = (list: () => unknown) =>
+    renderScreen(TasksScreen, {
+      path: "/tasks",
+      handlers: { "exec.approval.list": list, "native_task.list": NO_TASKS, "teams.list": () => ({ teams: [], count: 0 }) },
+    });
+  /** The Waiting column and the count beside its title. */
+  const waiting = () => {
+    const col = screen.getByRole("region", { name: "Waiting on a person" });
+    return { col, count: col.querySelector("h2")?.nextElementSibling?.textContent };
+  };
+
+  it("leaves out a request the server reports expired and one whose expiry time has passed", async () => {
+    render(() => ({
+      pending: [
+        item("live"),
+        item("old", { status: "expired", expired: true, actionable: false }),
+        item("late", { expiresAt: Date.now() - 1000 }),
+      ],
+    }));
+    expect(await screen.findByText("Request live")).toBeTruthy();
+    expect(screen.queryByText("Request old")).toBeNull();
+    expect(screen.queryByText("Request late")).toBeNull();
+    expect(waiting().count).toBe("1");
+  });
+
+  it("leaves out a request the server says can no longer be acted on", async () => {
+    render(() => ({ pending: [item("live"), item("closed", { actionable: false })] }));
+    expect(await screen.findByText("Request live")).toBeTruthy();
+    expect(screen.queryByText("Request closed")).toBeNull();
+    expect(waiting().count).toBe("1");
+  });
+
+  it("drops a request that expires while the board is open, without reading the list again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const list = vi.fn(() => ({ pending: [item("soon", { expiresAt: Date.now() + 5_000 }), item("later")] }));
+      render(list);
+      expect(await screen.findByText("Request soon")).toBeTruthy();
+      expect(waiting().count).toBe("2");
+      const reads = list.mock.calls.length;
+      act(() => vi.advanceTimersByTime(5_100));
+      expect(screen.queryByText("Request soon")).toBeNull();
+      expect(within(waiting().col).getByText("Request later")).toBeTruthy();
+      expect(waiting().count).toBe("1");
+      expect(list).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

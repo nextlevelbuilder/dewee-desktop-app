@@ -15,6 +15,8 @@ export type FeatureId =
   | "sessions"
   | "approvals"
   | "tasks"
+  | "team-tasks"
+  | "task-stop"
   | "inbox"
   | "rooms"
   | "direct-messages"
@@ -33,6 +35,7 @@ export type FeatureId =
   | "onboarding"
   | "search"
   | "attachments"
+  | "agent-files"
   | "tls-server-trust"
   | "apps-isolated"
   | "apps-community"
@@ -58,7 +61,9 @@ export type FeatureId =
   | "crash-reports"
   | "member-roles"
   | "spend-caps"
-  | "run-status";
+  | "run-status"
+  | "desktop-grants"
+  | "device-grants";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -152,6 +157,8 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   sessions: "demo",
   approvals: "demo",
   tasks: "demo",
+  "team-tasks": "demo",
+  "task-stop": "demo",
   inbox: "demo",
   rooms: "demo",
   "direct-messages": "demo",
@@ -169,6 +176,8 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   audit: "demo",
   onboarding: "demo",
   attachments: "gated",
+  // Opening an agent's file links from chat: a proposed server route, so never shown in a demo.
+  "agent-files": "gated",
   "tls-server-trust": "dark",
   "apps-isolated": "dark",
   "apps-community": "dark",
@@ -196,4 +205,10 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "member-roles": "gated",
   "spend-caps": "gated",
   "run-status": "demo",
+  // Desktop (Computer Use) grants on the Devices screen: shown only when the server's
+  // top-level `computer_use` switch reads `on`, never from a demo or fixed map.
+  "desktop-grants": "dark",
+  // Device grants read and revoke: proposed Gateway routes, so dark until the server
+  // reports the `devices.grants` route group on.
+  "device-grants": "dark",
 };

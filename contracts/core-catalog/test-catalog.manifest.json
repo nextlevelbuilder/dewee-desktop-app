@@ -1,0 +1,152 @@
+{
+  "manifestVersion": 1,
+  "catalogId": "dewee.test:core-catalog-v1-TEST-ONLY",
+  "version": 1,
+  "protocolVersion": "1.0",
+  "test": true,
+  "title": "TEST ONLY: core catalog v1 test fixture. Never enabled in a beta or stable build.",
+  "components": {
+    "Column": {
+      "actionable": false,
+      "properties": {
+        "children": { "type": "children", "required": true }
+      }
+    },
+    "Text": {
+      "actionable": false,
+      "properties": {
+        "text": { "type": "dynamicString", "required": true },
+        "variant": { "type": "variant", "values": ["body", "caption", "heading"] }
+      }
+    },
+    "Table": {
+      "actionable": false,
+      "properties": {
+        "rows": { "type": "binding", "required": true },
+        "columns": { "type": "options", "required": true }
+      }
+    },
+    "Chart": {
+      "actionable": false,
+      "properties": {
+        "kind": { "type": "variant", "values": ["bar", "line"], "required": true },
+        "series": { "type": "binding", "required": true },
+        "label": { "type": "dynamicString" }
+      }
+    },
+    "Form": {
+      "actionable": false,
+      "properties": {
+        "children": { "type": "children", "required": true }
+      }
+    },
+    "TextField": {
+      "actionable": false,
+      "properties": {
+        "label": { "type": "dynamicString", "required": true },
+        "value": { "type": "binding", "required": true }
+      }
+    },
+    "ChoicePicker": {
+      "actionable": false,
+      "properties": {
+        "label": { "type": "dynamicString", "required": true },
+        "options": { "type": "options", "required": true },
+        "value": { "type": "binding", "required": true }
+      }
+    },
+    "List": {
+      "actionable": false,
+      "properties": {
+        "children": { "type": "children", "required": true },
+        "itemKey": { "type": "literalString" }
+      }
+    },
+    "Media": {
+      "actionable": false,
+      "properties": {
+        "mediaRef": { "type": "dynamicString", "required": true },
+        "alt": { "type": "literalString", "required": true }
+      }
+    },
+    "Button": {
+      "actionable": true,
+      "properties": {
+        "label": { "type": "dynamicString", "required": true },
+        "variant": { "type": "variant", "values": ["primary", "secondary", "danger"] },
+        "action": { "type": "action", "required": true }
+      }
+    }
+  },
+  "functions": {
+    "toolCall": {
+      "kind": "effect",
+      "returnType": "void",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": true,
+      "args": {
+        "name": { "type": "literalString", "required": true },
+        "digest": { "type": "literalString", "required": true },
+        "arguments": { "type": "valueMap" }
+      }
+    },
+    "dataSet": {
+      "kind": "effect",
+      "returnType": "void",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": true,
+      "args": {
+        "path": { "type": "literalString", "required": true },
+        "value": { "type": "value", "required": true }
+      }
+    },
+    "navOpen": {
+      "kind": "effect",
+      "returnType": "void",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": true,
+      "args": {
+        "ref": { "type": "value" },
+        "url": { "type": "value" }
+      }
+    },
+    "mediaPlay": {
+      "kind": "effect",
+      "returnType": "void",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": true,
+      "args": {
+        "mediaRef": { "type": "value", "required": true }
+      }
+    },
+    "formatString": {
+      "kind": "pure",
+      "returnType": "string",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": false,
+      "args": {
+        "value": { "type": "literalString", "required": true }
+      }
+    },
+    "regex": {
+      "kind": "pure",
+      "returnType": "boolean",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": false,
+      "args": {
+        "value": { "type": "dynamicString", "required": true },
+        "pattern": { "type": "literalString", "required": true }
+      }
+    },
+    "equals": {
+      "kind": "pure",
+      "returnType": "boolean",
+      "allowedCallers": "rendererOnly",
+      "requiresUserActivation": false,
+      "args": {
+        "left": { "type": "dynamicString", "required": true },
+        "right": { "type": "dynamicString", "required": true }
+      }
+    }
+  }
+}

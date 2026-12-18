@@ -239,6 +239,23 @@ describe("conversation list paging", () => {
     expect(listed()).toHaveLength(3);
   });
 
+  it("does not read the loaded pages again when a further page fails, so its notice stays", async () => {
+    // The server lists s-1 on two pages, so the second page repeats it each time it is read.
+    const list = pagedSessions({ "ws-a": ["s-0", "s-1", "s-1", "s-2", "s-3"] });
+    setup("/chat/s-0", list.handler);
+    await flush(50);
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(100);
+    expect(list.cursors).toEqual([undefined, "2", undefined, "2"]);
+    list.fail.add("4");
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    await flush(3_000);
+    // Only the failed page was asked for (with its one automatic retry); nothing from the top.
+    expect(list.cursors.slice(4).length).toBeGreaterThan(0);
+    expect(list.cursors.slice(4).every((c) => c === "4")).toBe(true);
+    expect(screen.getByText(/^Couldn't load more conversations\./)).toBeTruthy();
+  });
+
   it("opens a conversation linked from a later page, reading on until it is listed", async () => {
     const list = pagedSessions({ "ws-a": ["s-0", "s-1", "s-2", "s-3", "s-4"] });
     let release: (() => void) | null = null;

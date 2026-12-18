@@ -25,6 +25,17 @@ export type LocalCopyNotice = Extract<SignedOutNotice, "local-copy-pending" | "l
 /** Which OS secure store keeps a native app's sign-in, so messages can name it. */
 export type SecureStoreKind = "keychain" | "credential-manager" | "secret-service";
 
+/**
+ * The one server a host that signs in only to its own server (`servers: "own"`) signs in to,
+ * as that host's server reports it. `kind` says who runs it: Dewee Cloud, or a self-hosted
+ * server. Display only; the host's server stays the authority on where sign-in goes.
+ */
+export interface OwnServer {
+  origin: string;
+  host: string;
+  kind: ServerChoice["kind"];
+}
+
 /** The host's view of the session. Display identity only, never a token. */
 export type SignInSession = { status: "signed-out"; notice?: SignedOutNotice } | { status: "signed-in"; account: SignedInAccount };
 
@@ -39,6 +50,19 @@ export interface SignInAdapter {
   readonly secureStore?: SecureStoreKind;
   /** The name of this app's entries in that store, so a message can tell which to delete. */
   readonly secureStoreEntry?: string;
+  /**
+   * Which servers this adapter can sign in to. `any` (also when unset): Dewee Cloud or any
+   * self-hosted address the person enters. `own`: only the one server this host is set up
+   * for (the web app's BFF signs in to its own issuer), so the sign-in screen offers no other
+   * server and says where a self-hosted server is signed in to instead. `discover` still
+   * refuses any other server; this only keeps the screen from offering one.
+   */
+  readonly servers?: "any" | "own";
+  /**
+   * With `servers: "own"`, the server that is, so the sign-in screen names it instead of the
+   * Dewee Cloud this build was made for. Unset: the screen describes this build's Dewee Cloud.
+   */
+  readonly ownServer?: OwnServer;
   /** Check a server: reachable, version and the minimum this app needs, supported sign-in method. */
   discover(origin: string, kind: ServerChoice["kind"], signal: AbortSignal): Promise<ServerInfo>;
   /**
@@ -172,4 +196,31 @@ export function useSignInSession(): { session: SessionView; adapter: SignInAdapt
   const snapshot = useCallback((): SessionView => (adapter ? adapter.getSession() : pending ? LOADING : SIGNED_OUT), [adapter, pending]);
   const session = useSyncExternalStore(subscribe, snapshot, snapshot);
   return { session, adapter, simulated };
+}
+
+/** `raw` when it is exactly an http(s) origin as the URL standard writes it, else null. */
+export function exactServerOrigin(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const url = new URL(raw);
+    return (url.protocol === "https:" || url.protocol === "http:") && url.origin === raw ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The exact origin of the server the active account signed in to, as the host's sign-in adapter
+ * reports it, or null: signed out, no host adapter (a demo's simulated one included, which this
+ * never loads), or an origin that is not exact. It follows account switches, so a link is never
+ * judged against a previous account's server.
+ */
+export function useServerOrigin(): string | null {
+  const adapter = useContext(SignInAdapterContext);
+  const subscribe = useCallback((listener: () => void) => (adapter ? adapter.subscribe(listener) : noSubscription()), [adapter]);
+  const snapshot = useCallback(() => {
+    const session = adapter?.getSession();
+    return session?.status === "signed-in" ? exactServerOrigin(session.account.origin) : null;
+  }, [adapter]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

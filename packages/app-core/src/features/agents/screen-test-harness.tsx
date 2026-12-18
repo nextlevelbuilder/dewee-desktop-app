@@ -1,4 +1,5 @@
 import {
+  type CapabilityMap,
   type ClientMethod,
   type ConnectionState,
   createCapabilities,
@@ -6,7 +7,10 @@ import {
   createPreferences,
   DEMO_CAPABILITIES,
   Emitter,
+  type FeatureId,
   type FixtureHandler,
+  type GateReason,
+  type Locale,
   memoryStorage,
   RpcError,
   type Transport,
@@ -38,8 +42,20 @@ export function renderScreen(
     path = "/",
     route = "*",
     wrap = (t) => t,
+    capabilities = DEMO_CAPABILITIES,
+    reasons,
+    openExternal = () => {},
+    locale = "en",
   }: {
+    /** The interface language the screen renders in. */
+    locale?: Locale;
+    /** What opening a link outside the app does; nothing unless a test records it. */
+    openExternal?: (url: string) => void;
     demo?: boolean;
+    /** The capability map the screen reads; the demo map unless a test needs an id `live`. */
+    capabilities?: CapabilityMap;
+    /** Why a feature of `capabilities` is not live, as a server-read map says; a fixed map says nothing. */
+    reasons?: Partial<Record<FeatureId, GateReason>>;
     handlers?: Handlers;
     path?: string;
     route?: string;
@@ -61,9 +77,9 @@ export function renderScreen(
     platform: "web",
     demo,
     transport: wrap(transport),
-    capabilities: createCapabilities(DEMO_CAPABILITIES),
-    preferences: createPreferences(memoryStorage(), "en"),
-    openExternal: () => {},
+    capabilities: reasons ? { ...createCapabilities(capabilities), reason: (id) => reasons[id] } : createCapabilities(capabilities),
+    preferences: createPreferences(memoryStorage(), locale),
+    openExternal,
   };
   const view = render(
     <RuntimeProvider runtime={runtime}>

@@ -1,4 +1,4 @@
-import { formatTime, formatVnd } from "@dewee/core";
+import { formatDateTime, formatVnd } from "@dewee/core";
 import { Button, Chip } from "@dewee/ui";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router";
@@ -6,7 +6,7 @@ import { nativeCard } from "../../features/work/board";
 import { useIsPast } from "../../features/work/clock";
 import { usePendingDecisions } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import type { Approval, NativeTask } from "../../features/work/parse";
+import { type Approval, type NativeTask, requesterOf } from "../../features/work/parse";
 import { DisabledAction, GuardedButton, StatusChip } from "../../features/work/parts";
 import { useWorkSamples } from "../../features/work/samples";
 import { useLocale, useT } from "../../runtime";
@@ -49,9 +49,18 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
   const deciding = usePendingDecisions().has(approval.id);
   const expired = useIsPast(approval.expiresAt);
   const pendingId = useId();
+  // Who asked, only as the served fields say: an agent when one is named, a person when only a
+  // user id is served, and nothing when neither is.
+  const requester = requesterOf(approval);
   const meta = ctx
     ? [ctx.agent, ctx.ref, `# ${ctx.room}`, ctx.amountVnd !== undefined ? formatVnd(ctx.amountVnd) : null].filter(Boolean).join(" · ")
-    : [tw("agent"), approval.createdAt ? t("askedAt", { time: formatTime(approval.createdAt, locale) }) : null].filter(Boolean).join(" · ");
+    : [
+        approval.workflow ? tw(`kind.${approval.workflow.kind}`) : null,
+        requester === "agent" ? tw("agent") : requester === "person" ? tw("requesterPerson") : null,
+        approval.createdAt ? t("askedAt", { time: formatDateTime(approval.createdAt, locale) }) : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
   return (
     <Item
       kind="approval"
@@ -62,7 +71,7 @@ export function ApprovalItem({ approval, onReview }: { approval: Approval; onRev
         <>
           {approval.expiresAt && (
             <Chip tone={expired ? "bad" : "warn"}>
-              {expired ? tw("expired") : tw("expires", { time: formatTime(approval.expiresAt, locale) })}
+              {expired ? tw("expired") : tw("expires", { time: formatDateTime(approval.expiresAt, locale) })}
             </Chip>
           )}
           {deciding && (

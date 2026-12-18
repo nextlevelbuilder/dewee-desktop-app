@@ -1,8 +1,9 @@
 import { Chip, StateNotice } from "@dewee/ui";
 import { AppIcon, AppsDataGate, OffButton, OffNotice, PAGE_STYLE, PageHeader, useLocalized } from "../../features/apps/components";
 import type { AppsData, Connector } from "../../features/apps/types";
-import { useRuntime, useT } from "../../runtime";
+import { useAvailability, useRuntime, useT } from "../../runtime";
 import { ConformanceTable } from "./conformance-table";
+import { LiveInventory } from "./live-inventory";
 import { pluginsMessages } from "./messages";
 
 const OFF_ID = "plugins-off";
@@ -63,13 +64,14 @@ function Connectors({ data }: { data: AppsData }) {
 export default function PluginsScreen() {
   const t = useT(pluginsMessages);
   const { demo } = useRuntime();
+  const live = useAvailability("plugins") === "live";
   return (
     <main className="main" style={PAGE_STYLE}>
       <PageHeader
         eyebrow={t("eyebrow")}
         title={t("title")}
         emphasis={t("titleEm")}
-        demo={demo}
+        demo={demo && !live}
         actions={
           <div className="row wrap" style={{ gap: 8 }}>
             <OffButton label={t("importPackage")} reasonId={OFF_ID} reason={t("privilegedOff")} />
@@ -78,9 +80,15 @@ export default function PluginsScreen() {
         }
       />
       <OffNotice id={OFF_ID} reason={t("privilegedOff")} />
-      <AppsDataGate feature="plugins" unavailable={{ title: t("unavailableTitle"), body: t("unavailableBody") }}>
-        {(data) => <Connectors data={data} />}
-      </AppsDataGate>
+      {/* A server that reports the connectors group on: its real inventory. Otherwise the demo
+          build's labelled samples, or the unavailable state. */}
+      {live ? (
+        <LiveInventory />
+      ) : (
+        <AppsDataGate feature="plugins" unavailable={{ title: t("unavailableTitle"), body: t("unavailableBody") }}>
+          {(data) => <Connectors data={data} />}
+        </AppsDataGate>
+      )}
       <section className="card pad row wrap" aria-labelledby="plugins-import">
         <div className="grow" style={{ minWidth: 240 }}>
           <b id="plugins-import">{t("importTitle")}</b>

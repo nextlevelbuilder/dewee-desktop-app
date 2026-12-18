@@ -62,12 +62,20 @@ export const CLIENT_METHODS = [
   "sessions.patch",
   "chat.send",
   "chat.media.upload",
+  // PROPOSAL (client method name): open a file an agent linked in this person's own
+  // conversation (`POST …/chat/files/open`). Takes `{workspaceId, sessionKey, path}` (see
+  // `chatFileOpenOf`); a host answers the file, never a link to it.
+  "chat.file.open",
   "chat.history",
   "chat.abort",
   "chat.session.status",
   "chat.feedback",
   "tenants.mine",
   "exec.approval.list",
+  // PROPOSAL (client method name): this person's own approvals that are no longer waiting
+  // (approved, denied or expired), read only as theirs (`scope=mine`). Takes nothing and answers
+  // `{decided}` (see `readDecidedApprovals`).
+  "exec.approval.decided",
   "exec.approval.approve",
   "exec.approval.deny",
   "teams.list",
@@ -81,6 +89,12 @@ export const CLIENT_METHODS = [
   "usage.summary",
   "quota.usage",
   "browser.device.list",
+  // PROPOSAL: the device grants of the open workspace (`GET .../devices/grants`) and
+  // revoking one (`POST .../devices/grants/{id}/revoke`). Revoke params are
+  // `{grantId, idempotencyKey}`; a host sends `idempotencyKey` as the `Idempotency-Key`
+  // header. No host relays either method yet.
+  "devices.grants.list",
+  "devices.grants.revoke",
   "run.timeline.get",
   // Connected sources (Google sign-in handoff and the source-agnostic typed reads): see `sources.ts`.
   "sources.bindings.list",
@@ -92,6 +106,41 @@ export const CLIENT_METHODS = [
   "connectors.google.cancel",
   "connectors.google.sheets.pick",
   "connectors.google.sheets.pick.status",
+  // PROPOSAL (client method names): the Knowledge Base reads of the open workspace, both
+  // served by the client relay. `knowledge.documents.list` takes `{filter?, cursor?}` (see
+  // `knowledgeDocumentsQuery`), `knowledge.documents.get` takes `{documentId}`.
+  "knowledge.documents.list",
+  "knowledge.documents.get",
+  // PROPOSAL (client method name): the Knowledge Base search of the open workspace, served by
+  // the client relay as a POST read. Takes `{query, limit?}` (see `knowledgeSearchOf`) and
+  // answers `{results: [{document, score?}]}`.
+  "knowledge.documents.search",
+  // PROPOSAL (client method name, after the upstream operation of the same name): the workspace
+  // search of the open workspace across knowledge, the person's own tasks, team tasks and agents,
+  // served by the client relay as a POST read. Takes `{q, scopes?, limit?, cursor?}` (see
+  // `workspaceSearchOf`) and answers `{sections}` (see `mapWorkspaceSearch`).
+  "search.query",
+  // PROPOSAL (client method names): the activity and connectors reads of the open workspace,
+  // served by the client relay. `activity.list` takes `{outcome?, cursor?}` (see
+  // `activityQuery`), `connectors.list` takes nothing, `installed.list` takes `{kind}`
+  // (`skill` or `package`, see `installedKindOf`).
+  "activity.list",
+  "connectors.list",
+  "installed.list",
+  // PROPOSAL (client method name): the reconnect of one connector, served by the client relay
+  // as a POST with an `Idempotency-Key` (a side effect: it writes an audit row, once per key).
+  // Takes `{connectorId, idempotencyKey}`: an `mcp_`/`channel_` id and a UUID the app makes when
+  // the person confirms, both never trimmed (see `connectorReconnectOf`). Answers
+  // `{handoffUrl, expiresAt}`, the Dewee console page where an owner or admin authorizes the MCP
+  // server again, only once each host checked the link is https on the signed-in server's origin
+  // or on the console origin it advertises (`reconnectHandoff`, else relay code
+  // `handoff_refused`); a link the mapping will not pass on
+  // is `{linkRefused: true}`, and an answer without both strings is `{}` (see
+  // `mapConnectorReconnect`). Never retried automatically; a person's Try again reuses the key.
+  "connectors.reconnect",
+  // PROPOSAL (client method name): the trace behind an Audit log row, served by the client
+  // relay under the activity group. Takes `{traceId}`, a UUID (see `traceIdOf`).
+  "activity.trace.get",
 ] as const;
 
 export type ClientMethod = (typeof CLIENT_METHODS)[number];

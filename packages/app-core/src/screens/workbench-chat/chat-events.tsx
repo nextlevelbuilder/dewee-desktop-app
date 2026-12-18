@@ -1,8 +1,8 @@
-import { Icon, Tag } from "@dewee/ui";
+import { avatarInitials, Icon, Tag } from "@dewee/ui";
 import { Link } from "react-router";
 import type { DemoSamples } from "../../features/agents/samples";
 import { OffButton } from "../../features/agents/ui";
-import { useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { workbenchChatMessages } from "./messages";
 
@@ -14,11 +14,12 @@ import { workbenchChatMessages } from "./messages";
 export function ChatEvents({ chat: c, offId }: { chat: DemoSamples["demoCodingChat"]; offId: string }) {
   const t = useT(workbenchChatMessages);
   const user = useSession((s) => s.user?.name ?? "");
+  const locale = useLocale();
   return (
     <>
       <div className="msg">
         <span className="av av-o" aria-hidden="true">
-          {user.charAt(0).toUpperCase()}
+          {avatarInitials(user, locale)}
         </span>
         <div className="grow">
           <div className="who">

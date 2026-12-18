@@ -67,11 +67,15 @@ export interface ChatMessage {
    * turn that uses it.
    */
   media?: MediaRef[];
-  /** Files a history turn holds (an agent's screenshot, say): kind and name only. */
+  /**
+   * Files a history turn holds: an agent's (a screenshot, say), or those a person's turn carried
+   * (kind, name and size, display only). Never a token.
+   */
   attachments?: HistoryAttachment[];
   /**
    * The names of the files sent with an own message in history, carried over from its copy
-   * typed on this device: history does not list a turn's files. Memory only.
+   * typed on this device, for a server whose history does not list a turn's files. A file
+   * history does list is shown once (`sentFiles`). Memory only.
    */
   fileNames?: string[];
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
@@ -94,6 +98,17 @@ export interface ChatMessage {
   edited?: boolean;
   /** Agent reply that ended early (stopped or failed) with partial content. */
   interrupted?: "stopped" | "failed";
+  /**
+   * The run that wrote this agent reply, as the server named it when the run started on this
+   * device's stream (`chat.started` `run_id`). History rows carry no run id, so only replies
+   * streamed here have one (carried onto their history copy while this state lasts). Memory only.
+   */
+  runId?: string;
+  /**
+   * The agent rows with the same words history held when this streamed reply was written here
+   * (id and stored time), so its own copy is told apart from them later. Memory only.
+   */
+  heldCopies?: string[];
 }
 
 /* ---------- Typed widgets: agents answer with structured data, never HTML. ---------- */
