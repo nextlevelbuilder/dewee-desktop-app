@@ -8,16 +8,20 @@ import { bindingFor, dayRange } from "./model";
 import { EventsList, SourceProblemNotice } from "./source-views";
 
 /**
- * Home "Today" from the person's connected calendar (design board 03, row A22). It renders
- * only while connected sources are live and this person has a calendar bound: otherwise Home
- * shows nothing in its place, never sample events.
+ * Home "Today" from the person's connected calendar (design board 03, row A22), in its own
+ * grid row. It renders only while connected sources are live and this person has a calendar
+ * bound: otherwise Home shows nothing in its place (no empty grid), never sample events.
  */
 export function SourceTodayCard() {
   const live = useSourcesLive();
   const bindings = useBindings();
   const binding = live && bindings.data ? bindingFor({ kind: "calendar" }, bindings.data) : undefined;
   if (!binding) return null;
-  return <TodayEvents bindingId={binding.id} />;
+  return (
+    <div className="st-grid">
+      <TodayEvents bindingId={binding.id} />
+    </div>
+  );
 }
 
 function TodayEvents({ bindingId }: { bindingId: string }) {
@@ -36,7 +40,7 @@ function TodayEvents({ bindingId }: { bindingId: string }) {
           error={events.error}
           need={{ kind: "calendar" }}
           onRetry={() => void refetchPressed(events)}
-          onReconnect={() => steps.connect.mutate(["calendar"])}
+          onReconnect={() => steps.startConnect("calendar")}
         />
       ) : events.data ? (
         <EventsList page={events.data} />

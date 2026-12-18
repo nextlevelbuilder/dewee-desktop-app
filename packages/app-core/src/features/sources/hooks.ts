@@ -15,31 +15,42 @@ import {
 } from "@dewee/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { useAvailability, useRuntime } from "../../runtime";
+import { type ExternalTab, useAvailability, useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
+import { productsFor } from "./model";
 
 /**
  * Typed reads and steps of the connected-source mini-apps. Every key starts with the
  * workspace id, so a workspace switch never shows the previous workspace's data, and every
  * answer is read from `unknown` at this boundary (`@dewee/core` sources). Nothing runs
- * unless `apps-business` is live: no sample data is ever shown as real.
+ * unless `apps-business` is live and a workspace is active: no sample data is ever shown as real.
  */
-function useScope(): string {
-  return useSession((s) => s.workspace?.id ?? "none");
+const NO_WORKSPACE = "none";
+
+export function useSourcesScope(): string {
+  return useSession((s) => s.workspace?.id ?? NO_WORKSPACE);
 }
 
 export function useSourcesLive(): boolean {
   return useAvailability("apps-business") === "live";
 }
 
+function useReadsOn(): boolean {
+  const live = useSourcesLive();
+  const scope = useSourcesScope();
+  return live && scope !== NO_WORKSPACE;
+}
+
+const statusKey = (ws: string) => [ws, "connectors.google.status"];
+
 export function useBindings() {
   const { transport } = useRuntime();
-  const live = useSourcesLive();
-  const queryKey = [useScope(), "sources.bindings.list"];
+  const on = useReadsOn();
+  const queryKey = [useSourcesScope(), "sources.bindings.list"];
   const query = useQuery({
     queryKey,
-    enabled: live,
+    enabled: on,
     ...useReadRetry(queryKey),
     queryFn: async (ctx): Promise<SourceBinding[]> =>
       parseBindings(await transport.request("sources.bindings.list", undefined, readRequest(ctx))),
@@ -50,12 +61,12 @@ export function useBindings() {
 /** The person's Google connections. `poll` re-reads it while a sign-in is under way. */
 export function useGoogleStatus(poll: boolean) {
   const { transport } = useRuntime();
-  const live = useSourcesLive();
-  const queryKey = [useScope(), "connectors.google.status"];
-  const query = useQuery({
+  const on = useReadsOn();
+  const queryKey = statusKey(useSourcesScope());
+  const query = useQuery<GoogleStatus>({
     queryKey,
-    enabled: live,
-    refetchInterval: poll ? 3000 : false,
+    enabled: on,
+    refetchInterval: (q) => (poll && q.state.status !== "error" ? 3000 : false),
     ...useReadRetry(queryKey),
     queryFn: async (ctx): Promise<GoogleStatus> =>
       parseGoogleStatus(await transport.request("connectors.google.status", undefined, readRequest(ctx))),
@@ -65,7 +76,7 @@ export function useGoogleStatus(poll: boolean) {
 
 export function useEvents(bindingId: string | undefined, range: { from: string; to: string }) {
   const { transport } = useRuntime();
-  const queryKey = [useScope(), "sources.events.list", bindingId, range.from, range.to];
+  const queryKey = [useSourcesScope(), "sources.events.list", bindingId, range.from, range.to];
   const query = useQuery({
     queryKey,
     enabled: Boolean(bindingId),
@@ -78,7 +89,7 @@ export function useEvents(bindingId: string | undefined, range: { from: string; 
 
 export function useRows(bindingId: string | undefined) {
   const { transport } = useRuntime();
-  const queryKey = [useScope(), "sources.rows.read", bindingId];
+  const queryKey = [useSourcesScope(), "sources.rows.read", bindingId];
   const query = useQuery({
     queryKey,
     enabled: Boolean(bindingId),
@@ -89,54 +100,84 @@ export function useRows(bindingId: string | undefined) {
   return { ...query, queryKey };
 }
 
-/** The steps of connecting Google and picking a spreadsheet. Each step is sent once, never retried. */
+/** A browser handoff opened from a click: a tab reserved in the click (web), else the system browser. */
+interface Handoff {
+  tab: ExternalTab | null;
+}
+
+/**
+ * The steps of connecting Google, picking a spreadsheet and disconnecting. Each step is sent
+ * once, never retried. `startConnect` and `startPick` must be called inside the person's click:
+ * on the web they open the tab there and send it to the link once the server answers.
+ */
 export function useSourceSteps() {
-  const { transport, openExternal } = useRuntime();
+  const { transport, openExternal, reserveExternal } = useRuntime();
   const queryClient = useQueryClient();
-  const ws = useScope();
+  const ws = useSourcesScope();
   const refresh = useCallback(
     () =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: [ws, "connectors.google.status"] }),
+        queryClient.invalidateQueries({ queryKey: statusKey(ws) }),
         queryClient.invalidateQueries({ queryKey: [ws, "sources.bindings.list"] }),
       ]),
     [queryClient, ws],
   );
+  const show = (handoff: Handoff, url: string) => (handoff.tab ? handoff.tab.go(url) : openExternal(url));
   const connect = useMutation({
-    mutationFn: async (products: GoogleProduct[]): Promise<BrowserHandoff> => {
-      const handoff = parseConnect(await transport.request("connectors.google.connect", { scope: "personal", products }));
-      openExternal(handoff.url);
-      return handoff;
+    mutationFn: async ({ need }: { need: GoogleProduct } & Handoff): Promise<BrowserHandoff> => {
+      // Ask again for every product the person's own connection holds, so a new grant never drops one.
+      const status = await queryClient
+        .fetchQuery({
+          queryKey: statusKey(ws),
+          staleTime: 30_000,
+          queryFn: async () => parseGoogleStatus(await transport.request("connectors.google.status")),
+        })
+        .catch(() => undefined);
+      const own = status?.connections.find((c) => c.scope === "personal");
+      return parseConnect(await transport.request("connectors.google.connect", { products: productsFor(need, own) }));
     },
+    onSuccess: (handoff, vars) => show(vars, handoff.url),
+    onError: (_e, vars) => vars.tab?.close(),
     onSettled: refresh,
   });
   const confirm = useMutation({
-    mutationFn: async () => transport.request("connectors.google.confirm", { scope: "personal" }),
+    mutationFn: async () => transport.request("connectors.google.confirm", {}),
     onSettled: refresh,
   });
   const cancel = useMutation({
-    mutationFn: async () => transport.request("connectors.google.cancel", { scope: "personal" }),
+    mutationFn: async () => transport.request("connectors.google.cancel", {}),
     onSettled: refresh,
   });
-  const pick = useMutation({
-    mutationFn: async (preset: TablePreset) => {
-      const handoff = parsePick(await transport.request("connectors.google.sheets.pick", { scope: "personal", name: preset, preset }));
-      openExternal(handoff.url);
-      return handoff;
-    },
+  const disconnect = useMutation({
+    mutationFn: async () => transport.request("connectors.google.disconnect", {}),
+    // Every read of this workspace's sources may have changed: read them all again.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: [ws] }),
   });
-  return { connect, confirm, cancel, pick, refresh };
+  const pick = useMutation({
+    mutationFn: async ({ preset }: { preset: TablePreset } & Handoff) =>
+      parsePick(await transport.request("connectors.google.sheets.pick", { name: preset, preset })),
+    onSuccess: (handoff, vars) => show(vars, handoff.url),
+    onError: (_e, vars) => vars.tab?.close(),
+  });
+  const reserve = () => reserveExternal?.() ?? null;
+  const startConnect = (need: GoogleProduct, options?: { onSuccess?(handoff: BrowserHandoff): void }) =>
+    connect.mutate({ need, tab: reserve() }, options);
+  const startPick = (preset: TablePreset, options?: { onSuccess?(handoff: BrowserHandoff & { pickId: string }): void }) =>
+    pick.mutate({ preset, tab: reserve() }, options);
+  return { connect, startConnect, confirm, cancel, disconnect, pick, startPick, refresh };
 }
 
-/** A pick's progress, read every two seconds until it ends. */
+/** A pick's progress, read every two seconds until it ends or a read fails. */
 export function usePickStatus(pickId: string | undefined) {
   const { transport } = useRuntime();
-  const queryKey = [useScope(), "connectors.google.sheets.pick.status", pickId];
-  return useQuery<PickStatus>({
+  const queryKey = [useSourcesScope(), "connectors.google.sheets.pick.status", pickId];
+  const query = useQuery<PickStatus>({
     queryKey,
     enabled: Boolean(pickId),
-    refetchInterval: (q) => (q.state.data && q.state.data.state !== "pending" ? false : 2000),
+    ...useReadRetry(queryKey),
+    refetchInterval: (q) => (q.state.status === "error" || (q.state.data && q.state.data.state !== "pending") ? false : 2000),
     queryFn: async (ctx): Promise<PickStatus> =>
       parsePickStatus(await transport.request("connectors.google.sheets.pick.status", { pickId }, readRequest(ctx))),
   });
+  return { ...query, queryKey };
 }

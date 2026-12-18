@@ -1,4 +1,4 @@
-import type { SourceBinding, TablePreset } from "@dewee/core";
+import type { GoogleConnection, GoogleProduct, SourceBinding, TablePreset } from "@dewee/core";
 
 /** The official business mini-apps that read connected sources, by their catalog ids. */
 export type BusinessAppId = "lich" | "kho" | "don-hang";
@@ -49,4 +49,16 @@ export function isLowStock(row: Record<string, unknown>): boolean {
   const qty = row.qty;
   const level = row.reorder_level;
   return typeof qty === "number" && typeof level === "number" && qty <= level;
+}
+
+/** The Google product each app reads. */
+export const PRODUCT_OF: Readonly<Record<BusinessNeed["kind"], GoogleProduct>> = { calendar: "calendar", table: "sheets" };
+
+/**
+ * What a (re)connect asks Google for: the product the app needs plus every product the person's
+ * own connection already holds, so connecting Sheets for stock never drops a granted calendar.
+ */
+export function productsFor(need: GoogleProduct, own: GoogleConnection | undefined): GoogleProduct[] {
+  const held = own && (own.status === "connected" || own.status === "reconnect_required") ? own.products : [];
+  return (["calendar", "sheets"] as const).filter((p) => p === need || held.includes(p));
 }

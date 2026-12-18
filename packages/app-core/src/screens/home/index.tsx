@@ -139,21 +139,18 @@ export default function HomeScreen() {
             }
           />
         ) : (
-          <>
-            <div className="st-grid">
-              <SourceTodayCard />
-            </div>
-            <StateNotice
-              title={t("unavailableTitle")}
-              body={t("unavailableBody")}
-              action={
-                <Link className="btn" to="/chat">
-                  {t("openChat")}
-                </Link>
-              }
-            />
-          </>
+          <StateNotice
+            title={t("unavailableTitle")}
+            body={t("unavailableBody")}
+            action={
+              <Link className="btn" to="/chat">
+                {t("openChat")}
+              </Link>
+            }
+          />
         )}
+        {/* The connected calendar does not depend on the summary: it shows whenever the person has one. */}
+        {!demo && <SourceTodayCard />}
       </div>
     </main>
   );
