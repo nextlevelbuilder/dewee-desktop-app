@@ -479,7 +479,7 @@ export class BffTransport implements Transport {
           const call = sourcesCall(method, raw);
           if (call.method === "GET")
             return (await this.client.json("GET", `${await this.workspacePath(fresh)}/${call.path}`, undefined, signal)) as T;
-          return (await this.client.json("POST", `${await this.workspacePath()}/${call.path}`, call.body)) as T;
+          return (await this.client.json(call.method, `${await this.workspacePath()}/${call.path}`, call.body)) as T;
         }
         throw new ClientError("not-on-web", { code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
     }

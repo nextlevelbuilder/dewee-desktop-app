@@ -40,7 +40,8 @@ import { errorResponse } from "./http";
 export type RelayOperation = {
   /** Stable name for logs and tests; never includes request data. */
   name: string;
-  method: "GET" | "POST";
+  /** `DELETE` only for the person's own Google disconnect (`connectors/google`). */
+  method: "GET" | "POST" | "DELETE";
   /** Upstream path under `/api/client/v1`, already encoded. */
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
@@ -629,12 +630,15 @@ export async function resolveOperation(request: Request, path: string, search: U
 
 /** An RFC 3339 instant, as the events read takes `from` and `to`. */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
-const SCOPE = /^(personal|workspace)$/;
 const BINDING_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-const SCOPE_BODY: Shape = { scope: { kind: "text", max: 16, pattern: SCOPE } };
+/**
+ * The client only ever acts on the person's own (personal) connection, and the relay sets that
+ * scope itself: confirm and cancel take an empty body, connect takes only `products`, and a pick
+ * only its name and preset.
+ */
+const EMPTY_BODY: Shape = {};
 const PICK_BODY: Shape = {
-  scope: { kind: "text", max: 16, pattern: SCOPE },
   name: { kind: "text", max: 64, required: true, pattern: BINDING_NAME },
   preset: { kind: "text", max: 16, required: true, pattern: /^(stock|orders)$/ },
 };
@@ -695,6 +699,11 @@ async function resolveSources(
         sourcesQuery(search, { binding: isUuid, offset: intIn(0, 1_000_000), limit: intIn(1, 1000) }, ["binding"]),
       );
     case "connectors/google":
+      // DELETE removes the person's own connection; the relay names the personal scope upstream.
+      if (method === "DELETE") {
+        if ([...search.keys()].length) return badRequest();
+        return { name: "connectors.google.disconnect", method: "DELETE", upstreamPath: `${base}/${path}`, stream: false };
+      }
       return read("connectors.google", path, [...search.keys()].length ? null : "");
   }
   if (tail.length === 5 && path.startsWith("connectors/google/sheets/pick/")) {
@@ -707,8 +716,8 @@ async function resolveSources(
     );
   }
   const steps: Record<string, Shape> = {
-    "connectors/google/confirm": SCOPE_BODY,
-    "connectors/google/cancel": SCOPE_BODY,
+    "connectors/google/confirm": EMPTY_BODY,
+    "connectors/google/cancel": EMPTY_BODY,
     "connectors/google/sheets/pick": PICK_BODY,
   };
   if (path !== "connectors/google/connect" && !Object.hasOwn(steps, path)) return null;
@@ -722,7 +731,7 @@ async function resolveSources(
       string,
       unknown
     >;
-    body = validateBody(rest, SCOPE_BODY);
+    body = validateBody(rest, EMPTY_BODY);
     if (body && products !== undefined) {
       const ok =
         Array.isArray(products) && products.length > 0 && products.length <= 2 && products.every((p) => p === "calendar" || p === "sheets");

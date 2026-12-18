@@ -51,27 +51,39 @@ describe("connected-source relay routes", () => {
     expect(await resolve("POST", "/workspaces/ws_a/sources/rows")).toBe(405);
   });
 
-  it("checks each step's body and refuses unknown keys", async () => {
-    expect(
-      await resolve("POST", "/workspaces/ws_a/connectors/google/connect", { scope: "personal", products: ["calendar", "calendar"] }),
-    ).toMatchObject({
+  it("checks each step's body and refuses unknown keys, the scope included", async () => {
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/connect", { products: ["calendar", "calendar"] })).toMatchObject({
       method: "POST",
       upstreamPath: "/workspaces/ws_a/connectors/google/connect",
-      body: { scope: "personal", products: ["calendar"] },
+      body: { products: ["calendar"] },
     });
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/connect", {})).toMatchObject({ body: {} });
     expect(await resolve("POST", "/workspaces/ws_a/connectors/google/connect", { products: ["gmail"] })).toBe(400);
-    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/connect", { scope: "personal", token: "x" })).toBe(400);
-    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/confirm", { scope: "personal" })).toMatchObject({
-      body: { scope: "personal" },
-    });
-    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/confirm", { scope: "all" })).toBe(400);
+    // The relay sets the personal scope itself and refuses one sent by the page.
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/connect", { scope: "personal" })).toBe(400);
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/connect", { token: "x" })).toBe(400);
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/confirm", {})).toMatchObject({ body: {} });
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/confirm", { scope: "personal" })).toBe(400);
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/cancel", {})).toMatchObject({ body: {} });
     expect(await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { name: "stock", preset: "stock" })).toMatchObject({
       body: { name: "stock", preset: "stock" },
     });
+    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { scope: "personal", name: "stock", preset: "stock" })).toBe(
+      400,
+    );
     expect(
       await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { name: "stock", preset: "stock", spreadsheet_id: "x" }),
     ).toBe(400);
     expect(await resolve("GET", "/workspaces/ws_a/connectors/google/confirm")).toBe(405);
-    expect(await resolve("DELETE", "/workspaces/ws_a/connectors/google")).toBe(405);
+  });
+
+  it("relays the person's own disconnect as a DELETE with no query", async () => {
+    expect(await resolve("DELETE", "/workspaces/ws_a/connectors/google")).toMatchObject({
+      name: "connectors.google.disconnect",
+      method: "DELETE",
+      upstreamPath: "/workspaces/ws_a/connectors/google",
+    });
+    expect(await resolve("DELETE", "/workspaces/ws_a/connectors/google?scope=workspace")).toBe(400);
+    expect(await resolve("DELETE", "/workspaces/ws_a/sources/bindings")).toBe(405);
   });
 });

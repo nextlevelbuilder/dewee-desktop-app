@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -596,6 +596,7 @@ describe("transport", () => {
       [`GET /bff/api/workspaces/ws_1/sources/rows?binding=${ID}&limit=10`]: () => Response.json({ snapshot_at: "t", rows: [] }),
       "POST /bff/api/workspaces/ws_1/connectors/google/connect": () =>
         Response.json({ authorization_url: "https://accounts.google.com/x" }),
+      "DELETE /bff/api/workspaces/ws_1/connectors/google": () => Response.json({ disconnected: true }),
     });
     const t = parts.parts.transport;
     expect(await t.request("sources.rows.read", { bindingId: ID, limit: 10 })).toEqual({ snapshot_at: "t", rows: [] });
@@ -603,7 +604,13 @@ describe("transport", () => {
       authorization_url: "https://accounts.google.com/x",
     });
     const step = bff.calls.find((c) => c.path === "/bff/api/workspaces/ws_1/connectors/google/connect");
-    expect(step?.body).toEqual({ scope: "personal", products: ["calendar"] });
+    expect(step?.body).toEqual({ products: ["calendar"] });
+    // The person's own disconnect is a DELETE with the CSRF token and no body.
+    expect(await t.request("connectors.google.disconnect", {})).toEqual({ disconnected: true });
+    const gone = bff.calls.find((c) => c.method === "DELETE");
+    expect(gone).toMatchObject({ path: "/bff/api/workspaces/ws_1/connectors/google" });
+    expect(gone?.headers.get("x-dewee-csrf")).toBe(CSRF);
+    expect(gone?.body).toBeUndefined();
     const before = bff.calls.length;
     await expect(t.request("sources.rows.read", { bindingId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(bff.calls.length).toBe(before);
@@ -739,6 +746,30 @@ describe("transport", () => {
     expect(toRpcError(429, null, "0").retryAfterMs).toBe(1_000);
     expect(toRpcError(429, null, "30").retryAfterMs).toBe(30_000);
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
+  });
+
+  it("reads each connected-source refusal of the relay into the problem the screens show", () => {
+    const problem = (status: number, code: string, extra: Record<string, unknown> = {}) =>
+      sourceProblem(toRpcError(status, { error: { code, message: "server text", ...extra } }));
+    expect(
+      problem(409, "source_not_connected", { details: { reason: "reconnect_required", owner_can_reconnect: true } }),
+    ).toEqual({ kind: "not-connected", reason: "reconnect_required", ownerCanReconnect: true });
+    // An unknown reason is dropped, and a missing flag means this person cannot reconnect it.
+    expect(problem(409, "source_not_connected", { details: { reason: "Ask Bob" } })).toEqual({
+      kind: "not-connected",
+      reason: "not_connected",
+      ownerCanReconnect: false,
+    });
+    expect(problem(429, "source_rate_limited", { retry_after_seconds: 12 })).toEqual({ kind: "rate-limited", retryAfterSeconds: 12 });
+    expect(problem(422, "source_schema_mismatch").kind).toBe("schema");
+    expect(problem(502, "source_unavailable").kind).toBe("unavailable");
+    expect(problem(410, "google_confirmation_expired").kind).toBe("expired");
+    expect(problem(404, "google_no_pending_connection").kind).toBe("expired");
+    expect(problem(409, "google_client_not_configured").kind).toBe("not-set-up");
+    expect(problem(503, "google_picker_unavailable").kind).toBe("picker-unavailable");
+    expect(problem(403, "scope_required").kind).toBe("sign-in-again");
+    expect(problem(404, "not_found").kind).toBe("gone");
+    expect(problem(403, "forbidden").kind).toBe("forbidden");
   });
 
   it("reads a refused file type as final, passing on only a known reason code", () => {
