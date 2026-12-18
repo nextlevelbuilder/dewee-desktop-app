@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::{FakeServer, FAKE_CONNECTOR, FAKE_DOCUMENT, FAKE_TRACE};
+use super::fake_server::{FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DOCUMENT, FAKE_TRACE};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -27,7 +27,8 @@ use super::session::{
     console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
     unless_cancelled, AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest,
     ApprovalsRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, InteractionRequest,
+    InteractionResolveRequest, InteractionsRequest, KnowledgeDocumentRequest,
     KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
     RunStatusRequest, RunTimelineRequest, SessionManager, SessionSnapshot, SessionView,
     SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
@@ -3914,6 +3915,7 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         message: "busy".to_string(),
         retry_after_seconds: None,
         reason: None,
+        conflict_case: None,
     };
     for side_effect in [false, true] {
         assert_ne!(map_api_error(&answered, side_effect).details, marked);
@@ -3928,6 +3930,7 @@ fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
         message: "This file type is not allowed.".to_string(),
         retry_after_seconds: None,
         reason: reason.map(str::to_owned),
+        conflict_case: None,
     };
     let mapped = map_api_error(&refused(Some("content_mismatch")), true);
     assert_eq!(mapped.code, "INVALID_REQUEST");
@@ -4943,3 +4946,223 @@ async fn a_workflow_decision_is_sent_without_a_hash_or_its_type() {
 
 #[path = "session_file_tests.rs"]
 mod file_open;
+
+fn resolve(decision: &str, response: Option<&str>) -> InteractionResolveRequest {
+    InteractionResolveRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.into(),
+        decision: decision.into(),
+        expected_action_hash: "ah-1".into(),
+        response: response.map(str::to_owned),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interaction_reads_name_one_shown_kind_and_one_case() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let list = |kind: &str| InteractionsRequest {
+        workspace_id: "ws_acme".into(),
+        kind: kind.into(),
+    };
+    for kind in ["approval", "consultation"] {
+        let answer = h.manager.interactions(&list(kind), None).await.unwrap();
+        assert_eq!(answer["cases"][0]["id"], json!(FAKE_CASE));
+    }
+    let one = InteractionRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.into(),
+    };
+    let answer = h.manager.interaction(&one, None).await.unwrap();
+    assert_eq!(answer["case"]["state"], json!("pending"));
+    let base = "/api/client/v1/workspaces/ws_acme/interactions";
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![
+            format!("{base}?kind=approval&state=pending&limit=100"),
+            format!("{base}?kind=consultation&state=pending&limit=100"),
+            format!("{base}/{FAKE_CASE}"),
+        ]
+    );
+
+    // A takeover, an unknown kind or a case id that is not one UUID is refused before anything is sent.
+    let before = h.server.with(|s| s.calls.len());
+    for kind in ["takeover", "", "approval&kind=takeover", "Approval"] {
+        assert_eq!(
+            code(h.manager.interactions(&list(kind), None).await),
+            "INVALID_REQUEST",
+            "{kind:?}"
+        );
+    }
+    for id in ["..", "abc", &format!("{FAKE_CASE}/resolve")] {
+        let bad = InteractionRequest {
+            workspace_id: "ws_acme".into(),
+            case_id: id.to_string(),
+        };
+        assert_eq!(
+            code(h.manager.interaction(&bad, None).await),
+            "INVALID_REQUEST",
+            "{id:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_case_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_case() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h
+        .manager
+        .interaction_resolve(&resolve("respond", Some("  Use the March invoice.  ")))
+        .await
+        .unwrap();
+    assert_eq!(answer["case"]["state"], json!("responded"));
+    let sent = h.server.with(|s| s.decisions.clone());
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].0,
+        format!("/api/client/v1/workspaces/ws_acme/interactions/{FAKE_CASE}/resolve")
+    );
+    assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+    let body: Value = serde_json::from_str(&sent[0].2).unwrap();
+    assert_eq!(
+        body,
+        json!({ "decision": "respond", "expected_action_hash": "ah-1", "response": "Use the March invoice." })
+    );
+    h.manager
+        .interaction_resolve(&resolve("approve", None))
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_str(&h.server.with(|s| s.decisions[1].2.clone())).unwrap();
+    assert_eq!(
+        body,
+        json!({ "decision": "approve", "expected_action_hash": "ah-1" })
+    );
+
+    // Someone else decided first: the conflict keeps its reason code and the case as it stands,
+    // and is not sent again.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.interaction_conflict = Some("already_resolved".into());
+    });
+    let conflict = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, "FAILED_PRECONDITION");
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("interaction_conflict"));
+    assert_eq!(details["reason"], json!("already_resolved"));
+    assert_eq!(details["case"]["state"], json!("approved"));
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+
+    // A reason code the client does not know is dropped, never the server's text passed on.
+    h.server
+        .with(|s| s.interaction_conflict = Some("Someone else did it".into()));
+    let unknown = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    assert!(unknown.details.unwrap().get("reason").is_none());
+
+    // A value outside the shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        resolve("ask_more", None),
+        resolve("always", None),
+        resolve("respond", None),
+        resolve("respond", Some("   ")),
+        resolve("respond", Some("bad\u{0}")),
+        resolve("respond", Some(&"x".repeat(4001))),
+        resolve("approve", Some("an answer")),
+        InteractionResolveRequest {
+            expected_action_hash: String::new(),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            expected_action_hash: "has space".into(),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            expected_action_hash: "h".repeat(129),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            case_id: "..".into(),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            idempotency_key: "retry-1".into(),
+            ..resolve("approve", None)
+        },
+    ] {
+        let refused = h.manager.interaction_resolve(&bad).await.unwrap_err();
+        assert_eq!(refused.code, "INVALID_REQUEST", "{bad:?}");
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_conflict_answer_is_read_past_the_error_body_limit() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A conflict whose case is larger than any other error answer is read still keeps the case.
+    h.server.with(|s| {
+        s.interaction_conflict = Some("already_resolved".into());
+        s.interaction_padding = 200 * 1024;
+    });
+    let conflict = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("interaction_conflict"));
+    assert_eq!(details["case"]["state"], json!("approved"));
+
+    // A refusal of the same size is not read whole: no code from its body is passed on.
+    h.server.with(|s| s.interaction_read_refused = true);
+    let read = InteractionRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.to_string(),
+    };
+    let large = h.manager.interaction(&read, None).await.unwrap_err();
+    assert_eq!(large.code, "PERMISSION_DENIED");
+    assert_ne!(
+        large.details.unwrap()["relay_code"],
+        json!("interaction_forbidden")
+    );
+    // Within the limit, its code is passed on.
+    h.server.with(|s| s.interaction_padding = 0);
+    let small = h.manager.interaction(&read, None).await.unwrap_err();
+    assert_eq!(
+        small.details.unwrap()["relay_code"],
+        json!("interaction_forbidden")
+    );
+}
+
+#[test]
+fn a_case_conflicts_case_is_kept_only_for_that_code() {
+    let conflict = |code: &str| ApiError::Status {
+        status: 409,
+        code: code.to_string(),
+        message: "server text".to_string(),
+        retry_after_seconds: None,
+        reason: Some("already_resolved".into()),
+        conflict_case: Some(Box::new(json!({ "id": FAKE_CASE, "state": "approved" }))),
+    };
+    let mapped = map_api_error(&conflict("interaction_conflict"), true);
+    assert_eq!(mapped.code, "FAILED_PRECONDITION");
+    let details = mapped.details.unwrap();
+    assert_eq!(details["case"]["state"], json!("approved"));
+    assert_eq!(details["reason"], json!("already_resolved"));
+}

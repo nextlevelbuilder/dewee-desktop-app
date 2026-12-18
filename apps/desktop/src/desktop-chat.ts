@@ -20,7 +20,10 @@ import {
   Emitter,
   FILE_OTHER_WORKSPACE,
   type HistoryPage,
+  INTERACTION_LIST_READS,
   installedKindOf,
+  interactionCaseIdOf,
+  interactionResolveOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeSearchOf,
@@ -33,6 +36,9 @@ import {
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
+  mapInteractionOne,
+  mapInteractionPages,
+  mapInteractionResolve,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapKnowledgeSearch,
@@ -511,6 +517,33 @@ export function createDesktopChat(
         case "run.timeline.get": {
           const query = runTimelineOf(raw);
           return mapRunTimeline(await relay.runTimeline({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        // Interaction cases: the pending questions and approvals an agent asked this person, one
+        // read per kind shown (a takeover is answered in the console). Params are checked here
+        // first, and the host checks them again.
+        case "interaction.list": {
+          const workspaceId = await workspace(signal);
+          const pages = await Promise.all(INTERACTION_LIST_READS.map((kind) => relay.interactions({ workspaceId, kind }, { signal })));
+          return mapInteractionPages(pages) as T;
+        }
+        case "interaction.get": {
+          const caseId = interactionCaseIdOf(raw);
+          return mapInteractionOne(await relay.interaction({ workspaceId: await workspace(signal), caseId }, { signal })) as T;
+        }
+        // A decision: a side effect, sent once to the workspace the person acted in, under the key
+        // of their one confirmed decision. An unknown outcome is re-read by the screen, never resent.
+        case "interaction.resolve": {
+          const { caseId, body, idempotencyKey } = interactionResolveOf(raw);
+          const workspaceId = await sideEffectWorkspace();
+          const answer = await relay.interactionResolve({
+            workspaceId,
+            caseId,
+            decision: body.decision,
+            expectedActionHash: body.expected_action_hash,
+            ...(body.response === undefined ? {} : { response: body.response }),
+            idempotencyKey,
+          });
+          return mapInteractionResolve(body.decision, answer) as T;
         }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;

@@ -5,9 +5,15 @@ import {
   approvalIdOf,
   approvalStatusOf,
   DECIDED_APPROVAL_READS,
+  interactionConflictCase,
+  interactionResolveOf,
+  MORE_FACTS_LABEL,
   mapApproval,
   mapApprovalDecision,
   mapApprovalList,
+  mapInteractionCase,
+  mapInteractionPages,
+  mapInteractionResolve,
   mapNativeTaskList,
   mapNativeTaskOne,
   mapRunTimeline,
@@ -25,7 +31,11 @@ import {
   approvalDecisionInput,
   approvalsQuery,
   DECIDED_APPROVALS_LIMIT,
+  interactionReasonsFor,
+  interactionResolveBody,
+  interactionsQuery,
   isApprovalId,
+  isInteractionCaseId,
   isRunId,
   TASKS_QUERY,
   workQuery,
@@ -468,5 +478,196 @@ describe("a requester's decided approvals", () => {
         return { approvals: [] };
       }),
     ).rejects.toBe(down);
+  });
+});
+
+describe("interaction cases", () => {
+  const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+  const OTHER = "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e";
+  const wireCase = (over: Record<string, unknown> = {}) => ({
+    id: CASE,
+    code: "IC-1",
+    kind: "approval",
+    state: "pending",
+    agent_name: "Billing agent",
+    action_kind: "invoice.send",
+    action_hash: "ah-1",
+    action_summary: "Send the invoice",
+    action_facts: [{ label: "Recipient", value: "billing@acme.example" }],
+    deadline: "2026-12-17T10:00:00Z",
+    can_decide: true,
+    created_at: "2026-12-17T09:00:00Z",
+    approvers: [{ user_id: "u-2" }],
+    requester_user_id: "u-9",
+    ...over,
+  });
+
+  it("lists only a kind it shows, pending, bounded, with a cursor of the server's shape", () => {
+    expect(
+      interactionsQuery([
+        ["kind", "approval"],
+        ["state", "pending"],
+        ["limit", "100"],
+      ]),
+    ).not.toBeNull();
+    expect(
+      interactionsQuery([
+        ["kind", "consultation"],
+        ["cursor", "abc_D-9"],
+      ]),
+    ).not.toBeNull();
+    for (const q of [
+      [],
+      [["state", "pending"]],
+      [["kind", "takeover"]],
+      [
+        ["kind", "approval"],
+        ["state", "open"],
+      ],
+      [
+        ["kind", "approval"],
+        ["limit", "101"],
+      ],
+      [
+        ["kind", "approval"],
+        ["limit", "0"],
+      ],
+      [
+        ["kind", "approval"],
+        ["cursor", "a.b"],
+      ],
+      [
+        ["kind", "approval"],
+        ["cursor", "a".repeat(17)],
+      ],
+      [
+        ["kind", "approval"],
+        ["kind", "approval"],
+      ],
+      [
+        ["kind", "approval"],
+        ["approvers", "1"],
+      ],
+    ] as [string, string][][]) {
+      expect(interactionsQuery(q), JSON.stringify(q)).toBeNull();
+    }
+    expect(isInteractionCaseId(CASE)).toBe(true);
+    expect(isInteractionCaseId("../x")).toBe(false);
+  });
+
+  it("rebuilds a decision body from known fields only, an answer for respond only", () => {
+    expect(interactionResolveBody({ decision: "approve", expected_action_hash: "ah-1" })).toEqual({
+      decision: "approve",
+      expected_action_hash: "ah-1",
+    });
+    expect(interactionResolveBody({ decision: "respond", expected_action_hash: "ah-1", response: " Hanoi " })).toEqual({
+      decision: "respond",
+      expected_action_hash: "ah-1",
+      response: "Hanoi",
+    });
+    for (const body of [
+      { decision: "ask_more", expected_action_hash: "h" },
+      { decision: "takeover", expected_action_hash: "h" },
+      { decision: "approve" },
+      { decision: "approve", expected_action_hash: "" },
+      { decision: "approve", expected_action_hash: "h".repeat(129) },
+      { decision: "approve", expected_action_hash: "h\u0000" },
+      { decision: "deny", expected_action_hash: "h", response: "no" },
+      { decision: "respond", expected_action_hash: "h" },
+      { decision: "respond", expected_action_hash: "h", response: "   " },
+      { decision: "respond", expected_action_hash: "h", response: "a".repeat(4001) },
+      { decision: "respond", expected_action_hash: "h", response: "a\u0007b" },
+      { decision: "approve", expected_action_hash: "h", force: true },
+    ]) {
+      expect(interactionResolveBody(body), JSON.stringify(body)).toBeNull();
+    }
+    expect(interactionResolveBody({ decision: "respond", expected_action_hash: "h", response: "😀".repeat(4000) })).not.toBeNull();
+  });
+
+  it("checks a decision's params before anything is sent", () => {
+    const ok = { caseId: CASE, decision: "deny", expectedActionHash: "ah-1", idempotencyKey: KEY };
+    expect(interactionResolveOf(ok)).toEqual({
+      caseId: CASE,
+      body: { decision: "deny", expected_action_hash: "ah-1" },
+      idempotencyKey: KEY,
+    });
+    for (const bad of [
+      { ...ok, caseId: "x" },
+      { ...ok, idempotencyKey: "retry-1" },
+      { ...ok, idempotencyKey: undefined },
+      { ...ok, expectedActionHash: "" },
+      { ...ok, decision: "respond" },
+    ]) {
+      expect(() => interactionResolveOf(bad), JSON.stringify(bad)).toThrow(ClientError);
+    }
+  });
+
+  it("maps a case to named fields, leaving out approvers and the requester", () => {
+    const c = mapInteractionCase(wireCase());
+    expect(c).toMatchObject({
+      id: CASE,
+      code: "IC-1",
+      kind: "approval",
+      state: "pending",
+      agentName: "Billing agent",
+      actionHash: "ah-1",
+      actionSummary: "Send the invoice",
+      actionFacts: [{ label: "Recipient", value: "billing@acme.example", withheld: false }],
+      deadline: Date.parse("2026-12-17T10:00:00Z"),
+      canDecide: true,
+    });
+    expect(c).not.toHaveProperty("approvers");
+    expect(c).not.toHaveProperty("requesterUserId");
+    expect(mapInteractionCase(wireCase({ kind: "takeover" }))).toBeNull();
+    expect(mapInteractionCase(wireCase({ id: "case-1" }))).toBeNull();
+    expect(mapInteractionCase(wireCase({ state: "weird" }))?.state).toBe("unknown");
+  });
+
+  it("withholds a fact too large to show, whole, and stands in for facts past the bound", () => {
+    const big = mapInteractionCase(wireCase({ action_facts: [{ label: "Plan", value: "x".repeat(65_537) }] }));
+    expect(big?.actionFacts).toEqual([{ label: "Plan", value: "65537 bytes", withheld: true }]);
+    const many = mapInteractionCase(wireCase({ action_facts: Array.from({ length: 20 }, (_, i) => ({ label: `L${i}`, value: "v" })) }));
+    const facts = many?.actionFacts as { label: string; value: string; withheld: boolean }[];
+    expect(facts).toHaveLength(16);
+    expect(facts.at(-1)).toEqual({ label: MORE_FACTS_LABEL, value: "5 facts", withheld: true });
+  });
+
+  it("lists pending cases once, soonest deadline first, without an exec approval's case, and says when there is more", () => {
+    const pages = [
+      { cases: [wireCase({ deadline: "" }), wireCase({ id: OTHER, deadline: "2026-12-17T09:30:00Z" })], next_cursor: "n1" },
+      {
+        cases: [
+          wireCase(),
+          wireCase({ id: TASK, action_kind: "exec.command" }),
+          wireCase({ id: "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d", state: "approved" }),
+        ],
+      },
+    ];
+    const listed = mapInteractionPages(pages);
+    expect(listed.cases.map((c) => c.id)).toEqual([OTHER, CASE]);
+    expect(listed.more).toBe(true);
+    expect(mapInteractionPages([{ cases: [] }, { cases: [], truncated: false }]).more).toBe(false);
+  });
+
+  it("says a decision stands only when the case's state follows from it", () => {
+    expect(mapInteractionResolve("approve", { case: wireCase({ state: "executing" }) }).resolved).toBe(true);
+    expect(mapInteractionResolve("deny", { case: wireCase({ state: "denied" }) }).resolved).toBe(true);
+    expect(mapInteractionResolve("respond", { case: wireCase({ state: "responded" }) }).resolved).toBe(true);
+    expect(mapInteractionResolve("approve", { case: wireCase({ state: "denied" }) }).resolved).toBe(false);
+    expect(mapInteractionResolve("deny", { case: wireCase() }).resolved).toBe(false);
+    expect(mapInteractionResolve("deny", {}).resolved).toBe(false);
+  });
+
+  it("reads back the case a conflict carried, rebuilt like any other", () => {
+    const err = new RpcError({
+      code: "FAILED_PRECONDITION",
+      message: "",
+      details: { relayCode: "interaction_conflict", reason: "already_resolved", case: wireCase({ state: "denied" }) },
+    });
+    expect(interactionConflictCase(err)).toMatchObject({ id: CASE, state: "denied" });
+    expect(interactionConflictCase(new RpcError({ code: "FAILED_PRECONDITION", message: "" }))).toBeNull();
+    expect(interactionReasonsFor("interaction_conflict")).toContain("action_mismatch");
+    expect(interactionReasonsFor("interaction_forbidden")).toContain("approver_not_authorized");
+    expect(interactionReasonsFor("approval_conflict")).toBeUndefined();
   });
 });

@@ -332,6 +332,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         message,
         retry_after_seconds,
         reason,
+        conflict_case,
     } = error
     else {
         if matches!(error, ApiError::CertificateChanged) {
@@ -376,6 +377,9 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         (409, "run_in_progress") => "SESSION_CONFLICT",
         // An approval no longer takes the decision as asked; `reason` says why.
         (409, "approval_conflict" | "approval_expired") => "FAILED_PRECONDITION",
+        // An interaction case no longer takes the decision as asked; `reason` says why and
+        // `case` is the case as it stands.
+        (409, "interaction_conflict") => "FAILED_PRECONDITION",
         (429, _) => "RATE_LIMITED",
         (413, _) => "REQUEST_TOO_LARGE",
         (400, _) => "INVALID_REQUEST",
@@ -394,10 +398,14 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // The server will not take this kind of file: sending it again cannot help.
         out.retryable = Some(false);
     }
-    out.details = Some(match reason {
-        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
-        None => json!({ "relay_code": code, "status": status }),
-    });
+    let mut details = json!({ "relay_code": code, "status": status });
+    if let Some(reason) = reason {
+        details["reason"] = json!(reason);
+    }
+    if let Some(case) = conflict_case {
+        details["case"] = (**case).clone();
+    }
+    out.details = Some(details);
     out
 }
 
@@ -2130,6 +2138,84 @@ impl SessionManager {
         self.get_read(path, query, id).await
     }
 
+    /// One page of pending interaction cases of one kind
+    /// (`GET …/interactions?kind=&state=pending&limit=100`): `kind` is `approval` or
+    /// `consultation`, nothing else. A live chat takeover is never read here: answering one needs
+    /// `live.handle` and the live transcript, which only the console offers. The server decides
+    /// which cases this person sees.
+    pub async fn interactions(
+        &self,
+        request: &InteractionsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !INTERACTION_KINDS.contains(&request.kind.as_str()) {
+            return Err(ClientError::invalid("invalid case kind"));
+        }
+        let path = workspace_path(&request.workspace_id, "interactions")?;
+        let query = vec![
+            ("kind", request.kind.clone()),
+            ("state", "pending".to_owned()),
+            ("limit", INTERACTIONS_LIMIT.to_owned()),
+        ];
+        self.get_read(path, query, id).await
+    }
+
+    /// One interaction case (`GET …/interactions/{uuid}`). No query; a case this person may not
+    /// see is the same `not_found` as a missing one.
+    pub async fn interaction(
+        &self,
+        request: &InteractionRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.case_id) {
+            return Err(ClientError::invalid("invalid case id"));
+        }
+        let tail = format!("interactions/{}", request.case_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Decide one interaction case (`POST …/interactions/{uuid}/resolve`): a side effect the
+    /// server takes only from a person the case asked. The body is `{decision,
+    /// expected_action_hash, response?}` under `interaction_resolve_body` (`approve`, `deny` or
+    /// `respond` with its answer; never `ask_more`), and the key is the person's one confirmed
+    /// decision's UUID. Params this host refuses carry the `not_sent` relay code: nothing reached
+    /// the server. It is sent once: only a 401 sends it again, with a fresh token, as the same
+    /// account and under the same key. A conflict (409 `interaction_conflict`) keeps its reason
+    /// code and the case as it stands (`details.case`); no answer is an unknown outcome, which
+    /// the app reconciles by reading the case.
+    pub async fn interaction_resolve(
+        &self,
+        request: &InteractionResolveRequest,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_document_id(&request.case_id) {
+            return Err(not_sent("invalid case id"));
+        }
+        if !valid_document_id(&request.idempotency_key) {
+            return Err(not_sent("invalid idempotency key"));
+        }
+        let body = interaction_resolve_body(
+            &request.decision,
+            &request.expected_action_hash,
+            request.response.as_deref(),
+        )
+        .ok_or_else(|| not_sent("invalid decision body"))?;
+        let tail = format!("interactions/{}/resolve", request.case_id);
+        let path = workspace_path(&request.workspace_id, &tail)
+            .map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        let key = request.idempotency_key.as_str();
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
+    }
+
     /// One `GET` read of an already checked path and query.
     async fn get_read(
         &self,
@@ -2920,6 +3006,86 @@ pub struct RunTimelineRequest {
     pub limit: Option<u32>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionsRequest {
+    pub workspace_id: String,
+    /// `approval` or `consultation`.
+    pub kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionRequest {
+    pub workspace_id: String,
+    pub case_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionResolveRequest {
+    pub workspace_id: String,
+    pub case_id: String,
+    /// `approve`, `deny` or `respond`.
+    pub decision: String,
+    /// The reviewed case's action hash, so the server refuses the decision when the action changed.
+    pub expected_action_hash: String,
+    /// The answer to a question; only with `respond`, where it is required.
+    pub response: Option<String>,
+    /// The key of the person's one confirmed decision, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+/// The interaction case kinds this app reads (`INTERACTION_KINDS` in
+/// packages/core/src/work-routes.ts).
+const INTERACTION_KINDS: [&str; 2] = ["approval", "consultation"];
+
+/// The most cases one read asks for (`INTERACTIONS_LIMIT` in packages/core/src/work-routes.ts).
+const INTERACTIONS_LIMIT: &str = "100";
+
+/// The upstream's longest `expected_action_hash` (`ACTION_HASH_MAX`).
+const ACTION_HASH_MAX: usize = 128;
+
+/// The upstream's longest answer, in code points once trimmed (`INTERACTION_RESPONSE_MAX`).
+const INTERACTION_RESPONSE_MAX: usize = 4000;
+
+/// The resolve body to forward, or None when it is not one the server takes; the rule of
+/// `interactionResolveBody` in packages/core/src/work-routes.ts. `decision` is `approve`, `deny`
+/// or `respond`; the hash is printable ASCII of at most `ACTION_HASH_MAX`; `response` is required
+/// to respond and refused otherwise, trimmed, non-empty, at most `INTERACTION_RESPONSE_MAX` code
+/// points and with no control character other than a line break or tab.
+fn interaction_resolve_body(
+    decision: &str,
+    expected_action_hash: &str,
+    response: Option<&str>,
+) -> Option<Value> {
+    if !matches!(decision, "approve" | "deny" | "respond") {
+        return None;
+    }
+    let hash = expected_action_hash;
+    if hash.is_empty()
+        || hash.len() > ACTION_HASH_MAX
+        || !hash.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return None;
+    }
+    if decision != "respond" {
+        return response
+            .is_none()
+            .then(|| json!({ "decision": decision, "expected_action_hash": hash }));
+    }
+    let answer =
+        response?.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let control = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}');
+    if answer.is_empty()
+        || answer.chars().any(control)
+        || answer.chars().count() > INTERACTION_RESPONSE_MAX
+    {
+        return None;
+    }
+    Some(json!({ "decision": "respond", "expected_action_hash": hash, "response": answer }))
+}
+
 /// The most decided approvals one read asks for (`DECIDED_APPROVALS_LIMIT` in
 /// packages/core/src/work-routes.ts).
 const DECIDED_APPROVALS_LIMIT: &str = "20";
@@ -3329,6 +3495,7 @@ mod computer_tests {
             message: "server text rk_secret_value".into(),
             retry_after_seconds: None,
             reason: Some("computer_use_disabled".into()),
+            conflict_case: None,
         };
         let refused = computer_error(map_api_error(&server, true));
         assert_eq!(refused.code, "NOT_IMPLEMENTED");

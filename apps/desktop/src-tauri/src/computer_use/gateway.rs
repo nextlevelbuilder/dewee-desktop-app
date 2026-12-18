@@ -213,6 +213,7 @@ mod tests {
                 message: String::new(),
                 retry_after_seconds: retry,
                 reason: None,
+                conflict_case: None,
             },
             true,
         ))
