@@ -68,9 +68,9 @@ describe("connected-source relay routes", () => {
     expect(await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { name: "stock", preset: "stock" })).toMatchObject({
       body: { name: "stock", preset: "stock" },
     });
-    expect(await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { scope: "personal", name: "stock", preset: "stock" })).toBe(
-      400,
-    );
+    expect(
+      await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { scope: "personal", name: "stock", preset: "stock" }),
+    ).toBe(400);
     expect(
       await resolve("POST", "/workspaces/ws_a/connectors/google/sheets/pick", { name: "stock", preset: "stock", spreadsheet_id: "x" }),
     ).toBe(400);

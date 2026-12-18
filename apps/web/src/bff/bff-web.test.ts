@@ -751,9 +751,11 @@ describe("transport", () => {
   it("reads each connected-source refusal of the relay into the problem the screens show", () => {
     const problem = (status: number, code: string, extra: Record<string, unknown> = {}) =>
       sourceProblem(toRpcError(status, { error: { code, message: "server text", ...extra } }));
-    expect(
-      problem(409, "source_not_connected", { details: { reason: "reconnect_required", owner_can_reconnect: true } }),
-    ).toEqual({ kind: "not-connected", reason: "reconnect_required", ownerCanReconnect: true });
+    expect(problem(409, "source_not_connected", { details: { reason: "reconnect_required", owner_can_reconnect: true } })).toEqual({
+      kind: "not-connected",
+      reason: "reconnect_required",
+      ownerCanReconnect: true,
+    });
     // An unknown reason is dropped, and a missing flag means this person cannot reconnect it.
     expect(problem(409, "source_not_connected", { details: { reason: "Ask Bob" } })).toEqual({
       kind: "not-connected",

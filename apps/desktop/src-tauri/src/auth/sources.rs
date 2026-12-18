@@ -139,9 +139,7 @@ fn instant_shape(b: &[u8]) -> bool {
     }
     match rest {
         [b'Z'] => true,
-        [sign, h1, h2, b':', m1, m2] if matches!(sign, b'+' | b'-') => {
-            digits(&[*h1, *h2, *m1, *m2])
-        }
+        [b'+' | b'-', h1, h2, b':', m1, m2] => digits(&[*h1, *h2, *m1, *m2]),
         _ => false,
     }
 }

@@ -1906,7 +1906,11 @@ describe("desktop chat over the relay", () => {
       next = method === "connectors.google.confirm" ? refusalOf("google_client_not_configured", 409) : refusals[method];
       return sourceProblem(await transport.request(method as never, params as never).catch((e: unknown) => e));
     };
-    expect(await ask("sources.rows.read", { bindingId: ID })).toEqual({ kind: "not-connected", reason: "account_changed", ownerCanReconnect: true });
+    expect(await ask("sources.rows.read", { bindingId: ID })).toEqual({
+      kind: "not-connected",
+      reason: "account_changed",
+      ownerCanReconnect: true,
+    });
     expect(await ask("sources.events.list", { bindingId: ID })).toEqual({ kind: "rate-limited", retryAfterSeconds: 7 });
     expect(await ask("connectors.google.status", {})).toEqual({ kind: "sign-in-again" });
     expect(await ask("connectors.google.confirm", {})).toEqual({ kind: "not-set-up" });

@@ -353,7 +353,8 @@ export function parseGoogleStatus(raw: unknown): GoogleStatus {
   };
 }
 
-const isLoopback = (u: URL) => u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]");
+const isLoopback = (u: URL) =>
+  u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]");
 
 /**
  * A browser handoff link, only when it has the one shape the relay passes on: Google's own

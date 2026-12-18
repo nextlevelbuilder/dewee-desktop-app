@@ -165,7 +165,11 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   // why an approval no longer takes the decision as asked.
   const given = isRec(e.details) ? str(e.details.reason) : undefined;
   const notConnected = relayCode === "source_not_connected";
-  const known = notConnected ? NOT_CONNECTED_REASONS : APPROVAL_CONFLICT_CODES.has(relayCode) ? APPROVAL_CONFLICT_REASONS : MEDIA_REFUSAL_REASONS;
+  const known = notConnected
+    ? NOT_CONNECTED_REASONS
+    : APPROVAL_CONFLICT_CODES.has(relayCode)
+      ? APPROVAL_CONFLICT_REASONS
+      : MEDIA_REFUSAL_REASONS;
   const reason = given !== undefined && known.has(given) ? given : undefined;
   // A source with no usable connection also says whether this person can reconnect it.
   const owner = notConnected && isRec(e.details) ? { owner_can_reconnect: e.details.owner_can_reconnect === true } : {};
@@ -357,7 +361,13 @@ export class BffClient {
    * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
-  async call(method: "GET" | "POST" | "DELETE", path: string, body?: unknown, signal?: AbortSignal, options: CallOptions = {}): Promise<Response> {
+  async call(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    options: CallOptions = {},
+  ): Promise<Response> {
     if (this.changed) throw accountChangedError();
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
