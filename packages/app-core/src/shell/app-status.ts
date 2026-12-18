@@ -28,7 +28,19 @@ export const RATE_LIMITED = "RATE_LIMITED";
  */
 export const UNSUPPORTED_VERSION = "UNSUPPORTED_VERSION";
 
-export type StatusArea = "chat" | "agents" | "sessions" | "tasks" | "approvals" | "usage" | "devices" | "workspace" | "other";
+export type StatusArea =
+  | "chat"
+  | "agents"
+  | "sessions"
+  | "tasks"
+  | "approvals"
+  | "usage"
+  | "devices"
+  | "knowledge"
+  | "audit"
+  | "connectors"
+  | "workspace"
+  | "other";
 
 export interface AppStatus {
   boot: "pending" | "ready" | "timeout";
@@ -125,6 +137,7 @@ const READ_METHODS = new Set<ClientMethod>([
   "chat.session.status",
   "tenants.mine",
   "exec.approval.list",
+  "exec.approval.decided",
   "teams.list",
   "teams.get",
   "teams.tasks.list",
@@ -135,11 +148,32 @@ const READ_METHODS = new Set<ClientMethod>([
   "usage.summary",
   "quota.usage",
   "browser.device.list",
+  "devices.grants.list",
   "run.timeline.get",
+  "knowledge.documents.list",
+  "knowledge.documents.get",
+  "knowledge.documents.search",
+  "search.query",
+  "activity.list",
+  "connectors.list",
+  "installed.list",
 ]);
 
 export function isReadMethod(method: ClientMethod): boolean {
   return READ_METHODS.has(method);
+}
+
+/**
+ * Methods never sent again automatically, whatever the failure says (the desktop host marks
+ * every rate limit retryable): the Knowledge search and the workspace search are POSTs the
+ * server does not mark idempotent, and each one spends a search budget; a connector reconnect is
+ * a side effect the person confirmed once. A person's Try again sends any of them again.
+ */
+const NEVER_AUTO_RETRIED = new Set<ClientMethod>(["knowledge.documents.search", "search.query", "connectors.reconnect"]);
+
+/** Whether a failed `method` may be sent again without a person asking. */
+export function isAutoRetried(method: ClientMethod): boolean {
+  return !NEVER_AUTO_RETRIED.has(method);
 }
 
 const AREA_BY_PREFIX: [string, StatusArea][] = [
@@ -155,6 +189,11 @@ const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["usage.", "usage"],
   ["quota.", "usage"],
   ["browser.device.", "devices"],
+  ["devices.", "devices"],
+  ["knowledge.", "knowledge"],
+  ["activity.", "audit"],
+  ["connectors.", "connectors"],
+  ["installed.", "connectors"],
   ["tenants.", "workspace"],
 ];
 
@@ -360,7 +399,7 @@ export function withAppStatus(inner: Transport, options: StatusOptions = {}): Tr
             // Started for a previous workspace or principal: nothing to report or retry.
           } else if (info?.code === RATE_LIMITED) {
             // The banner promises a retry only when one will actually follow.
-            const willRetry = (isReadMethod(method) || info.retryable) && attempt < MAX_AUTO_RETRIES;
+            const willRetry = (isReadMethod(method) || info.retryable) && isAutoRetried(method) && attempt < MAX_AUTO_RETRIES;
             const wait = clampRetryAfter(info.retryAfterMs);
             dispatch({ type: "rate-limited", now: now(), retryAfterMs: wait, autoRetry: willRetry });
             if (willRetry) {

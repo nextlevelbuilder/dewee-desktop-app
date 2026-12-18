@@ -1,10 +1,11 @@
 name: Desktop escape test
 
 # Builds a debug Windows app with the demo flag and drives its real WebView2 over CDP,
-# checking that mini-app frames served from the `dewee-app` scheme cannot reach the
-# host page, its storage, native commands or the network; WebRTC and preconnect, which
-# the frame policy cannot stop yet (#158), are reported as known gaps. The evidence JSON
-# is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
+# checking that mini-app views, which open only in the separate view window behind its
+# deny-all egress proxy, cannot reach the main page, its storage, native commands or the
+# network, WebRTC, resource hints and WebTransport included (#158), and that a second
+# build whose view window is not isolated is refused by its isolation check. The evidence
+# JSON is kept as an artifact. See tests/e2e/desktop-escape/run.mjs for every probe and control.
 #
 # The same build then gets the messages Windows sends when a session ends (logging off,
 # shutting down), with and without unsent work: tests/e2e/desktop-end-session/run.mjs.
@@ -18,8 +19,7 @@ name: Desktop escape test
 #
 # Pull requests and pushes run it as the `escape` job of ci.yml, behind that workflow's
 # path filter, so `ci-ok` waits for it. The weekly run re-checks the default branch
-# against the runner's current WebView2, which updates without any change here, and is
-# the only run that fails when a known gap changes state. GitHub runs schedules only
+# against the runner's current WebView2, which updates without any change here. GitHub runs schedules only
 # from the default branch: until this file is on `main`, a WebView2 update is noticed
 # only by a pull request or push that touches the escape paths (or a manual dispatch).
 on:
@@ -38,7 +38,7 @@ concurrency:
 jobs:
   webview2:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -57,12 +57,28 @@ jobs:
           workspaces: apps/desktop/src-tauri
           key: desktop-escape
       - run: pnpm install --frozen-lockfile
+      # The second test build first: the same app with DEWEE_APP_VIEW_DEBUG_UNISOLATED=1
+      # compiled in, so its view window has none of the isolating switches and the escape
+      # test can show the isolation check refusing it. Copied aside, then the main build
+      # below replaces it (only the app crate and the frontend are rebuilt). Never shipped.
+      - name: Build the unisolated escape build
+        env:
+          VITE_DEWEE_DEMO: "1"
+          DEWEE_APP_VIEW_DEBUG_PORT: "9334"
+          DEWEE_APP_VIEW_DEBUG_UNISOLATED: "1"
+        run: |
+          node tests/e2e/desktop-escape/debug-port-config.mjs 9333 > "$RUNNER_TEMP/escape-overlay.json"
+          pnpm --filter @dewee/desktop tauri build --debug --no-bundle --config "$RUNNER_TEMP/escape-overlay.json"
+          mkdir -p "$RUNNER_TEMP/unisolated"
+          cp apps/desktop/src-tauri/target/debug/dewee-desktop.exe "$RUNNER_TEMP/unisolated/dewee-desktop.exe"
       # The test build carries a loopback DevTools port in its WebView2 arguments; the
       # runner's WebView2 ignores the environment variable for them. Never shipped.
       - name: Build the debug demo app with a DevTools port
         id: build
         env:
           VITE_DEWEE_DEMO: "1"
+          # The mini-app view window's own DevTools port, compiled into this debug build.
+          DEWEE_APP_VIEW_DEBUG_PORT: "9334"
         run: |
           node tests/e2e/desktop-escape/debug-port-config.mjs 9333 > "$RUNNER_TEMP/escape-overlay.json"
           pnpm --filter @dewee/desktop tauri build --debug --no-bundle --config "$RUNNER_TEMP/escape-overlay.json"
@@ -82,13 +98,9 @@ jobs:
             }
           }
           Get-ChildItem env: | Where-Object Name -like 'WEBVIEW2*' | ForEach-Object { "env $($_.Name)" }
-      # Only the weekly run fails when a known gap stops reproducing; pull requests
-      # and pushes get a warning, so an engine update does not block unrelated work.
       - name: Run the escape test
         working-directory: tests/e2e/desktop-escape
-        env:
-          STRICT_GAPS: ${{ github.event_name == 'schedule' && '--strict-gaps' || '' }}
-        run: node run.mjs --port 9333 --out "$RUNNER_TEMP/desktop-escape" $STRICT_GAPS
+        run: node run.mjs --port 9333 --view-port 9334 --unisolated-app "$RUNNER_TEMP/unisolated/dewee-desktop.exe" --out "$RUNNER_TEMP/desktop-escape"
       - name: Install the end-session test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: tests/e2e/desktop-end-session

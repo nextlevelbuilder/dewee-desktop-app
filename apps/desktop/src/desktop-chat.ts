@@ -8,32 +8,71 @@
 import type { SignInSession } from "@dewee/app-core";
 import {
   AGENT_KEY,
+  activityQuery,
+  approvalDecisionOf,
+  approvalStatusOf,
   ClientError,
   type ClientMethod,
   chatErrorShape,
+  chatFileOpenOf,
+  connectorReconnectOf,
   defineMessages,
   Emitter,
+  FILE_OTHER_WORKSPACE,
   type HistoryPage,
+  installedKindOf,
+  isSourcesMethod,
+  knowledgeDocumentIdOf,
+  knowledgeDocumentsQuery,
+  knowledgeSearchOf,
   type Locale,
   type MediaRef,
+  mapActivityPage,
   mapAgents,
+  mapApprovalDecision,
+  mapApprovalList,
+  mapConnectorReconnect,
+  mapConnectors,
+  mapInstalled,
+  mapKnowledgeDocumentDetail,
+  mapKnowledgeDocumentsPage,
+  mapKnowledgeSearch,
+  mapNativeTaskList,
+  mapNativeTaskOne,
+  mapRunTimeline,
   mapSessionsPage,
+  mapTraceDetail,
+  mapUsageCaps,
+  mapWorkspaceSearch,
+  mapWorkTeams,
+  mapWorkTeamTask,
+  mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
   parseMediaRef,
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  readApprovalsAs,
+  readDecidedApprovals,
   readHistory,
+  readUsageSummary,
   relayFrame,
   relayPosition,
+  runTimelineOf,
   SESSIONS_PAGE,
   sessionKeySegment,
   takeFrame,
+  traceIdOf,
   translate,
   uploadOfParams,
+  usageSummaryQuery,
+  workspaceSearchOf,
+  workTaskIdOf,
+  workTeamIdOf,
 } from "@dewee/core";
 import type { ClientRelay, StreamFrame } from "./desktop-session";
+import { desktopSourcesRequest } from "./desktop-sources";
 
 /** The methods this module serves; every other method stays unavailable on desktop. */
 export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMethod>([
@@ -43,7 +82,57 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "chat.send",
   "chat.media.upload",
   "chat.abort",
+  "usage.summary",
+  "quota.usage",
+  "knowledge.documents.list",
+  "knowledge.documents.get",
+  "knowledge.documents.search",
+  "search.query",
+  "activity.list",
+  "connectors.list",
+  "connectors.reconnect",
+  "chat.file.open",
+  "installed.list",
+  "activity.trace.get",
+  "exec.approval.list",
+  "exec.approval.decided",
+  "exec.approval.approve",
+  "exec.approval.deny",
+  "native_task.list",
+  "native_task.get",
+  "teams.list",
+  "teams.tasks.list",
+  "teams.tasks.get",
+  "run.timeline.get",
 ]);
+
+/** How the host gave the person a file (`client_chat_file_open`): its saved name, opened or shown in its folder. */
+export interface DesktopFileOpened {
+  outcome: "opened" | "revealed";
+  filename: string;
+  /** Shown in its folder without the mark of a download: the system may not check it before it opens. */
+  unmarked?: true;
+}
+
+/** The host's answer to a file open, or an unexpected-answer error for anything else. */
+function fileOpened(raw: unknown): DesktopFileOpened {
+  if (
+    isRec(raw) &&
+    (raw.outcome === "opened" || raw.outcome === "revealed") &&
+    typeof raw.filename === "string" &&
+    (raw.unmarked === undefined || raw.unmarked === true)
+  )
+    return { outcome: raw.outcome, filename: raw.filename, ...(raw.unmarked ? { unmarked: true as const } : {}) };
+  throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
+}
+
+/** A file link clicked in a workspace the app has since left: refused, never opened in the one open now. */
+const otherWorkspace = () =>
+  new ClientError("incomplete-request", {
+    code: "INVALID_REQUEST",
+    message: "This file belongs to another workspace.",
+    details: { relayCode: FILE_OTHER_WORKSPACE },
+  });
 
 /** The largest conversation offset the host passes on unchanged. */
 const MAX_OFFSET = 100_000;
@@ -301,6 +390,130 @@ export function createDesktopChat(
           if (!sessionKey || sessionKeySegment(sessionKey) === null) throw invalid("A conversation is required.");
           return (await relay.runStatus({ workspaceId: await workspace(signal), sessionKey }, { signal })) as T;
         }
+        // The Usage screen: the chosen period's usage (this month unless the screen sends a
+        // range), and its limits from the spend caps (an owner or admin read; anyone else gets the
+        // server's refusal, which the screen explains). The host checks the range's shape again.
+        case "usage.summary": {
+          const { from, to, group_by: groupBy } = usageSummaryQuery(raw);
+          const workspaceId = await workspace(signal);
+          // The agent list only labels rows, under its own bound (`readUsageSummary`).
+          return (await readUsageSummary(
+            () => relay.usage({ workspaceId, from, to, groupBy }, { signal }),
+            (labels) => relay.agents(workspaceId, { signal: labels }),
+            signal,
+          )) as T;
+        }
+        case "quota.usage":
+          return mapUsageCaps(await relay.usageCaps(await workspace(signal), { signal })) as T;
+        // The Knowledge screen: one page of documents, and one document with its (masked) text.
+        // Params are checked here first, and the host checks them again.
+        case "knowledge.documents.list": {
+          const query = knowledgeDocumentsQuery(raw);
+          const answer = await relay.knowledgeDocuments({ workspaceId: await workspace(signal), ...query }, { signal });
+          return mapKnowledgeDocumentsPage(answer) as T;
+        }
+        case "knowledge.documents.get": {
+          const documentId = knowledgeDocumentIdOf(raw);
+          return mapKnowledgeDocumentDetail(
+            await relay.knowledgeDocument({ workspaceId: await workspace(signal), documentId }, { signal }),
+          ) as T;
+        }
+        // The Knowledge search: the trimmed body is checked here first, and the host checks
+        // it again. Sent once; a failed search is never sent again from here.
+        case "knowledge.documents.search": {
+          const body = knowledgeSearchOf(raw);
+          return mapKnowledgeSearch(await relay.knowledgeSearch({ workspaceId: await workspace(signal), ...body }, { signal })) as T;
+        }
+        // The workspace search: the normalized body is checked here first, and the host checks it
+        // again. Sent once; a failed search is never sent again from here.
+        case "search.query": {
+          const body = workspaceSearchOf(raw);
+          return mapWorkspaceSearch(await relay.workspaceSearch({ workspaceId: await workspace(signal), ...body }, { signal })) as T;
+        }
+        // The Audit log and the Connectors screen. Params are checked here first, and the host
+        // checks them again.
+        case "activity.list": {
+          const query = activityQuery(raw);
+          return mapActivityPage(await relay.activity({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        case "connectors.list":
+          return mapConnectors(await relay.connectors(await workspace(signal), { signal })) as T;
+        // Reconnecting one connector: a side effect, sent once to the workspace the person acted
+        // in. The params are checked here first, and the host checks them and the answer's link.
+        case "connectors.reconnect": {
+          const params = connectorReconnectOf(raw);
+          const workspaceId = await sideEffectWorkspace();
+          return mapConnectorReconnect(await relay.connectorReconnect({ workspaceId, ...params })) as T;
+        }
+        // Opening an agent's file link: only in the workspace the person clicked in. The host
+        // checks the params again, downloads and saves the file, and says how it gave it to them.
+        case "chat.file.open": {
+          const params = chatFileOpenOf(raw);
+          if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
+          return fileOpened(await relay.fileOpen(params)) as T;
+        }
+        case "installed.list": {
+          const kind = installedKindOf(raw);
+          return mapInstalled(await relay.installed({ workspaceId: await workspace(signal), kind }, { signal })) as T;
+        }
+        // The trace behind an Audit log row. The id is checked here first, and the host checks it again.
+        case "activity.trace.get": {
+          const traceId = traceIdOf(raw);
+          return mapTraceDetail(await relay.trace({ workspaceId: await workspace(signal), traceId }, { signal })) as T;
+        }
+        // The work group. Approvals are read as this person may see them (`readApprovalsAs`):
+        // the workspace's pending approvals for a decider, otherwise the ones they asked for,
+        // read only. Params are checked here first, and the host checks them again.
+        case "exec.approval.list": {
+          const workspaceId = await workspace(signal);
+          return (await readApprovalsAs((scope) => relay.approvals({ workspaceId, scope }, { signal }), mapApprovalList)) as T;
+        }
+        // This person's own approvals that are no longer waiting: always `scope=mine`, and the
+        // host sends a decided status only that way.
+        case "exec.approval.decided": {
+          const workspaceId = await workspace(signal);
+          const read = (status: string) => relay.approvals({ workspaceId, scope: "mine", status: approvalStatusOf(status) }, { signal });
+          return (await readDecidedApprovals(read)) as T;
+        }
+        // A decision: a side effect, sent once to the workspace the person acted in, under the
+        // key of their one confirmed decision. Never a standing grant or an unknown-outcome override.
+        case "exec.approval.approve":
+        case "exec.approval.deny": {
+          const decision = method === "exec.approval.approve" ? "approve" : "deny";
+          const { approvalId, body, idempotencyKey } = approvalDecisionOf(decision, raw);
+          const workspaceId = await sideEffectWorkspace();
+          const answer = await relay.approvalDecide({
+            workspaceId,
+            approvalId,
+            decision,
+            // A workflow approval served without a hash names its type instead; the host forwards neither.
+            ...(body.command_hash === undefined ? { approvalType: body.approval_type } : { commandHash: body.command_hash }),
+            ...(body.reason === undefined ? {} : { reason: body.reason }),
+            idempotencyKey,
+          });
+          return mapApprovalDecision(decision, answer) as T;
+        }
+        case "native_task.list":
+          return mapNativeTaskList(await relay.workTasks(await workspace(signal), { signal })) as T;
+        case "native_task.get": {
+          const taskId = workTaskIdOf(raw);
+          return mapNativeTaskOne(await relay.workTask({ workspaceId: await workspace(signal), taskId }, { signal })) as T;
+        }
+        case "teams.list":
+          return mapWorkTeams(await relay.teams(await workspace(signal), { signal })) as T;
+        case "teams.tasks.list": {
+          const teamId = workTeamIdOf(raw);
+          return mapWorkTeamTasks(await relay.teamTasks({ workspaceId: await workspace(signal), teamId }, { signal }), teamId) as T;
+        }
+        case "teams.tasks.get": {
+          const teamId = workTeamIdOf(raw);
+          const taskId = workTaskIdOf(raw);
+          return mapWorkTeamTask(await relay.teamTask({ workspaceId: await workspace(signal), teamId, taskId }, { signal }), teamId) as T;
+        }
+        case "run.timeline.get": {
+          const query = runTimelineOf(raw);
+          return mapRunTimeline(await relay.runTimeline({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;
         case "chat.abort": {
@@ -310,6 +523,8 @@ export function createDesktopChat(
           return (await relay.abort({ workspaceId, sessionKey: p.sessionKey, ...(agentKey ? { agentKey } : {}) })) as T;
         }
         default:
+          if (isSourcesMethod(method))
+            return (await desktopSourcesRequest(relay, method, raw, options, workspace, sideEffectWorkspace)) as T;
           throw new RpcError({ code: "NOT_IMPLEMENTED", message: `${method} is not available in this app yet` });
       }
     },

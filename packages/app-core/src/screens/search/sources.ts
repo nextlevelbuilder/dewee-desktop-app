@@ -10,7 +10,7 @@ import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { findMatch, snippet } from "./match";
 import { searchMessages } from "./messages";
 
-export type Scope = "all" | "messages" | "tasks" | "files" | "people" | "apps" | "commands";
+export type Scope = "all" | "messages" | "tasks" | "knowledge" | "files" | "people" | "apps" | "commands";
 export type Group = "tasks" | "messages" | "people" | "apps" | "commands";
 export const GROUPS: Group[] = ["tasks", "messages", "people", "apps", "commands"];
 
@@ -30,11 +30,12 @@ export interface SearchResult {
 }
 
 /**
- * Builds typed, grouped results. Demo builds search labelled sample data; agents come
- * from `agents.list`, and commands from this client's own navigation. The server will
- * own ACL filtering once a search method exists; nothing here grants access.
+ * Builds typed, grouped results from this client's own sources. Demo builds search labelled sample
+ * data; agents come from `agents.list` unless the workspace search answers for them (`server`), and
+ * mini-apps and commands from this client's own dock and navigation. Workspace content found by the
+ * server is not built here (see `use-workspace-search`); nothing here grants access.
  */
-export function useSearchResults(query: string, scope: Scope): SearchResult[] {
+export function useSearchResults(query: string, scope: Scope, server = false): SearchResult[] {
   const t = useT(searchMessages);
   const ts = useT(shellMessages);
   const { samples } = useConversationSamples();
@@ -107,14 +108,16 @@ export function useSearchResults(query: string, scope: Scope): SearchResult[] {
       }
     }
     for (const a of agents ?? []) {
-      out.push({
-        id: `a-${a.id}`,
-        group: "people",
-        text: a.name,
-        meta: t("agent"),
-        href: `/agents/${encodeURIComponent(a.id)}`,
-        author: { kind: "agent", name: a.name },
-      });
+      // The workspace search lists the agents this person may chat with; a second list would repeat them.
+      if (!server)
+        out.push({
+          id: `a-${a.id}`,
+          group: "people",
+          text: a.name,
+          meta: t("agent"),
+          href: `/agents/${encodeURIComponent(a.id)}`,
+          author: { kind: "agent", name: a.name },
+        });
       // Ask where the agent already works: its DM, else a room it answers in, else its profile.
       // No slash shortcut is shown: there is no command manifest entry for one.
       const dm = samples?.DEMO_PEERS.find((p) => p.agentId === a.id);
@@ -138,7 +141,7 @@ export function useSearchResults(query: string, scope: Scope): SearchResult[] {
       out.push({ id: `c-go-${r.label}`, group: "commands", text: ts("goTo", { page: ts(r.label) }), href: r.to });
     }
     return out;
-  }, [samples, agents, apps, rooms, t, ts]);
+  }, [samples, agents, apps, rooms, t, ts, server]);
 
   return useMemo(() => {
     const q = query.trim();

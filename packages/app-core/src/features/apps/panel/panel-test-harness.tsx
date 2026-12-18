@@ -10,6 +10,7 @@ import { vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../../runtime";
 import { type DockApp, useDock } from "../../../shell/mini-app-dock";
 import { MiniAppPanel } from "../../conversation/mini-app-panel";
+import type { AppViewWindowHost } from "./view-window";
 
 /** Where the host serves the view proxy in these tests. */
 export const VIEW_ORIGIN = "http://127.0.0.1:5174";
@@ -17,12 +18,18 @@ export const VIEW_ORIGIN = "http://127.0.0.1:5174";
 export const LICH: DockApp = { id: "lich", name: "Lịch", mono: "LỊCH", trust: "official", href: "/apps/lich" };
 
 /** `appViewOrigin` null leaves it unset, as a host that serves no view proxy does. */
-export function runtimeFor(demo: boolean, platform: Platform = "web", appViewOrigin: string | null = VIEW_ORIGIN) {
+export function runtimeFor(
+  demo: boolean,
+  platform: Platform = "web",
+  appViewOrigin: string | null = VIEW_ORIGIN,
+  appViewWindow?: AppViewWindowHost,
+) {
   const transport = createFixtureTransport({});
   const runtime: Runtime = {
     platform,
     demo,
     appViewOrigin: appViewOrigin ?? undefined,
+    ...(appViewWindow ? { appViewWindow } : {}),
     transport,
     capabilities: createCapabilities(demo ? DEMO_CAPABILITIES : {}),
     preferences: createPreferences(memoryStorage(), "en"),
@@ -44,15 +51,17 @@ export function showPanel({
   app = LICH,
   variant = "panel",
   appViewOrigin = VIEW_ORIGIN,
+  appViewWindow,
 }: {
   demo?: boolean;
   platform?: Platform;
   app?: DockApp;
   variant?: "panel" | "sheet";
   appViewOrigin?: string | null;
+  appViewWindow?: AppViewWindowHost;
 } = {}) {
   useDock.getState().setApps([app]);
-  const { runtime, request } = runtimeFor(demo, platform, appViewOrigin);
+  const { runtime, request } = runtimeFor(demo, platform, appViewOrigin, appViewWindow);
   const onClose = vi.fn();
   let queryClient: QueryClient | undefined;
   // One tree for the first render and every later one, so a rerender keeps the same shape

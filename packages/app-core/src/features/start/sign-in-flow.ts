@@ -74,6 +74,13 @@ export interface SignedInAccount {
   server: ServerChoice["kind"];
   /** Region for Dewee Cloud, host for a self-hosted server. */
   where: string;
+  /**
+   * The exact origin (scheme, host and port) of the server this account signed in to, as the
+   * host's verified session holds it: the desktop host's stored issuer, the web BFF's configured
+   * issuer. Never taken from a message. Only this origin may receive the file token the server
+   * signs into an agent's file link (`MarkdownText`). Unset: no link gets a token.
+   */
+  origin?: string;
 }
 
 /**

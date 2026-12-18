@@ -1,4 +1,4 @@
-import type { Availability, Transport } from "@dewee/core";
+import { type Availability, isApprovalId, RpcError, type Transport } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
@@ -7,9 +7,19 @@ import { useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
+import { holdApprove, useApproveHoldKey } from "./approve-holds";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
-import { isResolved, type NativeState, parseApprovalList, parseNativeTask, parseNativeTaskList, parseNativeTaskOne } from "./parse";
-import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline } from "./parse-team";
+import {
+  isResolved,
+  listHasMore,
+  type NativeState,
+  parseApprovalList,
+  parseDecidedList,
+  parseNativeTask,
+  parseNativeTaskList,
+  parseNativeTaskOne,
+} from "./parse";
+import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline, parseTimelineMore } from "./parse-team";
 
 /**
  * Whose work-lane data a key holds: the signed-in workspace and principal, in the
@@ -27,6 +37,7 @@ const base = (s: WorkScope) => [WORK, s] as const;
  */
 export const workKeys = {
   approvals: (s: WorkScope) => [...base(s), "approvals"] as const,
+  decided: (s: WorkScope) => [...base(s), "decided"] as const,
   native: (s: WorkScope) => [...base(s), "native"] as const,
   nativeOne: (s: WorkScope, id: string) => [...base(s), "native", id] as const,
   teams: (s: WorkScope) => [...base(s), "teams"] as const,
@@ -209,7 +220,22 @@ export function useWorkScope(): WorkScope {
  */
 const useSignedIn = () => useSession((s) => s.user !== null);
 
-export type Decision = { id: string; kind: "approve"; reason?: string } | { id: string; kind: "deny"; reason: string };
+/**
+ * One decision as the person confirmed it. `commandHash` is the reviewed command's, so the server
+ * refuses the decision when the command changed since. A workflow approval is served without one
+ * (empty), and its `approvalType` lets the decision go without it; any other needs the hash.
+ */
+/**
+ * One decision. `id` is the approval as the screens name it (`Approval.id`): the attempt and any
+ * hold on approving again are kept under it. `rowId`, when the approval has one, is the id the
+ * decision is sent to, since the server resolves a row id for every approval type.
+ */
+export type Decision =
+  | { id: string; rowId?: string; kind: "approve"; commandHash: string; approvalType?: string; reason?: string }
+  | { id: string; rowId?: string; kind: "deny"; commandHash: string; approvalType?: string; reason: string };
+
+/** A fresh key for one confirmed decision: the server takes the same decision once per key. */
+const decisionKey = (): string => globalThis.crypto.randomUUID();
 
 export interface StopRequest {
   taskId: string;
@@ -304,7 +330,44 @@ export const canQuery = (a: Availability) => a === "live" || a === "demo";
 // Each read returns its key with the result, so a Try again held in place (`useRetryInPlace`)
 // belongs to this session's read.
 
-export function useApprovals(enabled: boolean) {
+/** A list read as it is cached: its items, and whether the server holds more than it carries. */
+interface Listed<T> {
+  items: T[];
+  more: boolean;
+}
+
+const listed = <T>(parse: (raw: unknown) => T[], raw: unknown): Listed<T> => ({ items: parse(raw), more: listHasMore(raw) });
+
+/** A list read as screens use it: `data` is the items, and `more` says the list is cut off. */
+function withMore<Q extends { data: Listed<unknown> | undefined }, K extends readonly unknown[]>(
+  query: Q,
+  queryKey: K,
+): Omit<Q, "data"> & { data: NonNullable<Q["data"]>["items"] | undefined; more: boolean; queryKey: K } {
+  return { ...query, data: query.data?.items, more: query.data?.more === true, queryKey };
+}
+
+/** How often a list of requests open on screen is read again while the page is visible. */
+export const APPROVALS_LIVE_RECHECK_MS = 30_000;
+
+/**
+ * The timed re-read of a list of requests open on screen: only once a list was read, every
+ * `APPROVALS_LIVE_RECHECK_MS`, or longer when the server asked for a longer wait. A hidden page
+ * is not read on a timer (`refetchIntervalInBackground: false`); it is read again when it becomes
+ * visible.
+ */
+function recheckOpenList(query: { state: { data: unknown; error: unknown } }): number | false {
+  if (query.state.data === undefined) return false;
+  const wait = query.state.error instanceof RpcError ? (query.state.error.retryAfterMs ?? 0) : 0;
+  return Math.max(APPROVALS_LIVE_RECHECK_MS, wait);
+}
+
+/**
+ * The pending requests for this session. `live` is for a screen that lists them for a decision
+ * (the Inbox): the list is read again while the page is visible and when it becomes visible again,
+ * so a request the server withdrew (its run cancelled, decided elsewhere) leaves and a new one
+ * appears without a reload. Other readers keep the app's defaults.
+ */
+export function useApprovals(enabled: boolean, { live = false }: { live?: boolean } = {}) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
@@ -313,7 +376,28 @@ export function useApprovals(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async (ctx) => parseApprovalList(await transport.request("exec.approval.list", {}, readRequest(ctx))),
+    ...(live ? { refetchInterval: recheckOpenList, refetchIntervalInBackground: false, refetchOnWindowFocus: true } : {}),
+    queryFn: async (ctx) => listed(parseApprovalList, await transport.request("exec.approval.list", {}, readRequest(ctx))),
+  });
+  return withMore(query, queryKey);
+}
+
+/**
+ * This person's own requests that are no longer waiting: approved, denied or expired, as the
+ * server says, newest outcome first. The host reads only the person's own approvals
+ * (`scope=mine`), never the workspace's, so a decider never sees another person's outcome or
+ * decision reason here. Read only while a screen shows it.
+ */
+export function useDecidedApprovals(enabled: boolean) {
+  const { transport } = useRuntime();
+  const scope = useWorkScope();
+  const signedIn = useSignedIn();
+  const queryKey = workKeys.decided(scope);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
+    enabled: enabled && signedIn,
+    queryFn: async (ctx) => parseDecidedList(await transport.request("exec.approval.decided", {}, readRequest(ctx))),
   });
   return { ...query, queryKey };
 }
@@ -328,13 +412,15 @@ export function useDecision() {
   const { transport } = useRuntime();
   const qc = useQueryClient();
   const scope = useWorkScope();
+  // The scope the decision is sent in: a refusal over an earlier attempt is remembered there.
+  const holdKey = useApproveHoldKey();
   return useMutation({
     mutationKey: workKeys.decide(scope),
     retry: false,
     // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
     networkMode: "always",
-    mutationFn: (d: Decision): Promise<SideEffectOutcome> =>
-      sendAttempt(
+    mutationFn: async (d: Decision): Promise<SideEffectOutcome> => {
+      const outcome = await sendAttempt(
         qc,
         transport,
         scope,
@@ -342,14 +428,27 @@ export function useDecision() {
         d.id,
         d,
         async (): Promise<SideEffectOutcome> => {
+          // One key per confirmed decision: a host sends it again only when it resends this same
+          // request after a refreshed sign-in, never for a later decision on the same request.
+          // Addressed by the row id when there is one; the external id only when none is known.
+          const sent = {
+            id: isApprovalId(d.rowId) ? d.rowId : d.id,
+            commandHash: d.commandHash,
+            ...(d.approvalType ? { approvalType: d.approvalType } : {}),
+            idempotencyKey: decisionKey(),
+          };
           const res =
             d.kind === "approve"
-              ? await transport.request("exec.approval.approve", { id: d.id, always: false, ...(d.reason ? { reason: d.reason } : {}) })
-              : await transport.request("exec.approval.deny", { id: d.id, reason: d.reason });
+              ? await transport.request("exec.approval.approve", { ...sent, ...(d.reason ? { reason: d.reason } : {}) })
+              : await transport.request("exec.approval.deny", { ...sent, reason: d.reason });
           return isResolved(res) ? { kind: "confirmed" } : { kind: "unknown" };
         },
         () => reconcile(qc, { queryKey: workKeys.approvals(scope) }),
-      ),
+      );
+      // An earlier approval may already have run: this app never approves the request again.
+      if (d.kind === "approve" && outcome.kind === "prior-unknown") holdApprove(holdKey, d.id);
+      return outcome;
+    },
   });
 }
 
@@ -362,9 +461,9 @@ export function useNativeTasks(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    queryFn: async (ctx) => parseNativeTaskList(await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseNativeTaskList, await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 export function useNativeTask(taskId: string, enabled: boolean) {
@@ -438,9 +537,9 @@ export function useTeamTasks(teamId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!teamId,
-    queryFn: async (ctx) => parseTeamTaskList(await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
+    queryFn: async (ctx) => listed(parseTeamTaskList, await transport.request("teams.tasks.list", { teamId }, readRequest(ctx))),
   });
-  return { ...query, queryKey };
+  return withMore(query, queryKey);
 }
 
 export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
@@ -457,9 +556,13 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
   return { ...query, queryKey };
 }
 
+/** How many steps of one run are read: the first ones, in the order the server recorded them. */
+export const RUN_TIMELINE_LIMIT = 200;
+
 /**
  * Timeline of one run. Requested by run id only: a task's session key names the
- * conversation it started from, which would mix in every other run there.
+ * conversation it started from, which would mix in every other run there. `more` says the
+ * run has steps past the first `RUN_TIMELINE_LIMIT`.
  */
 export function useRunTimeline(runId: string | undefined, enabled: boolean) {
   const { transport } = useRuntime();
@@ -470,7 +573,10 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn && !!runId,
-    queryFn: async (ctx) => parseTimeline(await transport.request("run.timeline.get", { runId, limit: 200 }, readRequest(ctx))),
+    queryFn: async (ctx) => {
+      const raw = await transport.request("run.timeline.get", { runId, limit: RUN_TIMELINE_LIMIT }, readRequest(ctx));
+      return { items: parseTimeline(raw), more: parseTimelineMore(raw) };
+    },
   });
   return { ...query, queryKey };
 }

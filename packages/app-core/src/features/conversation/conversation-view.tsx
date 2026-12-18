@@ -11,6 +11,7 @@ import { isRunActive, type RunState } from "./chat-reducer";
 import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
 import { useReadReason } from "./errors";
+import { AgentFileOpening, useAgentFileScope } from "./markdown-text";
 import type { MessageHandlers } from "./message-item";
 import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
@@ -42,6 +43,11 @@ export interface ConversationModel {
   older?: OlderMessages;
   /** Messages are only kept on this device (demo person-to-person DMs). */
   localOnly?: boolean;
+  /**
+   * The person's own agent conversation, as its session key: set only there, never for a shared
+   * room. Agent file links in it open (`chat.file.open`) while the capability is on.
+   */
+  ownSessionKey?: string;
 }
 
 /** Person-to-person conversation from demo samples; there is no client RPC method for it yet. */
@@ -157,6 +163,7 @@ export function ConversationView({
   apps,
   onOpenApp,
   onOpenThread,
+  onViewSteps,
   draftKey,
   placeholder,
   emptyBody,
@@ -175,6 +182,8 @@ export function ConversationView({
   apps?: ComposerItem[];
   onOpenApp?(appId: string): void;
   onOpenThread?(threadId: string): void;
+  /** Offered on agent replies that carry their run id; absent where steps cannot be read. */
+  onViewSteps?(runId: string, opener?: HTMLElement): void;
   draftKey: string;
   placeholder: string;
   emptyBody: string;
@@ -184,10 +193,11 @@ export function ConversationView({
 }) {
   const t = useT(convMessages);
   const handlers = useMemo<MessageHandlers>(
-    () => ({ onRetry: model.retry, onDiscard: model.discard, onOpenThread }),
-    [model.retry, model.discard, onOpenThread],
+    () => ({ onRetry: model.retry, onDiscard: model.discard, onOpenThread, onViewSteps }),
+    [model.retry, model.discard, onOpenThread, onViewSteps],
   );
   const widgetActions = useMemo(() => ({ openApp: onOpenApp }), [onOpenApp]);
+  const fileScope = useAgentFileScope(model.ownSessionKey);
   const offline = model.connection !== "connected";
 
   let content: ReactNode;
@@ -223,39 +233,41 @@ export function ConversationView({
   }
 
   return (
-    <WidgetActionsContext.Provider value={widgetActions}>
-      <section className="cv-main" aria-label={label}>
-        {header}
-        {pins}
-        {offline && (
-          <div className="cv-banner" role="status">
-            {t("offline")}
-          </div>
-        )}
-        {content}
-        {footer}
-        {model.stopError && (
-          <div className="small" role="alert" style={{ padding: "0 22px", color: "var(--danger)" }}>
-            {t("stopFailed")}
-          </div>
-        )}
-        {model.localOnly && model.messages.some((m) => m.id.startsWith("l-")) && (
-          <div className="small muted" style={{ padding: "0 22px" }}>
-            {t("localOnly")}
-          </div>
-        )}
-        <Composer
-          draftKey={draftKey}
-          placeholder={placeholder}
-          onSend={(text, media) => model.send(text, undefined, media)}
-          running={isRunActive(model.run)}
-          onStop={model.stop}
-          agents={agents}
-          apps={apps}
-          onOpenApp={onOpenApp}
-          minimal={minimal}
-        />
-      </section>
-    </WidgetActionsContext.Provider>
+    <AgentFileOpening.Provider value={fileScope}>
+      <WidgetActionsContext.Provider value={widgetActions}>
+        <section className="cv-main" aria-label={label}>
+          {header}
+          {pins}
+          {offline && (
+            <div className="cv-banner" role="status">
+              {t("offline")}
+            </div>
+          )}
+          {content}
+          {footer}
+          {model.stopError && (
+            <div className="small" role="alert" style={{ padding: "0 22px", color: "var(--danger)" }}>
+              {t("stopFailed")}
+            </div>
+          )}
+          {model.localOnly && model.messages.some((m) => m.id.startsWith("l-")) && (
+            <div className="small muted" style={{ padding: "0 22px" }}>
+              {t("localOnly")}
+            </div>
+          )}
+          <Composer
+            draftKey={draftKey}
+            placeholder={placeholder}
+            onSend={(text, media) => model.send(text, undefined, media)}
+            running={isRunActive(model.run)}
+            onStop={model.stop}
+            agents={agents}
+            apps={apps}
+            onOpenApp={onOpenApp}
+            minimal={minimal}
+          />
+        </section>
+      </WidgetActionsContext.Provider>
+    </AgentFileOpening.Provider>
   );
 }

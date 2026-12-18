@@ -9,10 +9,13 @@
  * and its Durable Objects, and no log line ever contains one.
  */
 
+import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
+import { needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
+import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
 import { type AssetFetcher, applySecurityHeaders, serveAsset } from "./assets";
-import { type BffConfig, resolveConfig, type WorkerVars } from "./config";
+import { type BffConfig, issuerKind, resolveConfig, type WorkerVars } from "./config";
 import {
   CSRF_COOKIE,
   CSRF_HEADER,
@@ -32,11 +35,23 @@ import {
   withCookies,
 } from "./http";
 import type { IssuerReadiness } from "./issuer-readiness";
-import { authorizeUrl, CLIENT_API, createTokenClient, loggableCode, pkceChallenge, redirectUriFor, type TokenClient } from "./oauth";
+import {
+  authorizeUrl,
+  CLIENT_API,
+  createTokenClient,
+  loggableCode,
+  pkceChallenge,
+  readJson,
+  redirectUriFor,
+  SCOPE,
+  SCOPE_WITH_SEARCH,
+  type TokenClient,
+} from "./oauth";
 import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
+import { withoutFileTokensResponse } from "./without-file-tokens";
 
 /** The Workers rate limiting binding's shape (`RateLimit`): one call counts one request against `key`. */
 export interface RateLimiter {
@@ -58,6 +73,11 @@ export interface Deps {
   now: () => number;
   /** The isolate's issuer readiness check, run before a sign-in start leaves for the issuer. */
   readiness: IssuerReadiness;
+  /**
+   * The largest chat file relayed, `MAX_FILE_BYTES` when unset. Set only by tests, to a size
+   * they can stream past; never read from a request or the environment.
+   */
+  maxFileBytes?: number;
 }
 
 const LOGIN_TTL_MS = 10 * 60_000;
@@ -70,6 +90,8 @@ const RELAY_TIMEOUT_MS = 30_000;
  */
 export const UPLOAD_IDLE_MS = 60_000;
 export const UPLOAD_TIMEOUT_MS = 600_000;
+/** A chat file of up to 50 MiB downloads within the desktop host's bound for the same file. */
+export const FILE_TIMEOUT_MS = 600_000;
 
 const loginFailure = (reason: SignInFailure) => redirect(`/login?${SIGN_IN_QUERY}=${reason}`, 303);
 
@@ -239,7 +261,11 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     res = new Response(res.body, res);
     res.headers.set("cache-control", "no-store");
   }
-  return applySecurityHeaders(res, views);
+  // A file answer keeps its own policy as a second one, so both apply and it runs nothing.
+  const filePolicy = res.headers.get("content-security-policy") === FILE_CSP;
+  const out = applySecurityHeaders(res, views);
+  if (filePolicy) out.headers.append("content-security-policy", FILE_CSP);
+  return out;
 }
 
 async function route(request: Request, url: URL, config: BffConfig, deps: Deps): Promise<Response> {
@@ -266,8 +292,9 @@ function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
 }
 
 /**
- * What the page may know: whether sign-in is offered, the signed-in display identity, and
- * the origin mini-app views are framed from (null while views are off). Never a token.
+ * What the page may know: whether sign-in is offered, the issuer it signs in to and who runs
+ * it, the signed-in display identity, and the origin mini-app views are framed from (null
+ * while views are off). Never a token.
  */
 async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
@@ -281,6 +308,8 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
     signIn: signIn.available ? "available" : "unavailable",
     reason: signIn.available ? null : signIn.reason,
     issuer: signIn.available ? signIn.issuer : null,
+    // Who runs that issuer, for the sign-in copy only: "cloud" or "self-hosted".
+    issuerKind: signIn.available ? issuerKind(signIn.issuer) : null,
     appViewOrigin: config.appViewOrigin,
     session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string },
     csrfToken: null as string | null,
@@ -329,7 +358,13 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
     expiresAt: deps.now() + LOGIN_TTL_MS,
     ...(superseded.length > 0 ? { superseded } : {}),
   });
-  const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier));
+  // `search` is asked for only when the server's check says it knows it: a server without workspace
+  // search refuses a sign-in naming a scope it does not know. A check without a usable answer
+  // leaves it out, so the sign-in works as before and search reads "sign in again" until a later
+  // sign-in on a server that knows it.
+  const check = await readMeta(config.signIn.issuer, deps.fetch);
+  const scope = serverKnowsSearchScope(check?.meta) ? SCOPE_WITH_SEARCH : SCOPE;
+  const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });
   return withCookies(redirect(target, 302), [cookie]);
@@ -428,10 +463,12 @@ function uploadDeadline(upload: CountedUpload): { signal: AbortSignal; stop(): v
 async function callUpstream(op: RelayOperation, issuer: string, token: string, deps: Deps): Promise<Response | null> {
   const headers: Record<string, string> = {
     authorization: `Bearer ${token}`,
-    accept: op.stream ? "text/event-stream" : "application/json",
+    accept: op.stream ? "text/event-stream" : op.kind === "file" ? "*/*" : "application/json",
   };
   if (op.body) headers["content-type"] = "application/json";
   if (op.uploadBody) headers["content-type"] = op.uploadBody.type;
+  // Only the reconnect carries one; a resend after a 401 goes with the same key.
+  if (op.idempotencyKey) headers["idempotency-key"] = op.idempotencyKey;
   const deadline = op.uploadBody ? uploadDeadline(op.uploadBody) : null;
   // `duplex` is how a streamed request body is declared to fetch; the Workers runtime streams it either way.
   const init: RequestInit & { duplex?: "half" } = {
@@ -439,8 +476,9 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     headers,
     body: op.uploadBody?.stream ?? (op.body ? JSON.stringify(op.body) : undefined),
     redirect: "manual",
-    // A stream runs as long as the answer; it ends when either side closes it.
-    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(RELAY_TIMEOUT_MS)),
+    // A stream runs as long as the answer; it ends when either side closes it. A file's bytes
+    // still arrive after its headers, so the deadline covers the whole download.
+    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(op.kind === "file" ? FILE_TIMEOUT_MS : RELAY_TIMEOUT_MS)),
   };
   if (op.uploadBody) init.duplex = "half";
   try {
@@ -483,6 +521,87 @@ function relayResponse(upstream: Response): Response {
   return new Response(upstream.body, { status: upstream.status, headers });
 }
 
+/** What a file answer may never be read as by the page: a document with script, frames or plugins. */
+export const FILE_CSP = "default-src 'none'; sandbox";
+
+/**
+ * Relays a chat file open. Only a 200 is a file; any other success, a redirect (never followed)
+ * and a declared length past `max` (`MAX_FILE_BYTES`) are refused, and every failure is relayed as any
+ * other. The file goes on with headers built here and nothing else of the upstream's: its type
+ * only when it is a passive one (`servedFileType`, else `application/octet-stream`), an
+ * `attachment` disposition with a safe name, `nosniff`, a policy that runs nothing, and
+ * `no-store`. Its bytes are counted as they pass, and the download fails past the cap whatever
+ * length was declared, so the page never gets more than `max` bytes. It gets exactly `max` bytes
+ * before the failure, so a page that counts them can tell a file cut off for its size from a
+ * connection that dropped.
+ */
+function fileResponse(upstream: Response, max: number): Response {
+  if (upstream.status !== 200 && upstream.status < 300) {
+    void upstream.body?.cancel();
+    return errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+  }
+  if (upstream.status !== 200) return relayResponse(upstream);
+  const declared = upstream.headers.get("content-length");
+  if (declared !== null && (!/^\d{1,12}$/.test(declared) || Number(declared) > max)) {
+    void upstream.body?.cancel();
+    return errorResponse(413, "file_too_large", "This file is too large to open here.");
+  }
+  const counted = upstream.body ? cappedBody(upstream.body, max) : null;
+  return new Response(counted, {
+    status: 200,
+    headers: {
+      "content-type": servedFileType(upstream.headers.get("content-type")),
+      "content-disposition": attachmentDisposition(dispositionFileName(upstream.headers.get("content-disposition"), "file")),
+      "x-content-type-options": "nosniff",
+      "content-security-policy": FILE_CSP,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+/**
+ * `body` passed on up to `max` bytes, failing at the first byte past it. Read only as the page
+ * reads (a pull per chunk it takes), so the page holds exactly `max` bytes when the failure
+ * reaches it: a page that counts them tells a file cut off for its size from a dropped connection.
+ */
+function cappedBody(body: ReadableStream<Uint8Array>, max: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  const tooLarge = () => new RangeError("The file is larger than its limit.");
+  let size = 0;
+  let over = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (over) {
+          void reader.cancel().catch(() => {});
+          controller.error(tooLarge());
+          return;
+        }
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) return controller.close();
+          if (!value.byteLength) continue;
+          const room = max - size;
+          if (room <= 0) {
+            void reader.cancel().catch(() => {});
+            return controller.error(tooLarge());
+          }
+          // The rest of a chunk that crosses the cap is past it: this part goes on, and the next
+          // pull (once the page took it) fails.
+          const part = value.byteLength > room ? value.subarray(0, room) : value;
+          size += part.byteLength;
+          over = part !== value;
+          return controller.enqueue(part);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /**
  * Relays the capability read. An older server without the route may answer it with a page (a
  * success status, a body, and a content type that is not JSON); that says the route is missing,
@@ -520,6 +639,82 @@ async function startsWithContent(res: Response): Promise<boolean> {
   } finally {
     void reader.cancel().catch(() => undefined);
   }
+}
+
+/** Largest reconnect answer read; the upstream's is two short fields. */
+const MAX_RECONNECT_BYTES = 16 * 1024;
+
+/** How long the server check read for a reconnect link may take, body included. */
+const META_TIMEOUT_MS = 5_000;
+
+/**
+ * The issuer's server check (`GET /api/client/v1/meta`), read with no credential (no token, client
+ * secret or cookie) and no redirect followed, within `META_TIMEOUT_MS` and `MAX_TOKEN_BODY`, under
+ * the rule the desktop host applies (`Api::meta`). `{meta}`: a 200 JSON answer. `{meta: null}`: a
+ * server without the check (a 200 that is not JSON, such as an older server's page, or any other
+ * answer below 500 but 408 and 429), so it advertises no console origin. `null`: no usable answer
+ * (no answer, a timeout, 408, 429, 5xx, or a JSON body that is empty, too large or cut off), an
+ * unknown outcome. It never throws.
+ */
+async function readMeta(issuer: string, doFetch: typeof fetch): Promise<{ meta: unknown } | null> {
+  const deadline = AbortSignal.timeout(META_TIMEOUT_MS);
+  try {
+    const res = await doFetch(new URL(`${CLIENT_API}/meta`, issuer).toString(), {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      signal: deadline,
+    });
+    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
+    if (res.status !== 200 || !json) {
+      void res.body?.cancel().catch(() => undefined);
+      return res.status >= 500 || res.status === 408 || res.status === 429 ? null : { meta: null };
+    }
+    const meta = await readJson(res);
+    return meta === null ? null : { meta };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Relays a reconnect answer. A success is read (up to `MAX_RECONNECT_BYTES`) and passed on only
+ * as `{handoff_url, expires_at}` built again, and only when the link is https on the server this
+ * session signed in to or on the console origin that server advertises (`reconnectHandoff`). The
+ * server check is read (`readMeta`) only for a well-formed link off the sign-in origin
+ * (`needsConsoleOrigin`), after the reconnect was answered, so the write is never sent again. A
+ * link anywhere else, or anywhere but the sign-in origin while the server advertises no console
+ * origin, is never passed on: the answer is 502 `handoff_refused`, which the page explains without
+ * opening anything. A success that cannot be read, including one that is not JSON, and a server
+ * check without a usable answer are 502 `upstream_invalid`, an answer the page reads as an unknown
+ * outcome. Every answer that is not a success is relayed as any other.
+ */
+async function reconnectResponse(upstream: Response, issuer: string, doFetch: typeof fetch): Promise<Response> {
+  if (!upstream.ok) return relayResponse(upstream);
+  const unreadable = () => errorResponse(502, "upstream_invalid", "The server gave an unexpected answer. Try again.");
+  // A success of any other type (a stream, a page, no type) is never relayed: its link is unchecked.
+  const type = upstream.headers.get("content-type") ?? "";
+  if (!/^application\/json\b/i.test(type) || Number(upstream.headers.get("content-length") ?? "0") > MAX_RECONNECT_BYTES) {
+    void upstream.body?.cancel();
+    return unreadable();
+  }
+  const text = await upstream.text().catch(() => null);
+  if (text === null || text.length > MAX_RECONNECT_BYTES) return unreadable();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return unreadable();
+  }
+  let handoff = reconnectHandoff(body, issuer);
+  if (!handoff && needsConsoleOrigin(body, issuer)) {
+    const check = await readMeta(issuer, doFetch);
+    if (!check) return unreadable();
+    handoff = reconnectHandoff(body, issuer, check.meta);
+  }
+  if (!handoff)
+    return errorResponse(502, "handoff_refused", "The server's reconnect link is not on this server or its console, so it was not opened.");
+  return jsonResponse(handoff);
 }
 
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
@@ -619,7 +814,14 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
       ? await workspacesResponse(upstream, session)
       : op.name === "capabilities"
         ? await capabilitiesResponse(upstream)
-        : relayResponse(upstream),
+        : op.name === "connector.reconnect"
+          ? await reconnectResponse(upstream, config.signIn.issuer, deps.fetch)
+          : op.kind === "file"
+            ? fileResponse(upstream, deps.maxFileBytes ?? MAX_FILE_BYTES)
+            : // A chat answer may carry the server's file tokens: none of them reaches the browser.
+              op.name === "chat.stream" || op.name === "chat.history"
+              ? await withoutFileTokensResponse(relayResponse(upstream))
+              : relayResponse(upstream),
     account,
   );
 }

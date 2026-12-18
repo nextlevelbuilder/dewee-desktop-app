@@ -24,7 +24,15 @@ export default function McpTaskScreen() {
   const { demo } = useRuntime();
   const taskId = useParams().taskId ?? "";
   const teamId = useSearchParams()[0].get("team") ?? "";
-  const on = canQuery(useAvailability("tasks"));
+  const tasksOn = canQuery(useAvailability("tasks"));
+  // A team task needs team management (`work.teams`) as well; without it the link says so
+  // instead of reading a task the server refuses.
+  const teamTasksOn = canQuery(useAvailability("team-tasks"));
+  const teamOff = tasksOn && teamId !== "" && !teamTasksOn;
+  const on = tasksOn && !teamOff;
+  // No host relays a task stop yet (the server does not serve it to this app), so the control is
+  // offered only where the stop is: demo builds and a runtime that reports it.
+  const stopOn = canQuery(useAvailability("task-stop"));
   const native = useNativeTask(taskId, on && teamId === "");
   const team = useTeamTask(teamId, taskId, on && teamId !== "");
   const query = teamId ? team : native;
@@ -33,7 +41,7 @@ export default function McpTaskScreen() {
   // instead of a skeleton replacing it.
   const shown = useRetryInPlace(query);
   const timelineShown = useRetryInPlace(timeline);
-  const view = useMemo(() => buildRunView(timeline.data ?? []), [timeline.data]);
+  const view = useMemo(() => buildRunView(timeline.data?.items ?? [], timeline.data?.more), [timeline.data]);
   const scope = useWorkScope();
   // The stop confirmation belongs to the session and the task it was opened for. It never
   // reopens for the next account, and Back or Forward to another task closes it rather
@@ -68,6 +76,13 @@ export default function McpTaskScreen() {
       {t("backToTasks")}
     </Link>
   );
+  if (teamOff) {
+    return (
+      <main className="main" style={{ padding: 28 }}>
+        <StateNotice title={t("teamTasksOffTitle")} body={t("teamTasksOffBody")} action={backToTasks} />
+      </main>
+    );
+  }
   if (!on) {
     return (
       <main className="main" style={{ padding: 28 }}>
@@ -124,7 +139,9 @@ export default function McpTaskScreen() {
           {card.progress !== undefined ? t("progress", { status: tw(`status.${card.status}`), pct: card.progress }) : undefined}
         </StatusChip>
         <DisabledAction label={t("pause")} reason={t("pauseOff")} />
-        {native.data ? (
+        {native.data && !stopOn ? (
+          <DisabledAction label={t("cancelTask")} reason={t("cancelOffUnserved")} />
+        ) : native.data ? (
           <span className="col" style={{ gap: 2, alignItems: "flex-start" }}>
             <GuardedButton
               blocked={!running}
@@ -155,6 +172,7 @@ export default function McpTaskScreen() {
           busy={timelineShown.busy}
           next={backToTasks}
           note={sample && view.steps.some((s) => s.state === "current") ? t("waitNote") : undefined}
+          more={timeline.data?.more}
           empty={!native.data ? t("teamSteps") : native.data.runId ? t("noSteps") : t("noRunLink")}
         />
         <section

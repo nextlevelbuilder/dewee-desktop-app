@@ -357,6 +357,8 @@ jobs:
           # Beta builds show labelled demo data until sign-in ships; stable never does.
           VITE_DEWEE_DEMO: ${{ needs.version.outputs.channel == 'beta' && '1' || '' }}
         run: pnpm --filter @dewee/web build
+      - name: No test catalog in the web bundle
+        run: node .github/scripts/check-no-test-catalog.mjs apps/web/dist
       - name: Attach web bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -372,6 +374,9 @@ jobs:
           VITE_APP_VERSION: ${{ needs.version.outputs.version }}
           VITE_DEWEE_DEMO: ""
         run: pnpm --filter @dewee/web build
+      - name: No test catalog in the staging web build
+        if: needs.version.outputs.channel == 'beta'
+        run: node .github/scripts/check-no-test-catalog.mjs apps/web/dist
       # The Worker serves this build plus the server-side BFF (apps/web-worker).
       # A failed deploy fails this job, so the release stays a draft.
       - name: Deploy Dewee Chat web (staging.chat.dewee.sh)
@@ -623,6 +628,11 @@ jobs:
             ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.identity == 'beta' && '.beta' || '') || '' }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.windows-signing.conf.json', github.workspace) || '' }}
             --config ${{ github.workspace }}/apps/desktop/src-tauri/tauri.updater.${{ needs.version.outputs.channel }}.conf.json
+
+      # Checks the frontend the installers embed. A failure fails this job, so publish never
+      # runs and the release stays a draft.
+      - name: No test catalog in the desktop frontend
+        run: node .github/scripts/check-no-test-catalog.mjs apps/desktop/dist
 
       - name: Verify signature, Gatekeeper and notarization ticket (macOS)
         # Runs only when this build was signed. Fails the release if the app or the

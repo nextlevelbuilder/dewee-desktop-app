@@ -101,7 +101,7 @@ const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
-  "apps-business": ["connectors.google", "packages.install"],
+  "apps-business": ["sources.google"],
   "widget-refund": ["work.approvals", "work.refund_adapter"],
   "room-pins": ["chat.pins"],
   "room-widgets": ["chat.widgets"],
@@ -171,10 +171,86 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("chat", features({ work: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
   });
 
+  it("turns the Usage screen on only when the usage group is on, and explains why not", () => {
+    expect(resolveFeature("usage", features({ chat: "on", usage: "on" }))).toEqual({ availability: "live" });
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [state, reason] of cases)
+      expect(resolveFeature("usage", features({ chat: "on", usage: state }))).toEqual({ availability: "gated", reason });
+    // The chat group alone, or an older server that reports no usage group.
+    expect(resolveFeature("usage", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+  });
+
+  it("turns the Knowledge screen on only when the knowledge group is on, and explains why not", () => {
+    expect(resolveFeature("knowledge", features({ chat: "on", knowledge: "on" }))).toEqual({ availability: "live" });
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [state, reason] of cases)
+      expect(resolveFeature("knowledge", features({ chat: "on", knowledge: state }))).toEqual({ availability: "gated", reason });
+    expect(resolveFeature("knowledge", features({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    // The read group does not turn the writes on.
+    expect(resolveFeature("knowledge-write", features({ knowledge: "on" })).availability).toBe("gated");
+  });
+
+  it("turns the Audit log on only when the activity group is on, and the Connectors screen only when the connectors group is on", () => {
+    const pairs: Array<[FeatureId, string]> = [
+      ["audit", "activity"],
+      ["plugins", "connectors"],
+    ];
+    const cases: Array<[string, string]> = [
+      ["off", "off"],
+      ["forbidden", "forbidden"],
+      ["scope_required", "scope-required"],
+      ["unsupported", "unsupported"],
+    ];
+    for (const [id, group] of pairs) {
+      expect(resolveFeature(id, features({ chat: "on", [group]: "on" })), id).toEqual({ availability: "live" });
+      for (const [state, reason] of cases)
+        expect(resolveFeature(id, features({ chat: "on", [group]: state })), `${id} ${state}`).toEqual({ availability: "gated", reason });
+      expect(resolveFeature(id, features({ chat: "on" })), id).toEqual({ availability: "gated", reason: "unsupported" });
+    }
+    // Neither group turns the other screen on, and the activity read does not turn export on.
+    expect(resolveFeature("audit", features({ connectors: "on" })).availability).toBe("gated");
+    expect(resolveFeature("plugins", features({ activity: "on" })).availability).toBe("gated");
+    expect(resolveFeature("audit-export", features({ activity: "on" })).availability).toBe("gated");
+  });
+
+  it("turns approvals, tasks and the Inbox on only when the work group is on, and team tasks only with its teams entry", () => {
+    for (const id of ["approvals", "tasks", "inbox"] as const) {
+      expect(resolveFeature(id, features({ chat: "on", work: "on" })), id).toEqual({ availability: "live" });
+      const cases: Array<[string, string]> = [
+        ["off", "off"],
+        ["forbidden", "forbidden"],
+        ["scope_required", "scope-required"],
+        ["unsupported", "unsupported"],
+      ];
+      for (const [state, reason] of cases)
+        expect(resolveFeature(id, features({ chat: "on", work: state })), `${id} ${state}`).toEqual({ availability: "gated", reason });
+      expect(resolveFeature(id, features({ chat: "on" })), id).toEqual({ availability: "gated", reason: "unsupported" });
+    }
+    // Team task reads need team management: a member without it sees the work group alone.
+    expect(resolveFeature("team-tasks", features({ work: "on", "work.teams": "forbidden" }))).toEqual({
+      availability: "gated",
+      reason: "forbidden",
+    });
+    expect(resolveFeature("team-tasks", features({ work: "on" })).availability).toBe("gated");
+    expect(resolveFeature("team-tasks", features({ work: "on", "work.teams": "on" }))).toEqual({ availability: "live" });
+    // The stop control has no client route: the served-false child never turns anything on.
+    expect(resolveFeature("task-pause", features({ work: "on", "work.task_stop": "unsupported" })).availability).toBe("gated");
+  });
+
   it("keeps every id without a wired client route gated whatever the server reports", () => {
     const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
     const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);
-    expect(unwired).toContain("approvals");
+    expect(unwired).toContain("rooms");
     for (const id of unwired) expect(resolveFeature(id, everything).availability, id).toBe("gated");
   });
 
@@ -213,6 +289,40 @@ describe("resolving an id from a read", () => {
     expect(KEPT_FEATURE_IDS).not.toContain("run-status");
   });
 
+  it("shows desktop grants only when the read's top-level computer_use switch is on", () => {
+    const read = (extra: Record<string, unknown>) => parseCapabilityRead({ ...answer({ chat: "on" }), ...extra }) ?? {};
+    expect(resolveFeature("desktop-grants", read({ computer_use: { state: "on" } }))).toEqual({ availability: "live" });
+    expect(resolveFeature("desktop-grants", read({ computer_use: { state: "off", reason: "client_unavailable" } }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    // Missing, not an object, or a state this client does not know: off.
+    for (const extra of [{}, { computer_use: "on" }, { computer_use: null }, { computer_use: { state: "maybe" } }])
+      expect(resolveFeature("desktop-grants", read(extra)).availability, JSON.stringify(extra)).toBe("gated");
+    // A `features` group of the same name is not the switch, and cannot stand in for it.
+    const nested = { contract_version: "2026-12-02", features: { chat: { state: "on" }, computer_use: { state: "on" } } };
+    expect(resolveFeature("desktop-grants", parseCapabilityRead(nested) ?? {}).availability).toBe("gated");
+    expect(resolveFeature("desktop-grants", parseCapabilityRead({ ...nested, computer_use: { state: "off" } }) ?? {})).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("desktop-grants", LEGACY_FEATURES).availability).toBe("gated");
+  });
+
+  it("keeps desktop grants on the Computer Use switch and device grants dark until the server reports them", () => {
+    expect(SERVER_ENTRIES["desktop-grants"]).toEqual(SERVER_ENTRIES["computer-use"]);
+    expect(DEMO_CAPABILITIES["desktop-grants"]).toBe("dark");
+    expect(DEMO_CAPABILITIES["device-grants"]).toBe("dark");
+    const on = parseCapabilityRead({ ...answer({ chat: "on" }), computer_use: { state: "on" } }) ?? {};
+    expect(resolveFeature("device-grants", on).availability).toBe("gated");
+    expect(resolveFeature("device-grants", LEGACY_FEATURES).availability).toBe("gated");
+    const routes = parseCapabilityRead({
+      contract_version: "2026-12-02",
+      features: { devices: { state: "on", children: { grants: { state: "on" } } } },
+    });
+    expect(resolveFeature("device-grants", routes ?? {})).toEqual({ availability: "live" });
+  });
+
   it("explains what the person cannot change before what they can", () => {
     const pins = (group: string, child: string) => resolveFeature("room-pins", features({ chat: group, "chat.pins": child })).reason;
     expect(pins("scope_required", "off")).toBe("off");
@@ -224,6 +334,44 @@ describe("resolving an id from a read", () => {
     const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
     const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
     for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("connected sources (apps-business)", () => {
+  /** The capability read exactly as the relay serializes the `sources` group. */
+  const server = (sources: unknown) => parseCapabilityRead({ contract_version: "2026-12-02", features: { sources } }) ?? {};
+
+  it("is live only when the group and its google child are on", () => {
+    expect(resolveFeature("apps-business", server({ state: "on", children: { google: { state: "on" } } }))).toEqual({
+      availability: "live",
+    });
+  });
+
+  it("follows the group when the server turned it off, lacks the scope or predates it", () => {
+    expect(resolveFeature("apps-business", server({ state: "off", reason: "client_unavailable" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("apps-business", server({ state: "scope_required", reason: "scope_required" }))).toEqual({
+      availability: "gated",
+      reason: "scope-required",
+    });
+    expect(resolveFeature("apps-business", server({ state: "unsupported", reason: "unsupported" }))).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+    expect(resolveFeature("apps-business", parseCapabilityRead({ contract_version: "2026-12-02", features: {} }) ?? {})).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+  });
+
+  it("stays gated when the group is on but its google child is off or missing", () => {
+    expect(resolveFeature("apps-business", server({ state: "on", children: { google: { state: "off" } } }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("apps-business", server({ state: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
   });
 });
 
@@ -375,6 +523,24 @@ describe("the server capability map", () => {
     expect(caps.reason("room-pins")).toBe("unsupported");
     // The fallback never stands for "demo".
     expect(ALL_IDS.map((id) => caps.get(id))).not.toContain("demo");
+  });
+
+  it("follows the computer_use switch of each read, and drops it on a failed read", async () => {
+    const s = source();
+    const caps = createServerCapabilities(s.src);
+    caps.sync();
+    s.reads[0]?.resolve({ ...answer({ chat: "on" }), computer_use: { state: "on" } });
+    await settle();
+    expect(caps.get("desktop-grants")).toBe("live");
+    expect(caps.get("device-grants")).toBe("gated");
+    caps.refresh();
+    s.reads[1]?.resolve({ ...answer({ chat: "on" }), computer_use: { state: "off", reason: "client_unavailable" } });
+    await settle();
+    expect([caps.get("desktop-grants"), caps.reason("desktop-grants")]).toEqual(["gated", "off"]);
+    caps.refresh();
+    s.reads[2]?.reject(new RpcError({ code: "UNAVAILABLE", message: "" }));
+    await settle();
+    expect(caps.get("desktop-grants")).toBe("gated");
   });
 
   it("treats an answer that is not a read as a failed read", async () => {

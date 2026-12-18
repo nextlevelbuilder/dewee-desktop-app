@@ -97,6 +97,7 @@ export const convMessages = defineMessages({
     sharedAudio: "Audio",
     sharedDocument: "Document",
     sharedNoPreview: "Preview isn't available in this app yet",
+    sharedFile: "File",
     dropFiles: "Drop files to attach them",
     removeFile: "Remove {name}",
     stopUpload: "Stop uploading {name}",
@@ -265,6 +266,7 @@ export const convMessages = defineMessages({
     sharedAudio: "Âm thanh",
     sharedDocument: "Tài liệu",
     sharedNoPreview: "Ứng dụng chưa hỗ trợ xem trước",
+    sharedFile: "Tệp",
     dropFiles: "Thả tệp vào đây để đính kèm",
     removeFile: "Bỏ {name}",
     stopUpload: "Dừng tải lên {name}",
@@ -463,5 +465,112 @@ export const clientReasonMessages = defineMessages({
     "new-conversation-unavailable": "Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.",
     "not-on-web": "Tính năng này chưa có trong Dewee Chat trên web.",
     "files-used": "Các tệp đính kèm đã được dùng cho một tin nhắn hoặc đã hết hạn. Hãy đính kèm lại trong tin nhắn mới.",
+  },
+});
+
+/** An agent reply's steps: the footer action and the panel that shows the run's served timeline. */
+export const runStepsMessages = defineMessages({
+  en: {
+    viewSteps: "View steps",
+    title: "Steps of this reply",
+    intro: "What the agent did for this reply, as Dewee recorded it. Tool results and message content aren't shown here.",
+    close: "Close steps ({key})",
+    emptyTitle: "No steps yet",
+    empty:
+      "So far Dewee has recorded only the start and end of this reply. Steps are saved shortly after a reply, so some may still be on their way.",
+    unreadable: "Dewee answered, but none of the steps it sent could be read here.",
+    notFoundTitle: "No steps to show",
+    notFoundBody: "Dewee has no recorded steps for this reply that you can see. They may still be saving, so check again in a moment.",
+    checkAgain: "Check again",
+    scopeTitle: "Sign in again to see steps",
+    scopeBody:
+      "Your current sign-in doesn't include agent work, so the steps of this reply can't be read. Signing in again renews it and brings you back here.",
+    offTitle: "Steps aren't available",
+    offBody:
+      "Agent work isn't turned on for this workspace, or this Dewee server doesn't offer it yet, so the steps of this reply can't be shown.",
+    uncheckedTitle: "Couldn't check whether steps are available",
+    uncheckedBody: "Dewee didn't answer. Check your connection, then try again.",
+    tryAgain: "Try again",
+    idRun: "Run",
+  },
+  vi: {
+    viewSteps: "Xem các bước",
+    title: "Các bước của câu trả lời này",
+    intro: "Những gì agent đã làm cho câu trả lời này, theo ghi nhận của Dewee. Kết quả công cụ và nội dung tin nhắn không hiển thị ở đây.",
+    close: "Đóng các bước ({key})",
+    emptyTitle: "Chưa có bước nào",
+    empty:
+      "Đến lúc này Dewee mới ghi nhận lúc bắt đầu và kết thúc của câu trả lời này. Các bước được lưu ngay sau câu trả lời nên có thể vẫn đang được gửi về.",
+    unreadable: "Dewee đã phản hồi, nhưng không đọc được bước nào trong số các bước được gửi về.",
+    notFoundTitle: "Chưa có bước nào để hiển thị",
+    notFoundBody:
+      "Dewee chưa có bước nào được ghi nhận cho câu trả lời này mà bạn có thể xem. Có thể các bước vẫn đang được lưu, hãy kiểm tra lại sau giây lát.",
+    checkAgain: "Kiểm tra lại",
+    scopeTitle: "Đăng nhập lại để xem các bước",
+    scopeBody:
+      "Lần đăng nhập hiện tại chưa bao gồm công việc của agent, nên chưa đọc được các bước của câu trả lời này. Đăng nhập lại sẽ làm mới quyền và đưa bạn quay lại đây.",
+    offTitle: "Không xem được các bước",
+    offBody:
+      "Công việc của agent chưa được bật trong không gian làm việc này, hoặc máy chủ Dewee này chưa hỗ trợ, nên không hiển thị được các bước của câu trả lời này.",
+    uncheckedTitle: "Không kiểm tra được các bước có sẵn hay không",
+    uncheckedBody: "Dewee không phản hồi. Hãy kiểm tra kết nối rồi thử lại.",
+    tryAgain: "Thử lại",
+    idRun: "Lượt chạy",
+  },
+});
+
+/** Formatted message text: code blocks and task lists. */
+export const markdownMessages = defineMessages({
+  en: {
+    code: "Code",
+    codeIn: "{lang} code",
+    copy: "Copy",
+    copied: "Copied",
+    copyFailed: "Couldn't copy",
+    taskDone: "Done:",
+    taskOpen: "Not done:",
+    fileOpen: "Open {label}",
+    fileOpening: "Opening file…",
+    fileDenied: "You don't have access to this file.",
+    fileGone: "This file is no longer available.",
+    fileTooLarge: "This file is too large to open here.",
+    fileOff: "Opening files from chat isn't available in this workspace yet.",
+    fileOffline: "Can't reach Dewee. Check your connection and try again.",
+    fileRateLimited: "Too many files opened at once. Try again in a moment.",
+    fileRevealed: "Saved {name}. It's shown in its folder because Dewee doesn't open this type of file directly.",
+    fileRevealedUnmarked:
+      "Saved {name} and showed it in its folder, but this device couldn't mark it as downloaded from the internet, so your system may not check it before it opens. Open it only if you trust it.",
+    fileNotSaved: "Dewee couldn't save or show this file on this device. Check that there's free space, then open the link again.",
+    fileUnexpected: "Dewee got something other than a file for this link, so nothing was opened.",
+    fileOtherWorkspace: "This file is from a workspace you've switched away from. Switch back to it to open the file.",
+    fileInvalid: "Dewee can't open this link.",
+    fileTryAgain: "Try again",
+    deliveredFiles: "Files from the agent",
+  },
+  vi: {
+    code: "Mã",
+    codeIn: "Mã {lang}",
+    copy: "Sao chép",
+    copied: "Đã sao chép",
+    copyFailed: "Không sao chép được",
+    taskDone: "Đã xong:",
+    taskOpen: "Chưa xong:",
+    fileOpen: "Mở {label}",
+    fileOpening: "Đang mở tệp…",
+    fileDenied: "Bạn không có quyền mở tệp này.",
+    fileGone: "Tệp này không còn nữa.",
+    fileTooLarge: "Tệp quá lớn để mở ở đây.",
+    fileOff: "Không gian làm việc này chưa hỗ trợ mở tệp từ cuộc trò chuyện.",
+    fileOffline: "Không kết nối được Dewee. Kiểm tra kết nối rồi thử lại.",
+    fileRateLimited: "Bạn mở quá nhiều tệp cùng lúc. Thử lại sau giây lát.",
+    fileRevealed: "Đã lưu {name}. Tệp được hiển thị trong thư mục vì Dewee không mở trực tiếp loại tệp này.",
+    fileRevealedUnmarked:
+      "Đã lưu {name} và hiển thị trong thư mục, nhưng thiết bị này không đánh dấu được tệp là tải về từ internet, nên hệ thống có thể không kiểm tra tệp trước khi mở. Chỉ mở tệp nếu bạn tin tưởng nó.",
+    fileNotSaved: "Dewee không lưu hoặc hiển thị được tệp này trên thiết bị. Kiểm tra dung lượng trống rồi mở lại liên kết.",
+    fileUnexpected: "Liên kết này không trả về tệp, nên Dewee không mở gì cả.",
+    fileOtherWorkspace: "Tệp này thuộc không gian làm việc bạn vừa chuyển đi. Hãy chuyển lại để mở tệp.",
+    fileInvalid: "Dewee không mở được liên kết này.",
+    fileTryAgain: "Thử lại",
+    deliveredFiles: "Tệp từ agent",
   },
 });

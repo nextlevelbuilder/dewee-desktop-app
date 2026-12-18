@@ -37,12 +37,17 @@ describe("Consent copy", () => {
 
 describe("Devices", () => {
   it("lists demo devices read-only and shows the consent prompt only as a marked specimen", async () => {
-    setup(Devices);
+    setup(Devices, { capabilities: { "device-grants": "demo" } });
     expect(await screen.findByText("1 active grant")).toBeTruthy();
     expect(screen.getByText("offline")).toBeTruthy();
     expect(screen.getByText("limited")).toBeTruthy();
     for (const b of screen.getAllByRole("button", { name: "Enrol this device" })) expect(isOff(b)).toBe(true);
-    for (const b of screen.getAllByRole("button", { name: /^Grants for / })) expect(isOff(b)).toBe(true);
+    // Each device's Grants button moves focus to its group once the grants section lists it.
+    const heading = await screen.findByRole("heading", { level: 3, name: "Duy’s MacBook" });
+    const grants = screen.getByRole("button", { name: "Grants for Duy’s MacBook" });
+    expect(isOff(grants)).toBe(false);
+    fireEvent.click(grants);
+    expect(document.activeElement).toBe(heading);
     const specimen = screen.getByRole("region", { name: "Permission request preview" });
     expect(within(specimen).getByText("Preview · not the real prompt")).toBeTruthy();
     expect(within(specimen).queryByText(/Dewee · on this computer/)).toBeNull();
@@ -330,7 +335,8 @@ describe("Devices", () => {
     expect(await screen.findByText("Front desk")).toBeTruthy();
     expect(screen.queryByText("Couldn’t load your devices")).toBeNull();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-    expect(request).toHaveBeenCalledTimes(3);
+    // The grants read follows the device list; this transport has none to serve.
+    expect(request.mock.calls.filter(([method]) => method === "browser.device.list")).toHaveLength(3);
   });
 
   it("does not retry an unavailable server that says retrying will not help", async () => {

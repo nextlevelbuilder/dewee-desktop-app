@@ -1,21 +1,27 @@
-import { formatTime } from "@dewee/core";
+import { formatTime, isRunId, withoutFileTokens } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
+import { useServerOrigin } from "../start/sign-in-adapter";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
-import { MarkdownText } from "./markdown-text";
-import { clientReasonMessages, convMessages } from "./messages";
+import { MarkdownText, useAgentFilesOn } from "./markdown-text";
+import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
+import { SentFileChips, sentFiles } from "./sent-files";
 import type { Author, ChatMessage } from "./types";
-import { splitMentions } from "./ui-helpers";
 import { WidgetView } from "./widgets/widget-view";
 
 export interface MessageHandlers {
   onRetry?(id: string): void;
   onDiscard?(id: string): void;
   onOpenThread?(threadId: string): void;
+  /**
+   * Opens the steps of the run that wrote an agent reply; absent where they cannot be read.
+   * `opener` is the pressed control, where focus returns (a tap does not focus it everywhere).
+   */
+  onViewSteps?(runId: string, opener?: HTMLElement): void;
 }
 
 /** Stable person hue so the same colleague keeps the same avatar colour. */
@@ -31,23 +37,6 @@ export function AuthorAvatar({ author, small, name }: { author: Author; small?: 
   if (author.kind === "agent") return <Avatar name={shown} kind="agent" small={small} />;
   if (author.kind === "me") return <Avatar name={shown} small={small} />;
   return <Avatar name={shown} hue={hue(shown)} small={small} />;
-}
-
-export function MessageText({ text, names, small }: { text: string; names: string[]; small?: boolean }) {
-  return (
-    <p className={small ? "s13" : undefined} style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-      {splitMentions(text, names).map((part, i) =>
-        part.mention ? (
-          // biome-ignore lint/suspicious/noArrayIndexKey: text segments are positional and immutable
-          <span key={i} style={{ color: "var(--accent-ink)", fontWeight: 500 }}>
-            {part.text}
-          </span>
-        ) : (
-          part.text
-        ),
-      )}
-    </p>
-  );
 }
 
 /** Why the server refused a message, in the app's words: never the server's own. */
@@ -68,6 +57,37 @@ const SHARED_KIND = {
   audio: "sharedAudio",
   document: "sharedDocument",
 } as const;
+
+/** Where a path in text ends: its end, whitespace, a closing mark, a query, or sentence punctuation. */
+const PATH_END = /^(?:$|[\s)"'<>`*\]?#]|[.,;:!]+(?:$|\s))/;
+
+/** What may not come right before a bare path the text turns into a file link (`markdown-text`'s own rule). */
+const PATH_START_BLOCKED = /[\p{L}\p{N}._~:/@%\\-]/u;
+
+/**
+ * Whether the text shows `path` as a file link of its own: a link's target (relative, or on exactly
+ * the signed-in server's origin `server`), or the whole bare path
+ * outside code (not a longer path it begins, nor the end of an absolute URL). Code shows a path as
+ * text, so a path only there still needs its own control.
+ */
+function linksPath(text: string, path: string, server: string | null): boolean {
+  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/(`+)[\s\S]*?\1/g, " ");
+  if (prose.includes(`](${path})`) || (server && prose.includes(`](${server}${path})`))) return true;
+  for (let i = prose.indexOf(path); i >= 0; i = prose.indexOf(path, i + 1)) {
+    if (PATH_START_BLOCKED.test(prose[i - 1] ?? "")) continue;
+    if (PATH_END.test(prose.slice(i + path.length, i + path.length + 8))) return true;
+  }
+  return false;
+}
+
+/**
+ * The files an agent's message delivered that open by their path, less those its text already
+ * links (shown once, where the text puts them).
+ */
+function deliveredFiles(m: ChatMessage, server: string | null): { path: string; name: string }[] {
+  const text = withoutFileTokens(m.text);
+  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path, server) ? [{ path: a.path, name: a.name }] : []));
+}
 
 /** The names of the files a message carried, as sent or as history lists them. */
 function messageFiles(m: ChatMessage): string[] {
@@ -156,7 +176,16 @@ export const MessageItem = memo(function MessageItem({
   handlers: MessageHandlers;
 }) {
   const t = useT(convMessages);
-  const files = messageFiles(m);
+  const ts = useT(runStepsMessages);
+  const whoId = useId();
+  const fromAgent = m.author.kind === "agent";
+  // A person's files are display-only chips, each file once, whether history or this device lists it.
+  const files = fromAgent ? [] : sentFiles(m);
+  // An agent's delivered files open where its file links do; any other file stays a named card.
+  const canOpen = useAgentFilesOn(fromAgent);
+  const server = useServerOrigin();
+  const delivered = canOpen ? deliveredFiles(m, server) : [];
+  const cards = fromAgent ? (m.attachments ?? []).filter((a) => !(canOpen && a.path)) : [];
   const locale = useLocale();
   const name =
     m.author.name ||
@@ -179,26 +208,16 @@ export const MessageItem = memo(function MessageItem({
         <AuthorAvatar author={m.author} name={name} small={compact} />
       )}
       <div className="grow" style={{ minWidth: 0 }}>
-        <div className={continued ? "who sr" : "who"}>
+        <div id={whoId} className={continued ? "who sr" : "who"}>
           <b>{name}</b> {m.author.kind === "agent" && <span className="tag">{t("agentTag")}</span>} <span className="muted">{meta}</span>
         </div>
-        {m.text &&
-          (m.author.kind === "agent" ? (
-            <MarkdownText text={m.text} names={names} small={compact} />
-          ) : (
-            <MessageText text={m.text} names={names} small={compact} />
-          ))}
-        {files.length > 0 && (
-          <ul className="cv-sent-files small muted" aria-label={t("attachedFiles")}>
-            {files.map((name, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
-              <li key={i}>{name}</li>
-            ))}
-          </ul>
+        {(m.text || delivered.length > 0) && (
+          <MarkdownText text={m.text} names={names} small={compact} fromAgent={fromAgent} files={delivered} />
         )}
-        {m.attachments && m.attachments.length > 0 && (
+        <SentFileChips files={files} />
+        {cards.length > 0 && (
           <ul className="cv-shared row wrap small" aria-label={t("sharedFiles")}>
-            {m.attachments.map((a, i) => (
+            {cards.map((a, i) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: attachments are positional and immutable
               <li key={i} className="cv-shared-file" title={t("sharedNoPreview")}>
                 <b>{t(SHARED_KIND[a.kind])}</b>
@@ -228,6 +247,18 @@ export const MessageItem = memo(function MessageItem({
             </div>
           ))}
         {footer && <div className="small muted">{footer}</div>}
+        {m.author.kind === "agent" && handlers.onViewSteps && isRunId(m.runId) && (
+          <button
+            type="button"
+            className="btn-g small cv-msg-act"
+            style={{ marginTop: 4 }}
+            // Every reply's button reads "View steps": its author and time tell them apart.
+            aria-describedby={whoId}
+            onClick={(e) => m.runId && handlers.onViewSteps?.(m.runId, e.currentTarget)}
+          >
+            {ts("viewSteps")}
+          </button>
+        )}
         <Delivery m={m} handlers={handlers} />
       </div>
     </li>

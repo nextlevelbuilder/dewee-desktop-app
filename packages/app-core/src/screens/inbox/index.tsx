@@ -1,9 +1,11 @@
+import { WORK_LIST_LIMIT } from "@dewee/core";
 import { Button, Dialog, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
+import { useActionableApprovals } from "../../features/work/clock";
 import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
@@ -19,6 +21,7 @@ import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
+import { RecentlyDecided } from "./recently-decided";
 import { conversationReturnPath } from "./return-route";
 
 type Tab = "needs-me" | "waiting" | "done";
@@ -38,7 +41,13 @@ export default function InboxScreen() {
   const samples = useSamples("inbox", loadSamples);
   const approvalsOn = canQuery(useAvailability("approvals"));
   const tasksOn = canQuery(useAvailability("tasks"));
-  const approvals = useApprovals(approvalsOn);
+  // Read again while the Inbox is visible and when it becomes visible again, so the list and its
+  // count follow the server: a withdrawn request leaves and a new one appears without a reload.
+  const approvals = useApprovals(approvalsOn, { live: true });
+  // Needs me lists and counts only the requests that can still be decided. A request that ran
+  // out of time leaves the list, as the detail promises; a review link to it still opens it, from
+  // the full list, to say it expired.
+  const actionable = useActionableApprovals(approvals.data);
   const tasks = useNativeTasks(tasksOn);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
@@ -59,7 +68,7 @@ export default function InboxScreen() {
   const foreign = stamp !== undefined && stamp !== scope;
   const rawReview = params.get("review");
   const reviewId = signedIn && !foreign ? rawReview : null;
-  const reviewKnown = rawReview !== null && approvals.isSuccess && approvals.data.some((a) => a.id === rawReview);
+  const reviewKnown = rawReview !== null && approvals.isSuccess && !!approvals.data?.some((a) => a.id === rawReview);
   // The conversation whose approval card opened this review. Anything that is not a safe
   // conversation route falls back to the plain inbox.
   const from = owned ? conversationReturnPath(params.get("from")) : null;
@@ -116,10 +125,20 @@ export default function InboxScreen() {
     ask(reviewId, restart);
   }, [reviewId, canRead, ask]);
   const timedOut = reviewId !== null && asked?.id === reviewId && asked.timedOut;
+  // The opening a fresh read has answered. The list is read again while the Inbox is open, and
+  // such a later read neither reopens the wait nor closes what the answer opened or explained.
+  const answered = useRef<typeof asked>(null);
+  const isAnswered = asked !== null && answered.current === asked;
   const freshReview =
-    reviewId !== null && asked?.id === reviewId && !asked.timedOut && approvals.isSuccess && !approvals.isFetching && reads > asked.reads
+    reviewId !== null &&
+    asked?.id === reviewId &&
+    !asked.timedOut &&
+    (isAnswered || (approvals.isSuccess && !approvals.isFetching && reads > asked.reads))
       ? reviewId
       : null;
+  useEffect(() => {
+    if (freshReview !== null && asked?.id === freshReview) answered.current = asked;
+  }, [freshReview, asked]);
   // While that read runs, or waits for the connection, say so rather than showing nothing.
   // Once the review shows, a later refetch is the dialog's business, not a wait.
   const reviewRead =
@@ -217,7 +236,7 @@ export default function InboxScreen() {
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
-  const needsCount = (approvals.data?.length ?? 0) + split.needsMe.length + extra;
+  const needsCount = actionable.length + split.needsMe.length + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   // A source whose failure is held on screen during a retry is failed, not loading.
   const approvalsLoading = approvalsOn && approvals.isPending && !approvalsShown.failed;
@@ -285,6 +304,11 @@ export default function InboxScreen() {
         <p className="sub" style={{ margin: "-4px 0 0" }}>
           {t("note")}
         </p>
+        {(approvals.more || tasks.more) && (
+          <p className="small muted" style={{ margin: 0 }}>
+            {tw("listCapped", { n: WORK_LIST_LIMIT })}
+          </p>
+        )}
         {/* Always mounted, so screen readers announce the line when it appears; out of the flow while empty.
             While a person's Try again runs, its busy button says so instead. */}
         <p
@@ -330,7 +354,7 @@ export default function InboxScreen() {
                   next={<ChatLink />}
                 />
               ) : (
-                approvals.data?.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
+                actionable.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
               {tasksLoading ? (
                 <Skeleton lines={2} />
@@ -365,6 +389,8 @@ export default function InboxScreen() {
               samples={samples}
             />
           )}
+          {/* The person's own requests that someone decided, or that ran out of time. */}
+          {tab === "waiting" && <RecentlyDecided />}
         </div>
       </section>
       <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />

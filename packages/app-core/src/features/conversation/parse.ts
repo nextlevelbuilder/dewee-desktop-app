@@ -181,9 +181,8 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
     if (role !== "user" && role !== "assistant") return; // system/tool frames are not conversation
     const widget = parseWidget(raw.widget) ?? undefined;
     const text = contentText(raw.content);
-    const attachments = Array.isArray(raw.attachments)
-      ? historyAttachments(raw.attachments.map((a) => (isRec(a) ? { kind: a.kind, mime_type: a.mimeType, path: a.name } : a)))
-      : [];
+    // Checked again here: only an agent's turn keeps the paths of the files it delivered.
+    const attachments = historyAttachments(raw.attachments, role === "assistant");
     if (!text && !widget && !attachments.length) return;
     const t = isRec(raw.thread) ? raw.thread : undefined;
     out.push({

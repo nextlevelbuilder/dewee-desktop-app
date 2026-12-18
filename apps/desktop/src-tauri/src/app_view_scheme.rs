@@ -1,28 +1,31 @@
 //! The `dewee-app` scheme: the separate content origin mini-app views run in.
 //!
-//! The main window's page never renders a view itself. It frames the shared sandbox
-//! proxy (`contracts/app-view/proxy.html`) served here, from its own origin and under its
-//! own header policy, and the proxy renders the view in an inner sandboxed frame. The
-//! view inherits the proxy's policy, not the host page's, and the host page's
-//! `frame-src` names this scheme and nothing else (Windows only, `tauri.windows.conf.json`).
-//! What this origin answers follows `contracts/app-view/README.md`.
+//! No page of the main window renders a view, or frames one: the main window's `frame-src`
+//! is `'none'` on every platform. Views render in the mini-app view window
+//! (`app_view_window.rs`), a separate WebView2 environment whose network goes through a
+//! deny-all egress proxy, because a content policy cannot govern WebRTC, preconnect or the
+//! connection a refused navigation opens (#158). That window's trusted top document, on
+//! its own `dewee-app-host` origin (`serve_host`), frames the shared sandbox proxy
+//! (`contracts/app-view/proxy.html`) served here, from its own origin and under its own
+//! header policy, and the proxy renders the view in an inner sandboxed frame. The view
+//! inherits the proxy's policy. What this origin answers follows
+//! `contracts/app-view/README.md`; it answers the view window's webview alone.
 //!
-//! Windows is enabled first. On macOS and Linux the host keeps `frame-src 'none'`, every
-//! request here answers 404 and `app_view_origin` reports no origin, so the panel shows
-//! its "off" notice there.
+//! Windows is enabled first. On macOS and Linux every request here answers 404 and
+//! `app_view_origin` reports no origin, so the panel shows its "off" notice there.
 //!
-//! Tauri (2.13, `Webview::is_local_url`) counts every registered custom scheme, this one
-//! included, as a local origin for its command ACL, and offers no way to exclude one: a
-//! document served here as a top-level page would hold the window's commands, which is why
-//! `guard` exists. On Windows wry also injects the init scripts, invoke key included, into
-//! every frame. Neither frame reaches a command only because of two outside behaviours,
-//! and both must keep holding:
+//! Tauri (2.13, `Webview::is_local_url`) counts every registered custom scheme as a local
+//! origin for its command ACL, and offers no way to exclude one: a document served here as
+//! a top-level page would hold that webview's commands, which is why `guard` exists. The
+//! view window's webview is granted one command (`app_view_reply`) and its top document
+//! is the only page that may call it. On Windows wry also injects the init scripts, invoke
+//! key included, into every frame. Neither the proxy nor the view reaches a command only
+//! because of two outside behaviours, and both must keep holding:
 //! - The proxy's policy never admits `http://ipc.localhost` (`connect-src 'none'`), so the
 //!   custom-protocol IPC is refused before it is sent.
 //! - A frame's `chrome.webview.postMessage` stays unhandled: wry listens only on the
 //!   window's own `WebMessageReceived`, and WebView2 delivers a subframe's messages to
-//!   that frame's event. A wry or WebView2 change that routes them to the window would
-//!   give the proxy's origin the main window's commands.
+//!   that frame's event.
 //!
 //! The desktop escape test (`tests/e2e/desktop-escape`) checks both, with a positive
 //! control, on every desktop change and weekly against the current WebView2.
@@ -37,11 +40,14 @@ pub const SCHEME: &str = "dewee-app";
 /// The host the scheme is served on where WebViews map custom schemes to `http(s)`.
 const VIEW_HOST: &str = "dewee-app.localhost";
 
-/// The only webview whose requests are answered.
-const MAIN_WEBVIEW: &str = "main";
+/// The only webview whose requests are answered: the mini-app view window's.
+const VIEW_WEBVIEW: &str = crate::app_view_window::LABEL;
 
-/// Where the main window's own page is served from in bundled builds on Windows.
-const WINDOWS_HOST_ORIGIN: &str = "http://tauri.localhost";
+/// The origin of the page that frames the proxy: the view window's top document.
+const HOST_ORIGIN: &str = crate::app_view_window::HOST_ORIGIN;
+
+/// The host name the view window's top document is served on (`dewee-app-host` scheme).
+const HOST_PAGE_HOST: &str = "dewee-app-host.localhost";
 
 /// The shared proxy document, the same bytes every host serves.
 const PROXY_TEMPLATE: &str = include_str!("../../../../contracts/app-view/proxy.html");
@@ -52,8 +58,8 @@ const HOST_PLACEHOLDER: &str = "__DEWEE_APP_VIEW_HOST_ORIGIN__";
 /// The view's content policy, without `frame-ancestors` (`APP_VIEW_CSP` in `@dewee/core`).
 /// Inline script and style and `data:` images, media and fonts only; no fetches,
 /// subresource loads, frames, workers, plugins, base URL or form targets. Content policy
-/// does not govern WebRTC or `<link rel=preconnect>`, so those still reach the network
-/// (tracked in #158). `frame-src 'none'` is what keeps the view
+/// does not govern WebRTC or `<link rel=preconnect>`; the view window's environment closes
+/// those (`app_view_window.rs`, #158). `frame-src 'none'` is what keeps the view
 /// from navigating its own frame: that navigation is checked against the proxy's policy,
 /// as the view's parent.
 const VIEW_POLICY: [&str; 14] = [
@@ -79,9 +85,9 @@ const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), paym
 /// The policy of everything but the proxy: nothing loads and nothing may frame it.
 const REFUSED_POLICY: &str = "default-src 'none'; frame-ancestors 'none'";
 
-/// The origin views are served from, on platforms where they are enabled.
+/// The origin views are served from, on platforms where the view window can open.
 pub fn origin() -> Option<&'static str> {
-    if cfg!(windows) {
+    if crate::app_view_window::available() {
         Some("http://dewee-app.localhost")
     } else {
         None
@@ -204,16 +210,6 @@ fn proxy_document(host_origin: &str) -> Option<String> {
     Some(PROXY_TEMPLATE.replacen(HOST_PLACEHOLDER, host_origin, 1))
 }
 
-/// The origin of the page that frames the proxy: the dev server in development, the
-/// bundled assets otherwise.
-fn host_origin<R: Runtime>(ctx: &UriSchemeContext<'_, R>) -> Option<String> {
-    if tauri::is_dev() {
-        let dev = ctx.app_handle().config().build.dev_url.as_ref()?;
-        return Some(dev.origin().ascii_serialization());
-    }
-    cfg!(windows).then(|| WINDOWS_HOST_ORIGIN.to_string())
-}
-
 /// Whether `url` is on this scheme, in either form the WebViews use: `http(s)://dewee-app.localhost`
 /// on Windows and `dewee-app://` elsewhere. Hosts are compared after URL parsing, which
 /// lowercases them; a trailing dot is ignored.
@@ -252,13 +248,18 @@ fn is_app_url(url: &Url, dev: Option<&Url>) -> bool {
 /// send through `open_external` or a redirect never replaces the app, and its unsent work
 /// with it. The app-view scheme is refused too: Tauri counts a registered scheme as a local
 /// origin, so a top-level document served there would hold the window's commands; it is
-/// only ever meant to be framed. On Windows the hook sees top-level navigations only
+/// only ever meant to be framed. The mini-app view window may show its own top document
+/// and nothing else (`app_view_window::navigation_allowed`), and no other window may show
+/// that document. On Windows the hook sees top-level navigations only
 /// (WebView2 `NavigationStarting`), so frame loads are untouched. On macOS and Linux, where
 /// views are off and `frame-src` is `'none'`, wry's hook may also see frame navigations;
 /// enabling views there needs a frame-aware guard and its own evidence.
 pub fn guard<R: Runtime>() -> TauriPlugin<R> {
     tauri::plugin::Builder::new("app-view-guard")
         .on_navigation(|webview, url| {
+            if webview.label() == VIEW_WEBVIEW {
+                return crate::app_view_window::navigation_allowed(url);
+            }
             let dev = if tauri::is_dev() {
                 webview.app_handle().config().build.dev_url.clone()
             } else {
@@ -274,10 +275,56 @@ pub fn serve<R: Runtime>(
     ctx: UriSchemeContext<'_, R>,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
-    match host_origin(&ctx) {
-        Some(host) => respond(ctx.webview_label(), &request, &host),
-        None => refused(request.method(), StatusCode::NOT_FOUND),
+    respond(ctx.webview_label(), &request, HOST_ORIGIN)
+}
+
+/// The handler of the view window's top document (`app_view_window::HOST_SCHEME`),
+/// registered in `lib.rs`.
+pub fn serve_host<R: Runtime>(
+    ctx: UriSchemeContext<'_, R>,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
+    respond_host(ctx.webview_label(), &request)
+}
+
+/// `GET` or `HEAD` of `/` on `http://dewee-app-host.localhost` from the view window's
+/// webview gets its top document, under a policy that runs only that document's script;
+/// everything else is refused like this scheme's other paths.
+pub fn respond_host(webview: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let method = request.method();
+    let uri = request.uri();
+    let ours = match (uri.scheme_str(), uri.host()) {
+        (Some(scheme), Some(host)) => {
+            (scheme.eq_ignore_ascii_case(crate::app_view_window::HOST_SCHEME)
+                && host.eq_ignore_ascii_case("localhost"))
+                || (scheme.eq_ignore_ascii_case("http")
+                    && host.eq_ignore_ascii_case(HOST_PAGE_HOST))
+        }
+        _ => false,
+    };
+    if origin().is_none()
+        || webview != VIEW_WEBVIEW
+        || !ours
+        || uri.port().is_some()
+        || uri.path() != "/"
+    {
+        return refused(method, StatusCode::NOT_FOUND);
     }
+    if method != Method::GET && method != Method::HEAD {
+        return refused(method, StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let (page, page_policy) = crate::app_view_window::host_page();
+    let body = if method == Method::HEAD {
+        Vec::new()
+    } else {
+        page.into_bytes()
+    };
+    with_headers(Response::builder().status(StatusCode::OK))
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, page_policy)
+        .header("permissions-policy", PERMISSIONS_POLICY)
+        .body(body)
+        .unwrap_or_else(|_| refused(method, StatusCode::NOT_FOUND))
 }
 
 /// Whether `uri` names this origin exactly, with no port. wry hands every URI that starts
@@ -293,14 +340,14 @@ fn is_proxy_uri(uri: &tauri::http::Uri) -> bool {
     ours && uri.port().is_none()
 }
 
-/// `GET` or `HEAD` of `/` on this exact origin from the main webview gets the proxy; any
+/// `GET` or `HEAD` of `/` on this exact origin from the view window's webview gets the proxy; any
 /// other method there gets 405 and everything else 404, so this origin serves no app code,
 /// API or asset. The query is not part of the path.
 pub fn respond(webview: &str, request: &Request<Vec<u8>>, host_origin: &str) -> Response<Vec<u8>> {
     let method = request.method();
     let uri = request.uri();
     let document =
-        (origin().is_some() && webview == MAIN_WEBVIEW && is_proxy_uri(uri) && uri.path() == "/")
+        (origin().is_some() && webview == VIEW_WEBVIEW && is_proxy_uri(uri) && uri.path() == "/")
             .then(|| proxy_document(host_origin))
             .flatten();
     let Some(document) = document else {
@@ -375,7 +422,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    const HOST: &str = "http://tauri.localhost";
+    const HOST: &str = "http://dewee-app-host.localhost";
 
     /// The shared test vectors every host that serves the proxy checks itself against.
     fn vectors() -> Value {
@@ -429,13 +476,18 @@ mod tests {
         assert_eq!(PROXY_TEMPLATE.matches(HOST_PLACEHOLDER).count(), 1);
         let document = proxy_document(HOST).unwrap();
         assert!(!document.contains(HOST_PLACEHOLDER));
-        assert_eq!(document.matches("\"http://tauri.localhost\"").count(), 1);
+        assert_eq!(
+            document
+                .matches("\"http://dewee-app-host.localhost\"")
+                .count(),
+            1
+        );
         // Never filled with something that is not one exact origin.
         for bad in [
             "",
             "null",
             "*",
-            "http://tauri.localhost/",
+            "http://dewee-app-host.localhost/",
             "https://a.example\"; x",
         ] {
             assert!(proxy_document(bad).is_none(), "{bad:?}");
@@ -450,7 +502,7 @@ mod tests {
             .unwrap()
             .iter()
             .find(|case| case["frameAncestors"] == HOST)
-            .expect("the vectors cover the Windows host origin")
+            .expect("the vectors cover the view window's host origin")
             .clone();
         // As wry hands it over (`dewee-app://localhost/`), and in the form the page asked for.
         for uri in [
@@ -459,7 +511,7 @@ mod tests {
             "DEWEE-APP://LOCALHOST/",
             "http://dewee-app.localhost/",
         ] {
-            let response = respond("main", &get(uri), HOST);
+            let response = respond(VIEW_WEBVIEW, &get(uri), HOST);
             assert_eq!(response.status(), StatusCode::OK, "{uri}");
             assert_eq!(
                 header(&response, "content-type"),
@@ -484,7 +536,7 @@ mod tests {
             );
         }
         let head = respond(
-            "main",
+            VIEW_WEBVIEW,
             &request(Method::HEAD, "dewee-app://localhost/"),
             HOST,
         );
@@ -501,7 +553,7 @@ mod tests {
     fn answers_405_to_other_methods_on_the_proxy() {
         for method in [Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS] {
             let response = respond(
-                "main",
+                VIEW_WEBVIEW,
                 &request(method.clone(), "dewee-app://localhost/"),
                 HOST,
             );
@@ -522,24 +574,26 @@ mod tests {
     #[test]
     fn answers_404_to_anything_else() {
         let cases = [
-            ("main", get("dewee-app://localhost/index.html")),
+            (VIEW_WEBVIEW, get("dewee-app://localhost/index.html")),
             // Other hosts and ports that wry routes here: `http://dewee-app.example/`
             // arrives as `dewee-app://example/`.
-            ("main", get("dewee-app://example/")),
-            ("main", get("dewee-app://localhost:8080/")),
-            ("main", get("dewee-app://localhost.example/")),
-            ("main", get("http://dewee-app.localhost:8080/")),
-            ("main", get("http://dewee-app.example/")),
-            ("main", get("https://dewee-app.localhost/")),
-            ("main", get("http://localhost/")),
-            ("main", request(Method::POST, "dewee-app://example/")),
-            ("main", get("http://dewee-app.localhost/bff")),
-            ("main", get("http://dewee-app.localhost//")),
+            (VIEW_WEBVIEW, get("dewee-app://example/")),
+            (VIEW_WEBVIEW, get("dewee-app://localhost:8080/")),
+            (VIEW_WEBVIEW, get("dewee-app://localhost.example/")),
+            (VIEW_WEBVIEW, get("http://dewee-app.localhost:8080/")),
+            (VIEW_WEBVIEW, get("http://dewee-app.example/")),
+            (VIEW_WEBVIEW, get("https://dewee-app.localhost/")),
+            (VIEW_WEBVIEW, get("http://localhost/")),
+            (VIEW_WEBVIEW, request(Method::POST, "dewee-app://example/")),
+            (VIEW_WEBVIEW, get("http://dewee-app.localhost/bff")),
+            (VIEW_WEBVIEW, get("http://dewee-app.localhost//")),
             (
-                "main",
+                VIEW_WEBVIEW,
                 request(Method::POST, "http://dewee-app.localhost/x"),
             ),
             ("other", get("http://dewee-app.localhost/")),
+            // The main window never gets the proxy: it frames nothing.
+            ("main", get("http://dewee-app.localhost/")),
             (
                 "other",
                 request(Method::POST, "http://dewee-app.localhost/"),
@@ -568,13 +622,13 @@ mod tests {
         }
         // A host origin that is not one exact origin serves nothing.
         let response = respond(
-            "main",
+            VIEW_WEBVIEW,
             &get("http://dewee-app.localhost/"),
             "http://tauri.localhost/",
         );
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let head = respond(
-            "main",
+            VIEW_WEBVIEW,
             &request(Method::HEAD, "http://dewee-app.localhost/x"),
             HOST,
         );
@@ -668,7 +722,7 @@ mod tests {
     #[test]
     fn stays_off_outside_windows() {
         assert_eq!(app_view_origin(), None);
-        let response = respond("main", &get("dewee-app://localhost/"), HOST);
+        let response = respond(VIEW_WEBVIEW, &get("dewee-app://localhost/"), HOST);
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
@@ -692,26 +746,77 @@ mod tests {
             .to_string()
     }
 
+    /// No page of the main window frames anything, on any platform: views render in the
+    /// mini-app view window only (`app_view_window.rs`, #158).
     #[test]
-    fn the_windows_host_policy_differs_only_in_frame_src() {
+    fn the_main_window_frames_nothing() {
         let base = directives(&csp(include_str!("../tauri.conf.json")));
-        let windows_config: Value =
-            serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
-        // The override touches the content policy and nothing else.
-        assert_eq!(
-            windows_config,
-            serde_json::json!({ "app": { "security": { "csp": windows_config["app"]["security"]["csp"] } } })
-        );
-        let windows = directives(&csp(include_str!("../tauri.windows.conf.json")));
         assert_eq!(base["frame-src"], "'none'");
-        assert_eq!(windows["frame-src"], "http://dewee-app.localhost");
-        let without = |mut d: BTreeMap<String, String>| {
-            d.remove("frame-src");
-            d
-        };
-        assert_eq!(without(base), without(windows));
+        for path in config_files() {
+            let text = std::fs::read_to_string(&path).unwrap().to_ascii_lowercase();
+            assert!(
+                !text.contains("frame-src") || path.ends_with("tauri.conf.json"),
+                "{} changes the main window's frame-src",
+                path.display()
+            );
+            assert!(
+                !text.contains("dewee-app"),
+                "{} names the view scheme",
+                path.display()
+            );
+        }
         if let Some(origin) = origin() {
             assert_eq!(origin, "http://dewee-app.localhost");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn serves_the_view_window_its_top_document_only() {
+        use crate::app_view_window::host_page;
+        let (page, page_policy) = host_page();
+        for uri in [
+            "dewee-app-host://localhost/",
+            "http://dewee-app-host.localhost/",
+            "http://dewee-app-host.localhost/?x=1",
+        ] {
+            let response = respond_host(VIEW_WEBVIEW, &get(uri));
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            assert_eq!(response.body().as_slice(), page.as_bytes());
+            assert_eq!(
+                header(&response, "content-security-policy"),
+                Some(page_policy.as_str())
+            );
+            assert_eq!(header(&response, "cache-control"), Some("no-store"));
+        }
+        let head = respond_host(
+            VIEW_WEBVIEW,
+            &request(Method::HEAD, "http://dewee-app-host.localhost/"),
+        );
+        assert_eq!(head.status(), StatusCode::OK);
+        assert!(head.body().is_empty());
+        assert_eq!(
+            respond_host(
+                VIEW_WEBVIEW,
+                &request(Method::POST, "http://dewee-app-host.localhost/")
+            )
+            .status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        for (webview, uri) in [
+            ("main", "http://dewee-app-host.localhost/"),
+            ("other", "http://dewee-app-host.localhost/"),
+            (VIEW_WEBVIEW, "http://dewee-app-host.localhost/x"),
+            (VIEW_WEBVIEW, "http://dewee-app-host.localhost:8080/"),
+            (VIEW_WEBVIEW, "dewee-app-host://example/"),
+            (VIEW_WEBVIEW, "http://dewee-app.localhost/"),
+        ] {
+            let response = respond_host(webview, &get(uri));
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{webview} {uri}");
+            assert_eq!(
+                header(&response, "content-security-policy"),
+                Some(REFUSED_POLICY)
+            );
         }
     }
 
@@ -767,6 +872,7 @@ mod tests {
         for wanted in [
             ".plugin(app_view_scheme::guard())",
             ".register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)",
+            ".register_uri_scheme_protocol(app_view_window::HOST_SCHEME, app_view_scheme::serve_host)",
         ] {
             assert_eq!(
                 code.iter().filter(|line| **line == wanted).count(),

@@ -22,6 +22,10 @@ use super::secret::Secret;
 pub const CLIENT_ID: &str = "dewee-desktop";
 /// Largest JSON answer accepted from the server.
 const MAX_JSON: usize = 4 * 1024 * 1024;
+/// Largest server check (`GET /api/client/v1/meta`) answer read, as the web Worker reads it.
+const MAX_META: usize = 16 * 1024;
+/// How long the server check may take, body included, as on the web Worker.
+const META_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest single server-sent event accepted during a chat stream.
 const MAX_EVENT: usize = 1024 * 1024;
 /// Bytes of a chat file handed to the connection at a time; progress moves by this much.
@@ -41,9 +45,13 @@ pub enum ApiError {
         code: String,
         message: String,
         retry_after_seconds: Option<u64>,
-        /// `details.reason` when it is one of the codes a refused file type says why with
-        /// (`MEDIA_REFUSAL_REASONS`); the server's free text is never kept.
+        /// `details.reason` when it is one of the codes a refused file type or a decision an
+        /// approval no longer takes says why with (`known_reason`); the server's free text is
+        /// never kept.
         reason: Option<String>,
+        /// `details.owner_can_reconnect` of a connected source with no usable connection
+        /// (`source_not_connected`): whether this person may reconnect it themselves.
+        owner_can_reconnect: bool,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
     /// TLS, a timeout before the status line, or a connection reset). A timeout while the
@@ -345,6 +353,51 @@ impl Api {
         }
     }
 
+    /// The server check (`GET /api/client/v1/meta`), read with no token through the origin's own
+    /// clients, so its pins apply and no redirect is followed, within `META_TIMEOUT` and
+    /// `MAX_META` bytes, under the rule the web Worker applies (`readMeta`). Its only use is the
+    /// console origin a reconnect link may be on. `Some`: a 200 JSON answer. `None`: a server
+    /// without the check (a 200 that is not JSON, such as an older server's page, or any other
+    /// answer below 500 but 408 and 429), which advertises no console origin. An error: no usable
+    /// answer (no answer, a timeout, 408, 429, 5xx, or a JSON body that is empty, too large or
+    /// cut off), an unknown outcome.
+    pub async fn meta(&self, issuer: &Issuer) -> Result<Option<Value>, ApiError> {
+        tokio::time::timeout(META_TIMEOUT, self.read_meta(issuer))
+            .await
+            .unwrap_or(Err(ApiError::Network))
+    }
+
+    async fn read_meta(&self, issuer: &Issuer) -> Result<Option<Value>, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .get(issuer.url("/api/client/v1/meta"))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(send_error)?;
+        let status = resp.status().as_u16();
+        let json = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+            });
+        if status != 200 || !json {
+            return if status >= 500 || status == 408 || status == 429 {
+                Err(ApiError::Unreadable)
+            } else {
+                Ok(None)
+            };
+        }
+        let bytes = read_limited(resp, MAX_META).await?;
+        serde_json::from_slice::<Value>(&bytes)
+            .map(Some)
+            .map_err(|_| ApiError::Unreadable)
+    }
+
     pub async fn exchange(
         &self,
         issuer: &Issuer,
@@ -458,6 +511,45 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// A `DELETE` with no body, reading the JSON answer.
+    pub async fn delete_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .delete(issuer.url(path))
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
+    /// `post_json` with an `Idempotency-Key` header, for the one route that requires one (the
+    /// connector reconnect). `key` is already checked by the caller.
+    pub async fn post_json_keyed(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        key: &str,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .header("Idempotency-Key", key)
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
     /// Upload one chat file as a form with a single `file` part, under `file`'s name and type, and read
     /// the JSON answer. The parts are slices of `bytes`, never copies. `progress` counts the
     /// bytes the connection has taken: a chunk is counted when the next one is asked for (or
@@ -499,6 +591,63 @@ impl Api {
             .await
             .map_err(send_error)?;
         json_answer(resp).await
+    }
+
+    /// Post `body` and read the file the server answers: only a 200 is a file. A redirect is
+    /// never followed (`redirect::Policy::none()`) and reads as an unexpected answer, as does
+    /// any other success; a body that breaks off reads as no answer. The bytes are counted as
+    /// they arrive: a declared length or a body past `max` stops the read and fails as the server's own `413 file_too_large` would. Uses
+    /// the upload client, whose bound fits a file of `max` bytes on a slow connection.
+    pub async fn download(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        max: usize,
+    ) -> Result<Download, ApiError> {
+        let mut resp = self
+            .clients(issuer)?
+            .upload_http
+            .post(issuer.url(path))
+            .bearer_auth(token.expose())
+            .header(reqwest::header::ACCEPT, "*/*")
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        let status = resp.status();
+        if status.is_redirection() || (status.is_success() && status != reqwest::StatusCode::OK) {
+            return Err(ApiError::Unreadable);
+        }
+        if !status.is_success() {
+            return Err(read_error(resp).await);
+        }
+        if resp.content_length().is_some_and(|len| len > max as u64) {
+            return Err(too_large());
+        }
+        let header = |name: reqwest::header::HeaderName| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let content_type = header(reqwest::header::CONTENT_TYPE);
+        let disposition = header(reqwest::header::CONTENT_DISPOSITION);
+        let mut bytes = Vec::new();
+        // A body that breaks off is a lost connection, worth trying again, not an answer of
+        // the wrong kind.
+        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
+            if bytes.len() + chunk.len() > max {
+                return Err(too_large());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(Download {
+            bytes,
+            content_type,
+            disposition,
+        })
     }
 
     /// Send a chat turn and forward each event while `keep_going` holds. An error
@@ -599,6 +748,26 @@ async fn json_answer(resp: reqwest::Response) -> Result<Value, ApiError> {
     serde_json::from_slice(&bytes).map_err(|_| ApiError::Unreadable)
 }
 
+/// A file the server answered (`Api::download`): its bytes and the type and name it gave.
+#[derive(Debug)]
+pub struct Download {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    pub disposition: Option<String>,
+}
+
+/// A file past the client's limit, refused as the server refuses one past its own.
+fn too_large() -> ApiError {
+    ApiError::Status {
+        status: 413,
+        code: "file_too_large".to_owned(),
+        message: "This file is too large to open here.".to_owned(),
+        retry_after_seconds: None,
+        reason: None,
+        owner_can_reconnect: false,
+    }
+}
+
 async fn read_limited(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, ApiError> {
     let mut out = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
@@ -638,6 +807,57 @@ const MEDIA_REFUSAL_REASONS: [&str; 5] = [
     "text_encoding_unsupported",
 ];
 
+/// The relay codes of a decision an approval no longer takes as asked (409). Keep in step with
+/// `APPROVAL_CONFLICT_CODES` in packages/core/src/work-routes.ts.
+pub const APPROVAL_CONFLICT_CODES: [&str; 2] = ["approval_conflict", "approval_expired"];
+
+/// The codes such a conflict gives as `details.reason`; any other value is dropped. Keep in step
+/// with `APPROVAL_CONFLICT_REASONS` in packages/core/src/work-routes.ts.
+/// The first four are the workflow's reasons for refusing this person's approve
+/// (`APPROVE_BLOCKED_REASONS` there).
+const APPROVAL_CONFLICT_REASONS: [&str; 13] = [
+    "requester_cannot_decide",
+    "draft_changed",
+    "optimizer_draft",
+    "invalid_scope",
+    "already_decided",
+    "command_changed",
+    "approve_not_allowed",
+    "idempotency_key_reused",
+    "confirmation_not_applicable",
+    "approval_prior_outcome_unknown",
+    "not_accepted",
+    "expired",
+    "approval_run_not_waiting",
+];
+
+/// The relay code of a connected source with no usable connection.
+pub const SOURCE_NOT_CONNECTED: &str = "source_not_connected";
+
+/// The codes `source_not_connected` gives as `details.reason`. Keep in step with
+/// `NOT_CONNECTED_REASONS` in apps/web/src/bff/bff-client.ts.
+const NOT_CONNECTED_REASONS: [&str; 6] = [
+    "not_connected",
+    "reconnect_required",
+    "account_changed",
+    "client_changed",
+    "owner_authority_lost",
+    "scope_missing",
+];
+
+/// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
+/// why an approval no longer takes a decision, or why a source is not connected), never the
+/// server's text.
+fn known_reason(code: &str, reason: &str) -> bool {
+    if code == SOURCE_NOT_CONNECTED {
+        NOT_CONNECTED_REASONS.contains(&reason)
+    } else if APPROVAL_CONFLICT_CODES.contains(&code) {
+        APPROVAL_CONFLICT_REASONS.contains(&reason)
+    } else {
+        MEDIA_REFUSAL_REASONS.contains(&reason)
+    }
+}
+
 /// The error envelope `{"error":{"code","message","retry_after_seconds"?}}`, or a
 /// code made from the status when the body is not one.
 async fn read_error(resp: reqwest::Response) -> ApiError {
@@ -649,16 +869,23 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
     match parsed {
         Some(Envelope { error }) => ApiError::Status {
             status,
-            code: error.code,
-            message: error.message,
-            retry_after_seconds: error.retry_after_seconds,
             reason: error
                 .details
                 .as_ref()
                 .and_then(|d| d.get("reason"))
                 .and_then(Value::as_str)
-                .filter(|r| MEDIA_REFUSAL_REASONS.contains(r))
+                .filter(|r| known_reason(&error.code, r))
                 .map(str::to_owned),
+            owner_can_reconnect: error.code == SOURCE_NOT_CONNECTED
+                && error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("owner_can_reconnect"))
+                    .and_then(Value::as_bool)
+                    == Some(true),
+            code: error.code,
+            message: error.message,
+            retry_after_seconds: error.retry_after_seconds,
         },
         // Not the server's envelope (a proxy, or a plain 404): no code to act on.
         None => ApiError::Status {
@@ -667,6 +894,7 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             message: String::new(),
             retry_after_seconds: None,
             reason: None,
+            owner_can_reconnect: false,
         },
     }
 }
@@ -724,7 +952,9 @@ fn parse_block(block: &str) -> Option<StreamFrame> {
         return None;
     }
     let raw = data.join("\n");
-    let data = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    let mut data = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+    // The WebView opens files by path through the authorized route: no signed file token reaches it.
+    super::file_tokens::strip(&mut data);
     Some(StreamFrame { event, data })
 }
 
@@ -814,6 +1044,20 @@ connection: close
                 "{kept} must be kept"
             );
         }
+        // A withdrawn workflow approval keeps its reason with the approval conflict.
+        let withdrawn = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"approval_conflict\",\"details\":{\"reason\":\"approval_run_not_waiting\"}}}",
+        )
+        .await;
+        assert!(matches!(
+            withdrawn,
+            ApiError::Status { status: 409, ref code, reason: Some(ref r), .. }
+                if code == "approval_conflict" && r == "approval_run_not_waiting"
+        ));
         // Free text, or a code this build does not know: the code still counts, with no reason.
         let free_text = error_of(
             b"HTTP/1.1 415 Unsupported Media Type
@@ -852,6 +1096,80 @@ connection: close
             other,
             ApiError::Status { status: 400, ref code, reason: None, .. } if code == "invalid_request"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_source_not_connected_keeps_its_reason_and_owner_flag_through_to_the_app() {
+        let refused = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"source_not_connected\",\"message\":\"x\",\"details\":{\"reason\":\"reconnect_required\",\"owner_can_reconnect\":true}}}",
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            ApiError::Status { status: 409, ref code, reason: Some(ref r), owner_can_reconnect: true, .. }
+                if code == "source_not_connected" && r == "reconnect_required"
+        ));
+        let mapped = crate::auth::session::map_api_error(&refused, false);
+        assert_eq!(
+            mapped.details,
+            Some(serde_json::json!({
+                "relay_code": "source_not_connected",
+                "status": 409,
+                "reason": "reconnect_required",
+                "owner_can_reconnect": true
+            }))
+        );
+        // Free text as the reason is dropped, and a missing flag reads as "cannot reconnect".
+        let plain = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"source_not_connected\",\"details\":{\"reason\":\"Ask Bob\"}}}",
+        )
+        .await;
+        assert_eq!(
+            crate::auth::session::map_api_error(&plain, false).details,
+            Some(serde_json::json!({
+                "relay_code": "source_not_connected",
+                "status": 409,
+                "owner_can_reconnect": false
+            }))
+        );
+        // The flag means nothing on any other code.
+        let other = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"owner_can_reconnect\":true}}}",
+        )
+        .await;
+        assert!(matches!(
+            other,
+            ApiError::Status {
+                owner_can_reconnect: false,
+                ..
+            }
+        ));
+        // A rate-limited source read keeps the server's wait.
+        let busy = error_of(
+            b"HTTP/1.1 429 Too Many Requests
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"source_rate_limited\",\"retry_after_seconds\":12}}",
+        )
+        .await;
+        let mapped = crate::auth::session::map_api_error(&busy, false);
+        assert_eq!(
+            (mapped.code, mapped.retry_after_ms),
+            ("RATE_LIMITED", Some(12_000))
+        );
     }
 
     #[tokio::test]
@@ -995,6 +1313,23 @@ connection: close
                 },
             ]
         );
+    }
+
+    #[test]
+    fn takes_file_tokens_off_a_frame_split_inside_the_token() {
+        let mut parser = SseParser::default();
+        assert!(parser
+            .push(b"event: message.completed\ndata: {\"content\":\"[r](/v1/files/a.pdf?ft=ab")
+            .unwrap()
+            .is_empty());
+        let frames = parser
+            .push(b"c.1&dl=1)\",\"media\":[{\"path\":\"/v1/files/a.pdf?ft=t\"}]}\n\ndata: /v1/media/c.png?ft=t\n\n")
+            .unwrap();
+        assert_eq!(
+            frames[0].data,
+            serde_json::json!({"content": "[r](/v1/files/a.pdf?dl=1)", "media": [{"path": "/v1/files/a.pdf"}]})
+        );
+        assert_eq!(frames[1].data, serde_json::json!("/v1/media/c.png"));
     }
 
     #[test]

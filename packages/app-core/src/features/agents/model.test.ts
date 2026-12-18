@@ -1,3 +1,4 @@
+import { mapUsageCaps, mapUsageSummary } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { demoHandlers } from "./demo";
 import { formatMoney, parseAgentList, parseAgentProfile, parseSkills, relativeTime } from "./model";
@@ -176,6 +177,144 @@ describe("usage and quota", () => {
     expect(formatMoney(512000, "VND", "en")).toBe("512.000 ₫");
     expect(formatMoney(5, "USD", "en")).toBe("$5.00");
     expect(formatMoney(512000, undefined, "en")).not.toMatch(/₫|\$/);
+  });
+});
+
+describe("relay usage answers", () => {
+  it("map through the same parsers as every other source", () => {
+    const usage = parseUsageSummary(
+      mapUsageSummary({
+        from: "2026-12-01T00:00:00Z",
+        currency: "USD",
+        breakdown_group_by: "agent",
+        total_cost: 12.5,
+        breakdown: [
+          { key: "0b6f6a4e", total_cost: 10 },
+          { key: "", total_cost: 2.5 },
+        ],
+      }),
+    );
+    expect(usage).toEqual({
+      currency: "USD",
+      period: { year: 2026, month: 12 },
+      spent: 12.5,
+      cap: undefined,
+      acceptedTasks: undefined,
+      costPerAccepted: undefined,
+      failedOrRetried: undefined,
+      breakdown: [
+        { id: "0b6f6a4e", label: undefined, kind: "agent", amount: 10 },
+        { id: "unattributed", label: undefined, kind: "other", amount: 2.5 },
+      ],
+    });
+    expect(() => parseUsageSummary(mapUsageSummary({ total_requests: 3 }))).toThrow(PayloadShapeError);
+  });
+
+  it("carry a freshness time, and nothing when the server does not know it", () => {
+    const base = { breakdown_group_by: "agent", total_cost: 0, breakdown: [] };
+    expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: null }))).not.toHaveProperty("dataThrough");
+    expect(parseUsageSummary(mapUsageSummary({ ...base, data_through: "2026-12-12T14:00:00Z" })).dataThrough).toBe("2026-12-12T14:00:00Z");
+    expect(parseUsageSummary(mapUsageSummary(base))).not.toHaveProperty("dataThrough");
+  });
+
+  it("show a monthly cap, none set as null (not as unreported), and an unreadable caps answer as unreadable", () => {
+    const cap = { agent_id: null, provider_id: null, provider_type: null, model_id: null, window: "month", enabled: true };
+    expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, max_cost_micros: 25_000_000 }], utilization: [] }))).toEqual({
+      currency: "USD",
+      monthlyCap: 25,
+      perAgentDaily: undefined,
+      atLimit: undefined,
+      // These policies carry no id, so none is listed on its own.
+      caps: [],
+    });
+    expect(parseQuota(mapUsageCaps({ policies: [], utilization: [] }))).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      perAgentDaily: undefined,
+      atLimit: undefined,
+      caps: [],
+    });
+    expect(() => parseQuota(mapUsageCaps({ caps: [] }))).toThrow(PayloadShapeError);
+  });
+
+  it("read a run origin of null, and an absent one, as the workspace cap, and a scoped one as its own cap", () => {
+    const cap = {
+      agent_id: null,
+      provider_id: null,
+      provider_type: null,
+      model_id: null,
+      window: "month",
+      enabled: true,
+      max_cost_micros: 25_000_000,
+    };
+    const workspace = { currency: "USD", monthlyCap: 25, perAgentDaily: undefined, atLimit: undefined, caps: [] };
+    expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, run_origin: null }] }))).toEqual(workspace);
+    expect(parseQuota(mapUsageCaps({ policies: [cap] }))).toEqual(workspace);
+    expect(parseQuota(mapUsageCaps({ policies: [{ ...cap, run_origin: "cron" }] }))).toEqual({
+      currency: "USD",
+      monthlyCap: null,
+      originCaps: [{ origin: "cron", monthlyCap: 25 }],
+      perAgentDaily: undefined,
+      atLimit: undefined,
+      caps: [],
+    });
+  });
+
+  it("list every cap with its window's use through the same parser, dropping one it cannot read", () => {
+    const policy = {
+      id: "p1",
+      agent_id: "0b6f",
+      provider_id: null,
+      provider_type: null,
+      model_id: null,
+      window: "day",
+      enabled: true,
+      max_cost_micros: 2_000_000,
+    };
+    const quota = parseQuota(
+      mapUsageCaps({
+        policies: [policy, { ...policy, id: "p2", window: 3 }],
+        utilization: [{ policy_id: "p1", used_cost_micros: 1_500_000, reserved_cost_micros: 0, used_tokens: 7, reserved_tokens: 0 }],
+      }),
+    );
+    expect(quota.caps).toEqual([
+      {
+        window: "day",
+        enabled: true,
+        scope: [{ kind: "agent" }],
+        costLimit: 2,
+        use: { usedCost: 1.5, heldCost: 0, usedTokens: 7, heldTokens: 0 },
+      },
+    ]);
+    expect(() => parseQuota({ monthlyCap: null, caps: "x" })).toThrow(PayloadShapeError);
+  });
+
+  it("reject an origin cap list that is not a list, and never let one bad entry hide the workspace cap", () => {
+    expect(() => parseQuota({ monthlyCap: null, originCaps: "cron" })).toThrow(PayloadShapeError);
+    expect(parseQuota({ monthlyCap: 10, originCaps: [{ origin: "cron" }, "x"] })).toMatchObject({ monthlyCap: 10 });
+    expect(parseQuota({ monthlyCap: 10, originCaps: [{ origin: "cron" }] })).not.toHaveProperty("originCaps");
+    expect(
+      parseQuota({ monthlyCap: null, originCaps: [{ origin: "cron", monthlyCap: 5 }, { origin: "x" }, { origin: " ", monthlyCap: 3 }] })
+        .originCaps,
+    ).toEqual([
+      { origin: "cron", monthlyCap: 5 },
+      { origin: null, monthlyCap: 3 },
+    ]);
+  });
+
+  it("keeps a $0 cap as a cap, workspace-wide or for one origin, and leaves out a negative origin cap", () => {
+    expect(
+      parseQuota({
+        monthlyCap: 0,
+        originCaps: [
+          { origin: "cron", monthlyCap: 0 },
+          { origin: "event", monthlyCap: -1 },
+        ],
+      }),
+    ).toMatchObject({
+      monthlyCap: 0,
+      originCaps: [{ origin: "cron", monthlyCap: 0 }],
+    });
   });
 });
 

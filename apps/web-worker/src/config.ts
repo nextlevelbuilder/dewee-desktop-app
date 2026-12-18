@@ -53,6 +53,20 @@ export function exactOrigin(raw: string | undefined): string | null {
   return url.origin;
 }
 
+/** The domain Dewee runs Dewee Cloud under (production signs in at `app.dewee.sh`). */
+export const DEWEE_CLOUD_DOMAIN = "dewee.sh";
+
+/**
+ * Who runs this environment's issuer, so the sign-in page can name it: Dewee Cloud for an
+ * issuer on Dewee's own domain, a self-hosted server for any other. Only Dewee can serve a
+ * host under that domain, so no deployment needs a setting for it. Display only: the issuer
+ * stays the authority on sign-in, and this Worker signs in to it alone either way.
+ */
+export function issuerKind(issuer: string): "cloud" | "self-hosted" {
+  const host = new URL(issuer).hostname;
+  return host === DEWEE_CLOUD_DOMAIN || host.endsWith(`.${DEWEE_CLOUD_DOMAIN}`) ? "cloud" : "self-hosted";
+}
+
 export function resolveConfig(vars: WorkerVars): BffConfig | null {
   const appOrigin = exactOrigin(vars.APP_ORIGIN);
   if (!appOrigin) return null;

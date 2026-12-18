@@ -65,7 +65,7 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
     return failedProbe(error);
   }
   if (info.signIn !== "available" || !info.issuer) return { status: "unavailable", appViewOrigin: info.appViewOrigin };
-  const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, opts);
+  const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, { ...opts, issuerKind: info.issuerKind });
   const transport = new BffTransport(client, adapter);
   const capabilities = bffCapabilities(adapter, transport);
   adapter.onChange((session) => {

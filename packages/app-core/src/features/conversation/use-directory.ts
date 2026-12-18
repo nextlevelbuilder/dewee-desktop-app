@@ -93,7 +93,8 @@ export function useSessions(enabled = true) {
   // can still be skipped until the list is next read in full.)
   const loadMore = useCallback(async () => {
     const key = keyNow.current;
-    await fetchNextPage();
+    // A failed page added nothing: the loaded pages are not read again, so its notice stays.
+    if ((await fetchNextPage()).isError) return;
     // A switch to another account or workspace meanwhile cancels this read (its signal is
     // consumed), so its answer never lands in the list read here.
     const data = queryClient.getQueryData<InfiniteData<SessionsPage>>(key);

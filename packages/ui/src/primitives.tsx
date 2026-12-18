@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { createContext, useContext, useEffect, useId, useRef } from "react";
+import { avatarInitials } from "./initials";
 
 export type UiLocale = "en" | "vi";
 
@@ -69,7 +70,7 @@ export function Avatar({
   const cls = ["av", small ? "av-sm" : "", kind === "agent" ? "av-a" : "", hue === "green" ? "av-g" : "", hue === "orange" ? "av-o" : ""]
     .filter(Boolean)
     .join(" ");
-  const initial = name.trim().charAt(0).toUpperCase() || "?";
+  const initial = avatarInitials(name, useContext(UiLocaleContext));
   return label ? (
     <span className={cls} role="img" aria-label={label}>
       {initial}

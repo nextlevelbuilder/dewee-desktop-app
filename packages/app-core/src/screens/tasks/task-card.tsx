@@ -1,4 +1,4 @@
-import { formatTime } from "@dewee/core";
+import { formatDateTime } from "@dewee/core";
 import { Avatar, ProgressBar } from "@dewee/ui";
 import { useId, useState } from "react";
 import { Link } from "react-router";
@@ -96,7 +96,7 @@ export function TaskCard({ card }: { card: BoardCard }) {
           {ctx.devbox && ` · ${t("devbox")}`}
         </div>
       )}
-      {card.expiresAt && <div className="small muted">{tw("expires", { time: formatTime(card.expiresAt, locale) })}</div>}
+      {card.expiresAt && <div className="small muted">{tw("expires", { time: formatDateTime(card.expiresAt, locale) })}</div>}
       {card.progress !== undefined && <ProgressBar value={card.progress} label={`${t("progress")}: ${card.title}`} />}
       {card.step && card.status !== "approval" && <div className="small muted">{card.step}</div>}
       {ctx.durable && <div className="small muted">{t("durable")}</div>}

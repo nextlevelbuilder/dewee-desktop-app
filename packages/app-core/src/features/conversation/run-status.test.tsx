@@ -21,6 +21,7 @@ import { useSession } from "../../shell/session";
 import { type SignInAdapter, SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { type ChatState, chatReducer, initialChatState, type RunState } from "./chat-reducer";
+import { scopeOf } from "./scope";
 import { discardUnsettled } from "./unsettled";
 import {
   type ChatTarget,
@@ -853,5 +854,159 @@ describe("status reads through the app's transport wrapper", () => {
     expect(status.mock.calls.filter((c) => (c[0] as { sessionKey: string }).sessionKey === target.sessionKey)).toHaveLength(1);
     expect(result.current.run).toBeNull();
     expect(events.some((e) => e.type === "request-failed")).toBe(false);
+  });
+});
+
+describe("how a run in flight ends for a page that re-attached to it", () => {
+  const ANSWER = "Câu trả lời đầy đủ.";
+  const answered = {
+    messages: [
+      { role: "user", content: "Viết dài" },
+      { role: "assistant", content: ANSWER, agentId: "a1" },
+    ],
+  };
+  const shows = (messages: { author: { kind: string }; text: string }[]) =>
+    messages.some((m) => m.author.kind === "agent" && m.text === ANSWER);
+
+  it("shows the answer of a run that ended while the page was offline once it reconnects, and sends nothing again", async () => {
+    const status = answers(RUNNING, IDLE);
+    let done = false;
+    const history = vi.fn(() => (done ? answered : { messages: [{ role: "user", content: "Viết dài" }] }));
+    const send = vi.fn(() => ({ runId: "x" }));
+    const { result, setState } = harness({ "chat.history": history, "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running", resumed: true });
+    act(() => setState("offline"));
+    // The run ends on the server while this page is away; nothing is asked meanwhile.
+    done = true;
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(status).toHaveBeenCalledTimes(1);
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toBeNull();
+    expect(shows(result.current.messages)).toBe(true);
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("settles a run this page started, cut off and ended while offline, from history without sending it again", async () => {
+    const status = answers(IDLE);
+    let done = false;
+    const history = vi.fn(() => (done ? answered : { messages: [] }));
+    const send = vi.fn<FixtureHandler>((_params, emit) => {
+      emit("agent", { type: "run.started", runId: "mine", sessionKey: target.sessionKey, agentId: "a1" });
+      return { runId: "mine" };
+    });
+    const { result, setState } = harness({ "chat.history": history, "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => result.current.send("Viết dài"));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "mine", status: "running" });
+    // The stream is lost; the run finishes on the server before the page is back.
+    act(() => setState("offline"));
+    done = true;
+    await advance(RUN_RECHECK_MAX_MS);
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toBeNull();
+    expect(shows(result.current.messages)).toBe(true);
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["failed", { type: "run.failed", payload: { error: "Provider down." } }, { status: "failed", error: "Provider down." }],
+    ["cancelled", { type: "run.cancelled" }, { status: "cancelled" }],
+  ])("shows a followed run the stream reports %s as such, stops asking and sends nothing", async (_name, event, shown) => {
+    let emitAgent: (event: string, payload: unknown) => void = () => {};
+    const status = vi.fn<FixtureHandler>((_params, emit) => {
+      emitAgent = emit;
+      return RUNNING;
+    });
+    const send = vi.fn(() => ({ runId: "x" }));
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+    act(() => emitAgent("agent", { ...event, runId: "r1", sessionKey: target.sessionKey, agentId: "a1" }));
+    await advance(0);
+    expect(result.current.run).toMatchObject({ runId: "r1", ...shown });
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed", "cancelled", "completed"])(
+    "takes a run the server names %s for ended: the answer comes from history and nothing is sent again",
+    async (ended) => {
+      const status = answers(RUNNING, { status: ended });
+      const history = vi.fn(() => ({ messages: [] }));
+      const send = vi.fn(() => ({ runId: "x" }));
+      const { result } = harness({ "chat.history": history, "chat.session.status": status, "chat.send": send });
+      await advance(0);
+      expect(result.current.run).toMatchObject({ runId: "r1", resumed: true });
+      const reads = history.mock.calls.length;
+      await advance(RUN_RECHECK_FIRST_MS);
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(result.current.run).toBeNull();
+      expect(history.mock.calls.length).toBeGreaterThan(reads);
+      await advance(RUN_RECHECK_MAX_MS * 3);
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  const switches = [
+    ["workspace", () => useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "ws-b", name: "B" })],
+    ["account", () => useSession.getState().setSession({ id: "other", name: "Lan" }, null)],
+  ] as const;
+  /** The owner the harness starts under, before any switch. */
+  const startScope = () => scopeOf({ user: { id: "me", name: "Duy" }, workspace: null });
+
+  it.each(switches)(
+    "stops following the previous owner's run once the %s changes, and asks only for the new one",
+    async (_name, change) => {
+      const before = startScope();
+      const asked: string[] = [];
+      const status = vi.fn(() => {
+        const scope = scopeOf(useSession.getState());
+        asked.push(scope);
+        return scope === before ? RUNNING : IDLE;
+      });
+      const send = vi.fn(() => ({ runId: "x" }));
+      const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+      await advance(0);
+      expect(result.current.run).toMatchObject({ runId: "r1", status: "running", resumed: true });
+      act(change);
+      await advance(0);
+      // The run belongs to the previous owner: it is not shown, and its follow-up reads never go out.
+      expect(result.current.run).toBeNull();
+      await advance(RUN_RECHECK_MAX_MS * 3);
+      expect(asked.filter((s) => s === before)).toHaveLength(1);
+      expect(asked.filter((s) => s !== before)).toHaveLength(1);
+      expect(result.current.run).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(switches)("ignores a running answer asked before the %s changed that arrives after it", async (_name, change) => {
+    const before = startScope();
+    let release: (v: unknown) => void = () => {};
+    const status = vi.fn(() => (scopeOf(useSession.getState()) === before ? new Promise((resolve) => (release = resolve)) : IDLE));
+    // A transport that cannot cancel: the late answer still arrives.
+    const deaf = (t: Transport): Transport => ({ ...t, request: (m, p, o) => t.request(m, p, { ...o, signal: undefined }) });
+    const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status }, LIVE, target, deaf);
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(1);
+    act(change);
+    await advance(0);
+    await act(async () => release(RUNNING));
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    await advance(RUN_RECHECK_MAX_MS * 3);
+    expect(result.current.run).toBeNull();
+    expect(status).toHaveBeenCalledTimes(2);
   });
 });
