@@ -12,6 +12,7 @@
  */
 
 import type { ClientMethod } from "./protocol";
+import { relayCodeOf } from "./server-capabilities";
 import { ClientError, RpcError } from "./transport";
 
 /** The connected-source methods every relay serves. */
@@ -23,6 +24,7 @@ export const SOURCES_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMethod>(
   "connectors.google.connect",
   "connectors.google.confirm",
   "connectors.google.cancel",
+  "connectors.google.disconnect",
   "connectors.google.sheets.pick",
   "connectors.google.sheets.pick.status",
 ]);
@@ -35,7 +37,8 @@ export function isSourcesMethod(method: string): method is ClientMethod {
 export interface SourcesCall {
   /** Stable name for logs and tests; never includes request data. */
   name: string;
-  method: "GET" | "POST";
+  /** `DELETE` only for the person's own Google disconnect. */
+  method: "GET" | "POST" | "DELETE";
   path: string;
   body?: Record<string, unknown>;
 }
@@ -50,7 +53,6 @@ export const SOURCE_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 export const BINDING_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 /** An RFC 3339 instant, as the events read takes `from` and `to`. */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
-const SCOPES: ReadonlySet<string> = new Set<SourceScope>(["personal", "workspace"]);
 const PRODUCTS: ReadonlySet<string> = new Set<GoogleProduct>(["calendar", "sheets"]);
 const PRESETS: ReadonlySet<string> = new Set<TablePreset>(["stock", "orders"]);
 
@@ -63,12 +65,6 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const whole = (v: unknown): number | undefined => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : undefined);
 
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
-
-function scopeOf(v: unknown): SourceScope {
-  if (v === undefined) return "personal";
-  if (typeof v !== "string" || !SCOPES.has(v)) throw invalid("The connection scope is not valid.");
-  return v as SourceScope;
-}
 
 function intOf(v: unknown, min: number, max: number, what: string): number | undefined {
   if (v === undefined) return undefined;
@@ -84,7 +80,9 @@ function idOf(v: unknown, what: string): string {
 /**
  * Builds the relay request for one connected-source method from its params (camelCase, as
  * screens pass them). Anything out of shape is refused here, before a request is made; the
- * host and the BFF check the same parts again.
+ * host and the BFF check the same parts again. The client only ever acts on the person's own
+ * (personal) connection, and the relay names that scope upstream itself, so no step carries a
+ * scope: connect takes only `products`, confirm and cancel nothing, a pick its name and preset.
  */
 export function sourcesCall(method: ClientMethod, raw: unknown): SourcesCall {
   const p = isRec(raw) ? raw : {};
@@ -114,7 +112,7 @@ export function sourcesCall(method: ClientMethod, raw: unknown): SourcesCall {
     case "connectors.google.status":
       return { name: "connectors.google", method: "GET", path: "connectors/google" };
     case "connectors.google.connect": {
-      const body: Record<string, unknown> = { scope: scopeOf(p.scope) };
+      const body: Record<string, unknown> = {};
       if (p.products !== undefined) {
         const list = p.products;
         if (!Array.isArray(list) || list.length === 0 || list.length > 2 || list.some((x) => typeof x !== "string" || !PRODUCTS.has(x)))
@@ -124,9 +122,11 @@ export function sourcesCall(method: ClientMethod, raw: unknown): SourcesCall {
       return { name: "connectors.google.connect", method: "POST", path: "connectors/google/connect", body };
     }
     case "connectors.google.confirm":
-      return { name: "connectors.google.confirm", method: "POST", path: "connectors/google/confirm", body: { scope: scopeOf(p.scope) } };
+      return { name: "connectors.google.confirm", method: "POST", path: "connectors/google/confirm", body: {} };
     case "connectors.google.cancel":
-      return { name: "connectors.google.cancel", method: "POST", path: "connectors/google/cancel", body: { scope: scopeOf(p.scope) } };
+      return { name: "connectors.google.cancel", method: "POST", path: "connectors/google/cancel", body: {} };
+    case "connectors.google.disconnect":
+      return { name: "connectors.google.disconnect", method: "DELETE", path: "connectors/google" };
     case "connectors.google.sheets.pick": {
       if (typeof p.name !== "string" || !BINDING_NAME.test(p.name)) throw invalid("The source name is not valid.");
       if (typeof p.preset !== "string" || !PRESETS.has(p.preset)) throw invalid("The table kind is not valid.");
@@ -134,7 +134,7 @@ export function sourcesCall(method: ClientMethod, raw: unknown): SourcesCall {
         name: "connectors.google.sheets.pick",
         method: "POST",
         path: "connectors/google/sheets/pick",
-        body: { scope: scopeOf(p.scope), name: p.name, preset: p.preset },
+        body: { name: p.name, preset: p.preset },
       };
     }
     case "connectors.google.sheets.pick.status":
@@ -353,29 +353,39 @@ export function parseGoogleStatus(raw: unknown): GoogleStatus {
   };
 }
 
-/** Only an https link (or http on the loopback, for a local server) is ever opened. */
-export function safeBrowserUrl(v: unknown): string | undefined {
-  if (typeof v !== "string") return undefined;
+const isLoopback = (u: URL) => u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]");
+
+/**
+ * A browser handoff link, only when it has the one shape the relay passes on: Google's own
+ * sign-in page for a connect, and the server's picker page (https, or http on the loopback for a
+ * local server, no query) for a pick. Anything else is never opened.
+ */
+export function safeBrowserUrl(v: unknown, kind: "sign-in" | "picker"): string | undefined {
+  if (typeof v !== "string" || v.length > 4096) return undefined;
   try {
     const u = new URL(v);
-    if (u.protocol === "https:") return u.toString();
-    if (u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]")) return u.toString();
+    if (u.username || u.password) return undefined;
+    if (kind === "sign-in") return u.protocol === "https:" && u.hostname === "accounts.google.com" ? u.toString() : undefined;
+    const web = u.protocol === "https:" || isLoopback(u);
+    return web && u.pathname === PICKER_PATH && u.search === "" ? u.toString() : undefined;
   } catch {
-    // fall through
+    return undefined;
   }
-  return undefined;
 }
+
+/** The server's hosted Google Picker page; its one-time ticket rides in the URL fragment. */
+export const PICKER_PATH = "/v1/integrations/google/picker";
 
 export function parseConnect(raw: unknown): BrowserHandoff {
   const r = isRec(raw) ? raw : {};
-  const url = safeBrowserUrl(r.authorization_url);
+  const url = safeBrowserUrl(r.authorization_url, "sign-in");
   if (!url) throw unreadable();
   return { url, ...(str(r.expires_at) ? { expiresAt: r.expires_at as string } : {}) };
 }
 
 export function parsePick(raw: unknown): BrowserHandoff & { pickId: string } {
   const r = isRec(raw) ? raw : {};
-  const url = safeBrowserUrl(r.picker_url);
+  const url = safeBrowserUrl(r.picker_url, "picker");
   const pickId = str(r.pick_id);
   if (!url || !pickId || !SOURCE_ID.test(pickId)) throw unreadable();
   return { url, pickId: pickId.toLowerCase(), ...(str(r.expires_at) ? { expiresAt: r.expires_at as string } : {}) };
@@ -387,8 +397,8 @@ export function parsePickStatus(raw: unknown): PickStatus {
   if (!state) throw unreadable();
   return {
     state,
-    ...(str(r.binding_id) ? { bindingId: r.binding_id as string } : {}),
-    ...(str(r.error_code) ? { errorCode: r.error_code as string } : {}),
+    ...(str(r.binding_id) && SOURCE_ID.test(r.binding_id as string) ? { bindingId: (r.binding_id as string).toLowerCase() } : {}),
+    ...(str(r.error_code) && /^[a-z0-9_]{1,64}$/i.test(r.error_code as string) ? { errorCode: r.error_code as string } : {}),
   };
 }
 
@@ -404,9 +414,13 @@ function unreadable() {
  * - schema: the sheet's header no longer has the declared columns.
  * - rate-limited: Google asked to wait; `retryAfterSeconds` when it said how long.
  * - unavailable: Google or the server failed; trying again later may help.
- * - expired: a sign-in or pick window closed; start again.
+ * - expired: a sign-in window closed, or nothing waits to be confirmed; start again.
+ * - not-set-up: this Dewee server has no Google sign-in yet; an owner or admin of the server sets it up.
+ * - picker-unavailable: picking a spreadsheet is not set up on this server yet.
+ * - sign-in-again: this sign-in lacks the access connected sources need; signing in again fixes it.
+ * - gone: the source or pick no longer exists (removed, or it expired on the server).
  * - forbidden: this person may not read or change it.
- * - off: the server switched the connector off.
+ * - off: the server switched connected sources off.
  * - other: anything else (shown with the shared error notice).
  */
 export type SourceProblem =
@@ -415,43 +429,70 @@ export type SourceProblem =
   | { kind: "rate-limited"; retryAfterSeconds?: number }
   | { kind: "unavailable" }
   | { kind: "expired" }
+  | { kind: "not-set-up" }
+  | { kind: "picker-unavailable" }
+  | { kind: "sign-in-again" }
+  | { kind: "gone" }
   | { kind: "forbidden" }
   | { kind: "off" }
   | { kind: "other" };
 
+/**
+ * Classifies a refusal by the relay's own code, as both transports carry it in `details`
+ * (`relayCode` on the web, `relay_code` on desktop), falling back to the client's RPC code.
+ */
 export function sourceProblem(error: unknown): SourceProblem {
   if (!(error instanceof RpcError)) return { kind: "other" };
-  const code = error.code.toUpperCase();
   const details = isRec(error.details) ? error.details : {};
-  switch (code) {
-    case "SOURCE_NOT_CONNECTED":
+  const relay = relayCodeOf(error)?.toLowerCase();
+  const waitSeconds = () =>
+    whole(details.retry_after_seconds) ?? (error.retryAfterMs !== undefined ? Math.ceil(error.retryAfterMs / 1000) : undefined);
+  switch (relay ?? error.code.toLowerCase()) {
+    case "source_not_connected":
       return {
         kind: "not-connected",
         reason: str(details.reason) ?? "not_connected",
-        ownerCanReconnect: details.owner_can_reconnect !== false,
+        ownerCanReconnect: details.owner_can_reconnect === true,
       };
-    case "SOURCE_SCHEMA_MISMATCH":
+    case "source_schema_mismatch":
       return { kind: "schema" };
-    case "SOURCE_RATE_LIMITED":
-    case "RATE_LIMITED": {
-      const seconds =
-        whole(details.retry_after_seconds) ?? (error.retryAfterMs !== undefined ? Math.ceil(error.retryAfterMs / 1000) : undefined);
+    case "source_rate_limited":
+    case "rate_limited": {
+      const seconds = waitSeconds();
       return { kind: "rate-limited", ...(seconds !== undefined ? { retryAfterSeconds: seconds } : {}) };
     }
-    case "SOURCE_UNAVAILABLE":
-    case "UNAVAILABLE":
-    case "GOOGLE_HANDOFF_UNAVAILABLE":
+    case "source_unavailable":
+    case "runtime_unavailable":
+    case "upstream_unavailable":
+    case "unavailable":
       return { kind: "unavailable" };
-    case "GOOGLE_CONFIRMATION_EXPIRED":
-    case "GOOGLE_NO_PENDING_CONNECTION":
+    case "google_confirmation_expired":
+    case "google_no_pending_connection":
       return { kind: "expired" };
-    case "PERMISSION_DENIED":
-    case "FORBIDDEN":
+    case "google_client_not_configured":
+    case "google_handoff_unavailable":
+      return { kind: "not-set-up" };
+    case "google_picker_unavailable":
+      return { kind: "picker-unavailable" };
+    case "scope_required":
+      return { kind: "sign-in-again" };
+    case "not_found":
+      return { kind: "gone" };
+    case "forbidden":
+    case "permission_denied":
       return { kind: "forbidden" };
-    case "NOT_FOUND":
-    case "FEATURE_DISABLED":
+    case "client_unavailable":
+    case "client_api_unavailable":
+    case "feature_disabled":
       return { kind: "off" };
     default:
-      return { kind: "other" };
+      break;
   }
+  // No relay code (an older server or a plain answer): the client's own code.
+  if (error.code === "RATE_LIMITED") {
+    const seconds = waitSeconds();
+    return { kind: "rate-limited", ...(seconds !== undefined ? { retryAfterSeconds: seconds } : {}) };
+  }
+  if (error.code === "UNAVAILABLE") return { kind: "unavailable" };
+  return { kind: "other" };
 }

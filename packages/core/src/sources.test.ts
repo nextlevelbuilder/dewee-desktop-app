@@ -46,19 +46,23 @@ describe("sourcesCall", () => {
     expect(() => sourcesCall("connectors.google.sheets.pick.status", { pickId: "a/b" })).toThrow(/not valid/);
   });
 
-  it("builds the steps with the personal scope by default", () => {
-    expect(sourcesCall("connectors.google.connect", { products: ["sheets", "sheets"] }).body).toEqual({
-      scope: "personal",
-      products: ["sheets"],
-    });
-    expect(sourcesCall("connectors.google.confirm", {}).body).toEqual({ scope: "personal" });
+  it("builds the steps without a scope, as the relay takes them", () => {
+    expect(sourcesCall("connectors.google.connect", { products: ["sheets", "sheets"] }).body).toEqual({ products: ["sheets"] });
+    expect(sourcesCall("connectors.google.connect", {}).body).toEqual({});
+    expect(sourcesCall("connectors.google.confirm", {}).body).toEqual({});
+    expect(sourcesCall("connectors.google.cancel", {}).body).toEqual({});
+    // A scope a screen passes is never sent: the relay sets the personal scope itself.
+    expect(sourcesCall("connectors.google.confirm", { scope: "workspace" }).body).toEqual({});
     expect(sourcesCall("connectors.google.sheets.pick", { name: "stock", preset: "stock", scope: "workspace" }).body).toEqual({
-      scope: "workspace",
       name: "stock",
       preset: "stock",
     });
+    expect(sourcesCall("connectors.google.disconnect", {})).toEqual({
+      name: "connectors.google.disconnect",
+      method: "DELETE",
+      path: "connectors/google",
+    });
     expect(() => sourcesCall("connectors.google.connect", { products: ["gmail"] })).toThrow();
-    expect(() => sourcesCall("connectors.google.confirm", { scope: "everyone" })).toThrow();
     expect(() => sourcesCall("connectors.google.sheets.pick", { name: "Stock list", preset: "stock" })).toThrow();
     expect(() => sourcesCall("connectors.google.sheets.pick", { name: "stock", preset: "payroll" })).toThrow();
   });
@@ -122,29 +126,63 @@ describe("answers", () => {
     expect(s.pickerAvailable).toBe(false);
     expect(parseConnect({ authorization_url: "https://accounts.google.com/x" }).url).toBe("https://accounts.google.com/x");
     expect(() => parseConnect({ authorization_url: "http://evil.example/x" })).toThrow();
+    // Only Google's own sign-in page, never another https host.
+    expect(() => parseConnect({ authorization_url: "https://evil.example/o/oauth2" })).toThrow();
     expect(() => parsePick({ picker_url: "https://x.example/p", pick_id: "1" })).toThrow();
-    expect(parsePickStatus({ status: "completed", binding_id: ID })).toEqual({ state: "completed", bindingId: ID });
+    expect(() => parsePick({ picker_url: "https://dewee.example/v1/integrations/google/picker", pick_id: "1" })).toThrow();
+    expect(parsePick({ picker_url: "https://dewee.example/v1/integrations/google/picker#t=abc", pick_id: ID })).toEqual({
+      url: "https://dewee.example/v1/integrations/google/picker#t=abc",
+      pickId: ID.toLowerCase(),
+    });
+    // The picker page takes its ticket in the fragment, never a query, and only on its own path.
+    expect(() => parsePick({ picker_url: "https://dewee.example/v1/integrations/google/picker?t=abc", pick_id: ID })).toThrow();
+    expect(() => parsePick({ picker_url: "https://dewee.example/elsewhere#t=abc", pick_id: ID })).toThrow();
+    expect(parsePickStatus({ status: "completed", binding_id: ID })).toEqual({ state: "completed", bindingId: ID.toLowerCase() });
+    expect(parsePickStatus({ status: "completed", binding_id: "../x" })).toEqual({ state: "completed" });
     expect(() => parsePickStatus({ status: "done" })).toThrow();
-    expect(safeBrowserUrl("http://127.0.0.1:8080/cb")).toBe("http://127.0.0.1:8080/cb");
-    expect(safeBrowserUrl("file:///etc/passwd")).toBeUndefined();
+    expect(safeBrowserUrl("http://127.0.0.1:8080/v1/integrations/google/picker#t=1", "picker")).toBe(
+      "http://127.0.0.1:8080/v1/integrations/google/picker#t=1",
+    );
+    expect(safeBrowserUrl("http://accounts.google.com/x", "sign-in")).toBeUndefined();
+    expect(safeBrowserUrl("file:///etc/passwd", "picker")).toBeUndefined();
   });
 });
 
 describe("sourceProblem", () => {
   const err = (code: string, details?: object, retryAfterMs?: number) => new RpcError({ code, message: "", details, retryAfterMs });
-  it("tells the states a screen explains apart", () => {
-    expect(sourceProblem(err("SOURCE_NOT_CONNECTED", { reason: "owner_authority_lost", owner_can_reconnect: false }))).toEqual({
-      kind: "not-connected",
-      reason: "owner_authority_lost",
-      ownerCanReconnect: false,
-    });
-    expect(sourceProblem(err("source_not_connected")).kind).toBe("not-connected");
-    expect(sourceProblem(err("SOURCE_SCHEMA_MISMATCH")).kind).toBe("schema");
-    expect(sourceProblem(err("SOURCE_RATE_LIMITED", { retry_after_seconds: 12 }))).toEqual({ kind: "rate-limited", retryAfterSeconds: 12 });
+  // The relay's own code, as the web BFF (`relayCode`) and the desktop host (`relay_code`) carry it.
+  const relayed = (rpc: string, relayCode: string, more: object = {}, retryAfterMs?: number) => [
+    err(rpc, { relayCode, ...more }, retryAfterMs),
+    err(rpc, { relay_code: relayCode, ...more }, retryAfterMs),
+  ];
+  it("classifies by the relay's code on both transports", () => {
+    for (const e of relayed("INVALID_REQUEST", "source_not_connected", { reason: "owner_authority_lost", owner_can_reconnect: false }))
+      expect(sourceProblem(e)).toEqual({ kind: "not-connected", reason: "owner_authority_lost", ownerCanReconnect: false });
+    for (const e of relayed("SESSION_CONFLICT", "source_not_connected", { reason: "reconnect_required", owner_can_reconnect: true }))
+      expect(sourceProblem(e)).toEqual({ kind: "not-connected", reason: "reconnect_required", ownerCanReconnect: true });
+    const cases: [string, string, string][] = [
+      ["INVALID_REQUEST", "source_schema_mismatch", "schema"],
+      ["UNAVAILABLE", "source_unavailable", "unavailable"],
+      ["NOT_FOUND", "google_no_pending_connection", "expired"],
+      ["INVALID_REQUEST", "google_confirmation_expired", "expired"],
+      ["SESSION_CONFLICT", "google_client_not_configured", "not-set-up"],
+      ["UNAVAILABLE", "google_handoff_unavailable", "not-set-up"],
+      ["UNAVAILABLE", "google_picker_unavailable", "picker-unavailable"],
+      ["PERMISSION_DENIED", "scope_required", "sign-in-again"],
+      ["PERMISSION_DENIED", "forbidden", "forbidden"],
+      ["NOT_FOUND", "not_found", "gone"],
+      ["UNAVAILABLE", "client_unavailable", "off"],
+    ];
+    for (const [rpc, code, kind] of cases) for (const e of relayed(rpc, code)) expect(sourceProblem(e).kind, code).toBe(kind);
+    for (const e of relayed("RATE_LIMITED", "source_rate_limited", {}, 12_000))
+      expect(sourceProblem(e)).toEqual({ kind: "rate-limited", retryAfterSeconds: 12 });
+  });
+
+  it("falls back to the client's code when no relay code came", () => {
     expect(sourceProblem(err("RATE_LIMITED", undefined, 1500))).toEqual({ kind: "rate-limited", retryAfterSeconds: 2 });
-    expect(sourceProblem(err("GOOGLE_CONFIRMATION_EXPIRED")).kind).toBe("expired");
-    expect(sourceProblem(err("PERMISSION_DENIED")).kind).toBe("forbidden");
-    expect(sourceProblem(err("NOT_FOUND")).kind).toBe("off");
+    expect(sourceProblem(err("SOURCE_SCHEMA_MISMATCH")).kind).toBe("schema");
+    expect(sourceProblem(err("UNAVAILABLE")).kind).toBe("unavailable");
+    expect(sourceProblem(err("NOT_FOUND")).kind).toBe("gone");
     expect(sourceProblem(new Error("x")).kind).toBe("other");
   });
 });

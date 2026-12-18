@@ -104,6 +104,7 @@ export const CLIENT_METHODS = [
   "connectors.google.connect",
   "connectors.google.confirm",
   "connectors.google.cancel",
+  "connectors.google.disconnect",
   "connectors.google.sheets.pick",
   "connectors.google.sheets.pick.status",
   // PROPOSAL (client method names): the Knowledge Base reads of the open workspace, both
