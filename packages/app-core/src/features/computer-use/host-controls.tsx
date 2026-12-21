@@ -1,6 +1,6 @@
 import { type Catalog, formatTime, type Vars } from "@dewee/core";
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
@@ -120,8 +120,13 @@ export function ComputerUseBar({ host }: { host: ComputerUseHost }) {
 }
 
 function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: ComputerUseView }) {
+  const t = useT(computerUseMessages);
+  const locale = useLocale();
   const stop = useCallback(() => host.stop(), [host]);
   useLaneStopShortcut(stop);
+  const bar = useRef<HTMLElement>(null);
+  useReservedSpace(bar);
+  const detailsId = useId();
   // Opened details close again whenever the device leaves the stopped state.
   const [open, setOpen] = useState(false);
   const [wasStopped, setWasStopped] = useState(view.stopped);
@@ -129,40 +134,9 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
     setWasStopped(view.stopped);
     setOpen(false);
   }
-  if (view.stopped && !open && !view.grantFailed) return <StoppedLine host={host} onOpen={() => setOpen(true)} />;
-  return <FullBar host={host} view={view} stop={stop} onHide={view.stopped ? () => setOpen(false) : undefined} />;
-}
-
-/** The stopped device, in one line: Resume stays one click away. */
-function StoppedLine({ host, onOpen }: { host: ComputerUseHost; onOpen: () => void }) {
-  const t = useT(computerUseMessages);
-  const bar = useRef<HTMLElement>(null);
-  useReservedSpace(bar);
-  return (
-    <section ref={bar} className="cu-statusbar cu-host-bar cu-host-bar-compact" aria-label={t("barLabel")}>
-      <span className="row grow" style={{ gap: 6, minWidth: 0 }}>
-        <Chip tone={STATE_TONE.stopped}>{t(STATE_KEY.stopped)}</Chip>
-        <span className="small" role="status">
-          {t("barLabel")}
-        </span>
-      </span>
-      <span className="row">
-        <Button small onClick={() => host.resume()}>
-          {t("resume")}
-        </Button>
-        <Button small onClick={onOpen} aria-expanded={false}>
-          {t("barDetails")}
-        </Button>
-      </span>
-    </section>
-  );
-}
-
-function FullBar({ host, view, stop, onHide }: { host: ComputerUseHost; view: ComputerUseView; stop: () => void; onHide?: () => void }) {
-  const t = useT(computerUseMessages);
-  const locale = useLocale();
-  const bar = useRef<HTMLElement>(null);
-  useReservedSpace(bar);
+  // Only a stopped device collapses: nothing can run, and Resume stays in the line.
+  const collapsible = view.stopped && !view.grantFailed;
+  const compact = collapsible && !open;
   const global = GLOBAL_STOP_KEYS[view.platform];
   const state = view.stopped ? "stopped" : view.paused ? "paused" : "running";
   const grant = view.activeGrant;
@@ -182,16 +156,17 @@ function FullBar({ host, view, stop, onHide }: { host: ComputerUseHost; view: Co
               ? t("relayOffline")
               : t("barReady");
   return (
-    <section ref={bar} className="cu-statusbar cu-host-bar" aria-label={t("barLabel")}>
+    <section ref={bar} className={`cu-statusbar cu-host-bar${compact ? " cu-host-bar-compact" : ""}`} aria-label={t("barLabel")}>
       <span className="col" style={{ gap: 2, flex: "1 1 220px", minWidth: 0 }}>
-        <span className="row" style={{ gap: 6 }}>
-          <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
-          <span className="small">{t("barLabel")}</span>
+        {/* One status region in every layout, holding the state, so each change is announced. */}
+        <span className="col" style={{ gap: 2 }} role="status">
+          <span className="row" style={{ gap: 6 }}>
+            <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
+            <span className="small">{t("barLabel")}</span>
+          </span>
+          <span className={compact ? "sr" : "s13"}>{detail}</span>
         </span>
-        <span className="s13" role="status">
-          {detail}
-        </span>
-        <span className="small">
+        <span id={detailsId} className="small" hidden={compact}>
           <span aria-hidden="true">{t("stopAnywhere", { keys: global.keys })}</span>
           <span className="sr">{t("stopAnywhere", { keys: global.spoken })}</span>
         </span>
@@ -218,9 +193,10 @@ function FullBar({ host, view, stop, onHide }: { host: ComputerUseHost; view: Co
             <span className="sr">{t("stopInApp", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </button>
         )}
-        {onHide && (
-          <Button small onClick={onHide} aria-expanded={true}>
-            {t("barHide")}
+        {/* One button that stays put and keeps focus; only the details below it toggle. */}
+        {collapsible && (
+          <Button small onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={detailsId}>
+            {t(open ? "barHide" : "barDetails")}
           </Button>
         )}
       </span>

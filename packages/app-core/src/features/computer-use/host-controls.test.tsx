@@ -241,17 +241,40 @@ describe("the stop bar", () => {
     mount(<ComputerUseBar host={host} />, { host });
     const bar = screen.getByRole("region", { name: "Computer Use" });
     expect(bar.classList.contains("cu-host-bar-compact")).toBe(true);
-    expect(bar.textContent).not.toContain("Nothing runs until you resume");
+    // The state is announced inside the one status region, also while compact.
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Stopped");
+    expect(status.textContent).toContain("Nothing runs until you resume");
     expect(document.documentElement.hasAttribute("data-cu-bar")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(screen.getByRole("status").textContent).toContain("Stopped. Nothing runs until you resume.");
-    fireEvent.click(screen.getByRole("button", { name: "Hide details" }));
-    expect(screen.getByRole("region", { name: "Computer Use" }).classList.contains("cu-host-bar-compact")).toBe(true);
+    const toggle = screen.getByRole("button", { name: "Details" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const details = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(details?.hidden).toBe(true);
+    toggle.focus();
+    fireEvent.click(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.textContent).toBe("Hide details");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(details?.hidden).toBe(false);
+    expect(screen.getByRole("status")).toBe(status);
+    fireEvent.click(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.textContent).toBe("Details");
+    expect(bar.classList.contains("cu-host-bar-compact")).toBe(true);
     // The Dewee stop shortcut keeps working while compact.
     fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
     expect(host.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces stopping in the same status region it showed while running", () => {
+    const host = new TestHost(RUNNING);
+    mount(<ComputerUseBar host={host} />, { host });
+    const status = screen.getByRole("status");
+    act(() => host.set({ stopped: true }));
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toContain("Stopped");
   });
 
   it("shows the full bar with Stop and no way to hide it while running, also after a resume", () => {
