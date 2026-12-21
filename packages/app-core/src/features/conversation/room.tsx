@@ -1,7 +1,8 @@
 import type { MediaRef } from "@dewee/core";
 import { StateNotice } from "@dewee/ui";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, Navigate, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { useDock } from "../../shell/mini-app-dock";
@@ -18,9 +19,13 @@ import { type ConversationEntry, ListFailure, RoomSidebar } from "./room-sidebar
 import { RunStepsPanel, useRunStepsOffered } from "./run-steps-panel";
 import { useConversationSamples } from "./samples";
 import { useConversationScope } from "./scope";
+import { startedConversation } from "./started-conversation";
 import { COMPACT_QUERY, mentionedAgent, SamplesNotice, useMediaQuery } from "./ui-helpers";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 import { useAgents, useSessions } from "./use-directory";
+
+/** How long after a conversation started here the list is read again to show it. */
+const STARTED_RELIST_MS = 3_000;
 
 /** Pages past the first read to find a linked conversation before the person is asked. */
 const SEEK_PAGES = 4;
@@ -63,7 +68,22 @@ export function ChatRoom({ forceCompact, roomId: fixedRoomId }: { forceCompact?:
     : (sessionsQ.data ?? []).map((s) => ({ id: s.key, label: s.title, href: `/chat/${encodeURIComponent(s.key)}` }));
   const selectedId = fixedRoomId ?? params.roomId;
   const room = demo ? rooms.find((r) => r.id === selectedId) : undefined;
-  const session = demo ? undefined : sessionsQ.data?.find((s) => s.key === selectedId);
+  const listed = demo ? undefined : sessionsQ.data?.find((s) => s.key === selectedId);
+  // A conversation this page just started opens at once, before the list has caught up with it.
+  const location = useLocation();
+  const started = demo || listed ? null : startedConversation(location.state, selectedId);
+  const session = listed ?? (started ? { key: started.sessionKey, agentId: started.agentId, title: tc("titleNew") } : undefined);
+  const queryClient = useQueryClient();
+  const startedKey = started?.sessionKey;
+  useEffect(() => {
+    if (!startedKey) return;
+    // The server lists it once its first turn is stored: read the list again shortly after.
+    const timer = setTimeout(
+      () => void queryClient.invalidateQueries({ queryKey: ["conversation", scope, "sessions.list"] }),
+      STARTED_RELIST_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [startedKey, queryClient, scope]);
   // A conversation opened by link (or kept across a reload) may be on a later page of the
   // list: read on, one page at a time, for a few pages; past that the person decides ("Keep
   // looking"). A conversation left open across an account or workspace switch is not looked

@@ -76,10 +76,10 @@ describe("Search screen with the workspace search", () => {
 
   it("sends nothing while the server does not offer search, and still matches commands", async () => {
     const { request } = show({ "search.query": () => answer() }, "/search", { live: false });
-    type("room");
+    type("conversation");
     await flush(SEARCH_DEBOUNCE_MS * 2);
     expect(searches(request)).toEqual([]);
-    expect(screen.getByRole("link", { name: /^Create a new room/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^Start a new conversation/ }).getAttribute("href")).toBe("/chat/new");
   });
 
   it("waits for typing to pause and sends the normalized query once, for every section", async () => {

@@ -9,6 +9,7 @@ export type ScreenId =
   | "inbox"
   | "search"
   | "new-room"
+  | "new-conversation"
   | "agents"
   | "tasks"
   | "mcp-task"
@@ -56,6 +57,7 @@ const s = (id: ScreenId, path: string, load: () => Promise<{ default: ComponentT
 /** One route per design screen. Each screen owns its folder under ./screens. */
 export const ROUTES: ScreenRoute[] = [
   s("home", "/", () => import("./screens/home")),
+  s("new-conversation", "/chat/new", () => import("./screens/new-conversation"), { feature: "chat" }),
   s("chat", "/chat/:roomId?", () => import("./screens/chat"), { feature: "chat" }),
   s("thread", "/dm/:peerId?", () => import("./screens/thread"), { feature: "direct-messages" }),
   s("inbox", "/inbox", () => import("./screens/inbox"), { feature: "inbox" }),

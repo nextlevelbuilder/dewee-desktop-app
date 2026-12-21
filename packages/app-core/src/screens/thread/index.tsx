@@ -6,6 +6,7 @@ import type { DemoPeer } from "../../features/conversation/demo-store";
 import { LeaveGuard } from "../../features/conversation/leave-guard";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
+import { useNewConversationLink } from "../../features/conversation/new-conversation-link";
 import { useConversationSamples } from "../../features/conversation/samples";
 import type { ChatMessage } from "../../features/conversation/types";
 import { COMPACT_QUERY, SamplesNotice, useMediaQuery } from "../../features/conversation/ui-helpers";
@@ -26,6 +27,7 @@ function PeerAvatar({ peer, small }: { peer: DemoPeer; small?: boolean }) {
 }
 
 function DirectList({ peers, alone }: { peers: DemoPeer[]; alone?: boolean }) {
+  const newLink = useNewConversationLink();
   const t = useT(threadMessages);
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={t("direct")}>
@@ -41,7 +43,7 @@ function DirectList({ peers, alone }: { peers: DemoPeer[]; alone?: boolean }) {
           </NavLink>
         ))}
       </nav>
-      <Link to="/rooms/new" className="btn btn-sm" style={{ margin: "0 10px", alignSelf: "flex-start" }}>
+      <Link to={newLink.to} className="btn btn-sm" style={{ margin: "0 10px", alignSelf: "flex-start" }}>
         <Icon name="plus" size={14} />
         {t("newMessage")}
       </Link>

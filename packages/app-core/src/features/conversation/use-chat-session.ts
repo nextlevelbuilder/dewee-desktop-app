@@ -522,11 +522,26 @@ export function useChatSession(target: ChatTarget | null) {
     return target?.agentNames?.[id] ?? "";
   };
 
+  const refetchHistory = useRef(history.refetch);
+  refetchHistory.current = history.refetch;
   useEffect(() => {
     if (!sessionKey) return;
     return transport.subscribe("agent", (raw) => {
       const event = parseAgentEvent(raw);
-      if (event) dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
+      if (!event) return;
+      // Whether this page saw the run start: a run it joined late has no start on screen.
+      const seen = stateRef.current.run;
+      const late = !seen || !!seen.joinedLate || !!seen.resumed || (!!event.runId && !!seen.runId && seen.runId !== event.runId);
+      dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
+      // A history read still out when the run ended (the first one, made as the conversation
+      // opened) may predate the reply, and applying it retires the streamed reply. A refetch
+      // joins a first read still out instead of replacing it, so once that one settles the
+      // history is read once more, after the run ended, and the stored reply arrives. Only for
+      // a run this page joined late; turns it sent itself keep their own path.
+      if (event.type === "run.completed" && event.sessionKey === sessionKey && late) {
+        const refetch = refetchHistory.current;
+        void refetch().then(() => refetch());
+      }
     });
   }, [transport, sessionKey]);
 
