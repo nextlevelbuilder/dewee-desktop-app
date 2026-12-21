@@ -11,14 +11,17 @@ import { keepUntilSignOut } from "./verified-key";
  * for an account when it signs out.
  */
 
+/** The `part` of the verified key previews are kept under: one per verified identity, not per conversation. */
+export const PREVIEW_PART = "image-preview";
+
 /** Image types a preview renders: the passive raster types. SVG and anything else stay a chip. */
 const PREVIEWABLE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** Most images remembered at once; the oldest is forgotten first. */
 export const MAX_LOCAL_PREVIEWS = 40;
 
-/** Each image with the verified key it was sent under (null when the sender was not verified). */
-const previews = new Map<string, { owner: string | null; blob: Blob }>();
+/** Each image with the verified key (`PREVIEW_PART`) it was sent under. */
+const previews = new Map<string, { owner: string; blob: Blob }>();
 
 /** True when `type` is an image type this app previews. */
 export function isPreviewableImage(type: string | undefined): boolean {
@@ -33,7 +36,8 @@ export function isPreviewableImage(type: string | undefined): boolean {
 export function rememberLocalPreview(owner: string | null, ref: string, file: Blob): void {
   if (!ref) return;
   previews.delete(ref);
-  if (!isPreviewableImage(file.type)) return;
+  // Nothing is kept for a sender who is not verified.
+  if (!owner || !isPreviewableImage(file.type)) return;
   previews.set(ref, { owner, blob: file });
   while (previews.size > MAX_LOCAL_PREVIEWS) {
     const oldest = previews.keys().next().value;
@@ -42,9 +46,13 @@ export function rememberLocalPreview(owner: string | null, ref: string, file: Bl
   }
 }
 
-/** The image remembered for the upload `ref`, if this device still holds it. */
-export function localPreview(ref: string | undefined): Blob | undefined {
-  return ref ? previews.get(ref)?.blob : undefined;
+/**
+ * The image remembered for the upload `ref`, only when it was sent under `viewer`, the verified
+ * key (`PREVIEW_PART`) of whoever is looking now; nothing for anyone else or no one verified.
+ */
+export function localPreview(ref: string | undefined, viewer: string | null): Blob | undefined {
+  const entry = ref ? previews.get(ref) : undefined;
+  return entry && viewer && entry.owner === viewer ? entry.blob : undefined;
 }
 
 /** Forgets every remembered image (another conversation, account or workspace). */
@@ -54,9 +62,9 @@ export function clearLocalPreviews(): void {
 
 // An account signed out on purpose (here or in another window): its images go.
 keepUntilSignOut({
-  keys: () => new Set([...previews.values()].flatMap((p) => (p.owner ? [p.owner] : []))),
+  keys: () => new Set([...previews.values()].map((p) => p.owner)),
   discard(keys) {
     const gone = new Set(keys);
-    for (const [ref, p] of previews) if (p.owner && gone.has(p.owner)) previews.delete(ref);
+    for (const [ref, p] of previews) if (gone.has(p.owner)) previews.delete(ref);
   },
 });

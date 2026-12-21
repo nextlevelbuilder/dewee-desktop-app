@@ -3,10 +3,11 @@ import { Icon } from "@dewee/ui";
 import { useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { formatBytes } from "../start/build-info";
-import { localPreview } from "./local-image-previews";
+import { localPreview, PREVIEW_PART } from "./local-image-previews";
 import { convMessages } from "./messages";
 import { SentImagePreview } from "./sent-image-preview";
 import type { ChatMessage } from "./types";
+import { useVerifiedKey } from "./verified-key";
 
 /** One file a person's message carried, as its chip shows it. An empty name shows the kind instead. */
 export interface SentFile {
@@ -84,6 +85,8 @@ function withRef(f: SentFile, ref: string | undefined): SentFile {
 export function SentFileChips({ files }: { files: SentFile[] }) {
   const t = useT(convMessages);
   const locale = useLocale();
+  /** Who is looking: only images this verified identity sent are previewed. */
+  const viewer = useVerifiedKey(PREVIEW_PART);
   /** Files whose image did not decode: shown as a chip that says so. */
   const [broken, setBroken] = useState<ReadonlySet<number>>(() => new Set());
   if (!files.length) return null;
@@ -92,7 +95,7 @@ export function SentFileChips({ files }: { files: SentFile[] }) {
       {files.map((f, i) => {
         const kind = f.kind ? t(KIND_LABEL[f.kind]) : t("sharedFile");
         const size = f.size === undefined ? "" : formatBytes(f.size, locale);
-        const blob = broken.has(i) ? undefined : localPreview(f.previewRef);
+        const blob = broken.has(i) ? undefined : localPreview(f.previewRef, viewer);
         if (blob) {
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
