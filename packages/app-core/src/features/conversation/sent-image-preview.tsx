@@ -41,6 +41,7 @@ export function SentImagePreview({
   const url = useObjectUrl(blob);
   const [loaded, setLoaded] = useState(false);
   const [open, setOpen] = useState(false);
+  const [bigFailed, setBigFailed] = useState(false);
   const label = t("previewImage", { name });
   return (
     <>
@@ -62,7 +63,12 @@ export function SentImagePreview({
             </bdi>
             <Button onClick={() => setOpen(false)}>{t("previewClose")}</Button>
           </div>
-          {url && <img className="cv-preview-img" src={url} alt={name} />}
+          {/* The dialog's title already names the image, so the image adds no second name. */}
+          {bigFailed ? (
+            <p role="alert">{t("previewBroken")}</p>
+          ) : (
+            url && <img className="cv-preview-img" src={url} alt="" onError={() => setBigFailed(true)} />
+          )}
           {details && <p className="muted small">{details}</p>}
         </div>
       </Dialog>

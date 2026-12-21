@@ -1,15 +1,20 @@
 // @vitest-environment jsdom
+
+import type { Transport } from "@dewee/core";
 import { createCapabilities, createFixtureTransport, createPreferences, mapHistory, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import { TEST_ACCOUNT } from "../start/test-runtime.test-utils";
 import { type ChatState, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
-import { isPreviewableImage, localPreview, MAX_LOCAL_PREVIEWS, rememberLocalPreview } from "./local-image-previews";
+import { clearLocalPreviews, isPreviewableImage, localPreview, MAX_LOCAL_PREVIEWS, rememberLocalPreview } from "./local-image-previews";
 import { MessageItem } from "./message-item";
 import { convMessages } from "./messages";
 import { parseHistory } from "./parse";
 import { sentFiles } from "./sent-files";
 import type { ChatMessage } from "./types";
+import { useAttachments } from "./use-attachments";
+import { announceSignOut, verifiedKey } from "./verified-key";
 
 let urls = 0;
 const revoked: string[] = [];
@@ -61,20 +66,69 @@ describe("the local image store", () => {
     expect(isPreviewableImage("IMAGE/JPEG")).toBe(true);
     expect(isPreviewableImage("image/svg+xml")).toBe(false);
     expect(isPreviewableImage("application/pdf")).toBe(false);
-    rememberLocalPreview("/u/svg", new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }));
+    rememberLocalPreview(null, "/u/svg", new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }));
     expect(localPreview("/u/svg")).toBeUndefined();
   });
 
   it("forgets the oldest image past its bound", () => {
-    for (let i = 0; i <= MAX_LOCAL_PREVIEWS; i++) rememberLocalPreview(`/u/bound-${i}`, png());
+    for (let i = 0; i <= MAX_LOCAL_PREVIEWS; i++) rememberLocalPreview(null, `/u/bound-${i}`, png());
     expect(localPreview("/u/bound-0")).toBeUndefined();
     expect(localPreview(`/u/bound-${MAX_LOCAL_PREVIEWS}`)).toBeDefined();
   });
 });
 
+/** A transport that stores every upload at once, under a reference named after the file. */
+const storing: Transport = {
+  kind: "web",
+  state: () => "connected",
+  onState: () => () => {},
+  subscribe: () => () => {},
+  dispose() {},
+  request<T>(_method: string, params?: unknown): Promise<T> {
+    const { fileName } = params as { fileName: string };
+    return Promise.resolve({ path: `/u/hook/${fileName}`, filename: fileName, mimeType: "image/png" } as T);
+  },
+} as Transport;
+
+describe("whose images the store keeps", () => {
+  it("keeps an image only once it is sent, never one removed or left unsent", async () => {
+    const { result } = renderHook(() => useAttachments(storing, "k"));
+    act(() => result.current.add([png("kept.png"), png("removed.png")]));
+    await waitFor(() => expect(result.current.ready).toHaveLength(2));
+    expect(localPreview("/u/hook/kept.png")).toBeUndefined();
+    const removed = result.current.items.find((a) => a.name === "removed.png");
+    act(() => result.current.remove(removed?.id ?? ""));
+    act(() => result.current.rememberSent(null));
+    expect(localPreview("/u/hook/kept.png")).toBeDefined();
+    expect(localPreview("/u/hook/removed.png")).toBeUndefined();
+  });
+
+  it("discards an account's images when it signs out, keeping another's", async () => {
+    const mine = verifiedKey(TEST_ACCOUNT, "conv-a");
+    const other = verifiedKey({ ...TEST_ACCOUNT, id: "acc-other", user: { id: "u-other", name: "Minh" } }, "conv-b");
+    rememberLocalPreview(mine, "/u/a", png());
+    rememberLocalPreview(other, "/u/b", png());
+    await announceSignOut(TEST_ACCOUNT);
+    expect(localPreview("/u/a")).toBeUndefined();
+    expect(localPreview("/u/b")).toBeDefined();
+  });
+
+  it("clears every image on a conversation, account or workspace change", () => {
+    rememberLocalPreview(null, "/u/c", png());
+    clearLocalPreviews();
+    expect(localPreview("/u/c")).toBeUndefined();
+  });
+
+  it("never shows an earlier image for a file that is not one under the same reference", () => {
+    rememberLocalPreview(null, "/u/same", png());
+    rememberLocalPreview(null, "/u/same", new File(["%PDF"], "a.pdf", { type: "application/pdf" }));
+    expect(localPreview("/u/same")).toBeUndefined();
+  });
+});
+
 describe("an image a person attached on this device", () => {
   it("shows a thumbnail that opens a larger preview, which Escape closes, without any request", () => {
-    rememberLocalPreview("/u/live-1", png());
+    rememberLocalPreview(null, "/u/live-1", png());
     const m = own({ media: [{ path: "/u/live-1", filename: "CleanShot 2026.png", mimeType: "image/png" }] });
     const { request } = renderItem(m);
     const thumb = screen.getByRole("button", { name: "Preview CleanShot 2026.png" });
@@ -88,7 +142,8 @@ describe("an image a person attached on this device", () => {
     thumb.focus();
     fireEvent.click(thumb);
     const dialog = screen.getByRole("dialog", { name: "CleanShot 2026.png" });
-    expect(dialog.querySelector("img")?.getAttribute("alt")).toBe("CleanShot 2026.png");
+    // Named once, by the dialog's title.
+    expect(dialog.querySelector("img")?.getAttribute("alt")).toBe("");
     act(() => {
       fireEvent.keyDown(window, { key: "Escape" });
     });
@@ -99,14 +154,24 @@ describe("an image a person attached on this device", () => {
   });
 
   it("revokes its object URL when the message leaves the page", () => {
-    rememberLocalPreview("/u/live-2", png());
+    rememberLocalPreview(null, "/u/live-2", png());
     const { unmount } = renderItem(own({ media: [{ path: "/u/live-2", filename: "a.png", mimeType: "image/png" }] }));
     unmount();
     expect(revoked).toEqual(["blob:preview/1"]);
   });
 
+  it("says so in the preview when the larger image does not decode", () => {
+    rememberLocalPreview(null, "/u/live-6", png());
+    renderItem(own({ media: [{ path: "/u/live-6", filename: "a.png", mimeType: "image/png" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview a.png" }));
+    const img = screen.getByRole("dialog").querySelector("img");
+    if (!img) throw new Error("no preview image");
+    fireEvent.error(img);
+    expect(screen.getByRole("alert").textContent).toBe("This image couldn't be shown");
+  });
+
   it("falls back to a chip that says so when the image does not decode", () => {
-    rememberLocalPreview("/u/live-3", png("bad.png"));
+    rememberLocalPreview(null, "/u/live-3", png("bad.png"));
     renderItem(own({ media: [{ path: "/u/live-3", filename: "bad.png", mimeType: "image/png" }] }));
     const img = screen.getByRole("button", { name: "Preview bad.png" }).querySelector("img");
     if (!img) throw new Error("no thumbnail image");
@@ -116,7 +181,7 @@ describe("an image a person attached on this device", () => {
   });
 
   it("keeps its thumbnail once history takes the message over", () => {
-    rememberLocalPreview("/u/live-4", png());
+    rememberLocalPreview(null, "/u/live-4", png());
     let s: ChatState = chatReducer(initialChatState, { type: "history", messages: [] });
     s = chatReducer(s, {
       type: "send",
@@ -151,7 +216,7 @@ describe("an image a person attached on this device", () => {
   });
 
   it("keeps its thumbnail while the send is still in flight and history already shows it", () => {
-    rememberLocalPreview("/u/live-5", png());
+    rememberLocalPreview(null, "/u/live-5", png());
     let s: ChatState = chatReducer(initialChatState, { type: "history", messages: [] });
     s = chatReducer(s, {
       type: "send",
@@ -194,7 +259,7 @@ describe("an image a person attached on this device", () => {
   });
 
   it("leaves a document as a chip with its kind and size", () => {
-    rememberLocalPreview("/u/doc", new File(["%PDF"], "a.pdf", { type: "application/pdf" }));
+    rememberLocalPreview(null, "/u/doc", new File(["%PDF"], "a.pdf", { type: "application/pdf" }));
     renderItem(own({ media: [{ path: "/u/doc", filename: "a.pdf", mimeType: "application/pdf" }] }));
     expect(screen.queryByRole("button")).toBeNull();
     expect(chip().textContent).toBe("a.pdf · Document");

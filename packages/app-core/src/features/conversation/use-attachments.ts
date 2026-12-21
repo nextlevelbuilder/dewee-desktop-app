@@ -175,7 +175,6 @@ export function useAttachments(transport: Transport, resetKey: string) {
               filename: field(answer, "filename"),
               mime_type: field(answer, "mimeType"),
             });
-            if (ref) rememberLocalPreview(ref.path, file);
             patch(id, ref ? { state: "ready", ref } : { state: "failed", problem: "failed" });
           },
           (err: unknown) => {
@@ -260,5 +259,17 @@ export function useAttachments(transport: Transport, resetKey: string) {
   const ready = items.flatMap((a) => (a.state === "ready" && a.ref ? [a.ref] : []));
   const busy = items.some((a) => a.state === "waiting" || a.state === "uploading" || a.state === "finishing");
   const failed = items.some((a) => a.state === "failed");
-  return { items, ready, busy, failed, tooMany, add, remove, retry, clear };
+  /**
+   * Keeps the images of the files about to be sent, for their message's preview, under the
+   * verified key `owner` (sign-out discards it). Called only at send, so a removed or unsent
+   * file is never kept.
+   */
+  const rememberSent = useCallback((owner: string | null) => {
+    for (const a of listed.current) {
+      const file = files.current.get(a.id);
+      if (a.state === "ready" && a.ref && file) rememberLocalPreview(owner, a.ref.path, file);
+    }
+  }, []);
+
+  return { items, ready, busy, failed, tooMany, add, remove, retry, clear, rememberSent };
 }

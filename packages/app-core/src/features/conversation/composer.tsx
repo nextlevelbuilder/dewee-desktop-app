@@ -312,6 +312,7 @@ export function Composer({
 
   const submit = () => {
     if (running || blocked) return;
+    files.rememberSent(verified);
     onSend(text, files.ready.length ? files.ready : undefined);
     setText("");
     files.clear();
