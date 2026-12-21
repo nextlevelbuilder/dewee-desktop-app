@@ -142,14 +142,6 @@ const str = (v: unknown): string | undefined => (typeof v === "string" ? v : und
 
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
 
-/** The client relay cannot start an empty conversation yet: a send needs an existing one. */
-const newConversationUnavailable = () =>
-  new ClientError("new-conversation-unavailable", {
-    code: "METHOD_NOT_FOUND",
-    message: "Starting a new conversation isn't available in Dewee Desktop yet.",
-    details: { relayCode: "new_conversation_unavailable" },
-  });
-
 const noWorkspace = () =>
   new ClientError("no-workspace", {
     code: "NOT_FOUND",
@@ -294,16 +286,18 @@ export function createDesktopChat(
    * Sends a message and delivers the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that, or
    * when no answer came, in which case the outcome is unknown and the turn is never resent.
+   * Without `sessionKey` the turn starts a new conversation: the server makes its key and
+   * names it in `chat.started`, and the answer carries it.
    */
-  const send = async (p: Params): Promise<{ runId?: string }> => {
+  const send = async (p: Params): Promise<{ runId?: string; sessionKey?: string }> => {
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
     if (p.media === null) throw invalid("The attached files are not valid.");
-    if (!p.sessionKey) throw newConversationUnavailable();
     const { agentId, sessionKey, message } = p;
     const media = p.media ? { media: mediaWire(p.media) } : {};
     const workspaceId = await sideEffectWorkspace();
     const turn = { cut: false };
-    const ctx: RelayTurn = { agentId, sessionKey };
+    // A new conversation's key is learnt from `chat.started` (`takeFrame`).
+    const ctx: RelayTurn = { agentId, sessionKey: sessionKey ?? "" };
     turns.add(turn);
     return new Promise((resolve, reject) => {
       let started = false;
@@ -321,7 +315,7 @@ export function createDesktopChat(
         if (taken.event) agentEvents.emit(taken.event);
         if (!started) {
           started = true;
-          resolve({ runId: ctx.runId });
+          resolve({ runId: ctx.runId, ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}) });
         }
       };
       const finish = async (error?: unknown) => {
@@ -342,7 +336,7 @@ export function createDesktopChat(
         if (wasEnded || turn.cut) return;
         agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
       };
-      void relay.stream({ workspaceId, message, agentKey: agentId, sessionKey, ...media }, onFrame).then(
+      void relay.stream({ workspaceId, message, agentKey: agentId, ...(sessionKey ? { sessionKey } : {}), ...media }, onFrame).then(
         () => finish(),
         (error: unknown) => finish(error),
       );

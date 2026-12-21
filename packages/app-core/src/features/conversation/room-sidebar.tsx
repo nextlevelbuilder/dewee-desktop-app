@@ -1,7 +1,7 @@
 import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { Link, NavLink, useSearchParams } from "react-router";
-import { useT } from "../../runtime";
+import { useRuntime, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
@@ -182,6 +182,10 @@ export function RoomSidebar({
   const listRef = useRef<HTMLElement>(null);
   const tc = useT(convMessages);
   const { samples } = useConversationSamples();
+  // Demo builds create sample rooms; live builds start a conversation with an agent.
+  const { demo } = useRuntime();
+  const newHref = demo ? "/rooms/new" : "/chat/new";
+  const newLabel = demo ? t("newRoom") : t("newConversation");
   // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
   // for with `?app=` stays open in the room picked next.
   const [search] = useSearchParams();
@@ -195,7 +199,7 @@ export function RoomSidebar({
       <nav ref={listRef} className="col" style={{ gap: 2 }} aria-label={title}>
         <Heading
           action={
-            <Link to="/rooms/new" aria-label={t("newRoom")} title={t("newRoom")} className="btn-g" style={{ padding: 2 }}>
+            <Link to={newHref} aria-label={newLabel} title={newLabel} className="btn-g" style={{ padding: 2 }}>
               <Icon name="plus" size={14} />
             </Link>
           }

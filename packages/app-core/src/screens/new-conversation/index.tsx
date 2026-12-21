@@ -1,0 +1,162 @@
+import { clientReasonOf } from "@dewee/core";
+import { Icon } from "@dewee/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { Link, Navigate, useNavigate } from "react-router";
+import { sendFailure } from "../../features/conversation/errors";
+import { REFUSED_COPY } from "../../features/conversation/message-item";
+import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
+import { ListFailure } from "../../features/conversation/room-sidebar";
+import { useConversationScope } from "../../features/conversation/scope";
+import { goBack } from "../../features/conversation/ui-helpers";
+import { useAgents } from "../../features/conversation/use-directory";
+import { useRuntime, useT } from "../../runtime";
+import { useRetryInPlace } from "../../shared/retry-action";
+import { newConversationMessages } from "./messages";
+
+type Problem = { kind: "refused"; reason: string } | { kind: "unknown" };
+
+/**
+ * Starts a conversation with an agent. The Gateway makes a conversation with the first turn
+ * sent without a key and names it in the turn's start, so the person picks an agent, writes
+ * the first message, and lands in the conversation the server made. Demo builds keep their
+ * sample rooms (`/rooms/new`).
+ */
+export default function NewConversationScreen() {
+  const t = useT(newConversationMessages);
+  const tc = useT(convMessages);
+  const tr = useT(clientReasonMessages);
+  const { demo, transport } = useRuntime();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const scope = useConversationScope();
+  const agentsQ = useAgents();
+  const agentsShown = useRetryInPlace(agentsQ);
+  const agents = agentsQ.data ?? [];
+  const [picked, setPicked] = useState("");
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const messageRef = useRef<HTMLTextAreaElement>(null);
+  const ids = { title: useId(), agent: useId(), message: useId(), hint: useId(), problem: useId() };
+  // The first agent listed is the preset; the person may pick another.
+  const agentId = picked || agents[0]?.id || "";
+  const close = () => goBack(navigate, "/chat");
+
+  const ready = agents.length > 0;
+  useEffect(() => {
+    if (ready) messageRef.current?.focus();
+  }, [ready]);
+
+  if (demo) return <Navigate replace to="/rooms/new" />;
+
+  const listKey = ["conversation", scope, "sessions.list"];
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const message = text.trim();
+    if (!message || !agentId || busy) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      // No key: the server starts a new conversation and answers its key once the run started.
+      const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
+      await queryClient.invalidateQueries({ queryKey: listKey });
+      const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
+      navigate(key ? `/chat/${encodeURIComponent(key)}` : "/chat", { replace: true });
+    } catch (err) {
+      const f = sendFailure(err, transport.state());
+      if (f.delivery === "failed") {
+        const own = clientReasonOf(err);
+        const reason = own ? tr(own) : f.refused ? tc(REFUSED_COPY[f.refused]) : tc("refusedUnsupported");
+        setProblem({ kind: "refused", reason });
+      } else {
+        // It may have started: the list is read again and the person checks before resending.
+        void queryClient.invalidateQueries({ queryKey: listKey });
+        setProblem({ kind: "unknown" });
+      }
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main
+      className="main"
+      style={{ display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "clamp(12px, 5vh, 48px) 16px" }}
+    >
+      <form
+        className="card float"
+        style={{ width: "100%", maxWidth: 640, overflow: "hidden" }}
+        onSubmit={submit}
+        noValidate
+        aria-labelledby={ids.title}
+      >
+        <div className="row" style={{ padding: "18px 22px", borderBottom: "1px solid var(--rule)" }}>
+          <h1 id={ids.title} className="h2 grow" style={{ margin: 0 }}>
+            {t("title")}
+          </h1>
+          <button type="button" className="btn-g" aria-label={t("close")} title={t("close")} onClick={close}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+        <div className="col" style={{ padding: "20px 22px", gap: 16 }}>
+          {agentsQ.status === "pending" && !agentsShown.failed && <div className="small muted">{t("agentsLoading")}</div>}
+          {agentsShown.failed && (
+            <ListFailure error={agentsShown.error} generic={t("agentsError")} onRetry={agentsShown.retry} busy={agentsShown.busy} />
+          )}
+          {agentsQ.status === "success" && !ready && <div className="small muted">{t("noAgents")}</div>}
+          {ready && (
+            <>
+              <label className="field" htmlFor={ids.agent}>
+                {t("agent")}
+                <select id={ids.agent} className="input" value={agentId} disabled={busy} onChange={(e) => setPicked(e.target.value)}>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field" htmlFor={ids.message}>
+                {t("message")}
+                <textarea
+                  id={ids.message}
+                  ref={messageRef}
+                  className="input"
+                  rows={4}
+                  value={text}
+                  placeholder={t("messagePlaceholder")}
+                  readOnly={busy}
+                  aria-describedby={problem ? `${ids.hint} ${ids.problem}` : ids.hint}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                />
+              </label>
+              <span id={ids.hint} className="small muted">
+                {t("hint")}
+              </span>
+              {problem && (
+                <div id={ids.problem} className="small" role="alert" style={{ color: "var(--danger)" }}>
+                  {problem.kind === "refused" ? t("refused", { reason: problem.reason }) : t("unknown")}{" "}
+                  {problem.kind === "unknown" && <Link to="/chat">{t("openList")}</Link>}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        <div className="row wrap" style={{ padding: "14px 22px", borderTop: "1px solid var(--rule)", justifyContent: "flex-end" }}>
+          <button type="button" className="btn-g" onClick={close}>
+            {t("cancel")}
+          </button>
+          <button type="submit" className="btn-p" disabled={!ready || !text.trim() || busy}>
+            {busy ? t("starting") : t("start")}
+          </button>
+        </div>
+      </form>
+    </main>
+  );
+}

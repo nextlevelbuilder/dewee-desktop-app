@@ -554,7 +554,7 @@ describe("a page whose account another tab replaced", () => {
     expect(parts.adapter.stopped()).toBeNull();
 
     refusing = false;
-    await expect(parts.parts.transport.request("chat.send", SEND)).resolves.toEqual({ runId: "r1" });
+    await expect(parts.parts.transport.request("chat.send", SEND)).resolves.toEqual({ runId: "r1", sessionKey: "k" });
     expect(sends(bff.calls).at(-1)?.headers.get("x-dewee-csrf")).toBe(renewed);
   });
 
@@ -696,7 +696,7 @@ describe("transport", () => {
     const events: { type: string; payload?: unknown; runId?: string }[] = [];
     parts.parts.transport.subscribe("agent", (e) => events.push(e as (typeof events)[number]));
     const sent = await parts.parts.transport.request("chat.send", { agentId: "super-agent", sessionKey: "k", message: "Hi", stream: true });
-    expect(sent).toEqual({ runId: "r1" });
+    expect(sent).toEqual({ runId: "r1", sessionKey: "k" });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe("run.completed"));
     expect(events.map((e) => e.type)).toEqual(["run.started", "chunk", "chunk", "run.completed"]);
     expect(events.every((e) => e.runId === "r1")).toBe(true);
@@ -1949,15 +1949,23 @@ describe("no open workspace", () => {
 });
 
 describe("new conversations", () => {
-  it("explains that starting a conversation is not available yet, without a request", async () => {
-    const { parts, bff } = await boot({});
-    const before = bff.calls.length;
-    const err = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
-    expect(classifyError(err).kind).toBe("unsupported");
-    expect((err as RpcError).details).toEqual({ relayCode: "new_conversation_unavailable" });
-    expect(clientReasonOf(err)).toBe("new-conversation-unavailable");
-    expect(bff.calls.length).toBe(before);
-    expect(parts.parts.capabilities.get("rooms")).toBe("gated");
+  it("starts one with a send that names no conversation, and answers the key the server made", async () => {
+    const sse = [
+      'event: chat.started\ndata: {"run_id":"r1","session_key":"agent:super-agent:app:direct:u1-x","agent_key":"super-agent"}\n\n',
+      'event: message.completed\ndata: {"message":{"role":"assistant","content":"Hello"}}\n\n',
+    ].join("");
+    const { parts, bff } = await boot({
+      "POST /bff/api/workspaces/ws_1/chat/stream": () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const events: { type: string; sessionKey?: string }[] = [];
+    parts.parts.transport.subscribe("agent", (e) => events.push(e as (typeof events)[number]));
+    const sent = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi", stream: true });
+    expect(sent).toEqual({ runId: "r1", sessionKey: "agent:super-agent:app:direct:u1-x" });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe("run.completed"));
+    expect(events.every((e) => e.sessionKey === "agent:super-agent:app:direct:u1-x")).toBe(true);
+    // No key is sent: the server makes the conversation.
+    const call = bff.calls.find((c) => c.path.endsWith("/chat/stream"))!;
+    expect(call.body).toEqual({ agent_key: "super-agent", message: "Hi" });
   });
 });
 
