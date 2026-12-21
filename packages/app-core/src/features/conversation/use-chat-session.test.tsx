@@ -75,6 +75,36 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
   return { setState, client, ...rendered };
 }
 
+describe("a run this page started itself", () => {
+  it("is not read again as a late-joined run when its start named no run yet", async () => {
+    let reads = 0;
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    const { result } = harness({
+      "chat.history": () => {
+        reads++;
+        return { messages: [] };
+      },
+      "chat.send": (_p, emit) => {
+        // The start names no run; its end does.
+        emit("agent", { type: "run.started", sessionKey: "s1", agentId: "a1" });
+        emitRun = emit;
+        return {};
+      },
+    });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    act(() => result.current.send("xin chào"));
+    await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("sent"));
+    const before = reads;
+    act(() => {
+      emitRun?.("agent", { type: "chunk", runId: "r1", sessionKey: "s1", agentId: "a1", payload: { content: "Chào" } });
+      emitRun?.("agent", { type: "run.completed", runId: "r1", sessionKey: "s1", agentId: "a1" });
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(reads).toBe(before);
+    expect(result.current.messages.at(-1)?.text).toBe("Chào");
+  });
+});
+
 describe("useChatSession outbox", () => {
   it("queues while offline and sends once connected", async () => {
     const send = vi.fn((_params: unknown) => ({ runId: "r1" }));

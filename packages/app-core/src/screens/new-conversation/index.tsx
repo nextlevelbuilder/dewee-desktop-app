@@ -61,8 +61,9 @@ export default function NewConversationScreen() {
     try {
       // No key: the server starts a new conversation and answers its key once the run started.
       const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
-      await queryClient.invalidateQueries({ queryKey: listKey });
       const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
+      // The run has started: open it now; the list catches up on its own.
+      void queryClient.invalidateQueries({ queryKey: listKey });
       if (key) navigate(`/chat/${encodeURIComponent(key)}`, { replace: true, state: startedState({ agentId, sessionKey: key }) });
       else navigate("/chat", { replace: true });
     } catch (err) {

@@ -528,7 +528,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (!event) return;
       // Whether this page saw the run start: a run it joined late has no start on screen.
       const seen = stateRef.current.run;
-      const late = !seen || !!seen.joinedLate || !!seen.resumed || (!!event.runId && seen.runId !== event.runId);
+      const late = !seen || !!seen.joinedLate || !!seen.resumed || (!!event.runId && !!seen.runId && seen.runId !== event.runId);
       dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
       // A history read still out when the run ended (the first one, made as the conversation
       // opened) may predate the reply, and applying it retires the streamed reply. A refetch

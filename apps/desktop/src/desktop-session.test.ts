@@ -2302,6 +2302,19 @@ describe("desktop chat over the relay", () => {
       expect(args?.request).toEqual({ workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot" });
     });
 
+    it("leaves the outcome unknown when the server names the new conversation outside the key rule", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi" });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1", session_key: "../other" });
+      const error = await sent.catch((e: unknown) => e);
+      expect(clientReasonOf(error)).toBe("unexpected-answer");
+      expect(classifyError(error).kind).not.toBe("denied");
+      turn.end();
+    });
+
     it("answers no key when the server named none", async () => {
       const turn = hostTurn();
       const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });

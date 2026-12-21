@@ -1968,6 +1968,17 @@ describe("new conversations", () => {
     expect(call.body).toEqual({ agent_key: "super-agent", message: "Hi" });
   });
 
+  it("leaves the outcome unknown when the server names the new conversation outside the key rule", async () => {
+    const { parts } = await boot({
+      "POST /bff/api/workspaces/ws_1/chat/stream": () =>
+        new Response('event: chat.started\ndata: {"run_id":"r1","session_key":"../other"}\n\n', {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    });
+    const error = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
+    expect(clientReasonOf(error)).toBe("unexpected-answer");
+  });
+
   it("keeps team rooms gated: a new conversation is not a room", async () => {
     const { parts } = await boot({});
     expect(parts.parts.capabilities.get("rooms")).toBe("gated");

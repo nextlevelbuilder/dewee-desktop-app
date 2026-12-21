@@ -21,6 +21,7 @@ import {
   FILE_OTHER_WORKSPACE,
   type HistoryPage,
   installedKindOf,
+  isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
@@ -141,6 +142,10 @@ const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
+
+/** The server named a new conversation by a key outside the session-key rule. */
+const badNewKey = () =>
+  new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server named the new conversation in an unexpected way." });
 
 const noWorkspace = () =>
   new ClientError("no-workspace", {
@@ -315,7 +320,10 @@ export function createDesktopChat(
         if (taken.event) agentEvents.emit(taken.event);
         if (!started) {
           started = true;
-          resolve({ runId: ctx.runId, ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}) });
+          // A key the server made goes into a link: one outside the key rule leaves the turn's
+          // outcome unknown rather than naming a conversation this app cannot open.
+          if (!sessionKey && ctx.sessionKey && !isSessionKey(ctx.sessionKey)) reject(badNewKey());
+          else resolve({ runId: ctx.runId, ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}) });
         }
       };
       const finish = async (error?: unknown) => {

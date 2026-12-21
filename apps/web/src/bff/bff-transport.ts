@@ -29,6 +29,7 @@ import {
   FILE_OTHER_WORKSPACE,
   type HistoryPage,
   installedKindOf,
+  isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
@@ -610,6 +611,14 @@ export class BffTransport implements Transport {
     }
     // The first frame (`chat.started`) is applied synchronously here, so `ctx` already holds its keys.
     void pump(first.value);
+    // A key the server made goes into a link: one outside the key rule leaves the turn's
+    // outcome unknown rather than naming a conversation this app cannot open.
+    if (!p.sessionKey && ctx.sessionKey && !isSessionKey(ctx.sessionKey)) {
+      throw new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server named the new conversation in an unexpected way.",
+      });
+    }
     return { runId: ctx.runId, ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}) };
   }
 

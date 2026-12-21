@@ -309,4 +309,41 @@ describe("landing in the conversation just started", () => {
       expect(screen.getAllByText("Here is the post.")).toHaveLength(1);
     });
   });
+
+  it("returns to the list when the server named no conversation, and shows none of that turn", async () => {
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    let listening = false;
+    const router = renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [{ key: "agent:writer:app:direct:me-1-old", agentId: "writer", label: "Earlier" }] }),
+        "chat.history": () => ({ messages: [] }),
+        // The first frame named no key: the turn's events belong to no conversation.
+        "chat.send": (_p, emit) => {
+          emitRun = emit;
+          return { runId: "r1" };
+        },
+      },
+      false,
+      <ChatRoom />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    // Back to the list (which then opens the first conversation on a wide window).
+    await vi.waitFor(() => expect(router.state.location.pathname).not.toBe("/chat/new"));
+    expect(router.state.location.pathname.startsWith("/chat")).toBe(true);
+    await vi.waitFor(() => expect(listening).toBe(true));
+    act(() => {
+      const base = { runId: "r1", sessionKey: "", agentId: "writer" };
+      emitRun?.("agent", { ...base, type: "chunk", payload: { content: "Orphan answer" } });
+      emitRun?.("agent", { ...base, type: "run.completed", payload: { content: "Orphan answer" } });
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("Orphan answer")).toBeNull();
+  });
 });
