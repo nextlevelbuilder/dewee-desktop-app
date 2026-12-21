@@ -30,13 +30,17 @@ command -v java >/dev/null 2>&1 || fail "java is required by CodeSignTool"
 # Unpack a zip without assuming unzip: the hosted Windows image's Git Bash no longer ships
 # it. Windows' own tar.exe (bsdtar) reads zip archives; Python is the last resort.
 extract_zip() {
-  local zip="$1" dest="$2" wintar="/c/Windows/System32/tar.exe"
+  local zip="$1" dest="$2" wintar="" py=""
+  if [[ -n "${SYSTEMROOT:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+    wintar="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"
+  fi
   if command -v unzip >/dev/null 2>&1; then
     unzip -q "$zip" -d "$dest"
-  elif [[ -x "$wintar" ]] && command -v cygpath >/dev/null 2>&1; then
+  elif [[ -n "$wintar" && -x "$wintar" ]]; then
     "$wintar" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$dest")"
-  elif command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
-    "$(command -v python3 || command -v python)" -m zipfile -e "$zip" "$dest"
+  # `python` first: on Windows `python3` can be the broken Microsoft Store alias.
+  elif py="$(command -v python || command -v python3)"; then
+    "$py" -m zipfile -e "$zip" "$dest"
   else
     fail "no zip extractor found (unzip, Windows tar.exe or Python)"
   fi
