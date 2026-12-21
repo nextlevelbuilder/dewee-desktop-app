@@ -220,10 +220,79 @@ describe("the stop bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(1);
     act(() => host.set({ paused: false, stopped: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByRole("status").textContent).toContain("Stopped. Nothing runs until you resume.");
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it("never shows on a device that has not opted in, whatever the host reports", () => {
+    const host = new TestHost({ ...RUNNING, optIn: false, stopped: true });
+    const view = mount(<ComputerUseBar host={host} />, { host });
+    expect(view.container.innerHTML).toBe("");
+    expect(document.documentElement.hasAttribute("data-cu-bar")).toBe(false);
+    act(() => host.set({ stopped: false }));
+    expect(view.container.innerHTML).toBe("");
+  });
+
+  it("shows a stopped device as one compact line with Resume, and opens and hides the details", () => {
+    const host = new TestHost({ ...RUNNING, stopped: true });
+    mount(<ComputerUseBar host={host} />, { host });
+    const bar = screen.getByRole("region", { name: "Computer Use" });
+    expect(bar.classList.contains("cu-host-bar-compact")).toBe(true);
+    // The state is announced inside the one status region, also while compact.
+    const status = screen.getByRole("status");
+    expect(status.textContent).toContain("Stopped");
+    expect(status.textContent).toContain("Nothing runs until you resume");
+    expect(document.documentElement.hasAttribute("data-cu-bar")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(host.resume).toHaveBeenCalledTimes(1);
+    const toggle = screen.getByRole("button", { name: "Details" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const details = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(details?.hidden).toBe(true);
+    toggle.focus();
+    fireEvent.click(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.textContent).toBe("Hide details");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(details?.hidden).toBe(false);
+    expect(screen.getByRole("status")).toBe(status);
+    fireEvent.click(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.textContent).toBe("Details");
+    expect(bar.classList.contains("cu-host-bar-compact")).toBe(true);
+    // The Dewee stop shortcut keeps working while compact.
+    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
+    expect(host.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("announces stopping in the same status region it showed while running", () => {
+    const host = new TestHost(RUNNING);
+    mount(<ComputerUseBar host={host} />, { host });
+    const status = screen.getByRole("status");
+    act(() => host.set({ stopped: true }));
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toContain("Stopped");
+  });
+
+  it("shows the full bar with Stop and no way to hide it while running, also after a resume", () => {
+    const host = new TestHost({ ...RUNNING, stopped: true });
+    mount(<ComputerUseBar host={host} />, { host });
+    act(() => host.set({ stopped: false }));
+    const bar = screen.getByRole("region", { name: "Computer Use" });
+    expect(bar.classList.contains("cu-host-bar-compact")).toBe(false);
+    expect(screen.getByRole("button", { name: /Stop/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Hide details|Details/ })).toBeNull();
+    act(() => host.set({ paused: true }));
+    expect(screen.queryByRole("button", { name: /Hide details|Details/ })).toBeNull();
+  });
+
+  it("names the compact line's buttons in Vietnamese", () => {
+    const host = new TestHost({ ...RUNNING, stopped: true });
+    mount(<ComputerUseBar host={host} />, { host, locale: "vi" });
+    expect(screen.getByRole("button", { name: "Chi tiết" })).toBeTruthy();
   });
 
   it("says when an approval did not take effect, until it is dismissed", () => {

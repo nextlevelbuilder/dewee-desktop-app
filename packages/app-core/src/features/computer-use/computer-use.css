@@ -9,3 +9,7 @@
   height: calc(100vh - var(--cu-bar-space, 0px));
   min-height: 0;
 }
+/* Stopped: one thin line, since nothing can run. */
+.cu-host-bar-compact {
+  padding-block: 4px;
+}
