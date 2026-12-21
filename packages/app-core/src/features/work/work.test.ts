@@ -199,6 +199,26 @@ describe("run timeline", () => {
     expect(buildRunView([...items, ...completed], true).steps.map((s) => s.state)).toEqual(["done", "done", "done"]);
   });
 
+  it("pairs a result without a call id with the earliest waiting call of the same tool", () => {
+    const relayed = parseTimeline({
+      items: [
+        { id: "a", seq: 1, item_type: "tool.call", tool_name: "fetch", created_at: "2026-12-15T01:00:00Z" },
+        { id: "b", seq: 2, item_type: "tool.call", tool_name: "fetch" },
+        { id: "c", seq: 3, item_type: "tool.result", tool_name: "fetch", status: "completed", created_at: "2026-12-15T01:00:04Z" },
+        { id: "d", seq: 4, item_type: "tool.result", tool_name: "other", status: "completed" },
+      ],
+    });
+    const view = buildRunView(relayed);
+    expect(view.steps.map((s) => [s.key, s.state])).toEqual([
+      ["a", "done"],
+      ["b", "current"],
+      ["d", "done"],
+    ]);
+    expect(view.steps[0]?.toolName).toBe("fetch");
+    expect(view.steps[0]?.at?.toISOString()).toBe("2026-12-15T01:00:00.000Z");
+    expect(view.steps[0]?.endedAt?.toISOString()).toBe("2026-12-15T01:00:04.000Z");
+  });
+
   it("marks failed tool results", () => {
     const failed = parseTimeline({ items: [{ id: "6", seq: 6, item_type: "tool.result", tool_call_id: "c2", status: "failed" }] });
     expect(buildRunView([...items, ...failed]).steps[1]?.state).toBe("failed");
