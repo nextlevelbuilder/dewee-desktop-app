@@ -16,6 +16,8 @@ export interface RunStep {
   at: Date | null;
   /** When the server recorded the tool's result, for a tool call whose result was read. */
   endedAt?: Date | null;
+  /** The step had no outcome of its own: it was closed only because the run ended. */
+  closedByRun?: boolean;
 }
 
 export type RunState = "running" | "completed" | "failed" | "cancelled" | "unknown";
@@ -63,7 +65,8 @@ function runState(status: string | undefined): RunState {
  * The hosts' served timeline carries no tool call id, so a result without one is paired with the
  * earliest call of the same tool still waiting for its result. Results are recorded after their
  * call, in `seq` order, so this pairs them exactly unless one tool ran in parallel with itself,
- * where only which of those calls the outcome belongs to can swap. A result with no call to pair
+ * where only which of those calls the outcome belongs to can swap. A call that has an id is
+ * paired only by that id. A result with no call to pair
  * with stays a step of its own.
  *
  * `more` says the run has steps past the ones read. The server reads them in `seq` order, so
@@ -83,13 +86,15 @@ export function buildRunView(items: TimelineItem[], more = false): RunView {
       continue;
     }
     if (item.type === "tool.result") {
+      // A result with a call id pairs only by id, every time it comes (a repeat folds in too);
+      // one without pairs only with a waiting call that has no id of its own.
       const step = item.toolCallId
         ? byCall.get(item.toolCallId)
         : item.toolName
           ? awaiting.find((s) => s.toolName === item.toolName)
           : undefined;
-      if (step && awaiting.includes(step)) {
-        awaiting.splice(awaiting.indexOf(step), 1);
+      if (step) {
+        if (awaiting.includes(step)) awaiting.splice(awaiting.indexOf(step), 1);
         step.state = itemState(item.status) === "failed" ? "failed" : "done";
         step.detail ??= item.preview;
         step.endedAt = item.createdAt;
@@ -107,14 +112,18 @@ export function buildRunView(items: TimelineItem[], more = false): RunView {
     };
     if (item.type === "tool.call") {
       if (item.toolCallId) byCall.set(item.toolCallId, step);
-      awaiting.push(step);
+      else awaiting.push(step);
     }
     steps.push(step);
   }
 
   if (run === "completed" || run === "failed" || run === "cancelled") {
     const closed: StepState = run === "completed" ? "done" : run === "failed" ? "failed" : "stopped";
-    for (const step of steps) if (step.state === "current") step.state = closed;
+    for (const step of steps)
+      if (step.state === "current") {
+        step.state = closed;
+        step.closedByRun = true;
+      }
   } else if (more) {
     for (const step of steps) if (step.state === "current") step.state = "unknown";
     run = "unknown";

@@ -219,6 +219,28 @@ describe("run timeline", () => {
     expect(view.steps[0]?.endedAt?.toISOString()).toBe("2026-12-15T01:00:04.000Z");
   });
 
+  it("pairs by name only with calls that have no id, and folds a repeated call id into its call", () => {
+    const mixed = parseTimeline({
+      items: [
+        { id: "a", seq: 1, item_type: "tool.call", tool_name: "fetch", tool_call_id: "c1" },
+        { id: "b", seq: 2, item_type: "tool.result", tool_name: "fetch", status: "completed" },
+        { id: "c", seq: 3, item_type: "tool.result", tool_call_id: "c1", status: "completed" },
+        { id: "d", seq: 4, item_type: "tool.result", tool_call_id: "c1", status: "failed" },
+      ],
+    });
+    expect(buildRunView(mixed).steps.map((s) => [s.key, s.state])).toEqual([
+      ["a", "failed"],
+      ["b", "done"],
+    ]);
+  });
+
+  it("marks a step closed only by the run's end", () => {
+    const ended = parseTimeline({ items: [{ id: "9", seq: 9, item_type: "run.status", status: "completed" }] });
+    const view = buildRunView([...items, ...ended]);
+    expect(view.steps.map((s) => !!s.closedByRun)).toEqual([false, true, true]);
+    expect(view.steps[1]?.endedAt).toBeUndefined();
+  });
+
   it("marks failed tool results", () => {
     const failed = parseTimeline({ items: [{ id: "6", seq: 6, item_type: "tool.result", tool_call_id: "c2", status: "failed" }] });
     expect(buildRunView([...items, ...failed]).steps[1]?.state).toBe("failed");

@@ -59,7 +59,7 @@ function StepDetail({ step, kind, id }: { step: RunStep; kind: string; id: strin
   const rows: [string, string | undefined][] = [
     [t("detail.kind"), kind],
     [t("detail.tool"), step.toolName && step.toolName !== step.title ? step.toolName : undefined],
-    [t("detail.outcome"), t(`outcome.${step.state}`)],
+    [t("detail.outcome"), step.closedByRun ? t("outcome.closedWithRun") : t(`outcome.${step.state}`)],
     [t("detail.started"), when(step.at)],
     [t("detail.finished"), when(step.endedAt)],
   ];

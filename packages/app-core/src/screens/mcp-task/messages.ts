@@ -51,6 +51,7 @@ export const mcpTaskMessages = defineMessages({
     "outcome.failed": "Failed",
     "outcome.stopped": "Stopped",
     "outcome.unknown": "Not known from the steps shown",
+    "outcome.closedWithRun": "No result recorded; closed when the run ended",
     // MCP form
     formRegion: "MCP form",
     formNotApproval: "Not a Dewee approval",
@@ -163,6 +164,7 @@ export const mcpTaskMessages = defineMessages({
     "outcome.failed": "Thất bại",
     "outcome.stopped": "Đã dừng",
     "outcome.unknown": "Chưa rõ từ các bước đang hiển thị",
+    "outcome.closedWithRun": "Không ghi nhận kết quả; đóng lại khi lượt chạy kết thúc",
     formRegion: "Biểu mẫu MCP",
     formNotApproval: "Không phải phê duyệt Dewee",
     decline: "Từ chối",

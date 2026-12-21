@@ -525,7 +525,8 @@ describe("one step's detail", () => {
         { id: "i2", seq: 2, type: "tool.result", status: "completed", tool_name: "read_image", created_at: "2026-12-15T01:00:02Z" },
         { id: "i3", seq: 3, type: "tool.call", status: "running", tool_name: "write_file", created_at: "2026-12-15T01:00:03Z" },
         { id: "i4", seq: 4, type: "tool.result", status: "failed", tool_name: "write_file", created_at: "2026-12-15T01:00:04Z" },
-        { id: "i5", seq: 5, type: "run.status", status: "completed", created_at: "2026-12-15T01:00:05Z" },
+        { id: "i6", seq: 5, type: "tool.call", status: "running", tool_name: "session_tasks", created_at: "2026-12-15T01:00:05Z" },
+        { id: "i5", seq: 6, type: "run.status", status: "completed", created_at: "2026-12-15T01:00:05Z" },
       ],
     };
     setup({ "run.timeline.get": () => mapRunTimeline(raw) });
@@ -536,6 +537,12 @@ describe("one step's detail", () => {
     const panel = screen.getByRole("complementary", { name: "Steps of this reply" });
     const read = await within(panel).findByRole("button", { name: "read_image" });
     expect(within(panel).getAllByRole("button", { name: /read_image|write_file/ })).toHaveLength(2);
+    // A call with no result of its own, closed by the run's end, does not claim "Done".
+    const open = within(panel).getByRole("button", { name: "session_tasks" });
+    fireEvent.click(open);
+    const od = within(document.getElementById(open.getAttribute("aria-controls") ?? "") as HTMLElement);
+    expect(od.getByText("No result recorded; closed when the run ended")).toBeTruthy();
+    expect(od.queryByText("Done")).toBeNull();
     expect(read.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(read);
     expect(read.getAttribute("aria-expanded")).toBe("true");
