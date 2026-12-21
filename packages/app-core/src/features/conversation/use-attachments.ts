@@ -1,6 +1,7 @@
 import { isAbortError, MAX_MEDIA_BYTES, MAX_MEDIA_FILES, type MediaRef, mediaFileName, parseMediaRef, type Transport } from "@dewee/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clampRetryAfter } from "../../shell/app-status";
+import { rememberLocalPreview } from "./local-image-previews";
 
 /** Uploads running at once: the server takes 20 a minute per sign-in, so files go a couple at a time. */
 export const PARALLEL_UPLOADS = 2;
@@ -174,6 +175,7 @@ export function useAttachments(transport: Transport, resetKey: string) {
               filename: field(answer, "filename"),
               mime_type: field(answer, "mimeType"),
             });
+            if (ref) rememberLocalPreview(ref.path, file);
             patch(id, ref ? { state: "ready", ref } : { state: "failed", problem: "failed" });
           },
           (err: unknown) => {
