@@ -8,6 +8,7 @@ import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, type RunState, visibleMessages } from "./chat-reducer";
 import { sendFailure } from "./errors";
+import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
 import { scopeOf, useConversationScope } from "./scope";
 import type { ChatMessage } from "./types";
@@ -272,6 +273,8 @@ export function useChatSession(target: ChatTarget | null) {
       dispatch({ type: "retag", owner, keep, local });
     } else {
       aliases.current.clear();
+      // Another conversation, account or workspace: the previews of images sent here go.
+      clearLocalPreviews();
       dispatch({ type: "reset", owner, keep, local });
       setStopError(false);
       lastAsk.current = null;

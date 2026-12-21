@@ -204,14 +204,14 @@ describe("a file a message carried is shown once", () => {
 
   it("shows a file on its way that has no type as a file, never dropping it", () => {
     const m = own({ media: [{ path: "/uploads/u1/notes.bin", filename: "notes.bin" }] });
-    expect(sentFiles(m)).toEqual([{ name: "notes.bin" }]);
+    expect(sentFiles(m)).toEqual([{ name: "notes.bin", previewRef: "/uploads/u1/notes.bin" }]);
     renderItem(m);
     expect(chips()[0]?.textContent).toBe("notes.bin · File");
   });
 
   it("shows a message still on its way by the files it sends, with their kind", () => {
     const m = own({ media: [{ path: "/uploads/u1/shot.png", filename: "shot.png", mimeType: "image/png" }] });
-    expect(sentFiles(m)).toEqual([{ kind: "image", name: "shot.png" }]);
+    expect(sentFiles(m)).toEqual([{ kind: "image", name: "shot.png", previewRef: "/uploads/u1/shot.png" }]);
     renderItem(m);
     expect(chips()[0]?.textContent).toBe("shot.png · Image");
     expect(document.body.innerHTML).not.toContain("/uploads/u1");
