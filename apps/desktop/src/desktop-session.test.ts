@@ -2118,7 +2118,7 @@ describe("desktop chat over the relay", () => {
     const sent = transport.request("chat.send", { ...SEND, stream: true });
     await turn.opened;
     turn.frame("chat.started", { run_id: "r1" });
-    await expect(sent).resolves.toEqual({ runId: "r1" });
+    await expect(sent).resolves.toEqual({ runId: "r1", sessionKey: "s1" });
     turn.frame("message.delta", { delta: "Xin " });
     turn.frame("message.completed", { message: { content: "Xin chào" } });
     turn.frame("message.delta", { delta: "after the end" });
@@ -2278,12 +2278,53 @@ describe("desktop chat over the relay", () => {
   it("refuses a send it cannot make before anything reaches the host", async () => {
     const host = fakeHost({ auth_session: ready() });
     const { transport } = await createDesktopSession(host.bridge);
-    expect(clientReasonOf(await transport.request("chat.send", { agentId: "lan-bot", message: "hi" }).catch((e: unknown) => e))).toBe(
-      "new-conversation-unavailable",
-    );
     await expect(transport.request("chat.send", { ...SEND, agentId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     await expect(transport.request("chat.send", { ...SEND, message: "" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+  });
+
+  describe("a new conversation", () => {
+    it("starts one with a send that names no conversation, and answers the key the server made", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const seen = agentEvents(transport);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi", stream: true });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1", session_key: "agent:lan-bot:app:direct:u1-x" });
+      await expect(sent).resolves.toEqual({ runId: "r1", sessionKey: "agent:lan-bot:app:direct:u1-x" });
+      turn.frame("message.delta", { delta: "Xin" });
+      turn.end();
+      await vi.waitFor(() => expect(seen).toHaveLength(2));
+      // Every event of the turn belongs to the conversation the server made.
+      expect(seen.every((e) => (e as { sessionKey?: string }).sessionKey === "agent:lan-bot:app:direct:u1-x")).toBe(true);
+      const args = host.calls.find((c) => c.command === "client_stream")?.args;
+      expect(args?.request).toEqual({ workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot" });
+    });
+
+    it("leaves the outcome unknown when the server names the new conversation outside the key rule", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi" });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1", session_key: "../other" });
+      const error = await sent.catch((e: unknown) => e);
+      expect(clientReasonOf(error)).toBe("unexpected-answer");
+      expect(classifyError(error).kind).not.toBe("denied");
+      turn.end();
+    });
+
+    it("answers no key when the server named none", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi" });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1" });
+      await expect(sent).resolves.toEqual({ runId: "r1" });
+      turn.end();
+    });
   });
 });
 
@@ -2387,7 +2428,7 @@ describe("a chat turn's end", () => {
     const seen: { type?: string }[] = [];
     chat.onAgent((p) => seen.push(p as { type?: string }));
     const sent = chat.request("chat.send", { agentId: "lan-bot", sessionKey: "s1", message: "hi" }, {});
-    if (startFirst) await expect(sent).resolves.toEqual({ runId: "r1" });
+    if (startFirst) await expect(sent).resolves.toEqual({ runId: "r1", sessionKey: "s1" });
     else expect(clientReasonOf(await sent.catch((e: unknown) => e))).toBe("closed-early");
     await new Promise((r) => setTimeout(r, 0));
     const settled = seen.map((e) => e.type);
