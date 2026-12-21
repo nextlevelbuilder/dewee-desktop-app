@@ -27,6 +27,21 @@ for v in SSL_ESIGNER_USERNAME SSL_ESIGNER_PASSWORD SSL_ESIGNER_TOTP_SECRET SSL_E
 done
 command -v java >/dev/null 2>&1 || fail "java is required by CodeSignTool"
 
+# Unpack a zip without assuming unzip: the hosted Windows image's Git Bash no longer ships
+# it. Windows' own tar.exe (bsdtar) reads zip archives; Python is the last resort.
+extract_zip() {
+  local zip="$1" dest="$2" wintar="/c/Windows/System32/tar.exe"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$zip" -d "$dest"
+  elif [[ -x "$wintar" ]] && command -v cygpath >/dev/null 2>&1; then
+    "$wintar" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$dest")"
+  elif command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+    "$(command -v python3 || command -v python)" -m zipfile -e "$zip" "$dest"
+  else
+    fail "no zip extractor found (unzip, Windows tar.exe or Python)"
+  fi
+}
+
 # ---- CodeSignTool pin ------------------------------------------------------
 # The same pin as bestagentkits/agentkit tools/release/sign-windows.sh. The friendly URL
 # serves the current release; a rebuilt archive fails closed on the SHA256 and prints the
@@ -43,7 +58,7 @@ if [[ ! -f "$cache/CodeSignTool.sh" ]]; then
   observed="$(sha256sum < "$cache.zip" | awk '{print $1}')"
   [[ "$observed" == "$CODESIGNTOOL_SHA256" ]] \
     || fail "CodeSignTool SHA256 mismatch: expected $CODESIGNTOOL_SHA256, observed $observed"
-  unzip -q "$cache.zip" -d "$cache"
+  extract_zip "$cache.zip" "$cache"
   # The archive may unpack into a nested CodeSignTool-<version>/ directory.
   nested="$(find "$cache" -mindepth 2 -maxdepth 2 -name CodeSignTool.sh -print -quit)"
   [[ -z "$nested" ]] || { mv "$(dirname "$nested")"/* "$cache/"; }
