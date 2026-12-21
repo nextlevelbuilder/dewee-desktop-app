@@ -1,8 +1,9 @@
-import { Skeleton } from "@dewee/ui";
-import { type ReactNode, useId } from "react";
-import { LoadError } from "../../features/work/parts";
+import { Icon, Skeleton } from "@dewee/ui";
+import { type ReactNode, useId, useState } from "react";
+import { formatWhen } from "../../features/work/format";
+import { LoadError, TechDetails } from "../../features/work/parts";
 import type { RunStep, StepState } from "../../features/work/timeline";
-import { useT } from "../../runtime";
+import { useLocale, useT } from "../../runtime";
 import { mcpTaskMessages } from "./messages";
 
 type ViewState = StepState | "pending";
@@ -43,6 +44,47 @@ export interface TimelineProps {
   framed?: boolean;
   /** The run has steps past the ones read (the server's `has_more`): said under the list. */
   more?: boolean;
+  /**
+   * Each served step opens to what the server shares about it: its kind, tool, outcome and
+   * times, with its id under technical details. Off where a host lists steps only.
+   */
+  expandable?: boolean;
+}
+
+/** What the server shares about one step, shown when the person opens it. */
+function StepDetail({ step, kind, id }: { step: RunStep; kind: string; id: string }) {
+  const t = useT(mcpTaskMessages);
+  const locale = useLocale();
+  const when = (d: Date | null | undefined) => (d ? formatWhen(d, locale) : undefined);
+  const rows: [string, string | undefined][] = [
+    [t("detail.kind"), kind],
+    [t("detail.tool"), step.toolName && step.toolName !== step.title ? step.toolName : undefined],
+    [t("detail.outcome"), step.closedByRun ? t("outcome.closedWithRun") : t(`outcome.${step.state}`)],
+    [t("detail.started"), when(step.at)],
+    [t("detail.finished"), when(step.endedAt)],
+  ];
+  return (
+    <div id={id} className="col small" style={{ gap: 6, marginTop: 6 }}>
+      <dl className="col" style={{ gap: 2, margin: 0 }}>
+        {rows.flatMap(([label, value]) =>
+          value
+            ? [
+                <div key={label} className="row" style={{ gap: 6 }}>
+                  <dt className="muted">{label}</dt>
+                  <dd style={{ margin: 0 }}>{value}</dd>
+                </div>,
+              ]
+            : [],
+        )}
+      </dl>
+      {step.type === "tool.call" && !step.detail && (
+        <p className="muted" style={{ margin: 0 }}>
+          {t("detail.notShared")}
+        </p>
+      )}
+      <TechDetails rows={[{ label: t("detail.stepId"), value: step.key }]} />
+    </div>
+  );
 }
 
 /** Run steps: done = success, current = accent and bold, pending = dashed and muted. Each carries a text state. */
@@ -60,15 +102,24 @@ export function RunTimeline({
   notFound,
   framed = true,
   more = false,
+  expandable = false,
 }: TimelineProps) {
   const t = useT(mcpTaskMessages);
   const titleId = useId();
+  const detailId = useId();
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const toggle = (key: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   const typeLabel = (type: string) => {
     const k = TYPE_KEYS.find((x) => x === type);
     return k ? t(`type.${k}`) : t("type.other");
   };
-  const rows: { key: string; title: string; detail?: string; state: ViewState }[] = [
-    ...steps.map((s) => ({ key: s.key, title: s.title ?? typeLabel(s.type), detail: s.detail, state: s.state as ViewState })),
+  const rows: { key: string; title: string; detail?: string; state: ViewState; step?: RunStep }[] = [
+    ...steps.map((s) => ({ key: s.key, title: s.title ?? typeLabel(s.type), detail: s.detail, state: s.state as ViewState, step: s })),
     ...planned.map((p, i) => ({ key: `planned-${i}`, title: p.title, detail: p.detail, state: "pending" as const })),
   ];
   const body = (
@@ -89,8 +140,17 @@ export function RunTimeline({
         )
       ) : (
         <ol className="col" style={{ listStyle: "none", margin: "14px 0 0", padding: 0, gap: 0 }}>
-          {rows.map((r) => {
+          {rows.map((r, i) => {
             const line = LINE[r.state];
+            const opens = expandable && r.step !== undefined;
+            const isOpen = opens && open.has(r.key);
+            const regionId = `${detailId}-${i}`;
+            const heading = (
+              <>
+                {r.title}
+                {r.state !== "done" && <span className="small muted"> · {t(`step.${r.state}`)}</span>}
+              </>
+            );
             return (
               <li
                 key={r.key}
@@ -114,11 +174,25 @@ export function RunTimeline({
                     border: `1.5px solid ${line.color}`,
                   }}
                 />
-                <div style={{ fontWeight: r.state === "current" ? 600 : 500 }} className={r.state === "pending" ? "muted" : undefined}>
-                  {r.title}
-                  {r.state !== "done" && <span className="small muted"> · {t(`step.${r.state}`)}</span>}
-                </div>
+                {opens ? (
+                  <button
+                    type="button"
+                    className="btn-g row"
+                    aria-expanded={isOpen}
+                    aria-controls={isOpen ? regionId : undefined}
+                    onClick={() => toggle(r.key)}
+                    style={{ fontWeight: r.state === "current" ? 600 : 500, gap: 4, padding: 0, textAlign: "start" }}
+                  >
+                    <Icon name="chevron" size={12} style={{ transform: isOpen ? "rotate(90deg)" : undefined, flex: "none" }} />
+                    <span>{heading}</span>
+                  </button>
+                ) : (
+                  <div style={{ fontWeight: r.state === "current" ? 600 : 500 }} className={r.state === "pending" ? "muted" : undefined}>
+                    {heading}
+                  </div>
+                )}
                 {r.detail && <div className="small muted">{r.detail}</div>}
+                {isOpen && r.step && <StepDetail step={r.step} kind={typeLabel(r.step.type)} id={regionId} />}
               </li>
             );
           })}
