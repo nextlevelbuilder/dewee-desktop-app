@@ -10,6 +10,7 @@ import {
   type FeatureId,
   type FixtureHandler,
   type GateReason,
+  mapRunTimeline,
   memoryStorage,
   RpcError,
 } from "@dewee/core";
@@ -504,6 +505,63 @@ describe("an agent reply's steps", () => {
     await flush(50);
     await openSteps();
     expect(within(stepsPanel() as HTMLElement).queryByText(/more steps for this run/)).toBeNull();
+  });
+});
+
+describe("one step's detail", () => {
+  beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+  afterEach(() => {
+    cleanup();
+    discardUnsettled();
+    vi.useRealTimers();
+  });
+
+  it("opens what the server shares about a step from the relay's shape: one row per tool call, inputs said not shared", async () => {
+    // The hosts' relay sends no tool call id and no preview: a call and its result share a tool name.
+    const raw = {
+      has_more: false,
+      items: [
+        { id: "i1", seq: 1, type: "tool.call", status: "running", tool_name: "read_image", created_at: "2026-12-15T01:00:00Z" },
+        { id: "i2", seq: 2, type: "tool.result", status: "completed", tool_name: "read_image", created_at: "2026-12-15T01:00:02Z" },
+        { id: "i3", seq: 3, type: "tool.call", status: "running", tool_name: "write_file", created_at: "2026-12-15T01:00:03Z" },
+        { id: "i4", seq: 4, type: "tool.result", status: "failed", tool_name: "write_file", created_at: "2026-12-15T01:00:04Z" },
+        { id: "i6", seq: 5, type: "tool.call", status: "running", tool_name: "session_tasks", created_at: "2026-12-15T01:00:05Z" },
+        { id: "i5", seq: 6, type: "run.status", status: "completed", created_at: "2026-12-15T01:00:05Z" },
+      ],
+    };
+    setup({ "run.timeline.get": () => mapRunTimeline(raw) });
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    const panel = screen.getByRole("complementary", { name: "Steps of this reply" });
+    const read = await within(panel).findByRole("button", { name: "read_image" });
+    expect(within(panel).getAllByRole("button", { name: /read_image|write_file/ })).toHaveLength(2);
+    // A call with no result of its own, closed by the run's end, does not claim "Done".
+    const open = within(panel).getByRole("button", { name: "session_tasks" });
+    fireEvent.click(open);
+    const od = within(document.getElementById(open.getAttribute("aria-controls") ?? "") as HTMLElement);
+    expect(od.getByText("No result recorded; closed when the run ended")).toBeTruthy();
+    expect(od.queryByText("Done")).toBeNull();
+    expect(read.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(read);
+    expect(read.getAttribute("aria-expanded")).toBe("true");
+    const detail = document.getElementById(read.getAttribute("aria-controls") ?? "");
+    expect(detail).not.toBeNull();
+    const d = within(detail as HTMLElement);
+    expect(d.getByText("Tool call")).toBeTruthy();
+    expect(d.getByText("Done")).toBeTruthy();
+    expect(d.getByText(/doesn't share this step's inputs or result/)).toBeTruthy();
+    // The step id stays behind Technical details.
+    expect(d.getByText("Technical details")).toBeTruthy();
+    expect(d.getByText("i1")).toBeTruthy();
+    // The failed result marks its own call failed.
+    const write = within(panel).getByRole("button", { name: /write_file/ });
+    fireEvent.click(write);
+    const wd = within(document.getElementById(write.getAttribute("aria-controls") ?? "") as HTMLElement);
+    expect(wd.getByText("Failed")).toBeTruthy();
+    fireEvent.click(read);
+    expect(read.getAttribute("aria-expanded")).toBe("false");
   });
 });
 

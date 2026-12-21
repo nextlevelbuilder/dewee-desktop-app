@@ -9,6 +9,7 @@ import { panelHref, safeAppId } from "../apps/panel/panel-link";
 import { useReadReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
+import { useNewConversationLink } from "./new-conversation-link";
 import { useConversationSamples } from "./samples";
 import { SignInLink } from "./sign-in-link";
 import type { AgentSummary } from "./types";
@@ -182,6 +183,9 @@ export function RoomSidebar({
   const listRef = useRef<HTMLElement>(null);
   const tc = useT(convMessages);
   const { samples } = useConversationSamples();
+  const newLink = useNewConversationLink();
+  const newHref = newLink.to;
+  const newLabel = newLink.room ? t("newRoom") : t("newConversation");
   // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
   // for with `?app=` stays open in the room picked next.
   const [search] = useSearchParams();
@@ -195,7 +199,7 @@ export function RoomSidebar({
       <nav ref={listRef} className="col" style={{ gap: 2 }} aria-label={title}>
         <Heading
           action={
-            <Link to="/rooms/new" aria-label={t("newRoom")} title={t("newRoom")} className="btn-g" style={{ padding: 2 }}>
+            <Link to={newHref} aria-label={newLabel} title={newLabel} className="btn-g" style={{ padding: 2 }}>
               <Icon name="plus" size={14} />
             </Link>
           }

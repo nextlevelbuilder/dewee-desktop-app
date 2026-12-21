@@ -63,7 +63,9 @@ describe("conversation screens in a live build", () => {
     expect(screen.getByText("Not searchable yet")).toBeTruthy();
     // Commands stay searchable from this client's own navigation.
     fireEvent.click(screen.getByRole("button", { name: "Commands" }));
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "room" } });
-    expect(screen.getByRole("link", { name: /^Create a new room/ }).getAttribute("href")).toBe("/rooms/new");
+    // A server without team rooms starts a conversation instead.
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "conversation" } });
+    expect(screen.getByRole("link", { name: /^Start a new conversation/ }).getAttribute("href")).toBe("/chat/new");
+    expect(screen.queryByRole("link", { name: /^Create a new room/ })).toBeNull();
   });
 });

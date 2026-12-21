@@ -1,0 +1,349 @@
+// @vitest-environment jsdom
+import {
+  ClientError,
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  type FixtureHandler,
+  memoryStorage,
+  RpcError,
+  type Transport,
+} from "@dewee/core";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatRoom } from "../../features/conversation/room";
+import { RoomSidebar } from "../../features/conversation/room-sidebar";
+import { RuntimeProvider } from "../../runtime";
+import { useSession } from "../../shell/session";
+import NewConversationScreen from ".";
+
+const AGENTS = {
+  agents: [
+    { id: "super-agent", name: "Super Agent" },
+    { id: "writer", name: "Writer" },
+  ],
+};
+const NEW_KEY = "agent:writer:app:direct:me-1-abc";
+
+/** The transport, telling the test when a screen starts listening to an event. */
+function watched(transport: Transport, onSubscribe?: (event: string) => void): Transport {
+  if (!onSubscribe) return transport;
+  return {
+    ...transport,
+    subscribe(event, listener) {
+      const off = transport.subscribe(event, listener);
+      onSubscribe(event);
+      return off;
+    },
+  };
+}
+
+function renderAt(
+  path: string,
+  element: ReactNode,
+  handlers: Record<string, FixtureHandler>,
+  demo = false,
+  room: ReactNode = <p>conversation open</p>,
+  onSubscribe?: (event: string) => void,
+) {
+  useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
+  const router = createMemoryRouter(
+    [
+      { path: "/chat/new", element },
+      { path: "/chat/:roomId?", element: room },
+      { path: "/rooms/new", element: <p>sample room form</p> },
+    ],
+    { initialEntries: [path] },
+  );
+  render(
+    <RuntimeProvider
+      runtime={{
+        platform: "web",
+        demo,
+        transport: watched(createFixtureTransport(handlers), onSubscribe),
+        capabilities: createCapabilities({ chat: "live" }),
+        preferences: createPreferences(memoryStorage(), "en"),
+        openExternal: () => {},
+      }}
+    >
+      <RouterProvider router={router} />
+    </RuntimeProvider>,
+  );
+  return router;
+}
+
+const sidebar = (
+  <RoomSidebar
+    title="Conversations"
+    entries={[]}
+    status="success"
+    onRetry={() => {}}
+    agents={[]}
+    agentsStatus="success"
+    onRetryAgents={() => {}}
+  />
+);
+
+describe("the conversations list's [+]", () => {
+  afterEach(cleanup);
+
+  it("starts a new conversation in a live build, never the rooms form a server may not offer", () => {
+    renderAt("/chat/new", sidebar, {});
+    expect(screen.getByRole("link", { name: "New conversation" }).getAttribute("href")).toBe("/chat/new");
+    expect(screen.queryByRole("link", { name: "New room" })).toBeNull();
+  });
+
+  it("keeps creating sample rooms in a demo build", () => {
+    renderAt("/chat/new", sidebar, {}, true);
+    expect(screen.getByRole("link", { name: "New room" }).getAttribute("href")).toBe("/rooms/new");
+  });
+});
+
+describe("a new conversation", () => {
+  afterEach(cleanup);
+
+  it("sends the first message without a key and opens the conversation the server made", async () => {
+    const sends: unknown[] = [];
+    const router = renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": (p) => {
+        sends.push(p);
+        return { runId: "r1", sessionKey: NEW_KEY };
+      },
+    });
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "  Draft a launch post  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("conversation open");
+    expect(sends).toEqual([{ agentId: "writer", message: "Draft a launch post", stream: true }]);
+    expect(router.state.location.pathname).toBe(`/chat/${encodeURIComponent(NEW_KEY)}`);
+  });
+
+  it("keeps the message and says why when the server refuses it", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => {
+        throw new RpcError({ code: "PERMISSION_DENIED", message: "server words" });
+      },
+    });
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/^The conversation didn't start: /);
+    expect(alert.textContent).not.toContain("server words");
+    expect((screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement).value).toBe("Hi");
+  });
+
+  it("asks the person to check the list when the outcome is unknown", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => {
+        throw new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" });
+      },
+    });
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("couldn't confirm");
+    expect(screen.getByRole("link", { name: "Open Conversations" }).getAttribute("href")).toBe("/chat");
+  });
+
+  it("says when no agent is available instead of an empty form", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => ({ agents: [] }) });
+    expect(await screen.findByText(/No agent is available/)).toBeTruthy();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("sends a demo build to its sample rooms", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, {}, true);
+    expect(await screen.findByText("sample room form")).toBeTruthy();
+  });
+});
+
+describe("landing in the conversation just started", () => {
+  afterEach(cleanup);
+
+  it("opens it before the list holds it and shows the whole first answer", async () => {
+    const base = { runId: "r1", sessionKey: NEW_KEY, agentId: "writer" };
+    let rest: (() => void) | null = null;
+    let answered = false;
+    let listening = false;
+    renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        // The server has not listed the conversation yet.
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => {
+          const asked = { id: "u1", role: "user", content: "Draft a launch post", createdAt: "2026-12-21T10:00:00Z" };
+          // Once the run ended, history holds the stored reply too, as the server keeps it.
+          const reply = { id: "a1", role: "assistant", content: "Here is the post.", createdAt: "2026-12-21T10:00:05Z" };
+          return { messages: answered ? [asked, reply] : [asked] };
+        },
+        "chat.send": (_p, emit) => {
+          // The run starts, and its first chunk streams, before the conversation is open.
+          emit("agent", { ...base, type: "run.started" });
+          emit("agent", { ...base, type: "chunk", payload: { content: "Here is " } });
+          rest = () => {
+            rest = null;
+            emit("agent", { ...base, type: "chunk", payload: { content: "the post." } });
+            answered = true;
+            emit("agent", { ...base, type: "run.completed", payload: { content: "Here is the post." } });
+          };
+          return { runId: "r1", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Draft a launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    // The first message shows from history in the conversation, not a "not found" notice.
+    expect(await screen.findByText("Draft a launch post")).toBeTruthy();
+    expect(screen.queryByText(/not found/i)).toBeNull();
+    // The answer goes on streaming once the opened conversation listens to it.
+    await vi.waitFor(() => expect(listening).toBe(true));
+    act(() => rest?.());
+    // The reply is whole, though its first chunk streamed before the conversation opened.
+    expect(await screen.findByText("Here is the post.")).toBeTruthy();
+  });
+
+  it("shows the reply once, whole, when the history read at open answers after the run ended", async () => {
+    const base = { runId: "r1", sessionKey: NEW_KEY, agentId: "writer" };
+    const asked = { id: "u1", role: "user", content: "Draft a launch post", createdAt: "2026-12-21T10:00:00Z" };
+    const reply = { id: "a1", role: "assistant", content: "Here is the post.", createdAt: "2026-12-21T10:00:05Z" };
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    let listening = false;
+    // Each history read waits until the test answers it, with what the server held then.
+    const reads: Array<(messages: unknown[]) => void> = [];
+    renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => new Promise((resolve) => reads.push((messages) => resolve({ messages }))),
+        "chat.send": (_p, emit) => {
+          emit("agent", { ...base, type: "run.started" });
+          emitRun = emit;
+          return { runId: "r1", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Draft a launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() => expect(listening && reads.length > 0).toBe(true));
+    // The run ends while the history read made at open is still out.
+    act(() => {
+      emitRun?.("agent", { ...base, type: "chunk", payload: { content: "post." } });
+      emitRun?.("agent", { ...base, type: "run.completed", payload: { content: "Here is the post." } });
+    });
+    // That read answers late, already holding the stored reply; any read after it does too.
+    await act(async () => {
+      while (reads.length) reads.shift()?.([asked, reply]);
+    });
+    await vi.waitFor(async () => {
+      await act(async () => {
+        while (reads.length) reads.shift()?.([asked, reply]);
+      });
+      expect(screen.getAllByText("Here is the post.")).toHaveLength(1);
+    });
+    expect(screen.getAllByText("Draft a launch post")).toHaveLength(1);
+    expect(screen.queryByText("post.")).toBeNull();
+  });
+
+  it("still shows the reply when the late history read predates it", async () => {
+    const base = { runId: "r1", sessionKey: NEW_KEY, agentId: "writer" };
+    const asked = { id: "u1", role: "user", content: "Draft a launch post", createdAt: "2026-12-21T10:00:00Z" };
+    const reply = { id: "a1", role: "assistant", content: "Here is the post.", createdAt: "2026-12-21T10:00:05Z" };
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    let listening = false;
+    const reads: Array<(messages: unknown[]) => void> = [];
+    renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => new Promise((resolve) => reads.push((messages) => resolve({ messages }))),
+        "chat.send": (_p, emit) => {
+          emit("agent", { ...base, type: "run.started" });
+          emitRun = emit;
+          return { runId: "r1", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Draft a launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() => expect(listening && reads.length > 0).toBe(true));
+    const atOpen = reads.shift();
+    act(() => {
+      emitRun?.("agent", { ...base, type: "run.completed", payload: { content: "Here is the post." } });
+    });
+    // The read made at open answers last, from before the reply was stored.
+    await act(async () => {
+      atOpen?.([asked]);
+    });
+    await vi.waitFor(async () => {
+      await act(async () => {
+        while (reads.length) reads.shift()?.([asked, reply]);
+      });
+      expect(screen.getAllByText("Here is the post.")).toHaveLength(1);
+    });
+  });
+
+  it("returns to the list when the server named no conversation, and shows none of that turn", async () => {
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    let listening = false;
+    const router = renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [{ key: "agent:writer:app:direct:me-1-old", agentId: "writer", label: "Earlier" }] }),
+        "chat.history": () => ({ messages: [] }),
+        // The first frame named no key: the turn's events belong to no conversation.
+        "chat.send": (_p, emit) => {
+          emitRun = emit;
+          return { runId: "r1" };
+        },
+      },
+      false,
+      <ChatRoom />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Hi" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    // Back to the list (which then opens the first conversation on a wide window).
+    await vi.waitFor(() => expect(router.state.location.pathname).not.toBe("/chat/new"));
+    expect(router.state.location.pathname.startsWith("/chat")).toBe(true);
+    await vi.waitFor(() => expect(listening).toBe(true));
+    act(() => {
+      const base = { runId: "r1", sessionKey: "", agentId: "writer" };
+      emitRun?.("agent", { ...base, type: "chunk", payload: { content: "Orphan answer" } });
+      emitRun?.("agent", { ...base, type: "run.completed", payload: { content: "Orphan answer" } });
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText("Orphan answer")).toBeNull();
+  });
+});

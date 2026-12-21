@@ -7,6 +7,7 @@ import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
+import { PREVIEW_PART } from "./local-image-previews";
 import { convMessages } from "./messages";
 import { useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
@@ -227,6 +228,7 @@ export function Composer({
   const t = useT(convMessages);
   const scopedKey = `${useConversationScope()}|${localKey}`;
   const verified = useVerifiedKey(localKey);
+  const previewOwner = useVerifiedKey(PREVIEW_PART);
   const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
   const setText = (v: string) => {
     setTextState(v);
@@ -312,6 +314,7 @@ export function Composer({
 
   const submit = () => {
     if (running || blocked) return;
+    files.rememberSent(previewOwner);
     onSend(text, files.ready.length ? files.ready : undefined);
     setText("");
     files.clear();

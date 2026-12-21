@@ -36,6 +36,16 @@ describe("chatReducer streaming", () => {
     expect(done.local[0]).toMatchObject({ text: "Xin chào", author: { kind: "agent", name: "Super Agent" } });
   });
 
+  it("keeps the run's full answer when this page joined after the run started", () => {
+    // A conversation opened while its first turn was answering misses the first chunks.
+    const s = run(initialChatState, ev("chunk", { content: "the rest" }));
+    const done = chatReducer(s, ev("run.completed", { content: "The beginning and the rest" }));
+    expect(done.local[0]).toMatchObject({ text: "The beginning and the rest" });
+    // Without a full answer the streamed part is still kept.
+    const partial = chatReducer(run(initialChatState, ev("chunk", { content: "the rest" })), ev("run.completed"));
+    expect(partial.local[0]).toMatchObject({ text: "the rest" });
+  });
+
   it("ignores events for other sessions and events without a session", () => {
     const other = run(initialChatState, ev("chunk", { content: "x" }, { sessionKey: "room:b" }));
     expect(other).toBe(initialChatState);
@@ -322,11 +332,11 @@ describe("sendFailure", () => {
   });
 
   it("names a refusal this client wrote by its reason, never by its English words", () => {
-    const fresh = new ClientError("new-conversation-unavailable", {
+    const fresh = new ClientError("not-on-web", {
       code: "METHOD_NOT_FOUND",
-      message: "Starting a new conversation isn't available.",
+      message: "This is not available on the web.",
     });
-    expect(sendFailure(fresh, "connected")).toEqual({ delivery: "failed", retryable: false, clientReason: "new-conversation-unavailable" });
+    expect(sendFailure(fresh, "connected")).toEqual({ delivery: "failed", retryable: false, clientReason: "not-on-web" });
   });
 
   it("is failed, not unknown, when the web BFF refused a page older than itself, with its reason", () => {

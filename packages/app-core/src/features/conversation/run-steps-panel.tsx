@@ -93,6 +93,7 @@ function RunStepsBody({ runId }: { runId: string }) {
     <>
       <RunTimeline
         framed={false}
+        expandable
         steps={view.steps}
         loading={timeline.isPending && !shown.failed}
         failed={shown.failed}

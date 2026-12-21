@@ -91,6 +91,7 @@ const DOCK_SCREENS = new Set<ScreenId>([
   "thread",
   "search",
   "new-room",
+  "new-conversation",
   "inbox",
   "tasks",
   "mcp-task",
