@@ -1,8 +1,10 @@
 import { Button, Dialog, detectShortcutPlatform, formatShortcut, Kbd, type ShortcutPlatform } from "@dewee/ui";
 import { useId } from "react";
 import { type Platform, useAvailability, useRuntime, useT } from "../runtime";
-import { STOP_SHORTCUT } from "./device-control";
 import { shellMessages } from "./messages";
+import { APP_MENU_SHORTCUTS, GLOBAL_SHORTCUTS } from "./shortcut-registry";
+
+export { isTypingTarget } from "./shortcut-registry";
 
 type ShellKey = keyof (typeof shellMessages)["en"];
 
@@ -37,9 +39,7 @@ export function shortcutGroups({ host, platform, search }: ShortcutContext): Sho
     {
       title: "scGroupGeneral",
       rows: [
-        { keys: ["Mod+K"], label: "scPalette" },
-        { keys: ["?"], label: "scHelp" },
-        { keys: [STOP_SHORTCUT], label: "scStop" },
+        ...[GLOBAL_SHORTCUTS.palette, GLOBAL_SHORTCUTS.help, GLOBAL_SHORTCUTS.stop].map((b) => ({ keys: [b.keys], label: b.label })),
         { keys: ["Esc"], label: "scClose" },
       ],
     },
@@ -64,23 +64,12 @@ export function shortcutGroups({ host, platform, search }: ShortcutContext): Sho
     groups.push({
       title: "scGroupApp",
       rows: [
-        { keys: ["Mod+,"], label: "scSettings" },
-        { keys: ["Mod+Q"], label: "scQuit" },
+        { keys: [APP_MENU_SHORTCUTS.settings], label: "scSettings" },
+        { keys: [APP_MENU_SHORTCUTS.quit], label: "scQuit" },
       ],
     });
   }
   return groups;
-}
-
-/** True when a keystroke belongs to text entry, so single-key shortcuts must not fire. */
-export function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
-  if (tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (tag !== "INPUT") return false;
-  const type = (target as HTMLInputElement).type;
-  return !["button", "checkbox", "radio", "range", "reset", "submit", "color", "file", "image"].includes(type);
 }
 
 export function ShortcutHelp({ open, onClose }: { open: boolean; onClose: () => void }) {

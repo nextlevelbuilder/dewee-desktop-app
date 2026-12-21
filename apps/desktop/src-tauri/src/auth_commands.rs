@@ -13,16 +13,23 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, Progress, StreamFrame};
+use crate::auth::files;
 use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::managed;
 use crate::auth::media::{parse_upload_meta, UploadMeta};
 use crate::auth::peer;
+use crate::auth::search::WorkspaceSearchRequest;
 use crate::auth::session::{
-    AbortRequest, AccountView, AuthError, AuthFailure, ClientError, HistoryRequest, Host,
-    ManagedServerView, RunStatusRequest, ServerView, SessionManager, SessionSnapshot,
-    SessionsRequest, SignedOutNotice, StreamRequest, CALLBACK_TIMEOUT,
+    AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
+    AuthError, AuthFailure, ChatFileOpenRequest, ClientError, ConnectorReconnectRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
+    RunStatusRequest, RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionView,
+    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
+    TraceRequest, UsageRequest, WorkTaskRequest, CALLBACK_TIMEOUT,
 };
+use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
 use crate::auth::tombstones::{self, Tombstones};
@@ -170,6 +177,8 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
     log(&format!("Sign-in: {}", managed.describe()));
     let data_dir = app.path().app_data_dir().ok();
     let (opener, emitter) = (app.clone(), app.clone());
+    let opened_files_root = app.path().app_cache_dir().ok();
+    let opened_files_account = std::sync::Mutex::new(files::AccountFiles::default());
     let manager = Arc::new(SessionManager::new(Host {
         api: Api::new().map_err(StartError::Setup)?,
         accounts: Accounts::new(Arc::new(KeyringStore::new(service))),
@@ -187,6 +196,15 @@ pub fn create(app: &AppHandle) -> Result<Session, StartError> {
             )
         }),
         notify: Box::new(move |snapshot: &SessionSnapshot| {
+            // Files opened from chat belong to the account that opened them: cleared on
+            // sign-out and when another account takes its place, before the app hears of it.
+            if let Some(root) = &opened_files_root {
+                let now = match &snapshot.session {
+                    SessionView::SignedIn { account } => Some(account.id.as_str()),
+                    SessionView::SignedOut { .. } => None,
+                };
+                files::clear_on_account_change(&opened_files_account, now, root);
+            }
             let _ = emitter.emit_to("main", SESSION_EVENT, snapshot);
         }),
         resolve_issuer: Box::new(Issuer::for_choice),
@@ -378,6 +396,367 @@ pub async fn client_run_status(
         .await
 }
 
+/// A connected-source read (bindings, events, rows, Google status, pick status), cancellable
+/// under `request_id`. A step sent here is refused: it goes through `client_sources_step`.
+#[tauri::command]
+pub async fn client_sources_read(
+    session: State<'_, Session>,
+    request: SourcesRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    if !request.op.is_read() {
+        return Err(ClientError::invalid("not a read"));
+    }
+    session
+        .relay()?
+        .sources(&request, request_id.as_deref())
+        .await
+}
+
+/// A connected-source step (Google connect, confirm, cancel, sheet pick). Never cancelled:
+/// one that was sent cannot be withdrawn.
+#[tauri::command]
+pub async fn client_sources_step(
+    session: State<'_, Session>,
+    request: SourcesRequest,
+) -> Result<Value, ClientError> {
+    if request.op.is_read() {
+        return Err(ClientError::invalid("not a step"));
+    }
+    session.relay()?.sources(&request, None).await
+}
+
+#[tauri::command]
+pub async fn client_usage(
+    session: State<'_, Session>,
+    request: UsageRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .usage(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_usage_quota(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .usage_quota(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_usage_caps(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .usage_caps(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_knowledge_documents(
+    session: State<'_, Session>,
+    request: KnowledgeDocumentsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_documents(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_knowledge_document(
+    session: State<'_, Session>,
+    request: KnowledgeDocumentRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_document(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_knowledge_entities(
+    session: State<'_, Session>,
+    request: KnowledgeEntitiesRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_entities(&request, request_id.as_deref())
+        .await
+}
+
+/// The workspace search across knowledge, tasks, team tasks and agents, a read the server takes
+/// as a POST; cancellable under `request_id` like the other reads.
+#[tauri::command]
+pub async fn client_workspace_search(
+    session: State<'_, Session>,
+    request: WorkspaceSearchRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .workspace_search(&request, request_id.as_deref())
+        .await
+}
+
+/// The Knowledge Base search, a read the server takes as a POST; cancellable under
+/// `request_id` like the other reads.
+#[tauri::command]
+pub async fn client_knowledge_search(
+    session: State<'_, Session>,
+    request: KnowledgeSearchRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .knowledge_search(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_activity(
+    session: State<'_, Session>,
+    request: ActivityRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .activity(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_connectors(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .connectors(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_connector(
+    session: State<'_, Session>,
+    request: ConnectorRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .connector(&request, request_id.as_deref())
+        .await
+}
+
+/// Reconnect one connector: a side effect, so it takes no `request_id` and cannot be cancelled
+/// once sent. The answer's link is checked against the signed-in server before it is returned.
+#[tauri::command]
+pub async fn client_connector_reconnect(
+    session: State<'_, Session>,
+    request: ConnectorReconnectRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.connector_reconnect(&request).await
+}
+
+/// What opening an agent's file did: opened it with the system's viewer, or showed it in its
+/// folder. Never the file's bytes, its full path or the token.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileOpened {
+    filename: String,
+    outcome: &'static str,
+    /// Shown in its folder without the mark of a download (`SavedFile::unmarked`): the person is
+    /// told the system may not check it before it opens. Sent only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unmarked: bool,
+}
+
+impl FileOpened {
+    /// What a file open tells the page. A file left unmarked is said so only when it is shown in
+    /// its folder, the way a file that is not passive is given.
+    fn new(filename: String, outcome: &'static str, unmarked: bool) -> Self {
+        Self {
+            filename,
+            outcome,
+            unmarked: unmarked && outcome == "revealed",
+        }
+    }
+}
+
+/// Open a file an agent linked in the person's own conversation (`chat.file.open`). The native
+/// session downloads it with the stored bearer and saves it in the app's cache, in the account's
+/// own folder (`auth::files`). A passive type is opened with the system's viewer; anything else
+/// is only shown in its folder, never opened or run.
+#[tauri::command]
+pub async fn client_chat_file_open(
+    app: AppHandle,
+    session: State<'_, Session>,
+    request: ChatFileOpenRequest,
+) -> Result<FileOpened, ClientError> {
+    let manager = session.relay()?;
+    let root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|_| ClientError::file_not_saved())?;
+    let saved = manager.chat_file_open(&request, &root).await?;
+    let opener = app.opener();
+    let outcome = match files::disposition(&saved.path, saved.passive_type) {
+        files::Disposition::Open => {
+            let shown = saved.path.to_string_lossy().into_owned();
+            match opener.open_path(shown, None::<&str>) {
+                Ok(()) => "opened",
+                // No viewer for it: show it where it was saved instead.
+                Err(_) => {
+                    opener
+                        .reveal_item_in_dir(&saved.path)
+                        .map_err(|_| ClientError::file_not_saved())?;
+                    "revealed"
+                }
+            }
+        }
+        files::Disposition::Reveal => {
+            opener
+                .reveal_item_in_dir(&saved.path)
+                .map_err(|_| ClientError::file_not_saved())?;
+            "revealed"
+        }
+    };
+    Ok(FileOpened::new(saved.file_name, outcome, saved.unmarked))
+}
+
+#[tauri::command]
+pub async fn client_installed(
+    session: State<'_, Session>,
+    request: InstalledRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .installed(&request, request_id.as_deref())
+        .await
+}
+
+/// The approvals this person may see, read as `scope` says (`workspace` or `mine`).
+#[tauri::command]
+pub async fn client_approvals(
+    session: State<'_, Session>,
+    request: ApprovalsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .approvals(&request, request_id.as_deref())
+        .await
+}
+
+/// Approve or deny one approval: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_approval_decide(
+    session: State<'_, Session>,
+    request: ApprovalDecisionRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.approval_decide(&request).await
+}
+
+#[tauri::command]
+pub async fn client_work_tasks(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .work_tasks(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_work_task(
+    session: State<'_, Session>,
+    request: WorkTaskRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .work_task(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_teams(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .teams(&workspace_id, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_team_tasks(
+    session: State<'_, Session>,
+    request: TeamTasksRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .team_tasks(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_team_task(
+    session: State<'_, Session>,
+    request: TeamTaskRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .team_task(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_run_timeline(
+    session: State<'_, Session>,
+    request: RunTimelineRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .run_timeline(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_trace(
+    session: State<'_, Session>,
+    request: TraceRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .trace(&request, request_id.as_deref())
+        .await
+}
+
 /// Stop waiting for the read started with `request_id`, or the one that starts with it
 /// next; its request is ended. A cancel for an id with no running read is kept for the
 /// next read under it, up to the last 64 such cancels.
@@ -520,13 +899,31 @@ pub async fn client_upload(
 mod tests {
     use super::{
         demo_build, forward, from_server, identity_fits_target, relay_turn, session_service, start,
-        stream_end, upload_parts, ClientError, Session, StartError, StreamFrame, StreamRequest,
-        BETA_IDENTIFIER, STABLE_IDENTIFIER, STREAM_END,
+        stream_end, upload_parts, ClientError, FileOpened, Session, StartError, StreamFrame,
+        StreamRequest, BETA_IDENTIFIER, STABLE_IDENTIFIER, STREAM_END,
     };
     use std::str::FromStr;
     use tauri::ipc::{InvokeBody, JavaScriptChannelId};
 
     const META: &str = "workspace=ws_acme&name=a.txt&request=r1&progress=__CHANNEL__%3A7";
+
+    #[test]
+    fn a_file_shown_in_its_folder_without_its_download_mark_says_so() {
+        let json = |opened: FileOpened| serde_json::to_value(opened).unwrap();
+        assert_eq!(
+            json(FileOpened::new("a.exe".into(), "revealed", true)),
+            serde_json::json!({ "filename": "a.exe", "outcome": "revealed", "unmarked": true })
+        );
+        assert_eq!(
+            json(FileOpened::new("a.exe".into(), "revealed", false)),
+            serde_json::json!({ "filename": "a.exe", "outcome": "revealed" })
+        );
+        // A passive file opened in its viewer runs nothing: no warning.
+        assert_eq!(
+            json(FileOpened::new("a.pdf".into(), "opened", true)),
+            serde_json::json!({ "filename": "a.pdf", "outcome": "opened" })
+        );
+    }
 
     #[test]
     fn an_upload_takes_its_bytes_raw_and_its_metadata_from_the_header() {

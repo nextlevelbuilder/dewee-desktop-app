@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
-import { type SignInAdapter, useSignInAdapter } from "./sign-in-adapter";
+import { type OwnServer, type SignInAdapter, useSignInAdapter } from "./sign-in-adapter";
 import {
   initialSignInState,
   resolveServer,
@@ -24,6 +24,10 @@ export interface SignInApi extends SignInState {
    */
   reloadAccounts(): void;
   canReopen: boolean;
+  /** This host signs in only to its own server (the web app's BFF), so no other server is offered. */
+  ownServerOnly: boolean;
+  /** With `ownServerOnly`, the server it is when the host names it; otherwise null. */
+  ownServer: OwnServer | null;
   /** The simulated demo adapter is in use, so outcomes and accounts are sample data. */
   simulated: boolean;
   check(choice: ServerChoice): void;
@@ -182,6 +186,8 @@ export function useSignIn(): SignInApi {
     accountsFailed,
     reloadAccounts: () => setAccountsLoad((n) => n + 1),
     canReopen: provided?.reopen !== undefined,
+    ownServerOnly: provided?.servers === "own",
+    ownServer: provided?.servers === "own" ? (provided.ownServer ?? null) : null,
     simulated: provided === null && demo,
     check: (choice) => void run(choice, false),
     start: (choice) => void run(choice, true),

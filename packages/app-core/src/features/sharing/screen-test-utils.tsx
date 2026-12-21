@@ -1,5 +1,6 @@
 import {
   type Availability,
+  type CapabilityMap,
   type ClientMethod,
   type ConnectionState,
   createCapabilities,
@@ -37,6 +38,8 @@ export interface SetupOptions {
   connection?: ConnectionState;
   /** Also mount the app-wide device stop lane beside the router, as the app does. */
   stopLane?: boolean;
+  /** Further capability overrides, such as `desktop-grants`. */
+  capabilities?: CapabilityMap;
 }
 
 export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
@@ -50,7 +53,7 @@ export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
     platform,
     demo,
     transport,
-    capabilities: createCapabilities({ ...DEMO_CAPABILITIES, devices }),
+    capabilities: createCapabilities({ ...DEMO_CAPABILITIES, devices, ...opts.capabilities }),
     preferences: createPreferences(memoryStorage(), locale),
     openExternal: () => {},
   };

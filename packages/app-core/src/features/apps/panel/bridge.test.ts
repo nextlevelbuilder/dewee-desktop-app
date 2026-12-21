@@ -2,7 +2,7 @@
 import { SANDBOX_PROXY_READY, SANDBOX_RESOURCE_READY } from "@dewee/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  type BridgeOptions,
+  type BridgeCommonOptions,
   createAppBridge,
   type HostContext,
   MAX_HEIGHT,
@@ -34,7 +34,7 @@ const context: HostContext = { theme: "dark", locale: "vi", displayMode: "inline
 const proxyReady = { jsonrpc: "2.0", method: SANDBOX_PROXY_READY, params: {} };
 
 /** A bridge whose proxy has reported ready (unless `ready` is false), with the resource-ready reply cleared. */
-function setup(extra: Partial<BridgeOptions> = {}, { ready = true } = {}) {
+function setup(extra: Partial<BridgeCommonOptions> = {}, { ready = true } = {}) {
   const proxy = frameWindow();
   const sent = vi.spyOn(proxy, "postMessage").mockImplementation(() => {});
   const violations: Violation[] = [];
@@ -325,5 +325,56 @@ describe("MCP Apps bridge", () => {
     expect(onTimeout).toHaveBeenCalledTimes(1);
     bridge.dispose("timeout");
     expect(sent).not.toHaveBeenCalled();
+  });
+});
+
+describe("MCP Apps bridge over another transport (the desktop view window)", () => {
+  function transportSetup() {
+    const posted: unknown[] = [];
+    let deliver: (data: unknown, from: "proxy" | "source" | "origin") => void = () => {};
+    let stopped = false;
+    const violations: Violation[] = [];
+    const bridge = createAppBridge({
+      transport: {
+        post: (data) => posted.push(data),
+        listen(handler) {
+          deliver = handler;
+          return () => {
+            stopped = true;
+          };
+        },
+      },
+      view: VIEW,
+      mintSession: () => SESSION,
+      hostContext: () => context,
+      onViolation: (v) => violations.push(v),
+    });
+    return {
+      bridge,
+      posted,
+      deliver: (data: unknown, from: "proxy" | "source" | "origin" = "proxy") => deliver(data, from),
+      violations,
+      stopped: () => stopped,
+    };
+  }
+
+  it("binds to the proxy that reports ready, and sends through the transport", () => {
+    const { posted, deliver } = transportSetup();
+    deliver(proxyReady);
+    expect(posted).toEqual([{ session: SESSION, message: { jsonrpc: "2.0", method: SANDBOX_RESOURCE_READY, params: VIEW } }]);
+  });
+
+  it("refuses what the transport did not take from the proxy itself", () => {
+    const { posted, deliver, violations } = transportSetup();
+    deliver(proxyReady, "source");
+    deliver(proxyReady, "origin");
+    expect(posted).toEqual([]);
+    expect(violations).toEqual(["source", "origin"]);
+  });
+
+  it("stops listening when disposed", () => {
+    const { bridge, stopped } = transportSetup();
+    bridge.dispose("closed");
+    expect(stopped()).toBe(true);
   });
 });

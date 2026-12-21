@@ -6,6 +6,7 @@
  * Anything not in this table is refused before a token is even loaded.
  */
 
+import { FILE_OPEN_BODY_MAX, isAgentFilePath } from "@dewee/core/chat-file";
 import {
   MAX_MEDIA_BYTES,
   MAX_MEDIA_FILENAME,
@@ -14,17 +15,39 @@ import {
   MAX_MEDIA_TYPE,
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
+import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
+import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
+import {
+  APPROVAL_QUERY,
+  approvalDecisionBody,
+  approvalsQuery,
+  DECISION_BODY_MAX,
+  DECISION_KEY,
+  isApprovalId,
+  isRunId,
+  isWorkUuid,
+  type QueryRules,
+  TASKS_QUERY,
+  TEAM_TASKS_QUERY,
+  TEAMS_QUERY,
+  TIMELINE_QUERY,
+  workQuery,
+} from "@dewee/core/work-routes";
+import { SEARCH_BODY_MAX, workspaceSearchBody } from "@dewee/core/workspace-search";
 import { errorResponse } from "./http";
 
 export type RelayOperation = {
   /** Stable name for logs and tests; never includes request data. */
   name: string;
-  method: "GET" | "POST";
+  /** `DELETE` only for the person's own Google disconnect (`connectors/google`). */
+  method: "GET" | "POST" | "DELETE";
   /** Upstream path under `/api/client/v1`, already encoded. */
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
+  /** A connector reconnect or an approval decision only: the page's checked `Idempotency-Key`, sent upstream as that header. */
+  idempotencyKey?: string;
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
   fresh?: boolean;
@@ -34,6 +57,11 @@ export type RelayOperation = {
    */
   upload?: true;
   uploadBody?: CountedUpload;
+  /**
+   * The chat file open only: the answer is a file's bytes, not JSON. The handler passes it on
+   * only as a counted download with headers it builds itself (`fileResponse`).
+   */
+  kind?: "file";
 };
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -157,18 +185,130 @@ function sessionsQuery(search: URLSearchParams): string | null {
   return q ? `?${q}` : "";
 }
 
+/** A UTC date or an RFC 3339 time, in the upstream's shape; whether it is a valid one is the Gateway's rule. */
+const USAGE_TIME = /^[0-9][0-9T:.+\-Z]{0,39}$/;
+const USAGE_GROUP_BY: ReadonlySet<string> = new Set(["agent", "provider", "model", "channel"]);
+/** The upstream's agent id shape for a usage filter (an id, not an agent key). */
+const USAGE_AGENT_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+/**
+ * Usage query: only `from`, `to`, `group_by` and `agent_id`, each at most once, non-empty and
+ * in the upstream's shape. The query is built again here, so nothing is forwarded as sent.
+ */
+const usageQuery = (search: URLSearchParams) =>
+  strictQuery(search, {
+    from: (v) => USAGE_TIME.test(v),
+    to: (v) => USAGE_TIME.test(v),
+    group_by: (v) => USAGE_GROUP_BY.has(v),
+    agent_id: (v) => USAGE_AGENT_ID.test(v),
+  });
+
+/**
+ * Rebuilds a query from the allowed keys only, each at most once and in its shape, so nothing
+ * is forwarded as sent; null refuses the request.
+ */
+function strictQuery(search: URLSearchParams, rules: Record<string, (v: string) => boolean>): string | null {
+  const out = new URLSearchParams();
+  for (const [key, value] of search) {
+    const valid = Object.hasOwn(rules, key) ? rules[key] : undefined;
+    if (!valid || out.has(key) || !valid(value)) return null;
+    out.set(key, value);
+  }
+  const q = out.toString();
+  return q ? `?${q}` : "";
+}
+
+/** A whole number in the upstream's shape (`^\d{1,6}$`) within `min`..`max`. */
+const wholeIn = (min: number, max: number) => (v: string) => /^\d{1,6}$/.test(v) && Number(v) >= min && Number(v) <= max;
+
+/** A Knowledge Base document id: a UUID, as the upstream takes it; anything else names no document. */
+const KNOWLEDGE_DOCUMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Document list query, as the upstream accepts it: `filter` (empty, `shared`, `team` or
+ * `personal`), `limit` 1 to 100 and the upstream's opaque `cursor` (never decoded here).
+ */
+const knowledgeDocumentsQuery = (search: URLSearchParams) =>
+  strictQuery(search, {
+    filter: (v) => v === "" || v === "shared" || v === "team" || v === "personal",
+    limit: wholeIn(1, 100),
+    cursor: (v) => /^[A-Za-z0-9_-]{1,128}$/.test(v),
+  });
+
+/** Knowledge graph entities query, as the upstream accepts it: `query` (at most 200 characters once trimmed) and `limit` 1 to 500. */
+const knowledgeEntitiesQuery = (search: URLSearchParams) =>
+  strictQuery(search, {
+    query: (v) => Array.from(v.trim()).length <= 200,
+    limit: wholeIn(1, 500),
+  });
+
+/** An activity time bound as the upstream takes it: a UTC date, or an RFC 3339 time with its offset. */
+const ACTIVITY_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ACTIVITY_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const ACTIVITY_OUTCOMES: ReadonlySet<string> = new Set(["succeeded", "failed", "denied", "unknown"]);
+
+/**
+ * The whole second an activity bound stands for, as the upstream reads it: a date covers its
+ * whole UTC day, and both bounds are compared at whole-second precision. NaN: not a bound.
+ */
+function activityBound(v: string, edge: "start" | "end"): number {
+  if (v.length > 40) return Number.NaN;
+  const ms = ACTIVITY_DATE.test(v)
+    ? Date.parse(`${v}T${edge === "start" ? "00:00:00" : "23:59:59"}Z`)
+    : ACTIVITY_INSTANT.test(v)
+      ? Date.parse(v)
+      : Number.NaN;
+  return Math.floor(ms / 1000);
+}
+
+/**
+ * Activity query, as the upstream accepts it: `from`/`to` a date or an RFC 3339 time (at most 40
+ * characters, `from` not after `to`), `outcome` one of the four outcomes, `actor` 1 to 128
+ * characters without a control character, `action` `^[A-Za-z0-9_.:-]{1,128}$`, the upstream's
+ * opaque `cursor` (`^[A-Za-z0-9_-]{1,200}$`, never decoded here) and `limit` 1 to 100. Each is
+ * non-empty: the upstream reads an empty value as absent, so it is refused here rather than sent.
+ */
+function activityQuery(search: URLSearchParams): string | null {
+  const q = strictQuery(search, {
+    from: (v) => Number.isFinite(activityBound(v, "start")),
+    to: (v) => Number.isFinite(activityBound(v, "end")),
+    outcome: (v) => ACTIVITY_OUTCOMES.has(v),
+    // The upstream reads a value that is only whitespace as absent: refused here instead.
+    actor: (v) => /^[^\p{Cc}]{1,128}$/u.test(v) && v.trim() !== "",
+    action: (v) => /^[A-Za-z0-9_.:-]{1,128}$/.test(v),
+    cursor: (v) => /^[A-Za-z0-9_-]{1,200}$/.test(v),
+    limit: (v) => /^\d{1,3}$/.test(v) && Number(v) >= 1 && Number(v) <= 100,
+  });
+  const from = search.get("from");
+  const to = search.get("to");
+  if (q !== null && from !== null && to !== null && activityBound(from, "start") > activityBound(to, "end")) return null;
+  return q;
+}
+
+/** A trace id as the upstream takes it: a UUID, any case; anything else names none. */
+const TRACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A connector id as the upstream takes it: `mcp_<uuid>` or `channel_<uuid>`; anything else names none. */
+const CONNECTOR_ID = /^(mcp|channel)_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Installed inventory query: exactly one `kind`, `skill` or `package`, as the upstream requires. */
+function installedQuery(search: URLSearchParams): string | null {
+  if (!search.has("kind")) return null;
+  return strictQuery(search, { kind: (v) => v === "skill" || v === "package" });
+}
+
 const notFound = () => errorResponse(404, "not_found", "This operation is not available.");
 const badRequest = () => errorResponse(400, "invalid_request", "The request is not valid.");
 const wrongMethod = () => errorResponse(405, "method_not_allowed", "This method is not allowed here.");
 
-/** Reads a JSON body of at most `MAX_BODY_BYTES`, or answers why it cannot. */
-async function readBody(request: Request): Promise<unknown | Response> {
+/** Reads a JSON body of at most `max` bytes (`MAX_BODY_BYTES` unless the route takes less), or answers why it cannot. */
+async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<unknown | Response> {
   const type = request.headers.get("content-type") ?? "";
   if (!/^application\/json(\s*;|$)/i.test(type)) return errorResponse(415, "unsupported_media_type", "Send JSON.");
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY_BYTES) return errorResponse(413, "request_too_large", "The request is too large.");
+  if (declared > max) return errorResponse(413, "request_too_large", "The request is too large.");
   const buf = await request.arrayBuffer();
-  if (buf.byteLength > MAX_BODY_BYTES) return errorResponse(413, "request_too_large", "The request is too large.");
+  if (buf.byteLength > max) return errorResponse(413, "request_too_large", "The request is too large.");
   try {
     return JSON.parse(new TextDecoder().decode(buf)) as unknown;
   } catch {
@@ -273,6 +413,169 @@ export async function resolveOperation(request: Request, path: string, search: U
     return { name: "sessions.status", method: "GET", upstreamPath: `${base}/sessions/${segment}/status`, stream: false };
   }
 
+  // The usage group: reads only. Spend caps are an owner-or-admin read; the upstream refuses
+  // everyone else, and every one of the three re-checks its scope, permission and flag.
+  if (tail === "usage") {
+    if (method !== "GET") return wrongMethod();
+    const q = usageQuery(search);
+    if (q === null) return badRequest();
+    return { name: "usage", method: "GET", upstreamPath: `${base}/usage${q}`, stream: false };
+  }
+  if (tail === "usage/quota" || tail === "usage/caps") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
+  }
+
+  // The knowledge group: reads only. Every one re-checks its scope, permission, the document
+  // read rule and the flag upstream.
+  if (tail === "knowledge/documents" || tail === "knowledge/entities") {
+    if (method !== "GET") return wrongMethod();
+    const q = tail === "knowledge/documents" ? knowledgeDocumentsQuery(search) : knowledgeEntitiesQuery(search);
+    if (q === null) return badRequest();
+    return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}${q}`, stream: false };
+  }
+  // One document. Its id is the one segment that is not a fixed name: decoded once, checked as
+  // a UUID and encoded again, so it can only ever name one document.
+  if (parts.length === 5 && parts[2] === "knowledge" && parts[3] === "documents") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[4] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!KNOWLEDGE_DOCUMENT_ID.test(id)) return badRequest();
+    return {
+      name: "knowledge.document",
+      method: "GET",
+      upstreamPath: `${base}/knowledge/documents/${encodeURIComponent(id)}`,
+      stream: false,
+    };
+  }
+
+  // The knowledge search: a read the upstream serves as a POST, so the query stays out of URLs
+  // and logs. It is the group's only POST. Its body is read up to `KNOWLEDGE_SEARCH_BODY_MAX`
+  // bytes (the upstream's own cap), checked under the one rule every host applies
+  // (`knowledgeSearchBody`: `{query, limit?}` and nothing else) and built again, so nothing is
+  // forwarded as sent. The session, origin and CSRF checks of every POST apply to it as well.
+  if (tail === "knowledge/search") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, KNOWLEDGE_SEARCH_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = knowledgeSearchBody(raw);
+    if (!body) return badRequest();
+    return { name: "knowledge.search", method: "POST", upstreamPath: `${base}/knowledge/search`, body: { ...body }, stream: false };
+  }
+
+  // The workspace search: one read across knowledge, the person's own tasks, team tasks and
+  // agents, served as a POST so the query stays out of URLs and logs. Its body is read up to
+  // `SEARCH_BODY_MAX` bytes (the upstream's own cap), checked under the one rule every host applies
+  // (`workspaceSearchBody`: `{q, scopes?, limit?, cursor?}` and nothing else) and built again, so
+  // nothing is forwarded as sent. The upstream decides every section from this sign-in's scopes and
+  // the member's permissions. The session, origin and CSRF checks of every POST apply to it as well.
+  if (tail === "search") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, SEARCH_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = workspaceSearchBody(raw);
+    if (!body) return badRequest();
+    return { name: "search", method: "POST", upstreamPath: `${base}/search`, body: { ...body }, stream: false };
+  }
+
+  // The activity group: the workspace activity feed and the trace behind one of its rows, both
+  // reads. The upstream re-checks its scope, the Activity (or Traces) surface rule, its
+  // permission and the flag.
+  if (tail === "activity") {
+    if (method !== "GET") return wrongMethod();
+    const q = activityQuery(search);
+    if (q === null) return badRequest();
+    return { name: "activity", method: "GET", upstreamPath: `${base}/activity${q}`, stream: false };
+  }
+  // One trace. Its id is decoded once, checked as a UUID (never trimmed: a value with any space
+  // around it is not a trace id) and encoded again, so it can only ever name one trace.
+  if (parts.length === 4 && parts[2] === "traces") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!TRACE_ID.test(id)) return badRequest();
+    return { name: "trace", method: "GET", upstreamPath: `${base}/traces/${encodeURIComponent(id)}`, stream: false };
+  }
+
+  // Connected sources first: `connectors/google` is a fixed route, never a connector id.
+  const sources = await resolveSources(request, parts.slice(2), search, base);
+  if (sources) return sources;
+  // The connectors group: its reads, and the reconnect below. Every other path under a connector
+  // answers 404.
+  if (tail === "connectors") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    return { name: "connectors", method: "GET", upstreamPath: `${base}/connectors`, stream: false };
+  }
+  // One connector. Its id is decoded once, checked and encoded again, so it names one connector.
+  if (parts.length === 4 && parts[2] === "connectors") {
+    if (method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!CONNECTOR_ID.test(id)) return badRequest();
+    return { name: "connector", method: "GET", upstreamPath: `${base}/connectors/${encodeURIComponent(id)}`, stream: false };
+  }
+  // Reconnecting one connector: the group's only POST, and a side effect (the upstream writes an
+  // audit row and answers a link to the Dewee console; it starts no OAuth flow and returns no
+  // token). The id is decoded once, checked (never trimmed) and encoded again. The page's
+  // `Idempotency-Key` must be a UUID (`RECONNECT_KEY`) and is the only header passed on; the body
+  // must be `{}` and nothing else, and `{}` is what is forwarded. The session, origin and CSRF
+  // checks of every POST apply. The answer's link is checked before it reaches the page
+  // (`reconnectHandoff`, in the handler).
+  if (parts.length === 5 && parts[2] === "connectors" && parts[4] === "reconnect") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    let id: string;
+    try {
+      id = decodeURIComponent(parts[3] ?? "");
+    } catch {
+      return badRequest();
+    }
+    if (!CONNECTOR_ID.test(id)) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !RECONNECT_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, RECONNECT_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw) || Object.keys(raw).length) return badRequest();
+    return {
+      name: "connector.reconnect",
+      method: "POST",
+      upstreamPath: `${base}/connectors/${encodeURIComponent(id)}/reconnect`,
+      body: {},
+      idempotencyKey: key,
+      stream: false,
+    };
+  }
+  // The work group: approvals, the person's own tasks, team tasks and run timelines.
+  const work = await workOperation(request, parts, base, search);
+  if (work) return work;
+
+  // The installed skills or packages; the upstream also checks the asked kind's own permission.
+  if (tail === "installed") {
+    if (method !== "GET") return wrongMethod();
+    const q = installedQuery(search);
+    if (q === null) return badRequest();
+    return { name: "installed", method: "GET", upstreamPath: `${base}/installed${q}`, stream: false };
+  }
+
   // An upload is resolved from its headers only; its body is read once the session's checks pass.
   if (tail === "chat/media") {
     if (method !== "POST") return wrongMethod();
@@ -283,6 +586,31 @@ export async function resolveOperation(request: Request, path: string, search: U
     const declared = Number(request.headers.get("content-length") ?? "0");
     if (declared > MAX_UPLOAD_BYTES) return tooLarge();
     return { name: "chat.media", method: "POST", upstreamPath: `${base}/chat/media`, stream: false, upload: true };
+  }
+
+  // PROPOSAL until the upstream route ships: open a file an agent linked in this person's own
+  // conversation. The body must be exactly `{session_key, path}`: the key under the one session
+  // key rule and the path under the one agent file path rule (`isAgentFilePath`), both required
+  // and forwarded as written, so it can only ever name a file on the file route. The session,
+  // origin and CSRF checks of every POST apply. The answer is a file, which the handler passes on
+  // only as a download it builds itself (`fileResponse`).
+  if (tail === "chat/files/open") {
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const raw = await readBody(request, FILE_OPEN_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return badRequest();
+    const fields = raw as Record<string, unknown>;
+    if (Object.keys(fields).some((k) => k !== "session_key" && k !== "path")) return badRequest();
+    if (!isSessionKey(fields.session_key) || !isAgentFilePath(fields.path)) return badRequest();
+    return {
+      name: "chat.file.open",
+      method: "POST",
+      upstreamPath: `${base}/chat/files/open`,
+      body: { session_key: fields.session_key, path: fields.path },
+      stream: false,
+      kind: "file",
+    };
   }
 
   const chat: Record<string, Shape> = { "chat/history": HISTORY, "chat/stream": STREAM, "chat/abort": ABORT };
@@ -296,4 +624,215 @@ export async function resolveOperation(request: Request, path: string, search: U
   if (!body) return badRequest();
   if (tail === "chat/stream" && body.message === "" && body.setup_action_id === undefined) return badRequest();
   return { name: tail.replace("/", "."), method: "POST", upstreamPath: `${base}/${tail}`, body, stream: tail === "chat/stream" };
+}
+
+// ---- connected sources ----
+
+/** An RFC 3339 instant, as the events read takes `from` and `to`. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+const BINDING_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The client only ever acts on the person's own (personal) connection, and the relay sets that
+ * scope itself: confirm and cancel take an empty body, connect takes only `products`, and a pick
+ * only its name and preset.
+ */
+const EMPTY_BODY: Shape = {};
+const PICK_BODY: Shape = {
+  name: { kind: "text", max: 64, required: true, pattern: BINDING_NAME },
+  preset: { kind: "text", max: 16, required: true, pattern: /^(stock|orders)$/ },
+};
+
+/**
+ * A read query of exactly the allowed keys, each at most once, each checked; the upstream query
+ * is rebuilt from the checked values only.
+ */
+function sourcesQuery(search: URLSearchParams, rules: Record<string, (v: string) => boolean>, required: string[]): string | null {
+  const seen = new Set<string>();
+  const out = new URLSearchParams();
+  for (const [key, value] of search) {
+    const rule = Object.hasOwn(rules, key) ? rules[key] : undefined;
+    if (!rule || seen.has(key) || !rule(value)) return null;
+    seen.add(key);
+    out.set(key, key === "binding" ? value.toLowerCase() : value);
+  }
+  if (required.some((k) => !seen.has(k))) return null;
+  const q = out.toString();
+  return q ? `?${q}` : "";
+}
+
+const isUuid = (v: string) => UUID.test(v);
+const isInstant = (v: string) => v.length <= 40 && INSTANT.test(v);
+const intIn = (min: number, max: number) => (v: string) => intParam(v, min, max) !== null;
+
+/**
+ * The connected-source routes (Google sign-in handoff and the source-agnostic reads), or null
+ * when `tail` is not one of them. Google tokens never pass through here: the server answers
+ * with a browser link the person opens.
+ */
+async function resolveSources(
+  request: Request,
+  tail: string[],
+  search: URLSearchParams,
+  base: string,
+): Promise<RelayOperation | Response | null> {
+  const method = request.method;
+  const path = tail.join("/");
+  const read = (name: string, upstream: string, q: string | null): RelayOperation | Response => {
+    if (method !== "GET") return wrongMethod();
+    if (q === null) return badRequest();
+    return { name, method: "GET", upstreamPath: `${base}/${upstream}${q}`, stream: false };
+  };
+  switch (path) {
+    case "sources/bindings":
+      return read("sources.bindings", path, [...search.keys()].length ? null : "");
+    case "sources/events":
+      return read(
+        "sources.events",
+        path,
+        sourcesQuery(search, { binding: isUuid, from: isInstant, to: isInstant, limit: intIn(1, 250) }, ["binding"]),
+      );
+    case "sources/rows":
+      return read(
+        "sources.rows",
+        path,
+        sourcesQuery(search, { binding: isUuid, offset: intIn(0, 1_000_000), limit: intIn(1, 1000) }, ["binding"]),
+      );
+    case "connectors/google":
+      // DELETE removes the person's own connection; the relay names the personal scope upstream.
+      if (method === "DELETE") {
+        if ([...search.keys()].length) return badRequest();
+        return { name: "connectors.google.disconnect", method: "DELETE", upstreamPath: `${base}/${path}`, stream: false };
+      }
+      return read("connectors.google", path, [...search.keys()].length ? null : "");
+  }
+  if (tail.length === 5 && path.startsWith("connectors/google/sheets/pick/")) {
+    const id = tail[4] ?? "";
+    if (!UUID.test(id)) return badRequest();
+    return read(
+      "connectors.google.sheets.pick.status",
+      `connectors/google/sheets/pick/${id.toLowerCase()}`,
+      [...search.keys()].length ? null : "",
+    );
+  }
+  const steps: Record<string, Shape> = {
+    "connectors/google/confirm": EMPTY_BODY,
+    "connectors/google/cancel": EMPTY_BODY,
+    "connectors/google/sheets/pick": PICK_BODY,
+  };
+  if (path !== "connectors/google/connect" && !Object.hasOwn(steps, path)) return null;
+  if (method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const raw = await readBody(request);
+  if (raw instanceof Response) return raw;
+  let body: Record<string, unknown> | null;
+  if (path === "connectors/google/connect") {
+    const { products, ...rest } = (typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : { "": 1 }) as Record<
+      string,
+      unknown
+    >;
+    body = validateBody(rest, EMPTY_BODY);
+    if (body && products !== undefined) {
+      const ok =
+        Array.isArray(products) && products.length > 0 && products.length <= 2 && products.every((p) => p === "calendar" || p === "sheets");
+      if (!ok) return badRequest();
+      body.products = [...new Set(products as string[])];
+    }
+  } else {
+    body = validateBody(raw, steps[path] as Shape);
+  }
+  if (!body) return badRequest();
+  return { name: path.replaceAll("/", "."), method: "POST", upstreamPath: `${base}/${path}`, body, stream: false };
+}
+
+/** A path segment decoded once and checked, or null; it is encoded again where it is used. */
+function segment(raw: string | undefined, valid: (v: string) => boolean): string | null {
+  try {
+    const v = decodeURIComponent(raw ?? "");
+    return valid(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A read of the work group: GET only, its query rebuilt under `rules`. */
+function workRead(method: string, search: URLSearchParams, rules: QueryRules, name: string, path: string): RelayOperation | Response {
+  if (method !== "GET") return wrongMethod();
+  const q = workQuery(search.entries(), rules);
+  if (q === null) return badRequest();
+  return { name, method: "GET", upstreamPath: `${path}${q}`, stream: false };
+}
+
+/**
+ * The work group's routes (`@dewee/core/work-routes`), or undefined when `parts` names none of
+ * them. Every id is decoded once, checked (never trimmed) and encoded again, so it names one
+ * resource. A decision is the group's only write: its `Idempotency-Key` must be a UUID and is the
+ * only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
+ * for a workflow approval the client named (`approval_type`), which the Gateway serves without a
+ * hash; the type is checked and never forwarded (`approvalDecisionBody`). An approval is named by
+ * the id the client sends, which is its row id whenever the client has one. The session, origin
+ * and CSRF checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
+ */
+async function workOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  const method = request.method;
+  const [, , group, id, sub, subId] = parts;
+  if (group === "approvals") {
+    if (parts.length === 3) {
+      // A decided status is relayed only for the person's own approvals (`approvalsQuery`).
+      if (method !== "GET") return wrongMethod();
+      const q = approvalsQuery(search.entries());
+      if (q === null) return badRequest();
+      return { name: "approvals", method: "GET", upstreamPath: `${base}/approvals${q}`, stream: false };
+    }
+    const approval = segment(id, isApprovalId);
+    if (approval === null) return parts.length <= 5 ? badRequest() : undefined;
+    const path = `${base}/approvals/${encodeURIComponent(approval)}`;
+    if (parts.length === 4) return workRead(method, search, APPROVAL_QUERY, "approval", path);
+    if (parts.length !== 5 || (sub !== "approve" && sub !== "deny")) return undefined;
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !DECISION_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, DECISION_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = approvalDecisionBody(sub, raw);
+    if (!body) return badRequest();
+    return {
+      name: `approval.${sub}`,
+      method: "POST",
+      upstreamPath: `${path}/${sub}`,
+      body: { ...body },
+      idempotencyKey: key,
+      stream: false,
+    };
+  }
+  if (group === "tasks") {
+    if (parts.length === 3) return workRead(method, search, TASKS_QUERY, "tasks", `${base}/tasks`);
+    if (parts.length !== 4) return undefined;
+    const task = segment(id, isWorkUuid);
+    if (task === null) return badRequest();
+    return workRead(method, search, {}, "task", `${base}/tasks/${encodeURIComponent(task)}`);
+  }
+  if (group === "teams") {
+    if (parts.length === 3) return workRead(method, search, TEAMS_QUERY, "teams", `${base}/teams`);
+    if (sub !== "tasks" || parts.length > 6) return undefined;
+    const team = segment(id, isWorkUuid);
+    if (team === null) return badRequest();
+    const path = `${base}/teams/${encodeURIComponent(team)}/tasks`;
+    if (parts.length === 5) return workRead(method, search, TEAM_TASKS_QUERY, "team.tasks", path);
+    const task = segment(subId, isWorkUuid);
+    if (task === null) return badRequest();
+    return workRead(method, search, {}, "team.task", `${path}/${encodeURIComponent(task)}`);
+  }
+  if (group === "runs" && parts.length === 5 && sub === "timeline") {
+    const run = segment(id, isRunId);
+    if (run === null) return badRequest();
+    return workRead(method, search, TIMELINE_QUERY, "run.timeline", `${base}/runs/${encodeURIComponent(run)}/timeline`);
+  }
+  return undefined;
 }

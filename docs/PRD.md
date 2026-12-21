@@ -155,7 +155,7 @@ Decided on 2026-12-02 (Asia/Saigon) by the advisor, under the owner's authorizat
   - DNS lookups for hostname targets, which are inferred, since only IP targets were tested.
 
   Remaining rules:
-  - **Desktop fix.** The planned desktop fix (#158) is a dedicated lane-4 WebView2 environment with a deny-by-default egress proxy. The proxy allows only the origins the manifest declares and the server checks (not built yet; see the declared-domain policy in [MCP host](MCP.md)).
+  - **Desktop fix.** On Windows, lane-4 views run only in a separate view window with its own WebView2 environment behind a deny-all egress proxy, with WebRTC limited to that proxy, and each view mounts only after a check that the environment is isolated (#158; `contracts/app-view/README.md`). The proxy allows no origin today; allowing the origins the manifest declares and the server checks is not built yet (see the declared-domain policy in [MCP host](MCP.md)). The real-WebView2 escape test (`tests/e2e/desktop-escape`) checks each channel above from the view and the proxy. macOS and Linux have no such window and keep views off.
   - **Where bridge data reaches.** In beta, bridge data reaches lane-4 views only on desktop engines where #158 has closed these channels: WebView2 with the dedicated environment first. macOS and Linux desktops get none until an equivalent control passes the same checks.
   - **Web/PWA.** No engine control exists on web/PWA. There, a reviewed package gets only the #133 baseline (handshake, host context, size, ping and teardown) and no app data, including tool input and results. Untrusted lane-4 views stay off. This is decided in the host bridge design §1.1 (#169) and in point 6 of the D23 amendment, on 2026-12-02 under the owner's authorization, and is reversible by the owner.
 - **Shared rooms.** The agent never reads an app's private data in a shared room on its own. The owner chose option (a) on 2026-12-02 ([#151 comment](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/151#issuecomment-7333805580)): the requester consents before each agent read of app data. The extended consents in the D23 amendment keep the same server-checked, single-use binding.
@@ -208,3 +208,10 @@ Third-party `ui://` apps, including official MCP App samples, wait only on the g
 ## Proposed acceptance targets
 
 p95 durable message ACK <=300 ms and room delivery <=500 ms in the same test region; 1,000 concurrent clients/cell alpha, 10,000 beta subject to benchmark; no loss of acknowledged messages in defined recovery tests; zero unauthorized delivery/side effect in negative suites; local emergency stop p95 <=250 ms for prevention of further input (cannot undo committed actions). Startup p95 <=4 s and total idle memory p95 <=350 MB measured on reference machines. GA availability target 99.9%, define service boundary and RPO/RTO in infrastructure spec. No target is measured yet.
+
+## Owner-approved interaction and Live Workspace expansion
+
+[D25–D27 / C-D3-E3 design](MULTIMODAL-LIVE-WORKSPACE.md) adds typed @ / # $, multimodal assets, spoken interaction, camera/screen, group live sessions, interpretation, adaptive agent roles and E3 review/knowledge lifecycle. #122/#121/#213/#214 own client delta under #212. This extends target scope without changing D23 mini-app lane gates, G7 or production readiness. Native mobile separately implements shared schemas.
+## Post-MVP adaptive intelligence outcomes
+
+[Design](ADAPTIVE-INTELLIGENCE.md) and #342: protected composer and semantic reading continuity, optional 0–3 contextual suggestions, intelligent approved widget selection, eligible execution profiles, safe remote and local-node execution, verified results and privacy-aware learning. Existing MVP scope and ownership unchanged; no claims of implementation.

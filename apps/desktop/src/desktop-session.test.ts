@@ -1,7 +1,8 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
-import { createDesktopChat } from "./desktop-chat";
+import { createDesktopChat, DESKTOP_CHAT_METHODS } from "./desktop-chat";
+import { createDesktopFileOpener } from "./desktop-file-opener";
 import {
   type ClientRelay,
   createDesktopSession,
@@ -18,6 +19,8 @@ const LAN = {
   workspace: null,
   server: "self-hosted",
   where: "dewee.acme.example",
+  // As the host serializes it (`AccountView::origin`): exactly the origin, no trailing slash.
+  origin: "https://dewee.acme.example",
 };
 /** Lan with the workspace the host opened at sign-in, for tests where the capability read must not list workspaces. */
 const LAN_WS = { ...LAN, workspace: { id: "ws_acme", name: "Acme" } };
@@ -74,6 +77,7 @@ function fakeHost(handlers: Record<string, Handler>) {
 }
 
 const reject = (value: unknown) => () => Promise.reject(value);
+const refusalOf = (relay_code: string, status: number) => ({ code: "FAILED_PRECONDITION", message: "x", details: { relay_code, status } });
 
 const SERVER = {
   origin: "https://dewee.acme.example",
@@ -98,6 +102,8 @@ describe("desktop session", () => {
     const host = fakeHost({ auth_session: () => signedIn(1) });
     const { adapter, transport } = await createDesktopSession(host.bridge);
     expect(adapter.getSession()).toEqual({ status: "signed-in", account: LAN });
+    // The server's origin reaches the app as the host sent it, for the file-link check.
+    expect(adapter.getSession()).toMatchObject({ account: { origin: "https://dewee.acme.example" } });
     expect(adapter.getSession()).toBe(adapter.getSession());
     expect(transport.state()).toBe("connected");
   });
@@ -424,6 +430,62 @@ describe("desktop session", () => {
     ["sessions", "client_sessions", (relay, signal) => relay.sessions({ workspaceId: "ws_acme" }, { signal })],
     ["history", "client_history", (relay, signal) => relay.history({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
     ["run status", "client_run_status", (relay, signal) => relay.runStatus({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal })],
+    ["usage", "client_usage", (relay, signal) => relay.usage({ workspaceId: "ws_acme" }, { signal })],
+    ["usage quota", "client_usage_quota", (relay, signal) => relay.usageQuota("ws_acme", { signal })],
+    ["usage caps", "client_usage_caps", (relay, signal) => relay.usageCaps("ws_acme", { signal })],
+    [
+      "knowledge documents",
+      "client_knowledge_documents",
+      (relay, signal) => relay.knowledgeDocuments({ workspaceId: "ws_acme" }, { signal }),
+    ],
+    [
+      "knowledge document",
+      "client_knowledge_document",
+      (relay, signal) =>
+        relay.knowledgeDocument({ workspaceId: "ws_acme", documentId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    ["knowledge entities", "client_knowledge_entities", (relay, signal) => relay.knowledgeEntities({ workspaceId: "ws_acme" }, { signal })],
+    [
+      "knowledge search",
+      "client_knowledge_search",
+      (relay, signal) => relay.knowledgeSearch({ workspaceId: "ws_acme", query: "returns" }, { signal }),
+    ],
+    [
+      "workspace search",
+      "client_workspace_search",
+      (relay, signal) => relay.workspaceSearch({ workspaceId: "ws_acme", q: "returns" }, { signal }),
+    ],
+    ["activity", "client_activity", (relay, signal) => relay.activity({ workspaceId: "ws_acme" }, { signal })],
+    ["connectors", "client_connectors", (relay, signal) => relay.connectors("ws_acme", { signal })],
+    [
+      "connector",
+      "client_connector",
+      (relay, signal) => relay.connector({ workspaceId: "ws_acme", connectorId: "mcp_6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    ["installed", "client_installed", (relay, signal) => relay.installed({ workspaceId: "ws_acme", kind: "skill" }, { signal })],
+    ["approvals", "client_approvals", (relay, signal) => relay.approvals({ workspaceId: "ws_acme", scope: "mine" }, { signal })],
+    ["work tasks", "client_work_tasks", (relay, signal) => relay.workTasks("ws_acme", { signal })],
+    [
+      "work task",
+      "client_work_task",
+      (relay, signal) => relay.workTask({ workspaceId: "ws_acme", taskId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    ["teams", "client_teams", (relay, signal) => relay.teams("ws_acme", { signal })],
+    [
+      "team tasks",
+      "client_team_tasks",
+      (relay, signal) => relay.teamTasks({ workspaceId: "ws_acme", teamId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" }, { signal }),
+    ],
+    [
+      "team task",
+      "client_team_task",
+      (relay, signal) =>
+        relay.teamTask(
+          { workspaceId: "ws_acme", teamId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", taskId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b" },
+          { signal },
+        ),
+    ],
+    ["run timeline", "client_run_timeline", (relay, signal) => relay.runTimeline({ workspaceId: "ws_acme", runId: "run-1" }, { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -557,7 +619,7 @@ describe("desktop session", () => {
   it("keeps Gateway requests the relay does not serve unavailable while signed in", async () => {
     const host = fakeHost({ auth_session: () => signedIn(1, LAN_WS) });
     const { transport, capabilities } = await createDesktopSession(host.bridge);
-    const error = await transport.request("usage.summary").catch((e: unknown) => e);
+    const error = await transport.request("skills.list").catch((e: unknown) => e);
     expect(classifyError(error).kind).toBe("unsupported");
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
     expect(capabilities.get("approvals")).toBe("gated");
@@ -606,6 +668,942 @@ describe("desktop chat over the relay", () => {
   }
 
   const SEND = { agentId: "lan-bot", sessionKey: "s1", message: "hi" };
+
+  it("reads this month's usage and the spend caps for the Usage screen through the host", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05.678Z"));
+    try {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        client_usage: () => ({
+          from: "2026-12-01T00:00:00Z",
+          currency: "USD",
+          breakdown_group_by: "agent",
+          total_cost: 4,
+          breakdown: [{ key: "a1", total_cost: 4 }],
+        }),
+        client_agents: () => ({ agents: [{ key: "lan-bot", id: "a1", name: "Lan Bot" }] }),
+        client_usage_caps: () => ({ policies: [], utilization: [] }),
+      });
+      const { transport, capabilities } = await createDesktopSession(host.bridge);
+      await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+      expect(await transport.request("usage.summary")).toEqual({
+        spent: 4,
+        currency: "USD",
+        periodStart: "2026-12-01T00:00:00Z",
+        breakdown: [{ id: "a1", kind: "agent", amount: 4, label: "Lan Bot" }],
+      });
+      expect(await transport.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: null, caps: [] });
+      expect(host.calls.find((c) => c.command === "client_usage")?.args).toEqual({
+        request: { workspaceId: "ws_acme", from: "2026-12-01T00:00:00Z", to: "2026-12-12T15:04:05Z", groupBy: "agent" },
+      });
+      expect(host.calls.find((c) => c.command === "client_usage_caps")?.args).toEqual({ workspaceId: "ws_acme" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads a chosen period's usage through the host with the range the screen sends, and refuses half a range first", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: () => ({ from: "2026-11-01T00:00:00Z", currency: "USD", breakdown_group_by: "agent", total_cost: 7, breakdown: [] }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    expect(await transport.request("usage.summary", { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })).toEqual({
+      spent: 7,
+      currency: "USD",
+      periodStart: "2026-11-01T00:00:00Z",
+      breakdown: [],
+    });
+    expect(host.calls.filter((c) => c.command === "client_usage").map((c) => c.args)).toEqual([
+      { request: { workspaceId: "ws_acme", from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z", groupBy: "agent" } },
+    ]);
+    await expect(transport.request("usage.summary", { to: "2026-12-01T00:00:00Z" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.filter((c) => c.command === "client_usage")).toHaveLength(1);
+  });
+
+  it("hands the host's refusal of a range to the screen as an invalid request", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: reject({ code: "INVALID_REQUEST", message: "Not valid.", details: { relay_code: "invalid_request" } }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    const err = await transport
+      .request("usage.summary", { from: "2024-01-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })
+      .catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind: "invalid", retryable: false });
+  });
+
+  it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      client_usage: () => ({ currency: "USD", breakdown_group_by: "agent", total_cost: 1, breakdown: [] }),
+      client_usage_caps: reject({ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("usage")).toBe("live"));
+    for (let i = 0; i < 3; i++) {
+      await expect(transport.request("quota.usage")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      expect(await transport.request("usage.summary")).toMatchObject({ spent: 1 });
+    }
+    await vi.waitFor(() => expect(host.capabilityReads.length).toBe(2));
+    expect(capabilities.get("usage")).toBe("live");
+  });
+
+  it("hands a usage refusal or the group switched off to the screen as the host reports it", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "off", reason: "client_unavailable" } } }),
+      client_usage_caps: reject({ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }),
+      client_usage: reject({ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("usage")).toBe("gated");
+    const denied = await transport.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(denied, { operation: "read" })).toMatchObject({ kind: "denied", retryable: false });
+    expect(denied).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "forbidden" } });
+    const off = await transport.request("usage.summary").catch((e: unknown) => e);
+    expect(classifyError(off, { operation: "read" })).toMatchObject({ kind: "unsupported", retryable: false });
+    expect(off).toMatchObject({ code: "NOT_IMPLEMENTED", details: { relay_code: "client_unavailable" } });
+    // Each refusal came from the host's own command, not from a method left unmapped.
+    expect(host.calls.filter((c) => c.command === "client_usage_caps")).toHaveLength(1);
+    expect(host.calls.filter((c) => c.command === "client_usage")).toHaveLength(1);
+  });
+
+  it("answers usage without waiting on a slow agent list, and cancels that read", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_usage: () => ({ breakdown_group_by: "agent", total_cost: 2, breakdown: [{ key: "a1", total_cost: 2 }] }),
+      client_agents: () => new Promise(() => {}),
+      client_cancel: () => undefined,
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    // Fake only the grace timer from here, so the test does not spend the second for real.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let answer: Promise<unknown>;
+    try {
+      answer = transport.request("usage.summary");
+      await vi.advanceTimersByTimeAsync(1_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await answer).toEqual({ spent: 2, breakdown: [{ id: "a1", kind: "agent", amount: 2 }] });
+    const agentsRead = host.calls.find((c) => c.command === "client_agents")?.args?.requestId;
+    expect(host.calls).toContainEqual({ command: "client_cancel", args: { requestId: agentsRead } });
+  });
+
+  it("keeps the Usage screen gated when the sign-in was not granted the usage scope", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, usage: { state: "scope_required", reason: "scope_required" } } }),
+      client_usage: reject({ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required" } }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("usage")).toBe("gated");
+    expect(capabilities.reason("usage")).toBe("scope-required");
+    const refused = await transport.request("usage.summary").catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "PERMISSION_DENIED", details: { relay_code: "scope_required" } });
+    // Everything else the sign-in was granted keeps working.
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
+  });
+
+  const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+
+  it("reads the Knowledge documents and one document for the Knowledge screen through the host", async () => {
+    const row = { id: DOC, title: "Return policy", doc_type: "markdown", scope: "personal", updated_at: "2026-12-10T08:00:00Z" };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, knowledge: { state: "on" } } }),
+      client_knowledge_documents: (args) =>
+        (args?.request as { cursor?: string } | undefined)?.cursor ? { documents: [] } : { documents: [row], next_cursor: "eyJwIjoyfQ" },
+      client_knowledge_document: () => ({ document: { ...row, content: "Masked ***" } }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("knowledge")).toBe("live"));
+    const doc = { id: DOC, title: "Return policy", docType: "markdown", scope: "personal", updatedAt: "2026-12-10T08:00:00Z" };
+    expect(await transport.request("knowledge.documents.list")).toEqual({ documents: [doc], nextCursor: "eyJwIjoyfQ" });
+    expect(await transport.request("knowledge.documents.list", { filter: "personal", cursor: "eyJwIjoyfQ" })).toEqual({ documents: [] });
+    expect(await transport.request("knowledge.documents.get", { documentId: DOC })).toEqual({
+      document: { ...doc, content: "Masked ***" },
+    });
+    const sent = host.calls.filter((c) => c.command.startsWith("client_knowledge")).map((c) => [c.command, c.args?.request]);
+    expect(sent).toEqual([
+      ["client_knowledge_documents", { workspaceId: "ws_acme", limit: 25 }],
+      ["client_knowledge_documents", { workspaceId: "ws_acme", filter: "personal", limit: 25, cursor: "eyJwIjoyfQ" }],
+      ["client_knowledge_document", { workspaceId: "ws_acme", documentId: DOC }],
+    ]);
+  });
+
+  it("refuses a Knowledge read with a malformed filter, cursor or document id before asking the host", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_knowledge_documents: () => ({ documents: [] }),
+      client_knowledge_document: () => ({}),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params] of [
+      ["knowledge.documents.list", { filter: "private" }],
+      ["knowledge.documents.list", { cursor: "a/b" }],
+      ["knowledge.documents.get", { documentId: "../entities" }],
+      ["knowledge.documents.get", {}],
+    ] as const) {
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command.startsWith("client_knowledge"))).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden" } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required" } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable" } }, "unsupported"],
+    [{ code: "NOT_FOUND", message: "Not found.", details: { relay_code: "not_found" } }, "not-found"],
+  ])("hands a Knowledge refusal %j to the screen as %s, without a retry", async (error, kind) => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_knowledge_documents: reject(error),
+      client_knowledge_document: reject(error),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params, command] of [
+      ["knowledge.documents.list", undefined, "client_knowledge_documents"],
+      ["knowledge.documents.get", { documentId: DOC }, "client_knowledge_document"],
+    ] as const) {
+      const err = await transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+      // The refusal came from the host's own command, not from a method left unmapped.
+      expect(host.calls.filter((c) => c.command === command)).toHaveLength(1);
+    }
+  });
+
+  it("searches the Knowledge Base through the host with the trimmed body, sent once", async () => {
+    const hit = { document: { id: DOC, title: "Return policy", scope: "shared" }, score: 0.82 };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_knowledge_search: () => ({ results: [hit, { document: { title: "no id" } }] }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("knowledge.documents.search", { query: "  return policy\u3000", limit: 10 })).toEqual({
+      results: [{ document: { id: DOC, title: "Return policy", scope: "shared" }, score: 0.82 }, null],
+    });
+    await transport.request("knowledge.documents.search", { query: "Lan Bình" });
+    const sent = host.calls.filter((c) => c.command === "client_knowledge_search").map((c) => c.args?.request);
+    expect(sent).toEqual([
+      { workspaceId: "ws_acme", query: "return policy", limit: 10 },
+      { workspaceId: "ws_acme", query: "Lan Bình" },
+    ]);
+  });
+
+  it("refuses a Knowledge search outside the relay's rule before asking the host", async () => {
+    const host = fakeHost({ auth_session: ready(), client_knowledge_search: () => ({ results: [] }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [
+      undefined,
+      { query: "" },
+      { query: "\ufeff " },
+      { query: "😀".repeat(501) },
+      { query: "a", limit: null },
+      { query: "a", limit: 51 },
+      { query: "a", filter: "team" },
+    ]) {
+      await expect(transport.request("knowledge.documents.search", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_knowledge_search")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden", status: 403 } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+    [
+      {
+        code: "RATE_LIMITED",
+        message: "Slow down.",
+        retryable: true,
+        retryAfterMs: 7000,
+        details: { relay_code: "rate_limited", status: 429 },
+      },
+      "rate-limited",
+    ],
+    [{ code: "UNAVAILABLE", message: "Down.", details: { relay_code: "upstream_unavailable", status: 503 } }, "unavailable"],
+  ])("hands a Knowledge search failure %j to the screen as %s, asking the host once", async (error, kind) => {
+    const host = fakeHost({ auth_session: ready(), client_knowledge_search: reject(error) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const err = await transport.request("knowledge.documents.search", { query: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+    if (error.code === "RATE_LIMITED") expect(err).toMatchObject({ retryAfterMs: 7000 });
+    expect(host.calls.filter((c) => c.command === "client_knowledge_search")).toHaveLength(1);
+  });
+
+  it("runs the workspace search through the host with the checked body, sent once", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_workspace_search: () => ({
+        sections: [
+          {
+            scope: "team_tasks",
+            status: "ok",
+            total: 1,
+            total_capped: false,
+            next_cursor: "c2",
+            results: [{ id: "tt1", kind: "team_task", title: [{ text: "Báo giá", match: true }], open: { team_id: "team-1" } }, { id: 7 }],
+          },
+        ],
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("search.query", { q: "  bao gia ", scopes: ["team_tasks"] })).toEqual({
+      sections: [
+        {
+          scope: "team_tasks",
+          status: "ok",
+          total: 1,
+          totalCapped: false,
+          nextCursor: "c2",
+          results: [{ id: "tt1", kind: "team_task", title: [{ text: "Báo giá", match: true }], open: { team_id: "team-1" } }, null],
+        },
+      ],
+    });
+    await transport.request("search.query", { q: "bao gia", scopes: ["team_tasks"], cursor: "c2" });
+    const sent = host.calls.filter((c) => c.command === "client_workspace_search").map((c) => c.args?.request);
+    expect(sent).toEqual([
+      { workspaceId: "ws_acme", q: "bao gia", scopes: ["team_tasks"] },
+      { workspaceId: "ws_acme", q: "bao gia", scopes: ["team_tasks"], cursor: "c2" },
+    ]);
+    expect(DESKTOP_CHAT_METHODS.has("search.query")).toBe(true);
+  });
+
+  it("refuses a workspace search outside the relay's rule before asking the host", async () => {
+    const host = fakeHost({ auth_session: ready(), client_workspace_search: () => ({ sections: [] }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [undefined, { q: "a" }, { q: "ab", scopes: ["messages"] }, { q: "ab", cursor: "c" }, { q: "ab", limit: 51 }]) {
+      await expect(transport.request("search.query", params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command === "client_workspace_search")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+    [
+      {
+        code: "RATE_LIMITED",
+        message: "Slow down.",
+        retryable: true,
+        retryAfterMs: 7000,
+        details: { relay_code: "rate_limited", status: 429 },
+      },
+      "rate-limited",
+    ],
+  ])("hands a workspace search failure %j to the screen as %s, asking the host once", async (error, kind) => {
+    const host = fakeHost({ auth_session: ready(), client_workspace_search: reject(error) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const err = await transport.request("search.query", { q: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+    expect(host.calls.filter((c) => c.command === "client_workspace_search")).toHaveLength(1);
+  });
+
+  it("keeps the Knowledge screen gated when the sign-in was not granted the knowledge scope", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({
+        features: { chat: { state: "on" }, knowledge: { state: "scope_required", reason: "scope_required" } },
+      }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    expect(capabilities.get("knowledge")).toBe("gated");
+    expect(capabilities.reason("knowledge")).toBe("scope-required");
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
+  });
+
+  const MCP = `mcp_${DOC}`;
+
+  it("reads the activity feed and the connector inventory for the Audit log and Connectors screens through the host", async () => {
+    const row = {
+      at: "2026-12-12T09:16:02Z",
+      actor_chain: [{ kind: "agent", id: "a_1" }],
+      action: "tool.call",
+      target: { type: "chat" },
+      outcome: "failed",
+    };
+    const connector = {
+      id: MCP,
+      kind: "mcp",
+      name: "Sheets",
+      transport: "stdio",
+      enabled: true,
+      status: "enabled",
+      needs_reconnect: false,
+    };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" }, activity: { state: "on" }, connectors: { state: "on" } } }),
+      client_activity: (args) =>
+        (args?.request as { cursor?: string } | undefined)?.cursor ? { rows: [] } : { rows: [row], next_cursor: "eyJwIjoyfQ" },
+      client_connectors: () => ({ connectors: [connector] }),
+      client_installed: (args) =>
+        (args?.request as { kind?: string } | undefined)?.kind === "package"
+          ? { items: [], unavailable_sources: ["npm"] }
+          : { items: [{ name: "pdf", version: "3", source: "workspace", status: "disabled" }], truncated: true },
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("audit")).toBe("live"));
+    expect(capabilities.get("plugins")).toBe("live");
+    expect(await transport.request("activity.list")).toEqual({
+      rows: [
+        {
+          at: "2026-12-12T09:16:02Z",
+          actors: [{ kind: "agent", id: "a_1" }],
+          action: "tool.call",
+          target: { type: "chat" },
+          outcome: "failed",
+        },
+      ],
+      nextCursor: "eyJwIjoyfQ",
+    });
+    expect(await transport.request("activity.list", { outcome: "failed", cursor: "eyJwIjoyfQ" })).toEqual({ rows: [] });
+    expect(await transport.request("connectors.list")).toEqual({
+      connectors: [{ id: MCP, kind: "mcp", name: "Sheets", transport: "stdio", enabled: true, status: "enabled", needsReconnect: false }],
+    });
+    expect(await transport.request("installed.list", { kind: "skill" })).toEqual({
+      items: [{ name: "pdf", version: "3", source: "workspace", status: "disabled" }],
+      truncated: true,
+    });
+    expect(await transport.request("installed.list", { kind: "package" })).toEqual({ items: [], unavailableSources: ["npm"] });
+    const sent = host.calls
+      .filter((c) => ["client_activity", "client_connectors", "client_installed"].includes(c.command))
+      .map((c) => [c.command, c.args?.request ?? c.args?.workspaceId]);
+    expect(sent).toEqual([
+      ["client_activity", { workspaceId: "ws_acme", limit: 50 }],
+      ["client_activity", { workspaceId: "ws_acme", outcome: "failed", limit: 50, cursor: "eyJwIjoyfQ" }],
+      ["client_connectors", "ws_acme"],
+      ["client_installed", { workspaceId: "ws_acme", kind: "skill" }],
+      ["client_installed", { workspaceId: "ws_acme", kind: "package" }],
+    ]);
+  });
+
+  const RECONNECT_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+  const APPROVAL = {
+    id: "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa",
+    external_id: "exec-1",
+    command_summary: "Deploy",
+    command: "deploy",
+    command_hash: "sha256:a",
+    status: "pending",
+    created_at: 1_765_000_000,
+    expires_at: 1_765_003_600,
+    expired: false,
+    actionable: true,
+    approve_allowed: true,
+  };
+
+  it("reads a decider's approvals workspace-wide, and a member's own read only after the server refuses the wider read", async () => {
+    const forbidden = reject({
+      code: "PERMISSION_DENIED",
+      message: "",
+      details: { relay_code: "workspace_approvals_forbidden", status: 403 },
+    });
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: (args) =>
+        (args?.request as { scope?: string } | undefined)?.scope === "workspace" ? forbidden() : { approvals: [APPROVAL], total: 1 },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const { pending } = await transport.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending).toEqual([
+      expect.objectContaining({ id: "exec-1", commandHash: "sha256:a", canDecide: false, expiresAt: 1_765_003_600_000 }),
+    ]);
+    expect(host.calls.filter((c) => c.command === "client_approvals").map((c) => c.args?.request)).toEqual([
+      { workspaceId: "ws_acme", scope: "workspace" },
+      { workspaceId: "ws_acme", scope: "mine" },
+    ]);
+  });
+
+  it("reads a requester's decided approvals as their own only, one status per host read", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: (args) => {
+        const { status } = (args?.request ?? {}) as { status?: string };
+        const decision =
+          status === "denied"
+            ? { decision_reason: "Not now", resolved_at: 1_765_000_500 }
+            : status === "approved"
+              ? { resolved_at: 1_765_000_300 }
+              : { expires_at: 1_765_000_100 };
+        return { approvals: [{ ...APPROVAL, id: `row-${status}`, external_id: "", status, ...decision }], total: 1 };
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const { decided } = await transport.request<{ decided: Record<string, unknown>[] }>("exec.approval.decided", {});
+    expect(decided.map((a) => a.id)).toEqual(["row-denied", "row-approved", "row-expired"]);
+    expect(decided[0]).toMatchObject({ status: "denied", decisionReason: "Not now", canDecide: false });
+    const sent = host.calls.filter((c) => c.command === "client_approvals").map((c) => c.args?.request);
+    expect(sent).toHaveLength(4);
+    expect(sent).toEqual(
+      expect.arrayContaining(
+        ["approved", "denied", "expired", "pending"].map((status) => ({ workspaceId: "ws_acme", scope: "mine", status })),
+      ),
+    );
+  });
+
+  it("says approvals may be cut off when the host answers a full page, whose total is the page's own length", async () => {
+    let size = 100;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: () => ({ approvals: Array.from({ length: size }, () => APPROVAL), total: size }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const full = await transport.request<{ pending: unknown[]; more: boolean }>("exec.approval.list", {});
+    expect(full.pending).toHaveLength(100);
+    expect(full.more).toBe(true);
+    size = 99;
+    expect((await transport.request<{ more: boolean }>("exec.approval.list", {}, { fresh: true })).more).toBe(false);
+  });
+
+  it("decides through the host as a side effect: one command, the reviewed hash, the key, no request id", async () => {
+    const host = fakeHost({ auth_session: ready(), client_approval_decide: () => ({ approval: { ...APPROVAL, status: "denied" } }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const answer = await transport.request("exec.approval.deny", {
+      id: "exec-1",
+      commandHash: "sha256:a",
+      reason: " not now ",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    expect(answer).toMatchObject({ resolved: true });
+    expect(host.calls.filter((c) => c.command === "client_approval_decide")).toEqual([
+      {
+        command: "client_approval_decide",
+        args: {
+          request: {
+            workspaceId: "ws_acme",
+            approvalId: "exec-1",
+            decision: "deny",
+            commandHash: "sha256:a",
+            reason: "not now",
+            idempotencyKey: RECONNECT_KEY,
+          },
+        },
+      },
+    ]);
+    for (const params of [
+      { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY },
+      { id: "..", commandHash: "sha256:a", reason: "x", idempotencyKey: RECONNECT_KEY },
+      { id: "exec-1", reason: "x", idempotencyKey: RECONNECT_KEY },
+      { id: "exec-1", commandHash: "sha256:a", reason: "x", idempotencyKey: "retry-1" },
+    ]) {
+      await expect(transport.request("exec.approval.deny", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_approval_decide")).toHaveLength(1);
+  });
+
+  it("decides a workflow approval through the host without a hash, naming its type instead", async () => {
+    const host = fakeHost({ auth_session: ready(), client_approval_decide: () => ({ approval: { ...APPROVAL, status: "approved" } }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const id = "wfnode:run-1:approve_step:1";
+    await transport.request("exec.approval.approve", { id, commandHash: "", approvalType: "workflow_node", idempotencyKey: RECONNECT_KEY });
+    await transport.request("exec.approval.deny", {
+      id,
+      commandHash: "",
+      approvalType: "workflow_node",
+      reason: " wrong data ",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    await transport.request("exec.approval.approve", {
+      id: "wfpub:wf-1:abc:1",
+      commandHash: "",
+      approvalType: "workflow_publish",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    expect(host.calls.filter((c) => c.command === "client_approval_decide").map((c) => c.args?.request)).toEqual([
+      { workspaceId: "ws_acme", approvalId: id, decision: "approve", approvalType: "workflow_node", idempotencyKey: RECONNECT_KEY },
+      {
+        workspaceId: "ws_acme",
+        approvalId: id,
+        decision: "deny",
+        approvalType: "workflow_node",
+        reason: "wrong data",
+        idempotencyKey: RECONNECT_KEY,
+      },
+      {
+        workspaceId: "ws_acme",
+        approvalId: "wfpub:wf-1:abc:1",
+        decision: "approve",
+        approvalType: "workflow_publish",
+        idempotencyKey: RECONNECT_KEY,
+      },
+    ]);
+    // An exec_shell approval without its hash never reaches the host.
+    await expect(
+      transport.request("exec.approval.approve", {
+        id: "exec-1",
+        commandHash: "",
+        approvalType: "exec_shell",
+        idempotencyKey: RECONNECT_KEY,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_REQUEST", clientReason: "incomplete-request" });
+    expect(host.calls.filter((c) => c.command === "client_approval_decide")).toHaveLength(3);
+  });
+
+  it("tells a decision the host refused before sending from one the server refused", async () => {
+    let answer: () => Promise<unknown> = () =>
+      Promise.reject({ code: "INVALID_REQUEST", message: "invalid decision body", details: { relay_code: "not_sent" } });
+    const host = fakeHost({ auth_session: ready(), client_approval_decide: () => answer() });
+    const { transport } = await createDesktopSession(host.bridge);
+    const params = { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY };
+    const local = await transport.request("exec.approval.approve", params).catch((e: unknown) => e);
+    expect(local).toMatchObject({ code: "INVALID_REQUEST", clientReason: "incomplete-request" });
+    answer = () => Promise.reject({ code: "INVALID_REQUEST", message: "", details: { relay_code: "invalid_request", status: 400 } });
+    const server = await transport.request("exec.approval.approve", params).catch((e: unknown) => e);
+    expect(server).toMatchObject({ code: "INVALID_REQUEST" });
+    expect((server as { clientReason?: unknown }).clientReason).toBeUndefined();
+  });
+
+  it("hands a decision conflict on with its reason code", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approval_decide: reject({
+        code: "FAILED_PRECONDITION",
+        message: "",
+        details: { relay_code: "approval_conflict", status: 409, reason: "already_decided" },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const refused = await transport
+      .request("exec.approval.approve", { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY })
+      .catch((e: unknown) => e);
+    expect(refused).toMatchObject({ details: { relay_code: "approval_conflict", reason: "already_decided" } });
+  });
+
+  it("hands on the workflow's reason for refusing an approve, and carries why the read withholds approve", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_approvals: () => ({
+        approvals: [{ ...APPROVAL, approve_allowed: false, approve_blocked_reason: "requester_cannot_decide" }],
+        total: 1,
+      }),
+      client_approval_decide: reject({
+        code: "FAILED_PRECONDITION",
+        message: "",
+        details: { relay_code: "approval_conflict", status: 409, reason: "requester_cannot_decide" },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const { pending } = await transport.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending).toEqual([
+      expect.objectContaining({ id: "exec-1", approveAllowed: false, approveBlockedReason: "requester_cannot_decide" }),
+    ]);
+    const refused = await transport
+      .request("exec.approval.approve", { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY })
+      .catch((e: unknown) => e);
+    expect(refused).toMatchObject({ details: { relay_code: "approval_conflict", reason: "requester_cannot_decide" } });
+  });
+
+  it("maps the person's tasks, team tasks and run steps, and checks ids before asking the host", async () => {
+    const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_work_tasks: () => ({ tasks: [task], has_more: true }),
+      client_team_tasks: () => ({ tasks: [{ id: DOC, identifier: "T-1", subject: "x", status: "in_progress" }] }),
+      client_run_timeline: () => ({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call", created_at: "t" }], has_more: true }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("native_task.list", { limit: 100 })).toEqual({
+      tasks: [expect.objectContaining({ task_id: DOC, parent_agent_key: "writer" })],
+      more: true,
+    });
+    expect(await transport.request("teams.tasks.list", { teamId: DOC })).toEqual({
+      tasks: [expect.objectContaining({ id: DOC, team_id: DOC })],
+      more: false,
+    });
+    expect(await transport.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
+      items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "t" }],
+      more: true,
+    });
+    expect(host.calls.find((c) => c.command === "client_run_timeline")?.args?.request).toEqual({
+      workspaceId: "ws_acme",
+      runId: "run-1",
+      limit: 200,
+    });
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["native_task.get", { taskId: "abc" }],
+      ["teams.tasks.list", { teamId: "../x" }],
+      ["run.timeline.get", { runId: ".." }],
+    ] as const) {
+      await expect(transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.length).toBe(before);
+    // Stopping a task is not relayed.
+    await expect(transport.request("native_task.stop", { taskId: DOC })).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
+  });
+
+  it("reconnects a connector through the host as a side effect: one command, the key, no request id", async () => {
+    const link = `https://dewee.acme.example/workspaces/ws_acme/mcp/${DOC}?tab=credentials`;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_connector_reconnect: () => ({ handoff_url: link, expires_at: "2026-12-13T05:10:00.000Z" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("connectors.reconnect", { connectorId: MCP, idempotencyKey: RECONNECT_KEY })).toEqual({
+      handoffUrl: link,
+      expiresAt: "2026-12-13T05:10:00.000Z",
+    });
+    const sent = host.calls.filter((c) => c.command === "client_connector_reconnect");
+    // No `requestId`: once sent it cannot be cancelled, and nothing here sends it again.
+    expect(sent).toEqual([
+      {
+        command: "client_connector_reconnect",
+        args: { request: { workspaceId: "ws_acme", connectorId: MCP, idempotencyKey: RECONNECT_KEY } },
+      },
+    ]);
+    expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([]);
+  });
+
+  it("refuses a reconnect with a malformed id or key before asking the host, and hands the host's refusal on unchanged", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_connector_reconnect: reject({
+        code: "UNAVAILABLE",
+        message: "The server's reconnect link is not on this server or its console, so it was not opened.",
+        details: { relay_code: "handoff_refused" },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [
+      {},
+      { connectorId: MCP },
+      { connectorId: ` ${MCP}`, idempotencyKey: RECONNECT_KEY },
+      { connectorId: MCP, idempotencyKey: "retry-1" },
+    ]) {
+      await expect(transport.request("connectors.reconnect", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toEqual([]);
+    const refused = await transport
+      .request("connectors.reconnect", { connectorId: MCP, idempotencyKey: RECONNECT_KEY })
+      .catch((e: unknown) => e);
+    expect(refused).toMatchObject({ code: "UNAVAILABLE", details: { relay_code: "handoff_refused" } });
+    expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toHaveLength(1);
+  });
+
+  it("opens an agent's file through the host, which answers only the saved name and what it did", async () => {
+    const path = "/v1/files/app/u_1/q3%20final.pdf";
+    const sessionKey = "agent:super-agent:app:direct:u_1";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_chat_file_open: () => ({ filename: "q3 final.pdf", outcome: "opened" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const open = createDesktopFileOpener(transport);
+    expect(await open({ workspaceId: "ws_acme", sessionKey, path, label: "Q3" })).toEqual({ outcome: "opened", filename: "q3 final.pdf" });
+    expect(host.calls.filter((c) => c.command === "client_chat_file_open")).toEqual([
+      { command: "client_chat_file_open", args: { request: { workspaceId: "ws_acme", sessionKey, path } } },
+    ]);
+    // A path it would not send, or a click from another workspace, never reaches the host.
+    for (const params of [
+      { workspaceId: "ws_acme", sessionKey, path: "https://evil.example/v1/files/a.pdf" },
+      { workspaceId: "ws_acme", sessionKey, path: "/v1/files/a/../b" },
+      { workspaceId: "ws_acme", sessionKey: "a/b", path },
+    ]) {
+      await expect(transport.request("chat.file.open", params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    await expect(transport.request("chat.file.open", { workspaceId: "ws_other", sessionKey, path })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+      details: { relayCode: "file_other_workspace" },
+    });
+    expect(host.calls.filter((c) => c.command === "client_chat_file_open")).toHaveLength(1);
+  });
+
+  it("hands the host's refusal of a file open on unchanged, and refuses an answer it does not expect", async () => {
+    const path = "/v1/files/app/u_1/q3.pdf";
+    const sessionKey = "agent:super-agent:app:direct:u_1";
+    let answer: () => unknown = reject({ code: "NOT_FOUND", message: "Gone.", details: { relay_code: "file_not_found", status: 404 } });
+    const host = fakeHost({ auth_session: ready(), client_chat_file_open: () => answer() });
+    const { transport } = await createDesktopSession(host.bridge);
+    const request = { workspaceId: "ws_acme", sessionKey, path };
+    await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      details: { relay_code: "file_not_found" },
+    });
+    answer = () => ({ filename: "q3.pdf", outcome: "executed" });
+    await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    answer = () => ({ filename: "q3.exe", outcome: "revealed", unmarked: "yes" });
+    await expect(transport.request("chat.file.open", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+  });
+
+  it("passes on that a file shown in its folder lacks the mark of a download", async () => {
+    const path = "/v1/files/app/u_1/q3.exe";
+    const sessionKey = "agent:super-agent:app:direct:u_1";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_chat_file_open: () => ({ filename: "q3.exe", outcome: "revealed", unmarked: true }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const open = createDesktopFileOpener(transport);
+    expect(await open({ workspaceId: "ws_acme", sessionKey, path, label: "Q3" })).toEqual({
+      outcome: "revealed",
+      filename: "q3.exe",
+      unmarked: true,
+    });
+  });
+
+  it("refuses an activity or installed read with a malformed outcome, cursor or kind before asking the host", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_activity: () => ({ rows: [] }),
+      client_installed: () => ({ items: [] }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params] of [
+      ["activity.list", { outcome: "allowed" }],
+      ["activity.list", { cursor: "a/b" }],
+      ["installed.list", {}],
+      ["installed.list", { kind: "plugin" }],
+    ] as const) {
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(host.calls.filter((c) => c.command === "client_activity" || c.command === "client_installed")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden", status: 403 } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+  ])("hands an activity or connectors refusal %j to the screen as %s, without a retry", async (error, kind) => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_activity: reject(error),
+      client_connectors: reject(error),
+      client_installed: reject(error),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params, command] of [
+      ["activity.list", undefined, "client_activity"],
+      ["connectors.list", undefined, "client_connectors"],
+      ["installed.list", { kind: "package" }, "client_installed"],
+    ] as const) {
+      const err = await transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+      // The refusal came from the host's own command, not from a method left unmapped.
+      expect(host.calls.filter((c) => c.command === command)).toHaveLength(1);
+    }
+  });
+
+  it("reads the trace behind an activity row through its own host command, mapped for the trace view", async () => {
+    const span = {
+      id: "s1",
+      type: "hook",
+      name: "<i>policy</i>",
+      status: "ok",
+      started_at: "2026-12-12T09:16:02Z",
+      duration_ms: 3,
+      hook: { decision: "deny" },
+    };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_trace: () => ({ trace: { id: DOC, status: "error", stop_reason: null, span_count: 1, spans: [span, "x"] } }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("activity.trace.get", { traceId: DOC })).toEqual({
+      trace: {
+        id: DOC,
+        status: "error",
+        spanCount: 1,
+        spans: [
+          {
+            id: "s1",
+            type: "hook",
+            name: "<i>policy</i>",
+            status: "ok",
+            startedAt: "2026-12-12T09:16:02Z",
+            durationMs: 3,
+            hook: { decision: "deny" },
+          },
+          null,
+        ],
+      },
+    });
+    expect(host.calls.filter((c) => c.command === "client_trace").map((c) => c.args?.request)).toEqual([
+      { workspaceId: "ws_acme", traceId: DOC },
+    ]);
+  });
+
+  it("refuses a trace read whose id is not a bare UUID before asking the host", async () => {
+    const host = fakeHost({ auth_session: ready(), client_trace: () => ({ trace: { id: DOC, spans: [] } }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const params of [
+      undefined,
+      { traceId: "" },
+      { traceId: ` ${DOC}` },
+      { traceId: `${DOC}\u3000` },
+      { traceId: `\uFEFF${DOC}` },
+      { traceId: `${DOC}\n` },
+      { traceId: `${DOC}/spans` },
+      { traceId: "../agents" },
+    ]) {
+      await expect(transport.request("activity.trace.get", params), JSON.stringify(params)).rejects.toMatchObject({
+        code: "INVALID_REQUEST",
+      });
+    }
+    expect(host.calls.filter((c) => c.command === "client_trace")).toEqual([]);
+  });
+
+  it.each([
+    [{ code: "PERMISSION_DENIED", message: "No.", details: { relay_code: "forbidden", status: 403 } }, "denied"],
+    [{ code: "PERMISSION_DENIED", message: "Sign in again.", details: { relay_code: "scope_required", status: 403 } }, "denied"],
+    [{ code: "NOT_FOUND", message: "Not found.", details: { relay_code: "not_found", status: 404 } }, "not-found"],
+    [{ code: "NOT_IMPLEMENTED", message: "Off.", details: { relay_code: "client_unavailable", status: 404 } }, "unsupported"],
+  ])("hands a trace refusal %j to the screen as %s, without a retry", async (error, kind) => {
+    const host = fakeHost({ auth_session: ready(), client_trace: reject(error) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const err = await transport.request("activity.trace.get", { traceId: DOC }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind, retryable: false });
+    expect(err).toMatchObject({ code: error.code, details: { relay_code: error.details.relay_code } });
+    expect(host.calls.filter((c) => c.command === "client_trace")).toHaveLength(1);
+  });
+
+  it("keeps the Audit log and Connectors screens gated when the sign-in was not granted their scopes", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({
+        features: {
+          chat: { state: "on" },
+          activity: { state: "scope_required", reason: "scope_required" },
+          connectors: { state: "scope_required", reason: "scope_required" },
+        },
+      }),
+      client_agents: () => ({ agents: [] }),
+    });
+    const { transport, capabilities } = await createDesktopSession(host.bridge);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    for (const id of ["audit", "plugins"] as const) {
+      expect(capabilities.get(id)).toBe("gated");
+      expect(capabilities.reason(id)).toBe("scope-required");
+    }
+    expect(await transport.request("agents.list")).toEqual({ agents: [] });
+  });
 
   const STORED = { path: "/uploads/u1/notes.txt", filename: "notes.txt", mime_type: "text/plain" };
 
@@ -842,6 +1840,80 @@ describe("desktop chat over the relay", () => {
     for (const sessionKey of ["a/b", "..", ""])
       await expect(transport.request("chat.session.status", { sessionKey }, { signal })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(host.calls.length).toBe(before);
+  });
+
+  it("sends connected-source reads and steps to the host as typed requests, never a path", async () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" } } }),
+      client_sources_read: () => ({ bindings: [] }),
+      client_sources_step: () => ({ authorization_url: "https://accounts.google.com/x" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const signal = new AbortController().signal;
+    await transport.request("sources.events.list", { bindingId: ID, limit: 5 }, { signal });
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_read",
+      args: { request: { workspaceId: "ws_acme", op: "events", bindingId: ID, limit: 5 }, requestId: expect.any(String) },
+    });
+    await transport.request("connectors.google.confirm", {});
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_step",
+      args: { request: { workspaceId: "ws_acme", op: "google_confirm" } },
+    });
+    await transport.request("connectors.google.disconnect", {});
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_step",
+      args: { request: { workspaceId: "ws_acme", op: "google_disconnect" } },
+    });
+    // A request the shared rules refuse never reaches the host.
+    const before = host.calls.length;
+    await expect(transport.request("sources.rows.read", { bindingId: "../x" }, { signal })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    await expect(transport.request("connectors.google.sheets.pick", { name: "x", preset: "payroll" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(host.calls.length).toBe(before);
+  });
+
+  it("reads the host's connected-source refusals into the problem the screens show", async () => {
+    const refusals: Record<string, unknown> = {
+      "sources.rows.read": {
+        code: "FAILED_PRECONDITION",
+        message: "x",
+        details: { relay_code: "source_not_connected", status: 409, reason: "account_changed", owner_can_reconnect: true },
+      },
+      "sources.events.list": {
+        code: "RATE_LIMITED",
+        message: "x",
+        retryAfterMs: 7000,
+        details: { relay_code: "source_rate_limited", status: 429 },
+      },
+      "connectors.google.status": { code: "PERMISSION_DENIED", message: "x", details: { relay_code: "scope_required", status: 403 } },
+    };
+    let next: unknown;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" } } }),
+      client_sources_read: () => Promise.reject(next),
+      client_sources_step: () => Promise.reject(next),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const ask = async (method: keyof typeof refusals | "connectors.google.confirm", params: object) => {
+      next = method === "connectors.google.confirm" ? refusalOf("google_client_not_configured", 409) : refusals[method];
+      return sourceProblem(await transport.request(method as never, params as never).catch((e: unknown) => e));
+    };
+    expect(await ask("sources.rows.read", { bindingId: ID })).toEqual({
+      kind: "not-connected",
+      reason: "account_changed",
+      ownerCanReconnect: true,
+    });
+    expect(await ask("sources.events.list", { bindingId: ID })).toEqual({ kind: "rate-limited", retryAfterSeconds: 7 });
+    expect(await ask("connectors.google.status", {})).toEqual({ kind: "sign-in-again" });
+    expect(await ask("connectors.google.confirm", {})).toEqual({ kind: "not-set-up" });
   });
 
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {

@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -172,6 +172,8 @@ describe("capability gating", () => {
     expect(session.account.user.name).toBe("An");
     expect(session.account.workspace).toEqual({ id: "ws_1", name: "Acme" });
     expect(session.account.where).toBe("issuer.example");
+    // The issuer `/bff/session` names, exactly: the one origin an agent's file link may take its token to.
+    expect(session.account.origin).toBe(ISSUER);
     expect(parts.parts.transport.state()).toBe("connected");
     // Nothing is on until the workspace's capability read answers.
     expect(parts.parts.capabilities.reason?.("chat")).toBe("pending");
@@ -200,11 +202,22 @@ describe("sign-in adapter", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  it("refuses a self-hosted server this BFF is not configured for", async () => {
+  it("refuses a self-hosted server this BFF is not configured for, and says it signs in only to its own", async () => {
     const { parts } = await boot({});
+    expect(parts.adapter.servers).toBe("own");
     await expect(parts.adapter.discover("https://other.example", "self-hosted", new AbortController().signal)).rejects.toBeInstanceOf(
       SignInFailure,
     );
+  });
+
+  it("names the server it signs in to as the BFF reports it: self-hosted, Dewee Cloud, or Dewee Cloud when unsaid", async () => {
+    const self = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, issuerKind: "self-hosted" }) });
+    expect(self.parts.adapter.ownServer).toEqual({ origin: ISSUER, host: "issuer.example", kind: "self-hosted" });
+    const cloud = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, issuerKind: "cloud" }) });
+    expect(cloud.parts.adapter.ownServer.kind).toBe("cloud");
+    // An older BFF does not say, and anything unknown reads the same: today's Dewee Cloud copy.
+    for (const issuerKind of [undefined, "other", 1]) expect(parseSessionInfo({ ...SESSION, issuerKind }).issuerKind).toBe("cloud");
+    expect((await boot({})).parts.adapter.ownServer).toEqual({ origin: ISSUER, host: "issuer.example", kind: "cloud" });
   });
 
   it("signs out with the CSRF token, then reports signed out after the transport dropped the session", async () => {
@@ -576,6 +589,33 @@ describe("transport", () => {
     expect(sessions.sessions[0]).toMatchObject({ key: "agent:super-agent:app:direct:u_1-1", agentId: "super-agent", title: "Plan" });
   });
 
+  it("reaches the connected-source routes under the workspace, with checked parts only", async () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" } } }),
+      [`GET /bff/api/workspaces/ws_1/sources/rows?binding=${ID}&limit=10`]: () => Response.json({ snapshot_at: "t", rows: [] }),
+      "POST /bff/api/workspaces/ws_1/connectors/google/connect": () =>
+        Response.json({ authorization_url: "https://accounts.google.com/x" }),
+      "DELETE /bff/api/workspaces/ws_1/connectors/google": () => Response.json({ disconnected: true }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("sources.rows.read", { bindingId: ID, limit: 10 })).toEqual({ snapshot_at: "t", rows: [] });
+    expect(await t.request("connectors.google.connect", { products: ["calendar"] })).toEqual({
+      authorization_url: "https://accounts.google.com/x",
+    });
+    const step = bff.calls.find((c) => c.path === "/bff/api/workspaces/ws_1/connectors/google/connect");
+    expect(step?.body).toEqual({ products: ["calendar"] });
+    // The person's own disconnect is a DELETE with the CSRF token and no body.
+    expect(await t.request("connectors.google.disconnect", {})).toEqual({ disconnected: true });
+    const gone = bff.calls.find((c) => c.method === "DELETE");
+    expect(gone).toMatchObject({ path: "/bff/api/workspaces/ws_1/connectors/google" });
+    expect(gone?.headers.get("x-dewee-csrf")).toBe(CSRF);
+    expect(gone?.body).toBeUndefined();
+    const before = bff.calls.length;
+    await expect(t.request("sources.rows.read", { bindingId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
   it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
     const key = "agent:super-agent:app:direct:u_1-1";
     const path = `/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;
@@ -686,7 +726,7 @@ describe("transport", () => {
   it("refuses every method outside the relay allowlist without a request", async () => {
     const { parts, bff } = await boot({});
     const before = bff.calls.length;
-    for (const method of ["exec.approval.approve", "native_task.stop", "teams.list", "usage.summary"] as const) {
+    for (const method of ["native_task.stop", "teams.get", "skills.list"] as const) {
       const err = await parts.parts.transport.request(method, {}).catch((e: unknown) => e);
       expect(classifyError(err).kind).toBe("unsupported");
     }
@@ -706,6 +746,32 @@ describe("transport", () => {
     expect(toRpcError(429, null, "0").retryAfterMs).toBe(1_000);
     expect(toRpcError(429, null, "30").retryAfterMs).toBe(30_000);
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
+  });
+
+  it("reads each connected-source refusal of the relay into the problem the screens show", () => {
+    const problem = (status: number, code: string, extra: Record<string, unknown> = {}) =>
+      sourceProblem(toRpcError(status, { error: { code, message: "server text", ...extra } }));
+    expect(problem(409, "source_not_connected", { details: { reason: "reconnect_required", owner_can_reconnect: true } })).toEqual({
+      kind: "not-connected",
+      reason: "reconnect_required",
+      ownerCanReconnect: true,
+    });
+    // An unknown reason is dropped, and a missing flag means this person cannot reconnect it.
+    expect(problem(409, "source_not_connected", { details: { reason: "Ask Bob" } })).toEqual({
+      kind: "not-connected",
+      reason: "not_connected",
+      ownerCanReconnect: false,
+    });
+    expect(problem(429, "source_rate_limited", { retry_after_seconds: 12 })).toEqual({ kind: "rate-limited", retryAfterSeconds: 12 });
+    expect(problem(422, "source_schema_mismatch").kind).toBe("schema");
+    expect(problem(502, "source_unavailable").kind).toBe("unavailable");
+    expect(problem(410, "google_confirmation_expired").kind).toBe("expired");
+    expect(problem(404, "google_no_pending_connection").kind).toBe("expired");
+    expect(problem(409, "google_client_not_configured").kind).toBe("not-set-up");
+    expect(problem(503, "google_picker_unavailable").kind).toBe("picker-unavailable");
+    expect(problem(403, "scope_required").kind).toBe("sign-in-again");
+    expect(problem(404, "not_found").kind).toBe("gone");
+    expect(problem(403, "forbidden").kind).toBe("forbidden");
   });
 
   it("reads a refused file type as final, passing on only a known reason code", () => {
@@ -735,6 +801,876 @@ describe("transport", () => {
     const noWait = toRpcError(500, { error: { code: "upstream_unavailable", message: "" } }, null);
     expect(noWait.retryAfterMs).toBeUndefined();
     expect(classifyError(noWait)).toMatchObject({ kind: "unavailable", retryable: true });
+  });
+
+  it("reads this month's usage and the spend caps for the Usage screen, as GETs", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05.678Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      const { parts, bff } = await boot({
+        "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        [`GET ${usage}`]: () =>
+          Response.json({
+            from: "2026-12-01T00:00:00Z",
+            currency: "USD",
+            breakdown_group_by: "agent",
+            total_cost: 3.25,
+            breakdown: [
+              { key: "a1", total_cost: 3 },
+              { key: "a2", total_cost: 0.25 },
+            ],
+          }),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [{ key: "lan-bot", id: "a1", name: "Lan Bot" }] }),
+        "GET /bff/api/workspaces/ws_1/usage/caps": () =>
+          Response.json({
+            policies: [
+              {
+                agent_id: null,
+                provider_id: null,
+                provider_type: null,
+                model_id: null,
+                window: "month",
+                enabled: true,
+                max_cost_micros: 20_000_000,
+              },
+            ],
+            utilization: [],
+          }),
+      });
+      await vi.waitFor(() => expect(parts.parts.capabilities.get("usage")).toBe("live"));
+      const t = parts.parts.transport;
+      expect(await t.request("usage.summary")).toEqual({
+        spent: 3.25,
+        currency: "USD",
+        periodStart: "2026-12-01T00:00:00Z",
+        breakdown: [
+          { id: "a1", kind: "agent", amount: 3, label: "Lan Bot" },
+          { id: "a2", kind: "agent", amount: 0.25 },
+        ],
+      });
+      // The policy carries no id, so it is not listed on its own.
+      expect(await t.request("quota.usage")).toEqual({ currency: "USD", monthlyCap: 20, caps: [] });
+      const sent = bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage"));
+      expect(sent.map((c) => [c.method, c.path])).toEqual([
+        ["GET", usage],
+        ["GET", "/bff/api/workspaces/ws_1/usage/caps"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads a chosen period's usage with the range the screen sends, and refuses half a range before asking", async () => {
+    const usage = "/bff/api/workspaces/ws_1/usage?from=2026-11-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&group_by=agent";
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      [`GET ${usage}`]: () =>
+        Response.json({ from: "2026-11-01T00:00:00Z", currency: "USD", breakdown_group_by: "agent", total_cost: 7, breakdown: [] }),
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("usage")).toBe("live"));
+    const t = parts.parts.transport;
+    expect(await t.request("usage.summary", { from: "2026-11-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })).toEqual({
+      spent: 7,
+      currency: "USD",
+      periodStart: "2026-11-01T00:00:00Z",
+      breakdown: [],
+    });
+    const before = bff.calls.length;
+    await expect(t.request("usage.summary", { from: "2026-11-01T00:00:00Z" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+    expect(bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/usage")).map((c) => c.path)).toEqual([usage]);
+  });
+
+  it("hands the relay's refusal of a range to the screen as an invalid request", async () => {
+    const usage = "/bff/api/workspaces/ws_1/usage?from=2024-01-01T00%3A00%3A00Z&to=2026-12-01T00%3A00%3A00Z&group_by=agent";
+    const { parts } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+      [`GET ${usage}`]: () =>
+        Response.json({ error: { code: "invalid_request", message: "The usage range or a filter is not valid." } }, { status: 400 }),
+      "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("usage")).toBe("live"));
+    const err = await parts.parts.transport
+      .request("usage.summary", { from: "2024-01-01T00:00:00Z", to: "2026-12-01T00:00:00Z" })
+      .catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "INVALID_REQUEST" });
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind: "invalid", retryable: false });
+  });
+
+  it("keeps the Usage screen on for a member whose caps read is refused, re-reading the map at most once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      const { parts, bff } = await boot({
+        "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, usage: { state: "on" } } }),
+        [`GET ${usage}`]: () => Response.json({ breakdown_group_by: "agent", total_cost: 1, breakdown: [{ key: "a1", total_cost: 1 }] }),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ error: { code: "forbidden", message: "No." } }, { status: 403 }),
+        "GET /bff/api/workspaces/ws_1/usage/caps": () => Response.json({ error: { code: "forbidden", message: "No." } }, { status: 403 }),
+      });
+      const caps = parts.parts.capabilities;
+      await vi.waitFor(() => expect(caps.get("usage")).toBe("live"));
+      const reads = () => bff.calls.filter((c) => c.path.endsWith("/capabilities")).length;
+      const before = reads();
+      for (let i = 0; i < 3; i++)
+        await expect(parts.parts.transport.request("quota.usage")).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+      await vi.waitFor(() => expect(reads()).toBe(before + 1));
+      expect(caps.get("usage")).toBe("live");
+      // The usage read itself still answers, unlabelled when the agent list cannot be read.
+      expect(await parts.parts.transport.request("usage.summary")).toEqual({
+        spent: 1,
+        breakdown: [{ id: "a1", kind: "agent", amount: 1 }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands a usage refusal or the group switched off to the screen as the server's own answer", async () => {
+    const refuse = (status: number, code: string) => () => Response.json({ error: { code, message: "No." } }, { status });
+    const { parts } = await boot({
+      "GET /bff/api/workspaces/ws_1/usage/caps": refuse(403, "forbidden"),
+    });
+    const t = parts.parts.transport;
+    const denied = await t.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(denied, { operation: "read" })).toMatchObject({ kind: "denied", retryable: false });
+    // The usage group switched off: 404 `client_unavailable`, which retrying does not change.
+    const off = await boot({ "GET /bff/api/workspaces/ws_1/usage/caps": refuse(404, "client_unavailable") });
+    const offErr = await off.parts.parts.transport.request("quota.usage").catch((e: unknown) => e);
+    expect(classifyError(offErr, { operation: "read" })).toMatchObject({ kind: "unavailable", retryable: false });
+    // While the capability read reports the group off, the Usage screen stays gated with its reason.
+    const gated = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on" }, usage: { state: "off", reason: "client_unavailable" } } }),
+    });
+    await vi.waitFor(() => expect(gated.parts.parts.capabilities.get("chat")).toBe("live"));
+    expect(gated.parts.parts.capabilities.get("usage")).toBe("gated");
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+  ])("hands a usage.summary %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      const { parts, bff } = await boot({
+        [`GET ${usage}`]: () => Response.json({ error: { code, message: "No." } }, { status }),
+        "GET /bff/api/workspaces/ws_1/agents": () => Response.json({ agents: [] }),
+      });
+      const err = await parts.parts.transport.request("usage.summary").catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" })).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ details: { relayCode: code } });
+      expect(bff.calls.filter((c) => c.path === usage)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers usage without waiting on a slow agent list, and stops that read", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-12T15:04:05Z"));
+    try {
+      const usage = "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00%3A00%3A00Z&to=2026-12-12T15%3A04%3A05Z&group_by=agent";
+      let agentsSignal: AbortSignal | null | undefined;
+      const { parts } = await boot({
+        [`GET ${usage}`]: () => Response.json({ breakdown_group_by: "agent", total_cost: 2, breakdown: [{ key: "a1", total_cost: 2 }] }),
+        "GET /bff/api/workspaces/ws_1/agents": (call) => {
+          agentsSignal = call.signal;
+          return new Promise<Response>(() => {});
+        },
+      });
+      // Fake only the grace timer from here, so the test does not spend the second for real.
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date("2026-12-12T15:04:05Z") });
+      const answer = parts.parts.transport.request("usage.summary");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answer).toEqual({
+        spent: 2,
+        breakdown: [{ id: "a1", kind: "agent", amount: 2 }],
+      });
+      expect(agentsSignal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+  const DOCUMENTS = "/bff/api/workspaces/ws_1/knowledge/documents";
+
+  it("reads the Knowledge documents and one document for the Knowledge screen, as GETs", async () => {
+    const row = {
+      id: DOC,
+      title: "Return policy",
+      path: "policies/returns.md",
+      doc_type: "markdown",
+      scope: "shared",
+      summary: "",
+      created_at: "2026-12-01T00:00:00Z",
+      updated_at: "2026-12-10T08:00:00Z",
+    };
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" }, knowledge: { state: "on" } } }),
+      [`GET ${DOCUMENTS}?limit=25`]: () => Response.json({ documents: [row, { title: "no id" }], next_cursor: "eyJwIjoyfQ" }),
+      [`GET ${DOCUMENTS}?filter=team&limit=25&cursor=eyJwIjoyfQ`]: () => Response.json({ documents: [] }),
+      [`GET ${DOCUMENTS}/${DOC}`]: () => Response.json({ document: { ...row, content: "" } }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("knowledge")).toBe("live"));
+    const t = parts.parts.transport;
+    const doc = {
+      id: DOC,
+      title: "Return policy",
+      path: "policies/returns.md",
+      docType: "markdown",
+      scope: "shared",
+      summary: "",
+      createdAt: "2026-12-01T00:00:00Z",
+      updatedAt: "2026-12-10T08:00:00Z",
+    };
+    // A row without an id is dropped; the cursor is carried for the next page.
+    expect(await t.request("knowledge.documents.list")).toEqual({ documents: [doc], nextCursor: "eyJwIjoyfQ" });
+    // No `next_cursor`: the last page.
+    expect(await t.request("knowledge.documents.list", { filter: "team", cursor: "eyJwIjoyfQ" })).toEqual({ documents: [] });
+    // An empty text is carried as empty, not as missing.
+    expect(await t.request("knowledge.documents.get", { documentId: DOC })).toEqual({ document: { ...doc, content: "" } });
+    const sent = bff.calls.filter((c) => c.path.startsWith("/bff/api/workspaces/ws_1/knowledge"));
+    expect(sent.map((c) => [c.method, c.path])).toEqual([
+      ["GET", `${DOCUMENTS}?limit=25`],
+      ["GET", `${DOCUMENTS}?filter=team&limit=25&cursor=eyJwIjoyfQ`],
+      ["GET", `${DOCUMENTS}/${DOC}`],
+    ]);
+  });
+
+  it.each([
+    ["knowledge.documents.list", { filter: "private" }],
+    ["knowledge.documents.list", { filter: "" }],
+    ["knowledge.documents.list", { cursor: "a=b" }],
+    ["knowledge.documents.list", { cursor: "" }],
+    ["knowledge.documents.get", {}],
+    ["knowledge.documents.get", { documentId: "../entities" }],
+    ["knowledge.documents.get", { documentId: `${DOC}/x` }],
+    ["knowledge.documents.get", { documentId: encodeURIComponent(DOC).replace("-", "%2D") }],
+  ] as const)("refuses %s with %j before any request", async (method, params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+    [404, "not_found", "not-found"],
+  ])("hands a Knowledge read's %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    const { parts, bff } = await boot({
+      [`GET ${DOCUMENTS}?limit=25`]: () => Response.json({ error: { code, message: "No." } }, { status }),
+      [`GET ${DOCUMENTS}/${DOC}`]: () => Response.json({ error: { code, message: "No." } }, { status }),
+    });
+    for (const [method, params, path] of [
+      ["knowledge.documents.list", undefined, `${DOCUMENTS}?limit=25`],
+      ["knowledge.documents.get", { documentId: DOC }, `${DOCUMENTS}/${DOC}`],
+    ] as const) {
+      const err = await parts.parts.transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ details: { relayCode: code } });
+      expect(bff.calls.filter((c) => c.path === path)).toHaveLength(1);
+    }
+  });
+
+  const SEARCH = "/bff/api/workspaces/ws_1/knowledge/search";
+
+  it("searches the Knowledge Base as one POST with the CSRF header, the trimmed query and the caller's signal", async () => {
+    const hit = { document: { id: DOC, title: "Return policy", scope: "shared", summary: "Refunds" }, score: 0.82 };
+    const { parts, bff } = await boot({
+      [`POST ${SEARCH}`]: () => Response.json({ results: [hit, { document: { title: "no id" } }, { document: { id: DOC } }] }),
+    });
+    const t = parts.parts.transport;
+    const controller = new AbortController();
+    const answer = await t.request("knowledge.documents.search", { query: "  return policy　", limit: 10 }, { signal: controller.signal });
+    // A malformed hit stays in its place as null; a missing score stays missing.
+    expect(answer).toEqual({
+      results: [
+        { document: { id: DOC, title: "Return policy", scope: "shared", summary: "Refunds" }, score: 0.82 },
+        null,
+        { document: { id: DOC } },
+      ],
+    });
+    await t.request("knowledge.documents.search", { query: "Lan Bình" });
+    const sent = bff.calls.filter((c) => c.path.startsWith(SEARCH));
+    expect(sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("content-type")])).toEqual([
+      ["POST", SEARCH, { query: "return policy", limit: 10 }, CSRF, "application/json"],
+      ["POST", SEARCH, { query: "Lan Bình" }, CSRF, "application/json"],
+    ]);
+    expect(sent[0]?.signal).toBe(controller.signal);
+  });
+
+  it.each([
+    [undefined],
+    [{}],
+    [{ query: "" }],
+    [{ query: " ﻿ " }],
+    [{ query: null }],
+    [{ query: "😀".repeat(501) }],
+    [{ query: "a", limit: null }],
+    [{ query: "a", limit: 0 }],
+    [{ query: "a", limit: 51 }],
+    [{ query: "a", filter: "team" }],
+  ])("refuses knowledge.documents.search with %j before any request", async (params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("knowledge.documents.search", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+    [429, "rate_limited", "rate-limited"],
+    [503, "upstream_unavailable", "unavailable"],
+  ])("hands the search's %i %s to the screen as %s, sent once", async (status, code, kind) => {
+    const { parts, bff } = await boot({
+      [`POST ${SEARCH}`]: () =>
+        Response.json({ error: { code, message: "No." } }, { status, headers: status === 429 ? { "retry-after": "42" } : {} }),
+    });
+    const err = await parts.parts.transport.request("knowledge.documents.search", { query: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ details: { relayCode: code } });
+    if (status === 429) expect(err).toMatchObject({ retryAfterMs: 42_000 });
+    expect(bff.calls.filter((c) => c.path === SEARCH)).toHaveLength(1);
+  });
+
+  const WS_SEARCH = "/bff/api/workspaces/ws_1/search";
+
+  it("runs the workspace search as one POST with the CSRF header, the checked body and the caller's signal", async () => {
+    const { parts, bff } = await boot({
+      [`POST ${WS_SEARCH}`]: () =>
+        Response.json({
+          sections: [
+            {
+              scope: "agents",
+              status: "ok",
+              total: 1,
+              total_capped: false,
+              results: [
+                {
+                  id: "uuid-1",
+                  kind: "agent",
+                  title: [{ text: "Sales", match: true }],
+                  updated_at: "2026-12-15T08:00:00Z",
+                  open: { agent_key: "sales" },
+                },
+              ],
+            },
+          ],
+        }),
+    });
+    const t = parts.parts.transport;
+    const controller = new AbortController();
+    const answer = await t.request("search.query", { q: " sales ", scopes: ["agents"] }, { signal: controller.signal });
+    expect(answer).toEqual({
+      sections: [
+        {
+          scope: "agents",
+          status: "ok",
+          total: 1,
+          totalCapped: false,
+          results: [
+            {
+              id: "uuid-1",
+              kind: "agent",
+              title: [{ text: "Sales", match: true }],
+              updatedAt: "2026-12-15T08:00:00Z",
+              open: { agent_key: "sales" },
+            },
+          ],
+        },
+      ],
+    });
+    const sent = bff.calls.filter((c) => c.path.startsWith(WS_SEARCH));
+    expect(sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf")])).toEqual([
+      ["POST", WS_SEARCH, { q: "sales", scopes: ["agents"] }, CSRF],
+    ]);
+    expect(sent[0]?.signal).toBe(controller.signal);
+  });
+
+  it.each([[undefined], [{ q: "a" }], [{ q: "ab", scopes: ["messages"] }], [{ q: "ab", cursor: "c1" }], [{ q: "ab", limit: null }]])(
+    "refuses search.query with %j before any request",
+    async (params) => {
+      const { parts, bff } = await boot({});
+      const before = bff.calls.length;
+      await expect(parts.parts.transport.request("search.query", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(bff.calls.length).toBe(before);
+    },
+  );
+
+  it.each([
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+    [429, "rate_limited", "rate-limited"],
+    [502, "upstream_unavailable", "unavailable"],
+  ])("hands the workspace search's %i %s to the screen as %s, sent once", async (status, code, kind) => {
+    const { parts, bff } = await boot({ [`POST ${WS_SEARCH}`]: () => Response.json({ error: { code, message: "No." } }, { status }) });
+    const err = await parts.parts.transport.request("search.query", { q: "returns" }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind });
+    expect(err).toMatchObject({ details: { relayCode: code } });
+    expect(bff.calls.filter((c) => c.path === WS_SEARCH)).toHaveLength(1);
+  });
+
+  const ACTIVITY = "/bff/api/workspaces/ws_1/activity";
+  const CONNECTORS = "/bff/api/workspaces/ws_1/connectors";
+  const INSTALLED = "/bff/api/workspaces/ws_1/installed";
+  const MCP = `mcp_${DOC}`;
+
+  it("reads the activity feed for the Audit log and the connector inventory for the Connectors screen, as GETs", async () => {
+    const row = {
+      at: "2026-12-12T09:16:02Z",
+      actor_chain: [{ kind: "user", id: "u_1", name: "Lan" }],
+      action: "email.send",
+      target: { type: "chat", id: "agent:quote:main" },
+      outcome: "succeeded",
+      trace_ref: DOC,
+    };
+    const connector = {
+      id: MCP,
+      kind: "mcp",
+      name: "Sheets",
+      transport: "sse",
+      enabled: true,
+      status: "authorization_required",
+      needs_reconnect: true,
+    };
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on" }, activity: { state: "on" }, connectors: { state: "on" } } }),
+      [`GET ${ACTIVITY}?limit=50`]: () =>
+        Response.json({ rows: [row, { at: "x" }], next_cursor: "eyJwIjoyfQ", unavailable_sources: ["audit"] }),
+      [`GET ${ACTIVITY}?outcome=unknown&limit=50&cursor=eyJwIjoyfQ`]: () => Response.json({ rows: [] }),
+      [`GET ${CONNECTORS}`]: () => Response.json({ connectors: [connector], truncated: true }),
+      [`GET ${INSTALLED}?kind=skill`]: () =>
+        Response.json({ items: [{ name: "pdf", version: "3", source: "workspace", status: "active" }] }),
+      [`GET ${INSTALLED}?kind=package`]: () => Response.json({ items: [], unavailable_sources: ["pip"] }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("audit")).toBe("live"));
+    expect(parts.parts.capabilities.get("plugins")).toBe("live");
+    const t = parts.parts.transport;
+    // A malformed row stays in place as null, so the screen still sees it; the cursor and the unread log are carried.
+    expect(await t.request("activity.list")).toEqual({
+      rows: [
+        {
+          at: "2026-12-12T09:16:02Z",
+          actors: [{ kind: "user", id: "u_1", name: "Lan" }],
+          action: "email.send",
+          target: { type: "chat", id: "agent:quote:main" },
+          outcome: "succeeded",
+          traceRef: DOC,
+        },
+        null,
+      ],
+      nextCursor: "eyJwIjoyfQ",
+      unavailableSources: ["audit"],
+    });
+    expect(await t.request("activity.list", { outcome: "unknown", cursor: "eyJwIjoyfQ" })).toEqual({ rows: [] });
+    expect(await t.request("connectors.list")).toEqual({
+      connectors: [
+        { id: MCP, kind: "mcp", name: "Sheets", transport: "sse", enabled: true, status: "authorization_required", needsReconnect: true },
+      ],
+      truncated: true,
+    });
+    expect(await t.request("installed.list", { kind: "skill" })).toEqual({
+      items: [{ name: "pdf", version: "3", source: "workspace", status: "active" }],
+    });
+    expect(await t.request("installed.list", { kind: "package" })).toEqual({ items: [], unavailableSources: ["pip"] });
+    const sent = bff.calls.filter((c) => /\/(activity|connectors|installed)/.test(c.path));
+    expect(sent.map((c) => [c.method, c.path])).toEqual([
+      ["GET", `${ACTIVITY}?limit=50`],
+      ["GET", `${ACTIVITY}?outcome=unknown&limit=50&cursor=eyJwIjoyfQ`],
+      ["GET", CONNECTORS],
+      ["GET", `${INSTALLED}?kind=skill`],
+      ["GET", `${INSTALLED}?kind=package`],
+    ]);
+  });
+
+  const RECONNECT_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const RECONNECT = `${CONNECTORS}/${MCP}/reconnect`;
+
+  it("reconnects a connector as one POST of `{}` with the CSRF header and the person's key, and no signal", async () => {
+    const link = `https://dewee.example/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
+    const { parts, bff } = await boot({
+      [`POST ${RECONNECT}`]: () => Response.json({ handoff_url: link, expires_at: "2026-12-13T05:10:00.000Z" }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("connectors.reconnect", { connectorId: MCP, idempotencyKey: RECONNECT_KEY })).toEqual({
+      handoffUrl: link,
+      expiresAt: "2026-12-13T05:10:00.000Z",
+    });
+    const sent = bff.calls.filter((c) => c.path.startsWith(RECONNECT));
+    expect(
+      sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key"), c.signal ?? null]),
+    ).toEqual([["POST", RECONNECT, {}, CSRF, RECONNECT_KEY, null]]);
+    // No other request carries a key.
+    expect(bff.calls.filter((c) => !c.path.startsWith(RECONNECT) && c.headers.get("idempotency-key") !== null)).toEqual([]);
+  });
+
+  it.each([
+    [undefined],
+    [{ connectorId: MCP }],
+    [{ idempotencyKey: RECONNECT_KEY }],
+    [{ connectorId: ` ${MCP}`, idempotencyKey: RECONNECT_KEY }],
+    [{ connectorId: `${MCP}﻿`, idempotencyKey: RECONNECT_KEY }],
+    [{ connectorId: MCP, idempotencyKey: "retry-1" }],
+  ])("refuses connectors.reconnect with %j before any request", async (params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("connectors.reconnect", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  const WS = "/bff/api/workspaces/ws_1";
+  const WIRE_APPROVAL = {
+    id: "6f1c0f4e-1111-4c2b-9d3e-aaaaaaaaaaaa",
+    external_id: "exec-1",
+    command_summary: "Deploy",
+    command: "deploy",
+    command_hash: "sha256:a",
+    status: "pending",
+    created_at: 1_765_000_000,
+    expires_at: 1_765_003_600,
+    expired: false,
+    actionable: true,
+    approve_allowed: true,
+  };
+
+  it("reads a decider's approvals workspace-wide, and falls back to the person's own, read only, when that is refused", async () => {
+    const forbidden = () => Response.json({ error: { code: "workspace_approvals_forbidden", message: "No." } }, { status: 403 });
+    let workspaceRead: () => Response = () => Response.json({ approvals: [WIRE_APPROVAL], total: 1 });
+    const { parts, bff } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => workspaceRead(),
+      [`GET ${WS}/approvals?scope=mine&status=pending&limit=100`]: () => Response.json({ approvals: [WIRE_APPROVAL], total: 1 }),
+    });
+    const t = parts.parts.transport;
+    const decider = await t.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(decider.pending).toEqual([expect.objectContaining({ id: "exec-1", canDecide: true, expiresAt: 1_765_003_600_000 })]);
+    workspaceRead = forbidden;
+    const member = await t.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {}, { fresh: true });
+    expect(member.pending).toEqual([expect.objectContaining({ id: "exec-1", canDecide: false })]);
+    expect(bff.calls.filter((c) => c.path.includes("/approvals")).map((c) => c.path)).toEqual([
+      `${WS}/approvals?scope=workspace&status=pending&limit=100`,
+      `${WS}/approvals?scope=workspace&status=pending&limit=100`,
+      `${WS}/approvals?scope=mine&status=pending&limit=100`,
+    ]);
+  });
+
+  it("carries why the workflow withholds approve on the approvals read, as a known code only", async () => {
+    const blocked = (reason: string) => ({ ...WIRE_APPROVAL, approve_allowed: false, approve_blocked_reason: reason });
+    const { parts } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () =>
+        Response.json({
+          approvals: [
+            blocked("requester_cannot_decide"),
+            { ...blocked("a_newer_code"), id: "6f1c0f4e-1111-4c2b-9d3e-bbbbbbbbbbbb", external_id: "exec-2" },
+          ],
+          total: 2,
+        }),
+    });
+    const { pending } = await parts.parts.transport.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending[0]).toMatchObject({ id: "exec-1", approveAllowed: false, approveBlockedReason: "requester_cannot_decide" });
+    expect(pending[1]).toMatchObject({ id: "exec-2", approveAllowed: false });
+    expect(pending[1]).not.toHaveProperty("approveBlockedReason");
+  });
+
+  it("reads a requester's decided approvals as their own only, never workspace-wide, even for a decider", async () => {
+    const own = (status: string, over: Record<string, unknown> = {}) =>
+      Response.json({ approvals: [{ ...WIRE_APPROVAL, id: `row-${status}`, external_id: "", status, ...over }], total: 1 });
+    const { parts, bff } = await boot({
+      [`GET ${WS}/approvals?scope=mine&status=approved&limit=20`]: () => own("approved", { resolved_at: 1_765_000_300 }),
+      [`GET ${WS}/approvals?scope=mine&status=denied&limit=20`]: () =>
+        own("denied", { decision_reason: "Not now", resolved_at: 1_765_000_500 }),
+      [`GET ${WS}/approvals?scope=mine&status=expired&limit=20`]: () => own("expired", { expires_at: 1_765_000_400 }),
+      [`GET ${WS}/approvals?scope=mine&status=pending&limit=100`]: () => own("pending"),
+    });
+    const { decided } = await parts.parts.transport.request<{ decided: Record<string, unknown>[] }>("exec.approval.decided", {});
+    expect(decided.map((a) => [a.id, a.status])).toEqual([
+      ["row-denied", "denied"],
+      ["row-expired", "expired"],
+      ["row-approved", "approved"],
+    ]);
+    expect(decided[0]).toMatchObject({ decisionReason: "Not now", canDecide: false });
+    const reads = bff.calls.filter((c) => c.path.includes("/approvals")).map((c) => c.path);
+    expect(reads.sort()).toEqual(
+      ["approved", "denied", "expired", "pending"]
+        .map((status) => `${WS}/approvals?scope=mine&status=${status}&limit=${status === "pending" ? 100 : 20}`)
+        .sort(),
+    );
+    expect(reads.some((path) => path.includes("scope=workspace"))).toBe(false);
+  });
+
+  it("says approvals may be cut off when the server answers a full page, whose total is the page's own length", async () => {
+    const page = (n: number) => Array.from({ length: n }, () => WIRE_APPROVAL);
+    let size = 100;
+    const { parts } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => Response.json({ approvals: page(size), total: size }),
+    });
+    const t = parts.parts.transport;
+    const full = await t.request<{ pending: unknown[]; more: boolean }>("exec.approval.list", {});
+    expect(full.pending).toHaveLength(100);
+    expect(full.more).toBe(true);
+    size = 99;
+    expect((await t.request<{ more: boolean }>("exec.approval.list", {}, { fresh: true })).more).toBe(false);
+  });
+
+  it("decides a workflow approval served without a hash by naming its type, and an exec one only with its hash", async () => {
+    const id = "wfnode:run-1:approve_step:1";
+    const path = `${WS}/approvals/${encodeURIComponent(id)}`;
+    const { parts, bff } = await boot({
+      [`POST ${path}/approve`]: () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } }),
+      [`POST ${path}/deny`]: () => Response.json({ approval: { ...WIRE_APPROVAL, status: "denied" } }),
+    });
+    const t = parts.parts.transport;
+    const wf = { id, commandHash: "", approvalType: "workflow_node", idempotencyKey: RECONNECT_KEY };
+    await t.request("exec.approval.approve", wf);
+    await t.request("exec.approval.deny", { ...wf, reason: " wrong data " });
+    expect(bff.calls.filter((c) => c.path.startsWith(path)).map((c) => [c.path, c.body])).toEqual([
+      [`${path}/approve`, { approval_type: "workflow_node" }],
+      [`${path}/deny`, { approval_type: "workflow_node", reason: "wrong data" }],
+    ]);
+    const before = bff.calls.length;
+    await expect(
+      t.request("exec.approval.approve", { id: "exec-1", commandHash: "", approvalType: "exec_shell", idempotencyKey: RECONNECT_KEY }),
+    ).rejects.toMatchObject({ code: "INVALID_REQUEST", clientReason: "incomplete-request" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("lists a workflow approval by its external id with its row id, and a decision sent to the row id has no encoded colon", async () => {
+    const row = WIRE_APPROVAL.id;
+    const wf = { ...WIRE_APPROVAL, external_id: `wfnode:${row}:gate:1`, approval_type: "workflow_node", command: "", command_hash: "" };
+    const { parts, bff } = await boot({
+      [`GET ${WS}/approvals?scope=workspace&status=pending&limit=100`]: () => Response.json({ approvals: [wf], total: 1 }),
+      [`POST ${WS}/approvals/${row}/approve`]: () => Response.json({ approval: { ...wf, status: "approved" } }),
+    });
+    const t = parts.parts.transport;
+    const { pending } = await t.request<{ pending: Record<string, unknown>[] }>("exec.approval.list", {});
+    expect(pending[0]).toMatchObject({ id: `wfnode:${row}:gate:1`, rowId: row });
+    await t.request("exec.approval.approve", {
+      id: pending[0]?.rowId,
+      commandHash: "",
+      approvalType: "workflow_node",
+      idempotencyKey: RECONNECT_KEY,
+    });
+    const sent = bff.calls.filter((c) => c.method === "POST" && c.path.includes("/approvals/")).map((c) => c.path);
+    expect(sent).toEqual([`${WS}/approvals/${row}/approve`]);
+    expect(sent[0]).not.toContain("%3A");
+  });
+
+  it("decides as one POST with the CSRF header, the person's key and the reviewed hash, and keeps a conflict's reason", async () => {
+    let answer = () => Response.json({ approval: { ...WIRE_APPROVAL, status: "approved" } });
+    const { parts, bff } = await boot({ [`POST ${WS}/approvals/exec-1/approve`]: () => answer() });
+    const t = parts.parts.transport;
+    const params = { id: "exec-1", commandHash: "sha256:a", idempotencyKey: RECONNECT_KEY };
+    expect(await t.request("exec.approval.approve", params)).toMatchObject({ resolved: true });
+    const sent = bff.calls.filter((c) => c.path.endsWith("/approve"));
+    expect(sent.map((c) => [c.method, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key"), c.signal ?? null])).toEqual([
+      ["POST", { command_hash: "sha256:a" }, CSRF, RECONNECT_KEY, null],
+    ]);
+    answer = () =>
+      Response.json(
+        { error: { code: "approval_conflict", message: "Taken.", details: { reason: "already_decided" } }, approval: {} },
+        { status: 409 },
+      );
+    await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
+      code: "FAILED_PRECONDITION",
+      details: { relayCode: "approval_conflict", reason: "already_decided" },
+    });
+    // A workflow approval withdrawn because its run ended keeps its reason.
+    answer = () =>
+      Response.json(
+        { error: { code: "approval_conflict", message: "Withdrawn.", details: { reason: "approval_run_not_waiting" } }, approval: {} },
+        { status: 409 },
+      );
+    await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
+      details: { relayCode: "approval_conflict", reason: "approval_run_not_waiting" },
+    });
+    // The workflow's reason for refusing this person's approve keeps its code.
+    for (const reason of ["requester_cannot_decide", "draft_changed", "optimizer_draft", "invalid_scope"]) {
+      answer = () =>
+        Response.json(
+          { error: { code: "approval_conflict", message: "You asked for it.", details: { reason } }, approval: {} },
+          { status: 409 },
+        );
+      await expect(t.request("exec.approval.approve", params)).rejects.toMatchObject({
+        details: { relayCode: "approval_conflict", reason },
+      });
+    }
+    // The server's text is never a reason.
+    answer = () =>
+      Response.json({ error: { code: "approval_conflict", message: "", details: { reason: "Someone did" } } }, { status: 409 });
+    const unknown = (await t.request("exec.approval.approve", params).catch((e: unknown) => e)) as { details?: Record<string, unknown> };
+    expect(unknown.details).toEqual({ relayCode: "approval_conflict" });
+  });
+
+  it.each([
+    ["exec.approval.approve", { id: "exec-1", commandHash: "sha256:a" }],
+    ["exec.approval.approve", { id: "..", commandHash: "sha256:a", idempotencyKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7" }],
+    ["exec.approval.deny", { id: "exec-1", commandHash: "sha256:a", idempotencyKey: "7c9e6679-7425-40de-944b-e07fc1f90ae7" }],
+    ["native_task.get", { taskId: "abc" }],
+    ["teams.tasks.list", { teamId: "../x" }],
+    ["run.timeline.get", { runId: "a/b" }],
+  ] as const)("refuses %s with %j before any request", async (method, params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("reads the person's own tasks, team tasks and run steps in the shapes the screens read", async () => {
+    const task = { id: DOC, subject: "Report", status: "running", display_state: "running", agent_key: "writer", progress_percent: 10 };
+    const { parts, bff } = await boot({
+      [`GET ${WS}/tasks?mine=true&limit=100`]: () => Response.json({ tasks: [task], has_more: true }),
+      [`GET ${WS}/tasks/${DOC}`]: () => Response.json({ task }),
+      [`GET ${WS}/teams`]: () => Response.json({ teams: [{ id: DOC, name: "Ops" }] }),
+      [`GET ${WS}/teams/${DOC}/tasks?filter=all&limit=100`]: () =>
+        Response.json({ tasks: [{ id: DOC, identifier: "T-1", status: "in_progress" }] }),
+      [`GET ${WS}/runs/run-1/timeline?limit=200`]: () =>
+        Response.json({ run_id: "run-1", items: [{ id: "i1", seq: 1, type: "tool_call" }], has_more: true }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("native_task.list", { limit: 100 })).toEqual({
+      tasks: [expect.objectContaining({ task_id: DOC, parent_agent_key: "writer" })],
+      more: true,
+    });
+    expect(await t.request("native_task.get", { taskId: DOC })).toMatchObject({ task_id: DOC });
+    expect(await t.request("teams.list", {})).toEqual({ teams: [{ id: DOC, name: "Ops" }] });
+    expect(await t.request("teams.tasks.list", { teamId: DOC })).toEqual({
+      tasks: [expect.objectContaining({ id: DOC, team_id: DOC })],
+      more: false,
+    });
+    expect(await t.request("run.timeline.get", { runId: "run-1", limit: 200 })).toEqual({
+      items: [{ id: "i1", seq: 1, item_type: "tool_call", created_at: "" }],
+      more: true,
+    });
+    expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
+  });
+
+  it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to a refused link", async () => {
+    let answer = () => Response.json({ error: { code: "handoff_refused", message: "No." } }, { status: 502 });
+    const { parts } = await boot({ [`POST ${RECONNECT}`]: () => answer() });
+    const t = parts.parts.transport;
+    const params = { connectorId: MCP, idempotencyKey: RECONNECT_KEY };
+    await expect(t.request("connectors.reconnect", params)).rejects.toMatchObject({ details: { relayCode: "handoff_refused" } });
+    answer = () => Response.json({ handoff_url: "http://dewee.example/x", expires_at: "t" });
+    expect(await t.request("connectors.reconnect", params)).toEqual({ linkRefused: true });
+  });
+
+  it.each([
+    ["activity.list", { outcome: "allowed" }],
+    ["activity.list", { outcome: "" }],
+    ["activity.list", { cursor: "a=b" }],
+    ["activity.list", { cursor: "a".repeat(201) }],
+    ["installed.list", {}],
+    ["installed.list", { kind: "plugin" }],
+    ["installed.list", { kind: "skill&kind=package" }],
+  ] as const)("refuses %s with %j before any request", async (method, params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "client_unavailable", "unavailable"],
+  ])("hands an activity or connectors read's %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    const refuse = () => Response.json({ error: { code, message: "No." } }, { status });
+    const { parts, bff } = await boot({
+      [`GET ${ACTIVITY}?limit=50`]: refuse,
+      [`GET ${CONNECTORS}`]: refuse,
+      [`GET ${INSTALLED}?kind=package`]: refuse,
+    });
+    for (const [method, params, path] of [
+      ["activity.list", undefined, `${ACTIVITY}?limit=50`],
+      ["connectors.list", undefined, CONNECTORS],
+      ["installed.list", { kind: "package" }, `${INSTALLED}?kind=package`],
+    ] as const) {
+      const err = await parts.parts.transport.request(method, params).catch((e: unknown) => e);
+      expect(classifyError(err, { operation: "read" }), method).toMatchObject({ kind, retryable: false });
+      expect(err).toMatchObject({ details: { relayCode: code } });
+      expect(bff.calls.filter((c) => c.path === path)).toHaveLength(1);
+    }
+  });
+
+  const TRACES = "/bff/api/workspaces/ws_1/traces";
+
+  it("reads the trace behind an activity row as one GET of its id, mapped for the trace view", async () => {
+    const span = { id: "s1", type: "tool", name: "<b>sheets</b>", status: "ok", started_at: "2026-12-12T09:16:02Z", duration_ms: 0 };
+    const { parts, bff } = await boot({
+      [`GET ${TRACES}/${DOC}`]: () =>
+        Response.json({
+          trace: {
+            id: DOC,
+            name: "Run",
+            status: "completed",
+            ended_at: null,
+            tokens: { input: 1, output: 2 },
+            cost: 0,
+            spans: [span, { id: 2 }],
+          },
+        }),
+      [`GET ${TRACES}/${DOC.toUpperCase()}`]: () => Response.json({ trace: { id: DOC, spans: [] } }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("activity.trace.get", { traceId: DOC })).toEqual({
+      trace: {
+        id: DOC,
+        name: "Run",
+        status: "completed",
+        tokens: { input: 1, output: 2 },
+        cost: 0,
+        spans: [{ id: "s1", type: "tool", name: "<b>sheets</b>", status: "ok", startedAt: "2026-12-12T09:16:02Z", durationMs: 0 }, null],
+      },
+    });
+    expect(await t.request("activity.trace.get", { traceId: DOC.toUpperCase() })).toEqual({ trace: { id: DOC, spans: [] } });
+    expect(bff.calls.filter((c) => c.path.startsWith(TRACES)).map((c) => [c.method, c.path])).toEqual([
+      ["GET", `${TRACES}/${DOC}`],
+      ["GET", `${TRACES}/${DOC.toUpperCase()}`],
+    ]);
+  });
+
+  it.each([
+    undefined,
+    {},
+    { traceId: "" },
+    { traceId: 5 },
+    { traceId: ` ${DOC}` },
+    { traceId: `${DOC} ` },
+    { traceId: `\u3000${DOC}` },
+    { traceId: `\uFEFF${DOC}` },
+    { traceId: `${DOC}\n` },
+    { traceId: `${DOC}/spans` },
+    { traceId: `../${DOC}` },
+    { traceId: DOC.replace("-", "%2D") },
+  ])("refuses a trace read of %j before any request", async (params) => {
+    const { parts, bff } = await boot({});
+    const before = bff.calls.length;
+    await expect(parts.parts.transport.request("activity.trace.get", params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it.each([
+    [403, "forbidden", "denied"],
+    [403, "scope_required", "denied"],
+    [404, "not_found", "not-found"],
+    [404, "client_unavailable", "unavailable"],
+  ])("hands a trace read's %i %s to the screen as %s, without a retry", async (status, code, kind) => {
+    const { parts, bff } = await boot({ [`GET ${TRACES}/${DOC}`]: () => Response.json({ error: { code, message: "No." } }, { status }) });
+    const err = await parts.parts.transport.request("activity.trace.get", { traceId: DOC }).catch((e: unknown) => e);
+    expect(classifyError(err, { operation: "read" })).toMatchObject({ kind, retryable: false });
+    expect(err).toMatchObject({ details: { relayCode: code } });
+    expect(bff.calls.filter((c) => c.path === `${TRACES}/${DOC}`)).toHaveLength(1);
   });
 
   it("sends no CSRF header on reads and never a credential of its own", async () => {
@@ -1031,7 +1967,7 @@ describe("failures this client writes", () => {
     const unreadable = await parts.parts.transport.request("agents.list").catch((e: unknown) => e);
     expect(unreadable).toMatchObject({ code: "UNAVAILABLE" });
     expect(clientReasonOf(unreadable)).toBe("unexpected-answer");
-    const unknownMethod = await parts.parts.transport.request("usage.summary").catch((e: unknown) => e);
+    const unknownMethod = await parts.parts.transport.request("skills.list").catch((e: unknown) => e);
     expect(clientReasonOf(unknownMethod)).toBe("not-on-web");
     const incomplete = await parts.parts.transport.request("chat.history", {}).catch((e: unknown) => e);
     expect(clientReasonOf(incomplete)).toBe("incomplete-request");

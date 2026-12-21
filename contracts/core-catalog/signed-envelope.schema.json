@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nextlevelbuilder/dewee-desktop-app/contracts/core-catalog/signed-envelope.schema.json",
+  "title": "Dewee signed envelope v1 (proposal)",
+  "description": "A signed catalog, denylist or composition. The signature covers the DSSE v1 pre-authentication encoding of the payload bytes with the payload type 'application/vnd.dewee.<purpose>+json'. The verifier builds that encoding from the purpose it expects, never from this envelope's label.",
+  "type": "object",
+  "properties": {
+    "format": { "const": "dewee-signed/v1" },
+    "purpose": { "enum": ["catalog", "composition", "denylist"] },
+    "alg": { "const": "Ed25519" },
+    "keyId": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$" },
+    "payload": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$", "description": "The signed bytes, base64url without padding." },
+    "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]{86}$", "description": "64-byte Ed25519 signature, base64url without padding." }
+  },
+  "required": ["format", "purpose", "alg", "keyId", "payload", "signature"],
+  "additionalProperties": false
+}

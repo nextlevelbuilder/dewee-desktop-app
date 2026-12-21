@@ -17,6 +17,14 @@
   --accent-ink: oklch(0.46 0.22 277);
   --accent-soft: oklch(0.935 0.035 282);
   --accent-contrast: oklch(0.99 0.005 290);
+  /* AI presence only: agent avatars and other marks that say "an AI is here or acting".
+     Never for generic buttons, links, focus or selection, which stay on --accent.
+     --accent-ai is the indicator (rings, borders, dots; 3:1 on paper, paper-2, surface and
+     --accent-ai-soft), --accent-ai-ink is text (4.5:1 on paper, paper-2, surface and
+     --accent-ai-soft), --accent-ai-soft is the tint behind it. contrast.test.ts checks all. */
+  --accent-ai: oklch(0.55 0.2 318);
+  --accent-ai-ink: oklch(0.47 0.18 318);
+  --accent-ai-soft: oklch(0.95 0.03 318);
   --seal: oklch(0.53 0.19 28);
   --success: oklch(0.55 0.13 155);
   --success-ink: oklch(0.38 0.09 155);
@@ -72,6 +80,9 @@
   --accent-ink: oklch(0.8 0.12 285);
   --accent-soft: oklch(0.3 0.07 282);
   --accent-contrast: oklch(0.16 0.03 278);
+  --accent-ai: oklch(0.72 0.16 318);
+  --accent-ai-ink: oklch(0.82 0.11 318);
+  --accent-ai-soft: oklch(0.3 0.07 318);
   --seal: oklch(0.7 0.16 30);
   --success: oklch(0.74 0.13 155);
   --success-ink: oklch(0.8 0.12 155);
@@ -332,10 +343,12 @@ a {
   height: 24px;
   font-size: 11px;
 }
+/* Agent: a squircle in the AI-presence colours, ringed inside so the size matches a person's. */
 .av-a {
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-contrast);
+  border-radius: 28%;
+  background: var(--accent-ai-soft);
+  color: var(--accent-ai-ink);
+  box-shadow: inset 0 0 0 1.5px var(--accent-ai);
 }
 .av-g {
   background: oklch(0.93 0.05 155);
@@ -1104,6 +1117,21 @@ body {
   border-radius: 50%;
   border: 1.5px solid var(--warning);
   background: var(--paper-2);
+}
+.ri.reauth {
+  color: var(--ink-3);
+}
+.ri .reauth-mark {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  background: var(--warning-soft);
+  color: var(--warning-ink);
 }
 /* Shell content column: system banners above the routed screen. */
 .shell-main {

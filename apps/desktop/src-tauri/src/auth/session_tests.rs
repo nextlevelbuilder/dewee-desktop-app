@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::FakeServer;
+use super::fake_server::{FakeServer, FAKE_CONNECTOR, FAKE_DOCUMENT, FAKE_TRACE};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -24,10 +24,14 @@ use super::pinning_tests::World;
 use super::reads::Reads;
 use super::secret::Secret;
 use super::session::{
-    first_open, map_api_error, unless_cancelled, AbortRequest, AccountView, AuthError, AuthFailure,
-    ClientError, HistoryRequest, Host, ManagedServerView, RunStatusRequest, SessionManager,
-    SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest, NO_ANSWER,
-    SECURE_STORE, UNEXPECTED_ANSWER,
+    console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
+    unless_cancelled, AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest,
+    ApprovalsRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
+    RunStatusRequest, RunTimelineRequest, SessionManager, SessionSnapshot, SessionView,
+    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
+    TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -373,6 +377,12 @@ async fn signs_in_through_the_loopback_and_restores_on_the_next_start() {
     let account = h.sign_in().await;
     assert_eq!(h.manager.snapshot().secure_store_entry, entry);
     assert_eq!(account.user.name, "lan");
+    // The server's exact origin, as the app compares a link's origin with it: no trailing slash.
+    assert_eq!(account.origin.as_deref(), Some(h.origin().as_str()));
+    assert_eq!(
+        serde_json::to_value(&account).unwrap()["origin"],
+        format!("http://127.0.0.1:{}", h.server.port)
+    );
     // The first workspace open now, not one still being set up.
     assert_eq!(
         account.workspace.as_ref().map(|w| w.id.as_str()),
@@ -963,6 +973,1664 @@ async fn the_capability_read_goes_to_the_named_workspace_as_the_signed_in_accoun
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_usage_scope_keeps_everything_else_and_refuses_usage_as_sign_in_again(
+) {
+    // The usage group is off where the person signs in, so the server drops the scope; turning
+    // it on later does not add it to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.usage_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.usage_on = true);
+    let ask = UsageRequest {
+        workspace_id: "ws_acme".into(),
+        from: None,
+        to: None,
+        group_by: None,
+        agent_id: None,
+    };
+    for refused in [
+        h.manager.usage(&ask, None).await,
+        h.manager.usage_quota("ws_acme", None).await,
+        h.manager.usage_caps("ws_acme", None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "scope_required", "status": 403 }))
+        );
+    }
+    // Everything else the sign-in was granted keeps working.
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+}
+
+#[test]
+fn a_usage_request_with_an_unknown_field_is_refused_by_its_argument_check() {
+    let known = json!({ "workspaceId": "ws_acme", "from": "2026-12-01", "groupBy": "agent" });
+    assert!(serde_json::from_value::<UsageRequest>(known).is_ok());
+    for unknown in [
+        json!({ "workspaceId": "ws_acme", "period": "this-month" }),
+        json!({ "workspaceId": "ws_acme", "group_by": "agent" }),
+        json!({ "workspaceId": "ws_acme", "tenantId": "t1" }),
+    ] {
+        assert!(
+            serde_json::from_value::<UsageRequest>(unknown.clone()).is_err(),
+            "{unknown}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_usage_reads_send_only_checked_queries_and_keep_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let ask = |from: Option<&str>, group_by: Option<&str>, agent_id: Option<&str>| UsageRequest {
+        workspace_id: "ws_acme".into(),
+        from: from.map(Into::into),
+        to: from.map(|_| "2026-12-12T15:04:05Z".into()),
+        group_by: group_by.map(Into::into),
+        agent_id: agent_id.map(Into::into),
+    };
+    let usage = h
+        .manager
+        .usage(
+            &ask(
+                Some("2026-12-01T00:00:00+07:00"),
+                Some("agent"),
+                Some("0b6f-1c1f"),
+            ),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage["total_cost"], json!(4.5));
+    h.manager.usage(&ask(None, None, None), None).await.unwrap();
+    assert_eq!(
+        h.server.with(|s| s.usage_queries.clone()),
+        vec![
+            "from=2026-12-01T00%3A00%3A00%2B07%3A00&to=2026-12-12T15%3A04%3A05Z&group_by=agent&agent_id=0b6f-1c1f".to_string(),
+            String::new(),
+        ]
+    );
+    let quota = h.manager.usage_quota("ws_acme", None).await.unwrap();
+    assert_eq!(quota["requests_today"], json!(3));
+    let caps = h.manager.usage_caps("ws_acme", None).await.unwrap();
+    assert_eq!(caps, json!({ "policies": [], "utilization": [] }));
+
+    // A value outside the server's shape, or a bad workspace, never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let long_time = format!("2{}", "0".repeat(40));
+    let long_agent = "a".repeat(65);
+    for bad in [
+        ask(Some(""), None, None),
+        ask(Some("yesterday"), None, None),
+        ask(Some("2026-12-01 00:00"), None, None),
+        ask(Some(long_time.as_str()), None, None),
+        ask(None, Some("tenant"), None),
+        ask(None, Some("Agent"), None),
+        ask(None, None, Some("")),
+        ask(None, None, Some("a_b")),
+        ask(None, None, Some(long_agent.as_str())),
+    ] {
+        assert_eq!(
+            code(h.manager.usage(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let bad_workspace = UsageRequest {
+        workspace_id: "../x".into(),
+        ..ask(None, None, None)
+    };
+    assert_eq!(
+        code(h.manager.usage(&bad_workspace, None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(
+        code(h.manager.usage_quota("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(
+        code(h.manager.usage_caps("ws acme", None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+
+    // Caps for someone who is not an owner or admin: the server's own refusal, as a denial.
+    h.server.with(|s| s.usage_caps_admin = false);
+    let denied = h.manager.usage_caps("ws_acme", None).await.unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    // The group switched off answers `client_unavailable` on every read.
+    h.server.with(|s| s.gateway_on = false);
+    for off in [
+        h.manager.usage(&ask(None, None, None), None).await,
+        h.manager.usage_quota("ws_acme", None).await,
+        h.manager.usage_caps("ws_acme", None).await,
+    ] {
+        let off = off.unwrap_err();
+        assert_eq!(off.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            off.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
+}
+
+fn documents(
+    filter: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> KnowledgeDocumentsRequest {
+    KnowledgeDocumentsRequest {
+        workspace_id: "ws_acme".into(),
+        filter: filter.map(Into::into),
+        limit,
+        cursor: cursor.map(Into::into),
+    }
+}
+
+fn document(id: &str) -> KnowledgeDocumentRequest {
+    KnowledgeDocumentRequest {
+        workspace_id: "ws_acme".into(),
+        document_id: id.into(),
+    }
+}
+
+fn entities(query: Option<&str>, limit: Option<u32>) -> KnowledgeEntitiesRequest {
+    KnowledgeEntitiesRequest {
+        workspace_id: "ws_acme".into(),
+        query: query.map(Into::into),
+        limit,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_reads_send_only_checked_queries_and_one_document_id() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let list = h
+        .manager
+        .knowledge_documents(&documents(Some("team"), Some(25), Some("eyJwIjoyfQ")), None)
+        .await
+        .unwrap();
+    assert_eq!(list["documents"][0]["id"], json!(FAKE_DOCUMENT));
+    h.manager
+        .knowledge_documents(&documents(None, None, None), None)
+        .await
+        .unwrap();
+    // An empty filter is the server's "every document", passed on as such.
+    h.manager
+        .knowledge_documents(&documents(Some(""), Some(100), None), None)
+        .await
+        .unwrap();
+    let detail = h
+        .manager
+        .knowledge_document(&document(FAKE_DOCUMENT), None)
+        .await
+        .unwrap();
+    assert_eq!(detail["document"]["content"], json!(""));
+    // A UUID in any case is a valid id and goes out as given (this fake holds only the
+    // lower-case one, so it answers `not_found`).
+    let upper = FAKE_DOCUMENT.to_uppercase();
+    let other = h
+        .manager
+        .knowledge_document(&document(&upper), None)
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, "NOT_FOUND");
+    h.manager
+        .knowledge_entities(&entities(Some("Lan Bình"), Some(500)), None)
+        .await
+        .unwrap();
+    let base = "/api/client/v1/workspaces/ws_acme/knowledge";
+    assert_eq!(
+        h.server.with(|s| s.knowledge_reads.clone()),
+        vec![
+            format!("{base}/documents?filter=team&limit=25&cursor=eyJwIjoyfQ"),
+            format!("{base}/documents"),
+            format!("{base}/documents?filter=&limit=100"),
+            format!("{base}/documents/{FAKE_DOCUMENT}"),
+            format!("{base}/documents/{upper}"),
+            format!("{base}/entities?query=Lan+B%C3%ACnh&limit=500"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let long_cursor = "a".repeat(129);
+    for bad in [
+        documents(Some("private"), None, None),
+        documents(Some("Shared"), None, None),
+        documents(None, Some(0), None),
+        documents(None, Some(101), None),
+        documents(None, None, Some("")),
+        documents(None, None, Some("a=b")),
+        documents(None, None, Some(long_cursor.as_str())),
+        KnowledgeDocumentsRequest {
+            workspace_id: "../x".into(),
+            ..documents(None, None, None)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_documents(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let decoded_once = FAKE_DOCUMENT.replacen('-', "%2D", 1);
+    let with_slash = format!("{FAKE_DOCUMENT}/x");
+    for bad in [
+        "",
+        "not-a-uuid",
+        "../entities",
+        decoded_once.as_str(),
+        with_slash.as_str(),
+        "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4g",
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_document(&document(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad}"
+        );
+    }
+    let long_query = format!("  {}  ", "a".repeat(201));
+    for bad in [
+        entities(Some(long_query.as_str()), None),
+        entities(None, Some(0)),
+        entities(None, Some(501)),
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_entities(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn a_knowledge_request_with_an_unknown_field_is_refused_by_its_argument_check() {
+    let known =
+        json!({ "workspaceId": "ws_acme", "filter": "shared", "limit": 25, "cursor": "abc" });
+    assert!(serde_json::from_value::<KnowledgeDocumentsRequest>(known).is_ok());
+    for unknown in [
+        json!({ "workspaceId": "ws_acme", "scope": "shared" }),
+        json!({ "workspaceId": "ws_acme", "documentId": FAKE_DOCUMENT }),
+        json!({ "workspaceId": "ws_acme", "limit": -1 }),
+    ] {
+        assert!(
+            serde_json::from_value::<KnowledgeDocumentsRequest>(unknown.clone()).is_err(),
+            "{unknown}"
+        );
+    }
+    let path = json!({ "workspaceId": "ws_acme", "documentId": FAKE_DOCUMENT, "path": "x" });
+    assert!(serde_json::from_value::<KnowledgeDocumentRequest>(path).is_err());
+    let entity = json!({ "workspaceId": "ws_acme", "type": "person" });
+    assert!(serde_json::from_value::<KnowledgeEntitiesRequest>(entity).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_reads_keep_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A missing or invisible document: the server's `not_found`.
+    let missing = h
+        .manager
+        .knowledge_document(&document("00000000-0000-4000-8000-000000000000"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // A member the document read rule does not admit: a denial, on list and detail.
+    h.server.with(|s| s.knowledge_reader = false);
+    for denied in [
+        h.manager
+            .knowledge_documents(&documents(None, None, None), None)
+            .await,
+        h.manager
+            .knowledge_document(&document(FAKE_DOCUMENT), None)
+            .await,
+    ] {
+        let denied = denied.unwrap_err();
+        assert_eq!(denied.code, "PERMISSION_DENIED");
+        assert_eq!(
+            denied.details,
+            Some(json!({ "relay_code": "forbidden", "status": 403 }))
+        );
+    }
+    // The knowledge group switched off, with the rest of the client still served, answers
+    // `client_unavailable` on every knowledge read.
+    h.server.with(|s| {
+        s.knowledge_reader = true;
+        s.knowledge_group_on = false;
+    });
+    for off in [
+        h.manager
+            .knowledge_documents(&documents(None, None, None), None)
+            .await,
+        h.manager
+            .knowledge_document(&document(FAKE_DOCUMENT), None)
+            .await,
+        h.manager
+            .knowledge_entities(&entities(None, None), None)
+            .await,
+    ] {
+        let off = off.unwrap_err();
+        assert_eq!(off.code, "NOT_IMPLEMENTED");
+        assert_eq!(
+            off.details,
+            Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+        );
+    }
+    // Only the knowledge group is off: the other reads of the same sign-in keep answering.
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_knowledge_scope_keeps_everything_else_and_refuses_knowledge() {
+    // The knowledge group is off where the person signs in, so the server drops the scope;
+    // turning it on later does not add it to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.knowledge_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.knowledge_on = true);
+    for refused in [
+        h.manager
+            .knowledge_documents(&documents(None, None, None), None)
+            .await,
+        h.manager
+            .knowledge_document(&document(FAKE_DOCUMENT), None)
+            .await,
+        h.manager
+            .knowledge_entities(&entities(None, None), None)
+            .await,
+        h.manager
+            .knowledge_search(&search("returns", None), None)
+            .await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "scope_required", "status": 403 }))
+        );
+    }
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    let usage = h.manager.usage_quota("ws_acme", None).await.unwrap();
+    assert_eq!(usage["requests_today"], json!(3));
+}
+
+fn search(query: &str, limit: Option<Option<u64>>) -> KnowledgeSearchRequest {
+    KnowledgeSearchRequest {
+        workspace_id: "ws_acme".into(),
+        query: query.into(),
+        limit,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_search_sends_one_checked_body_trimmed_as_ecmascript_trims() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let found = h
+        .manager
+        .knowledge_search(&search("  return policy\u{3000}", Some(Some(50))), None)
+        .await
+        .unwrap();
+    assert_eq!(found["results"][0]["document"]["id"], json!(FAKE_DOCUMENT));
+    assert_eq!(found["results"][0]["score"], json!(0.82));
+    // Absent `limit` stays absent, for the server's default.
+    h.manager
+        .knowledge_search(&search("Lan Bình", None), None)
+        .await
+        .unwrap();
+    // U+0085 is not ECMAScript whitespace (Rust's `trim` would strip it): it is a query.
+    h.manager
+        .knowledge_search(&search("\u{85}", None), None)
+        .await
+        .unwrap();
+    // 500 characters once trimmed, each astral character counted once.
+    let longest = format!(" {} ", "😀".repeat(500));
+    h.manager
+        .knowledge_search(&search(&longest, Some(Some(1))), None)
+        .await
+        .unwrap();
+    // The largest body a client may send: `{"query":"…"}` of exactly 8 KiB.
+    let fits = format!("{}a", " ".repeat(8 * 1024 - 13));
+    h.manager
+        .knowledge_search(&search(&fits, None), None)
+        .await
+        .unwrap();
+    let path = "/api/client/v1/workspaces/ws_acme/knowledge/search".to_string();
+    assert_eq!(
+        h.server.with(|s| s.knowledge_searches.clone()),
+        vec![
+            (
+                path.clone(),
+                json!({ "query": "return policy", "limit": 50 })
+            ),
+            (path.clone(), json!({ "query": "Lan Bình" })),
+            (path.clone(), json!({ "query": "\u{85}" })),
+            (
+                path.clone(),
+                json!({ "query": "😀".repeat(500), "limit": 1 })
+            ),
+            (path, json!({ "query": "a" })),
+        ]
+    );
+
+    // A body outside the server's rule never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let too_long = "😀".repeat(501);
+    let padded = format!("{}a", " ".repeat(8 * 1024 - 12));
+    for bad in [
+        search("", None),
+        search(" \t\n\u{3000} ", None),
+        // ECMAScript's trim strips U+FEFF and the line and paragraph separators.
+        search("\u{FEFF}\u{FEFF}", None),
+        search("\u{2028}\u{2029}", None),
+        search(&too_long, None),
+        // Fits once trimmed, but the body as a client sends it is one byte over 8 KiB.
+        search(&padded, None),
+        search("a", Some(None)),
+        search("a", Some(Some(0))),
+        search("a", Some(Some(51))),
+        KnowledgeSearchRequest {
+            workspace_id: "../x".into(),
+            ..search("a", None)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.knowledge_search(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn a_knowledge_search_with_an_unknown_missing_or_mistyped_field_is_refused_by_its_argument_check() {
+    let parse = |v: Value| serde_json::from_value::<KnowledgeSearchRequest>(v);
+    let absent = parse(json!({ "workspaceId": "ws_acme", "query": "a" })).unwrap();
+    assert_eq!(absent.limit, None);
+    let sent = parse(json!({ "workspaceId": "ws_acme", "query": "a", "limit": 5 })).unwrap();
+    assert_eq!(sent.limit, Some(Some(5)));
+    // An explicit `null` is told apart from an absent `limit`, and is refused when checked.
+    let null = parse(json!({ "workspaceId": "ws_acme", "query": "a", "limit": null })).unwrap();
+    assert_eq!(null.limit, Some(None));
+    for bad in [
+        json!({ "workspaceId": "ws_acme" }),
+        json!({ "workspaceId": "ws_acme", "query": null }),
+        json!({ "workspaceId": "ws_acme", "query": 5 }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "filter": "team" }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "limit": 2.5 }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "limit": -1 }),
+        json!({ "workspaceId": "ws_acme", "query": "a", "limit": "20" }),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_knowledge_search_keeps_the_servers_refusals_and_is_sent_once() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A member the document read rule does not admit.
+    h.server.with(|s| s.knowledge_reader = false);
+    let denied = h
+        .manager
+        .knowledge_search(&search("returns", None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    // Only the knowledge group switched off: the search answers `client_unavailable` while
+    // the other reads of the same sign-in keep answering.
+    h.server.with(|s| {
+        s.knowledge_reader = true;
+        s.knowledge_group_on = false;
+    });
+    let off = h
+        .manager
+        .knowledge_search(&search("returns", None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+    assert!(h.manager.agents("ws_acme", None).await.is_ok());
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+    // A rate limit carries its wait, and the search is not sent again by the host.
+    h.server.with(|s| {
+        s.knowledge_group_on = true;
+        s.rate_limited = true;
+    });
+    let calls = h.server.with(|s| s.calls.len());
+    let limited = h
+        .manager
+        .knowledge_search(&search("returns", None), None)
+        .await
+        .unwrap_err();
+    assert_eq!(limited.code, "RATE_LIMITED");
+    assert_eq!(limited.retry_after_ms, Some(7000));
+    assert_eq!(
+        limited.details,
+        Some(json!({ "relay_code": "rate_limited", "status": 429 }))
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
+}
+
+fn workspace_search_request(value: Value) -> crate::auth::search::WorkspaceSearchRequest {
+    serde_json::from_value(value).expect("request shape")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_workspace_search_sends_one_checked_body() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let found = h
+        .manager
+        .workspace_search(
+            &workspace_search_request(json!({
+                "workspaceId": "ws_acme",
+                "q": " Đà Nẵng\u{3000}",
+                "scopes": ["agents", "tasks"],
+                "limit": 5
+            })),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(found["sections"][0]["scope"], json!("tasks"));
+    assert_eq!(found["sections"][1]["scope"], json!("agents"));
+    h.manager
+        .workspace_search(
+            &workspace_search_request(json!({
+                "workspaceId": "ws_acme",
+                "q": "bao gia",
+                "scopes": ["team_tasks"],
+                "cursor": "c1"
+            })),
+            None,
+        )
+        .await
+        .unwrap();
+    let path = "/api/client/v1/workspaces/ws_acme/search".to_string();
+    assert_eq!(
+        h.server.with(|s| s.workspace_searches.clone()),
+        vec![
+            (
+                path.clone(),
+                json!({ "q": "Đà Nẵng", "scopes": ["tasks", "agents"], "limit": 5 })
+            ),
+            (
+                path,
+                json!({ "q": "bao gia", "scopes": ["team_tasks"], "cursor": "c1" })
+            ),
+        ]
+    );
+    // Refused before any request: nothing more reaches the server.
+    let bad = h
+        .manager
+        .workspace_search(
+            &workspace_search_request(json!({ "workspaceId": "ws_acme", "q": "a" })),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, "INVALID_REQUEST");
+    assert_eq!(h.server.with(|s| s.workspace_searches.len()), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_workspace_search_keeps_a_rate_limit_and_is_sent_once() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.rate_limited = true);
+    let calls = h.server.with(|s| s.calls.len());
+    let limited = h
+        .manager
+        .workspace_search(
+            &workspace_search_request(json!({ "workspaceId": "ws_acme", "q": "returns" })),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(limited.code, "RATE_LIMITED");
+    assert_eq!(
+        limited.details,
+        Some(json!({ "relay_code": "rate_limited", "status": 429 }))
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
+    for (meta, asked) in [
+        (None, false),
+        (
+            Some(json!({ "contract_version": "2026-12-15", "supports": { "chat_files": true } })),
+            false,
+        ),
+        (
+            Some(json!({ "supports": { "workspace_search": false } })),
+            true,
+        ),
+        (
+            Some(json!({ "supports": { "workspace_search": true } })),
+            true,
+        ),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server.with(|s| s.meta = meta.clone());
+        h.sign_in().await;
+        let base = "workspaces chat computer work usage knowledge activity connectors";
+        let expected = if asked {
+            format!("{base} search")
+        } else {
+            base.to_string()
+        };
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{meta:?}"
+        );
+        // The server check carries no token.
+        assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    }
+}
+
+fn activity() -> ActivityRequest {
+    ActivityRequest {
+        workspace_id: "ws_acme".into(),
+        from: None,
+        to: None,
+        outcome: None,
+        actor: None,
+        action: None,
+        cursor: None,
+        limit: None,
+    }
+}
+
+fn connector(id: &str) -> ConnectorRequest {
+    ConnectorRequest {
+        workspace_id: "ws_acme".into(),
+        connector_id: id.into(),
+    }
+}
+
+fn installed(kind: &str) -> InstalledRequest {
+    InstalledRequest {
+        workspace_id: "ws_acme".into(),
+        kind: kind.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_activity_read_sends_only_checked_queries() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let page = h.manager.activity(&activity(), None).await.unwrap();
+    assert_eq!(page["rows"][0]["outcome"], json!("unknown"));
+    let long_cursor = "a".repeat(200);
+    let every = ActivityRequest {
+        from: Some("2026-12-01".into()),
+        to: Some("2026-12-01".into()),
+        outcome: Some("denied".into()),
+        actor: Some("Lan Bình".into()),
+        action: Some("client.connector.reconnect".into()),
+        cursor: Some(long_cursor.clone()),
+        limit: Some(100),
+        ..activity()
+    };
+    h.manager.activity(&every, None).await.unwrap();
+    // An offset and a fraction are taken; within one second the bounds are equal.
+    let instants = ActivityRequest {
+        from: Some("2026-12-01T16:00:00.900+07:00".into()),
+        to: Some("2026-12-01T09:00:00.1Z".into()),
+        limit: Some(1),
+        ..activity()
+    };
+    h.manager.activity(&instants, None).await.unwrap();
+    // A day past its month's end rolls over, as the server's date parser reads it.
+    let rolled = ActivityRequest {
+        from: Some("2026-02-31".into()),
+        to: Some("2026-03-03".into()),
+        ..activity()
+    };
+    h.manager.activity(&rolled, None).await.unwrap();
+    // The end of a day written as `24:00:00` is taken, as the server's date parser reads it.
+    let midnight = ActivityRequest {
+        from: Some("2026-12-02T00:00:00Z".into()),
+        to: Some("2026-12-01T24:00:00.000Z".into()),
+        ..activity()
+    };
+    h.manager.activity(&midnight, None).await.unwrap();
+    let base = "/api/client/v1/workspaces/ws_acme/activity";
+    assert_eq!(
+        h.server.with(|s| s.inventory_reads.clone()),
+        vec![
+            base.to_string(),
+            format!("{base}?from=2026-12-01&to=2026-12-01&outcome=denied&actor=Lan+B%C3%ACnh&action=client.connector.reconnect&cursor={long_cursor}&limit=100"),
+            format!("{base}?from=2026-12-01T16%3A00%3A00.900%2B07%3A00&to=2026-12-01T09%3A00%3A00.1Z&limit=1"),
+            format!("{base}?from=2026-02-31&to=2026-03-03"),
+            format!("{base}?from=2026-12-02T00%3A00%3A00Z&to=2026-12-01T24%3A00%3A00.000Z"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let over = |field: &str, value: &str| {
+        let value = Some(value.to_string());
+        match field {
+            "from" => ActivityRequest {
+                from: value,
+                ..activity()
+            },
+            "to" => ActivityRequest {
+                to: value,
+                ..activity()
+            },
+            "outcome" => ActivityRequest {
+                outcome: value,
+                ..activity()
+            },
+            "actor" => ActivityRequest {
+                actor: value,
+                ..activity()
+            },
+            "action" => ActivityRequest {
+                action: value,
+                ..activity()
+            },
+            _ => ActivityRequest {
+                cursor: value,
+                ..activity()
+            },
+        }
+    };
+    let long_actor = "a".repeat(129);
+    let long_action = "a".repeat(129);
+    let too_long_cursor = "a".repeat(201);
+    let mut bad = vec![
+        over("from", ""),
+        over("from", "yesterday"),
+        over("from", "2026-12-01T09:00:00"),
+        over("from", "2026-13-01"),
+        over("from", "2026-12-00"),
+        over("to", "2026-12-01T24:00:01Z"),
+        over("to", "2026-12-01T24:01:00Z"),
+        over("to", "2026-12-01T24:00:00.5Z"),
+        over("to", "2026-12-01T25:00:00Z"),
+        over("to", "2026-12-01T09:60:00Z"),
+        over("to", "2026-12-01T09:00:00.Z"),
+        over("to", "2026-12-01T09:00:00.1234567890Z"),
+        over("to", "2026-12-01T09:00:00+0700"),
+        over("outcome", ""),
+        over("outcome", "allowed"),
+        over("outcome", "Denied"),
+        over("actor", ""),
+        over("actor", "   "),
+        over("actor", "\u{3000} "),
+        over("actor", "\u{FEFF}"),
+        over("actor", " \u{FEFF}\u{3000}"),
+        over("actor", long_actor.as_str()),
+        over("actor", "a\nb"),
+        over("action", ""),
+        over("action", "email send"),
+        over("action", long_action.as_str()),
+        over("cursor", ""),
+        over("cursor", "a=b"),
+        over("cursor", too_long_cursor.as_str()),
+        ActivityRequest {
+            from: Some("2026-12-02".into()),
+            to: Some("2026-12-01".into()),
+            ..activity()
+        },
+        ActivityRequest {
+            from: Some("2026-12-01T10:00:00Z".into()),
+            to: Some("2026-12-01T09:59:59Z".into()),
+            ..activity()
+        },
+        ActivityRequest {
+            limit: Some(0),
+            ..activity()
+        },
+        ActivityRequest {
+            limit: Some(101),
+            ..activity()
+        },
+    ];
+    bad.push(ActivityRequest {
+        workspace_id: "../x".into(),
+        ..activity()
+    });
+    for bad in bad {
+        assert_eq!(
+            code(h.manager.activity(&bad, None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connectors_reads_name_one_connector_and_one_installed_kind() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let list = h.manager.connectors("ws_acme", None).await.unwrap();
+    assert_eq!(list["connectors"][0]["id"], json!(FAKE_CONNECTOR));
+    let detail = h
+        .manager
+        .connector(&connector(FAKE_CONNECTOR), None)
+        .await
+        .unwrap();
+    assert_eq!(detail["tools_reported"], json!(false));
+    // Any case is a valid id and goes out as given (this fake holds only the lower-case one).
+    let upper = FAKE_CONNECTOR.to_uppercase();
+    let other = h
+        .manager
+        .connector(&connector(&upper), None)
+        .await
+        .unwrap_err();
+    assert_eq!(other.code, "NOT_FOUND");
+    let skills = h
+        .manager
+        .installed(&installed("skill"), None)
+        .await
+        .unwrap();
+    assert_eq!(skills["items"][0]["name"], json!("pdf"));
+    let packages = h
+        .manager
+        .installed(&installed("package"), None)
+        .await
+        .unwrap();
+    assert_eq!(packages["unavailable_sources"], json!(["pip"]));
+    let base = "/api/client/v1/workspaces/ws_acme";
+    assert_eq!(
+        h.server.with(|s| s.inventory_reads.clone()),
+        vec![
+            format!("{base}/connectors"),
+            format!("{base}/connectors/{FAKE_CONNECTOR}"),
+            format!("{base}/connectors/{upper}"),
+            format!("{base}/installed?kind=skill"),
+            format!("{base}/installed?kind=package"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    let uuid = &FAKE_CONNECTOR["mcp_".len()..];
+    let skill_id = format!("skill_{uuid}");
+    let reconnect = format!("{FAKE_CONNECTOR}/reconnect");
+    let encoded = FAKE_CONNECTOR.replacen('-', "%2D", 1);
+    for bad in [
+        "",
+        "mcp_",
+        uuid,
+        skill_id.as_str(),
+        reconnect.as_str(),
+        encoded.as_str(),
+        "../agents",
+    ] {
+        assert_eq!(
+            code(h.manager.connector(&connector(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad}"
+        );
+    }
+    for bad in ["", "skills", "Skill", "plugin", "skill&kind=package"] {
+        assert_eq!(
+            code(h.manager.installed(&installed(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        code(h.manager.connectors("../x", None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn an_activity_or_connectors_request_with_an_unknown_field_is_refused_by_its_argument_check() {
+    let known = json!({ "workspaceId": "ws_acme", "from": "2026-12-01", "to": "2026-12-02", "outcome": "unknown", "actor": "u_1", "action": "a", "cursor": "abc", "limit": 50 });
+    assert!(serde_json::from_value::<ActivityRequest>(known).is_ok());
+    for unknown in [
+        json!({ "workspaceId": "ws_acme", "view": "breakdown" }),
+        json!({ "workspaceId": "ws_acme", "traceId": FAKE_DOCUMENT }),
+        json!({ "workspaceId": "ws_acme", "limit": -1 }),
+    ] {
+        assert!(
+            serde_json::from_value::<ActivityRequest>(unknown.clone()).is_err(),
+            "{unknown}"
+        );
+    }
+    let action =
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "action": "reconnect" });
+    assert!(serde_json::from_value::<ConnectorRequest>(action).is_err());
+    let missing = json!({ "workspaceId": "ws_acme" });
+    assert!(serde_json::from_value::<InstalledRequest>(missing).is_err());
+    let limit = json!({ "workspaceId": "ws_acme", "kind": "skill", "limit": 10 });
+    assert!(serde_json::from_value::<InstalledRequest>(limit).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_activity_and_connectors_reads_keep_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let missing = h
+        .manager
+        .connector(
+            &connector("channel_00000000-0000-4000-8000-000000000000"),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    let forbidden = || Some(json!({ "relay_code": "forbidden", "status": 403 }));
+    // One installed kind refused by its own permission; the other still answers.
+    h.server.with(|s| s.package_installer = false);
+    let packages = h
+        .manager
+        .installed(&installed("package"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(packages.code, "PERMISSION_DENIED");
+    assert_eq!(packages.details, forbidden());
+    assert!(h.manager.installed(&installed("skill"), None).await.is_ok());
+    // A member without `observability.read`: the activity read is denied, connectors answer.
+    h.server.with(|s| s.activity_reader = false);
+    let denied = h.manager.activity(&activity(), None).await.unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(denied.details, forbidden());
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+    // A member without `integrations.manage`: every connectors read is denied.
+    h.server.with(|s| {
+        s.activity_reader = true;
+        s.connectors_manager = false;
+    });
+    for refused in [
+        h.manager.connectors("ws_acme", None).await,
+        h.manager.connector(&connector(FAKE_CONNECTOR), None).await,
+        h.manager.installed(&installed("skill"), None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(refused.details, forbidden());
+    }
+    assert!(h.manager.activity(&activity(), None).await.is_ok());
+
+    // Only the connectors group switched off: its reads answer `client_unavailable`, while
+    // the activity read and the other groups of the same sign-in keep answering.
+    let off = || Some(json!({ "relay_code": "client_unavailable", "status": 404 }));
+    h.server.with(|s| {
+        s.connectors_manager = true;
+        s.connectors_group_on = false;
+    });
+    for refused in [
+        h.manager.connectors("ws_acme", None).await,
+        h.manager.connector(&connector(FAKE_CONNECTOR), None).await,
+        h.manager.installed(&installed("skill"), None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "NOT_IMPLEMENTED");
+        assert_eq!(refused.details, off());
+    }
+    assert!(h.manager.activity(&activity(), None).await.is_ok());
+    // Only the activity group switched off.
+    h.server.with(|s| {
+        s.connectors_group_on = true;
+        s.activity_group_on = false;
+    });
+    let refused = h.manager.activity(&activity(), None).await.unwrap_err();
+    assert_eq!(refused.code, "NOT_IMPLEMENTED");
+    assert_eq!(refused.details, off());
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+}
+
+const RECONNECT_KEY: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+fn reconnect(id: &str, key: &str) -> ConnectorReconnectRequest {
+    ConnectorReconnectRequest {
+        workspace_id: "ws_acme".into(),
+        connector_id: id.into(),
+        idempotency_key: key.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_sends_one_keyed_empty_body_and_answers_the_checked_console_link() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap();
+    let uuid = &FAKE_CONNECTOR["mcp_".len()..];
+    let link = format!(
+        "https://127.0.0.1:{}/workspaces/ws_acme/mcp/{uuid}?tab=credentials",
+        h.server.port
+    );
+    // Only the two fields, built again.
+    assert_eq!(
+        answer,
+        json!({ "handoff_url": link, "expires_at": "2026-12-13T05:10:00.000Z" })
+    );
+    let route = format!("/api/client/v1/workspaces/ws_acme/connectors/{FAKE_CONNECTOR}/reconnect");
+    assert_eq!(
+        h.server.with(|s| s.reconnects.clone()),
+        vec![(route.clone(), Some(RECONNECT_KEY.into()), "{}".into())]
+    );
+
+    // A refused token sends it once more, with a fresh token and the same key.
+    h.server.with(|s| {
+        s.reconnects.clear();
+        s.expire_access_tokens();
+    });
+    let refreshes = h.server.with(|s| s.refresh_calls);
+    h.manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap();
+    assert_eq!(h.server.with(|s| s.refresh_calls), refreshes + 1);
+    assert_eq!(
+        h.server.with(|s| s.reconnects.clone()),
+        vec![(route, Some(RECONNECT_KEY.into()), "{}".into())]
+    );
+
+    // A value outside the shape never leaves the host: the id and the key are never trimmed.
+    let before = h.server.with(|s| s.calls.len());
+    let reconnect_path = format!("{FAKE_CONNECTOR}/reconnect");
+    let spaced = format!(" {FAKE_CONNECTOR}");
+    let bom = format!("{FAKE_CONNECTOR}\u{FEFF}");
+    for bad in [
+        reconnect("", RECONNECT_KEY),
+        reconnect(uuid, RECONNECT_KEY),
+        reconnect(&reconnect_path, RECONNECT_KEY),
+        reconnect(&spaced, RECONNECT_KEY),
+        reconnect(&bom, RECONNECT_KEY),
+        reconnect("../agents", RECONNECT_KEY),
+        reconnect(FAKE_CONNECTOR, ""),
+        reconnect(FAKE_CONNECTOR, "retry-1"),
+        reconnect(FAKE_CONNECTOR, &format!(" {RECONNECT_KEY}")),
+        reconnect(FAKE_CONNECTOR, &format!("{RECONNECT_KEY}\u{FEFF}")),
+        ConnectorReconnectRequest {
+            workspace_id: "../x".into(),
+            ..reconnect(FAKE_CONNECTOR, RECONNECT_KEY)
+        },
+    ] {
+        assert_eq!(
+            code(h.manager.connector_reconnect(&bad).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_link_off_the_signed_in_server_is_refused_and_never_passed_on() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let uuid = &FAKE_CONNECTOR["mcp_".len()..];
+    let port = h.server.port;
+    for link in [
+        format!("http://127.0.0.1:{port}/workspaces/ws_acme/mcp/{uuid}"),
+        format!("https://evil.example/workspaces/ws_acme/mcp/{uuid}"),
+        format!(
+            "https://127.0.0.1:{}/workspaces/ws_acme/mcp/{uuid}",
+            port + 1
+        ),
+        format!("https://127.0.0.1/workspaces/ws_acme/mcp/{uuid}"),
+        format!("https://user@127.0.0.1:{port}/workspaces/ws_acme/mcp/{uuid}"),
+        "javascript:alert(1)".to_string(),
+        "/workspaces/ws_acme".to_string(),
+    ] {
+        h.server.with(|s| s.reconnect_link = Some(link.clone()));
+        let refused = h
+            .manager
+            .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "UNAVAILABLE", "{link}");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "handoff_refused" })),
+            "{link}"
+        );
+    }
+}
+
+#[test]
+fn a_reconnect_answer_is_passed_on_only_with_a_link_on_the_servers_https_origin() {
+    let server = Issuer::parse("https://dewee.acme.example").unwrap();
+    let link = "https://dewee.acme.example/workspaces/ws_1/mcp/x?tab=credentials";
+    let at = "2026-12-13T05:10:00.000Z";
+    let ok = reconnect_handoff(
+        &server,
+        &json!({ "handoff_url": link, "expires_at": at, "extra": "dropped" }),
+        None,
+    );
+    assert_eq!(ok, Some(json!({ "handoff_url": link, "expires_at": at })));
+    // The default port written out is the same origin.
+    let explicit = "https://dewee.acme.example:443/workspaces/ws_1";
+    assert!(reconnect_handoff(
+        &server,
+        &json!({ "handoff_url": explicit, "expires_at": at }),
+        None
+    )
+    .is_some());
+    for (handoff, expires) in [
+        (
+            json!("https://dewee.acme.example.evil.example/x"),
+            json!(at),
+        ),
+        (json!("https://acme.example/x"), json!(at)),
+        (json!("https://dewee.acme.example:8443/x"), json!(at)),
+        (json!("http://dewee.acme.example/x"), json!(at)),
+        (json!("https://a:b@dewee.acme.example/x"), json!(at)),
+        (json!("not a url"), json!(at)),
+        (json!(null), json!(at)),
+        (json!(link), json!("")),
+        (json!(link), json!(5)),
+        (json!(link), json!("2026\n12")),
+        (json!(link), json!("\u{85}")),
+        (json!(link), json!("a".repeat(65))),
+    ] {
+        let answer = json!({ "handoff_url": handoff, "expires_at": expires });
+        assert_eq!(reconnect_handoff(&server, &answer, None), None, "{answer}");
+    }
+    assert_eq!(
+        reconnect_handoff(&server, &json!({ "handoff_url": link }), None),
+        None
+    );
+    // 64 UTF-16 code units, as the web Worker counts them: 32 astral characters fit, 33 do not.
+    let fits = json!({ "handoff_url": link, "expires_at": "😀".repeat(32) });
+    assert!(reconnect_handoff(&server, &fits, None).is_some());
+    let over = json!({ "handoff_url": link, "expires_at": "😀".repeat(33) });
+    assert_eq!(reconnect_handoff(&server, &over, None), None);
+}
+
+#[test]
+fn a_reconnect_answer_is_passed_on_with_a_link_on_the_console_origin_the_server_advertises() {
+    let server = Issuer::parse("https://dewee.acme.example").unwrap();
+    let console = "https://console.acme.example";
+    let meta = json!({ "contract_version": "2026-12-03", "console_origin": console });
+    let at = "2026-12-13T05:10:00.000Z";
+    let answer = |link: &str| json!({ "handoff_url": link, "expires_at": at });
+    let on_server = "https://dewee.acme.example/workspaces/ws_1/mcp/x?tab=credentials";
+    let on_console = "https://console.acme.example/workspaces/ws_1/mcp/x?tab=credentials";
+
+    // Allowed on the same origin, whatever the server check says.
+    for meta in [None, Some(&meta), Some(&json!({ "console_origin": null }))] {
+        assert_eq!(
+            reconnect_handoff(&server, &answer(on_server), meta),
+            Some(answer(on_server)),
+            "{meta:?}"
+        );
+    }
+    // Allowed exactly on the advertised console origin.
+    assert_eq!(
+        reconnect_handoff(&server, &answer(on_console), Some(&meta)),
+        Some(answer(on_console))
+    );
+    assert!(reconnect_handoff(
+        &server,
+        &answer("https://console.acme.example:443/x"),
+        Some(&meta)
+    )
+    .is_some());
+    // Refused on any other origin, with user info, or over http.
+    for link in [
+        "https://evil.example/x",
+        "https://console.acme.example.evil.example/x",
+        "https://acme.example/x",
+        "https://console.acme.example:8443/x",
+        "https://a:b@console.acme.example/x",
+        "https://a@console.acme.example/x",
+        "http://console.acme.example/x",
+        "http://dewee.acme.example/x",
+    ] {
+        assert_eq!(
+            reconnect_handoff(&server, &answer(link), Some(&meta)),
+            None,
+            "{link}"
+        );
+    }
+    // An old server without the field, or one that sends it null or malformed, keeps the old
+    // rule: the sign-in origin only.
+    for meta in [
+        json!({}),
+        json!({ "contract_version": "2026-12-03" }),
+        json!({ "console_origin": null }),
+        json!({ "console_origin": 5 }),
+        json!({ "console_origin": "" }),
+        json!({ "console_origin": "console.acme.example" }),
+        json!({ "console_origin": "http://console.acme.example" }),
+        json!({ "console_origin": "https://console.acme.example/" }),
+        json!({ "console_origin": "https://console.acme.example/app" }),
+        json!({ "console_origin": "https://console.acme.example?x=1" }),
+        json!({ "console_origin": "https://console.acme.example#x" }),
+        json!({ "console_origin": "https://a:b@console.acme.example" }),
+        json!({ "console_origin": "https://console.acme.example:443" }),
+        json!({ "console_origin": "https://Console.Acme.Example" }),
+        json!([console]),
+        json!(console),
+    ] {
+        assert_eq!(console_origin_of(&meta), None, "{meta}");
+        assert_eq!(
+            reconnect_handoff(&server, &answer(on_console), Some(&meta)),
+            None,
+            "{meta}"
+        );
+        assert!(
+            reconnect_handoff(&server, &answer(on_server), Some(&meta)).is_some(),
+            "{meta}"
+        );
+    }
+    assert_eq!(console_origin_of(&meta).as_deref(), Some(console));
+    // An internationalized host is advertised in its ASCII (punycode) form, as the web Worker
+    // reads it.
+    let idn = json!({ "console_origin": "https://xn--bcher-kva.example" });
+    assert!(reconnect_handoff(&server, &answer("https://bücher.example/x"), Some(&idn)).is_some());
+    assert_eq!(
+        console_origin_of(&json!({ "console_origin": "https://bücher.example" })),
+        None
+    );
+
+    // The server check is read only for a well-formed link off the sign-in origin.
+    assert!(needs_console_origin(&server, &answer(on_console)));
+    assert!(needs_console_origin(
+        &server,
+        &answer("https://evil.example/x")
+    ));
+    for answer in [
+        answer(on_server),
+        answer("http://console.acme.example/x"),
+        answer("https://a@console.acme.example/x"),
+        answer("javascript:alert(1)"),
+        answer("not a url"),
+        json!({ "handoff_url": on_console, "expires_at": "" }),
+        json!({ "handoff_url": on_console }),
+        json!(null),
+    ] {
+        assert!(!needs_console_origin(&server, &answer), "{answer}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_link_off_the_sign_in_origin_is_checked_against_the_servers_console_origin() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let console = "https://console.acme.example";
+    let link = format!("{console}/workspaces/ws_acme/mcp/x?tab=credentials");
+    h.server.with(|s| s.reconnect_link = Some(link.clone()));
+
+    // An old server: no server check (404), one without the field, or a page. Refused as a link
+    // off the server, after one write and one check.
+    for (meta, page) in [
+        (None, None),
+        (Some(json!({ "contract_version": "2026-12-03" })), None),
+        (Some(json!({ "console_origin": null })), None),
+        (Some(json!({ "console_origin": console })), Some(200)),
+    ] {
+        h.server.with(|s| {
+            s.meta = meta.clone();
+            s.meta_page = page;
+            s.meta_reads.clear();
+            s.reconnects.clear();
+        });
+        let refused = h
+            .manager
+            .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "UNAVAILABLE", "{meta:?} {page:?}");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "handoff_refused" })),
+            "{meta:?} {page:?}"
+        );
+        assert_eq!(h.server.with(|s| s.reconnects.len()), 1);
+        assert_eq!(h.server.with(|s| s.meta_reads.len()), 1);
+    }
+
+    // A server check without a usable answer (a server failure): nothing opened, the outcome
+    // unknown, after one write.
+    h.server.with(|s| {
+        s.meta = Some(json!({ "console_origin": console }));
+        s.meta_page = Some(502);
+        s.reconnects.clear();
+    });
+    let unknown = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code, "INTERNAL");
+    assert_eq!(h.server.with(|s| s.reconnects.len()), 1);
+
+    // A link no console origin could pass (http) never reads the server check.
+    h.server.with(|s| {
+        s.meta_page = None;
+        s.meta_reads.clear();
+        s.reconnect_link = Some("http://console.acme.example/x".into());
+    });
+    assert!(h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .is_err());
+    assert!(h.server.with(|s| s.meta_reads.is_empty()));
+
+    // The advertised console origin: passed on, the server check read with no token.
+    h.server.with(|s| s.reconnect_link = Some(link.clone()));
+    h.server.with(|s| {
+        s.meta = Some(json!({ "console_origin": console }));
+        s.meta_reads.clear();
+        s.reconnects.clear();
+    });
+    let answer = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap();
+    assert_eq!(
+        answer,
+        json!({ "handoff_url": link, "expires_at": "2026-12-13T05:10:00.000Z" })
+    );
+    assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    assert_eq!(h.server.with(|s| s.reconnects.len()), 1);
+
+    // A link on the sign-in origin never reads the server check.
+    h.server.with(|s| {
+        s.reconnect_link = None;
+        s.meta_reads.clear();
+    });
+    h.manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap();
+    assert!(h.server.with(|s| s.meta_reads.is_empty()));
+}
+
+#[test]
+fn a_reconnect_request_with_an_unknown_or_missing_field_is_refused_by_its_argument_check() {
+    let parse = |v: Value| serde_json::from_value::<ConnectorReconnectRequest>(v);
+    let known = json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "idempotencyKey": RECONNECT_KEY });
+    assert!(parse(known).is_ok());
+    for bad in [
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR }),
+        json!({ "workspaceId": "ws_acme", "idempotencyKey": RECONNECT_KEY }),
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "idempotencyKey": RECONNECT_KEY, "body": {} }),
+        json!({ "workspaceId": "ws_acme", "connectorId": FAKE_CONNECTOR, "idempotencyKey": 5 }),
+    ] {
+        assert!(parse(bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_keeps_the_servers_refusals_and_is_never_sent_again_by_the_host() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A member who may manage integrations but is not an owner or admin.
+    h.server.with(|s| s.reconnect_admin = false);
+    let denied = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    // A channel has nothing to reconnect here; another id names no connector.
+    h.server.with(|s| s.reconnect_admin = true);
+    let channel = h
+        .manager
+        .connector_reconnect(&reconnect(
+            "channel_00000000-0000-4000-8000-000000000000",
+            RECONNECT_KEY,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(channel.code, "INVALID_REQUEST");
+    let missing = h
+        .manager
+        .connector_reconnect(&reconnect(
+            "mcp_00000000-0000-4000-8000-000000000000",
+            RECONNECT_KEY,
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    // The group switched off.
+    h.server.with(|s| s.connectors_group_on = false);
+    let off = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    // A rate limit carries its wait, and the host does not send it again.
+    h.server.with(|s| {
+        s.connectors_group_on = true;
+        s.rate_limited = true;
+    });
+    let calls = h.server.with(|s| s.calls.len());
+    let limited = h
+        .manager
+        .connector_reconnect(&reconnect(FAKE_CONNECTOR, RECONNECT_KEY))
+        .await
+        .unwrap_err();
+    assert_eq!(limited.code, "RATE_LIMITED");
+    assert_eq!(limited.retry_after_ms, Some(7000));
+    assert_eq!(h.server.with(|s| s.calls.len()), calls + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_activity_and_connectors_scopes_keeps_everything_else() {
+    // Both groups are off where the person signs in, so the server drops both scopes;
+    // turning them on later does not add them to that sign-in.
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| {
+        s.activity_on = false;
+        s.connectors_on = false;
+    });
+    h.sign_in().await;
+    h.server.with(|s| {
+        s.activity_on = true;
+        s.connectors_on = true;
+    });
+    for refused in [
+        h.manager.activity(&activity(), None).await,
+        h.manager.connectors("ws_acme", None).await,
+        h.manager.connector(&connector(FAKE_CONNECTOR), None).await,
+        h.manager.installed(&installed("package"), None).await,
+    ] {
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code, "PERMISSION_DENIED");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "scope_required", "status": 403 }))
+        );
+    }
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    let documents = h
+        .manager
+        .knowledge_documents(&documents(None, None, None), None)
+        .await
+        .unwrap();
+    assert_eq!(documents["documents"][0]["id"], json!(FAKE_DOCUMENT));
+}
+
+fn trace(id: &str) -> TraceRequest {
+    TraceRequest {
+        workspace_id: "ws_acme".into(),
+        trace_id: id.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trace_read_names_one_trace_by_its_uuid_and_nothing_else() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let detail = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap();
+    assert_eq!(detail["trace"]["id"], json!(FAKE_TRACE));
+    assert_eq!(
+        detail["trace"]["spans"][0]["hook"]["decision"],
+        json!("allow")
+    );
+    // Any case is a valid id and goes out as given; the server reads it in lower case.
+    let upper = FAKE_TRACE.to_uppercase();
+    assert!(h.manager.trace(&trace(&upper), None).await.is_ok());
+    let base = "/api/client/v1/workspaces/ws_acme/traces";
+    assert_eq!(
+        h.server.with(|s| s.inventory_reads.clone()),
+        vec![format!("{base}/{FAKE_TRACE}"), format!("{base}/{upper}")]
+    );
+
+    // A value outside the server's shape never leaves the host. Nothing is trimmed, so
+    // whitespace of any kind around the id, and a byte-order mark, are refused as the web
+    // relay refuses them.
+    let before = h.server.with(|s| s.calls.len());
+    let spaced = [
+        format!(" {FAKE_TRACE}"),
+        format!("{FAKE_TRACE} "),
+        format!("\u{3000}{FAKE_TRACE}"),
+        format!("\u{FEFF}{FAKE_TRACE}"),
+        format!("{FAKE_TRACE}\n"),
+        format!("{FAKE_TRACE}x"),
+        format!("{FAKE_TRACE}/spans"),
+        format!("tr_{FAKE_TRACE}"),
+        format!("../{FAKE_TRACE}"),
+        FAKE_TRACE.replacen('-', "%2D", 1),
+    ];
+    let mut bad: Vec<&str> = vec!["", "not-a-uuid", "../agents"];
+    bad.extend(spaced.iter().map(String::as_str));
+    for bad in bad {
+        assert_eq!(
+            code(h.manager.trace(&trace(bad), None).await),
+            "INVALID_REQUEST",
+            "{bad:?}"
+        );
+    }
+    let elsewhere = TraceRequest {
+        workspace_id: "../x".into(),
+        ..trace(FAKE_TRACE)
+    };
+    assert_eq!(
+        code(h.manager.trace(&elsewhere, None).await),
+        "INVALID_REQUEST"
+    );
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[test]
+fn a_trace_request_with_an_unknown_or_missing_field_is_refused_by_its_argument_check() {
+    let known = json!({ "workspaceId": "ws_acme", "traceId": FAKE_TRACE });
+    assert!(serde_json::from_value::<TraceRequest>(known).is_ok());
+    for refused in [
+        json!({ "workspaceId": "ws_acme" }),
+        json!({ "workspaceId": "ws_acme", "traceId": FAKE_TRACE, "spans": true }),
+        json!({ "workspaceId": "ws_acme", "traceId": 5 }),
+    ] {
+        assert!(
+            serde_json::from_value::<TraceRequest>(refused.clone()).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trace_read_keeps_the_servers_refusals() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A trace that does not exist or is not this member's: `not_found`, as the server says.
+    let missing = h
+        .manager
+        .trace(&trace("00000000-0000-4000-8000-000000000000"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "NOT_FOUND");
+    assert_eq!(
+        missing.details,
+        Some(json!({ "relay_code": "not_found", "status": 404 }))
+    );
+    // A member who may read the feed but not open traces: the trace read is denied alone.
+    h.server.with(|s| s.trace_reader = false);
+    let denied = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(
+        denied.details,
+        Some(json!({ "relay_code": "forbidden", "status": 403 }))
+    );
+    assert!(h.manager.activity(&activity(), None).await.is_ok());
+    // Only the activity group switched off: the trace read answers `client_unavailable`,
+    // while the other groups of the same sign-in keep answering.
+    h.server.with(|s| {
+        s.trace_reader = true;
+        s.activity_group_on = false;
+    });
+    let off = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap_err();
+    assert_eq!(off.code, "NOT_IMPLEMENTED");
+    assert_eq!(
+        off.details,
+        Some(json!({ "relay_code": "client_unavailable", "status": 404 }))
+    );
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+    let agents = h.manager.agents("ws_acme", None).await.unwrap();
+    assert_eq!(agents["agents"][0]["key"], json!("super-agent"));
+    assert!(h.manager.usage_quota("ws_acme", None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_without_the_activity_scope_cannot_open_a_trace() {
+    let h = Harness::new(Browser::Approve).await;
+    h.server.with(|s| s.activity_on = false);
+    h.sign_in().await;
+    h.server.with(|s| s.activity_on = true);
+    let refused = h.manager.trace(&trace(FAKE_TRACE), None).await.unwrap_err();
+    assert_eq!(refused.code, "PERMISSION_DENIED");
+    assert_eq!(
+        refused.details,
+        Some(json!({ "relay_code": "scope_required", "status": 403 }))
+    );
+    assert!(h.manager.connectors("ws_acme", None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_run_status_read_names_one_session_by_its_encoded_key() {
     let h = Harness::new(Browser::Approve).await;
     h.sign_in().await;
@@ -1063,7 +2731,21 @@ async fn send_history_and_stop_take_a_session_key_under_the_same_rule_as_the_sta
         cursor: None,
         limit: None,
     };
-    assert!(h.manager.history(&history, None).await.is_ok());
+    let read = h.manager.history(&history, None).await.unwrap();
+    // No signed file token reaches the WebView; everything else is as the server wrote it.
+    assert!(!read.to_string().contains("ft="), "{read}");
+    assert_eq!(
+        read["messages"][0]["content"],
+        "[r](/v1/files/app/u1/r.txt?dl=1)"
+    );
+    assert_eq!(
+        read["messages"][0]["media_refs"][0]["path"],
+        "/v1/files/app/u1/r.txt"
+    );
+    assert_eq!(
+        read["messages"][0]["media_refs"][0]["size"],
+        9_007_199_254_740_993u64
+    );
     let stop = AbortRequest {
         workspace_id: "ws_acme".into(),
         session_key: long,
@@ -2232,6 +3914,7 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         message: "busy".to_string(),
         retry_after_seconds: None,
         reason: None,
+        owner_can_reconnect: false,
     };
     for side_effect in [false, true] {
         assert_ne!(map_api_error(&answered, side_effect).details, marked);
@@ -2246,6 +3929,7 @@ fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
         message: "This file type is not allowed.".to_string(),
         retry_after_seconds: None,
         reason: reason.map(str::to_owned),
+        owner_can_reconnect: false,
     };
     let mapped = map_api_error(&refused(Some("content_mismatch")), true);
     assert_eq!(mapped.code, "INVALID_REQUEST");
@@ -2523,9 +4207,13 @@ async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(h.opened.lock().unwrap().len(), 1, "the browser opened");
+    // The preflight, then the server check that decides whether the search scope is asked for.
     assert_eq!(
         server.requests(),
-        vec!["GET /api/client/v1/me HTTP/1.1".to_string()]
+        vec![
+            "GET /api/client/v1/me HTTP/1.1".to_string(),
+            "GET /api/client/v1/meta HTTP/1.1".to_string()
+        ]
     );
     begun.abort();
 }
@@ -2895,3 +4583,365 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
     assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
 }
+
+const DECISION_KEY: &str = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";
+const WORK_UUID: &str = "5d0c2a9e-7b1f-4e3a-8c6d-0f9e8d7c6b5a";
+
+fn decision(id: &str, kind: &str, reason: Option<&str>) -> ApprovalDecisionRequest {
+    ApprovalDecisionRequest {
+        workspace_id: "ws_acme".into(),
+        approval_id: id.into(),
+        decision: kind.into(),
+        command_hash: Some("sha256:a".into()),
+        approval_type: None,
+        reason: reason.map(str::to_owned),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+/// A decision on a workflow approval, which the server serves without a command or hash.
+fn workflow_decision(
+    kind: &str,
+    approval_type: &str,
+    reason: Option<&str>,
+) -> ApprovalDecisionRequest {
+    ApprovalDecisionRequest {
+        command_hash: None,
+        approval_type: Some(approval_type.into()),
+        ..decision("wfnode:run-1:approve_step:1", kind, reason)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_work_reads_name_one_route_each_and_refuse_values_outside_the_shape() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let ws = |scope: &str| ApprovalsRequest {
+        workspace_id: "ws_acme".into(),
+        scope: scope.into(),
+        status: None,
+    };
+    let list = h.manager.approvals(&ws("workspace"), None).await.unwrap();
+    assert_eq!(list["approvals"][0]["external_id"], json!("exec-1"));
+    h.manager.work_tasks("ws_acme", None).await.unwrap();
+    let task = WorkTaskRequest {
+        workspace_id: "ws_acme".into(),
+        task_id: WORK_UUID.into(),
+    };
+    h.manager.work_task(&task, None).await.unwrap();
+    h.manager.teams("ws_acme", None).await.unwrap();
+    let team_tasks = TeamTasksRequest {
+        workspace_id: "ws_acme".into(),
+        team_id: WORK_UUID.into(),
+    };
+    h.manager.team_tasks(&team_tasks, None).await.unwrap();
+    let team_task = TeamTaskRequest {
+        workspace_id: "ws_acme".into(),
+        team_id: WORK_UUID.into(),
+        task_id: WORK_UUID.into(),
+    };
+    h.manager.team_task(&team_task, None).await.unwrap();
+    let timeline = RunTimelineRequest {
+        workspace_id: "ws_acme".into(),
+        run_id: "run-1".into(),
+        limit: Some(200),
+    };
+    h.manager.run_timeline(&timeline, None).await.unwrap();
+    let base = "/api/client/v1/workspaces/ws_acme";
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![
+            format!("{base}/approvals?scope=workspace&status=pending&limit=100"),
+            format!("{base}/tasks?mine=true&limit=100"),
+            format!("{base}/tasks/{WORK_UUID}"),
+            format!("{base}/teams"),
+            format!("{base}/teams/{WORK_UUID}/tasks?filter=all&limit=100"),
+            format!("{base}/teams/{WORK_UUID}/tasks/{WORK_UUID}"),
+            format!("{base}/runs/run-1/timeline?limit=200"),
+        ]
+    );
+
+    // A value outside the server's shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    assert_eq!(
+        code(h.manager.approvals(&ws("all"), None).await),
+        "INVALID_REQUEST"
+    );
+    for id in ["abc", "../teams", &format!(" {WORK_UUID}")] {
+        let bad = WorkTaskRequest {
+            workspace_id: "ws_acme".into(),
+            task_id: id.into(),
+        };
+        assert_eq!(
+            code(h.manager.work_task(&bad, None).await),
+            "INVALID_REQUEST",
+            "{id:?}"
+        );
+    }
+    for (run, limit) in [
+        ("..", None),
+        ("a/b", None),
+        ("run-1", Some(0)),
+        ("run-1", Some(500)),
+    ] {
+        let bad = RunTimelineRequest {
+            workspace_id: "ws_acme".into(),
+            run_id: run.into(),
+            limit,
+        };
+        assert_eq!(
+            code(h.manager.run_timeline(&bad, None).await),
+            "INVALID_REQUEST",
+            "{run:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decided_approvals_read_names_only_the_persons_own_and_an_unknown_status_never_leaves() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let read = |scope: &str, status: Option<&str>| ApprovalsRequest {
+        workspace_id: "ws_acme".into(),
+        scope: scope.into(),
+        status: status.map(str::to_owned),
+    };
+    // A decided status goes out as the person's own approvals only, at most 20, whatever scope
+    // was asked; the pending read keeps the scope it was given.
+    for (scope, status) in [
+        ("mine", "approved"),
+        ("workspace", "denied"),
+        ("mine", "expired"),
+        ("workspace", "pending"),
+    ] {
+        h.manager
+            .approvals(&read(scope, Some(status)), None)
+            .await
+            .unwrap();
+    }
+    let base = "/api/client/v1/workspaces/ws_acme/approvals";
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![
+            format!("{base}?scope=mine&status=approved&limit=20"),
+            format!("{base}?scope=mine&status=denied&limit=20"),
+            format!("{base}?scope=mine&status=expired&limit=20"),
+            format!("{base}?scope=workspace&status=pending&limit=100"),
+        ]
+    );
+
+    // A status outside the server's four is refused before anything is sent.
+    let before = h.server.with(|s| s.calls.len());
+    for status in ["all", "Approved", "", "approved&scope=workspace"] {
+        assert_eq!(
+            code(h.manager.approvals(&read("mine", Some(status)), None).await),
+            "INVALID_REQUEST",
+            "{status:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_may_not_decide_gets_the_servers_refusal_code_for_the_workspace_read() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server.with(|s| s.approvals_decider = false);
+    let read = ApprovalsRequest {
+        workspace_id: "ws_acme".into(),
+        scope: "workspace".into(),
+        status: None,
+    };
+    let refused = h.manager.approvals(&read, None).await.unwrap_err();
+    assert_eq!(refused.code, "PERMISSION_DENIED");
+    assert_eq!(
+        refused.details.as_ref().unwrap()["relay_code"],
+        json!("workspace_approvals_forbidden")
+    );
+    // A decision is refused the same way, sent once.
+    let denied = h
+        .manager
+        .approval_decide(&decision("exec-1", "approve", None))
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "PERMISSION_DENIED");
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_reason() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h
+        .manager
+        .approval_decide(&decision("exec-1", "deny", Some("  not now  ")))
+        .await
+        .unwrap();
+    assert_eq!(answer["approval"]["status"], json!("denied"));
+    let route = "/api/client/v1/workspaces/ws_acme/approvals/exec-1/deny".to_string();
+    let sent = h.server.with(|s| s.decisions.clone());
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, route);
+    assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+    let body: Value = serde_json::from_str(&sent[0].2).unwrap();
+    assert_eq!(
+        body,
+        json!({ "command_hash": "sha256:a", "reason": "not now" })
+    );
+
+    // Someone else decided first: the conflict keeps its reason code, and is not sent again.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.approval_conflict = Some("already_decided".into());
+    });
+    let conflict = h
+        .manager
+        .approval_decide(&decision("exec-1", "approve", None))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, "FAILED_PRECONDITION");
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("approval_conflict"));
+    assert_eq!(details["reason"], json!("already_decided"));
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+
+    // The workflow's reason for refusing this person's approve is passed on as its code.
+    for code in [
+        "requester_cannot_decide",
+        "draft_changed",
+        "optimizer_draft",
+        "invalid_scope",
+    ] {
+        h.server.with(|s| s.approval_conflict = Some(code.into()));
+        let refused = h
+            .manager
+            .approval_decide(&decision("exec-1", "approve", None))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "FAILED_PRECONDITION");
+        assert_eq!(refused.details.unwrap()["reason"], json!(code));
+    }
+
+    // A reason code the client does not know is dropped, never the server's text passed on.
+    h.server
+        .with(|s| s.approval_conflict = Some("Someone else did it".into()));
+    let unknown = h
+        .manager
+        .approval_decide(&decision("exec-1", "approve", None))
+        .await
+        .unwrap_err();
+    assert!(unknown.details.unwrap().get("reason").is_none());
+
+    // A value outside the shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        decision("exec-1", "deny", None),
+        decision("exec-1", "deny", Some("   ")),
+        decision("exec-1", "always", None),
+        decision("..", "approve", None),
+        decision("exec-1", "deny", Some("bad\u{0}")),
+        decision("exec-1", "deny", Some(&"x".repeat(1001))),
+        ApprovalDecisionRequest {
+            command_hash: Some(String::new()),
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            command_hash: Some("has space".into()),
+            ..decision("exec-1", "approve", None)
+        },
+        // No hash is taken only for a workflow approval: never for a command's.
+        ApprovalDecisionRequest {
+            command_hash: None,
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            command_hash: None,
+            approval_type: Some("exec_shell".into()),
+            ..decision("exec-1", "approve", None)
+        },
+        ApprovalDecisionRequest {
+            approval_type: Some("exec_shell".into()),
+            ..decision("exec-1", "approve", None)
+        },
+        workflow_decision("deny", "workflow_node", None),
+        ApprovalDecisionRequest {
+            idempotency_key: "retry-1".into(),
+            ..decision("exec-1", "approve", None)
+        },
+    ] {
+        let refused = h.manager.approval_decide(&bad).await.unwrap_err();
+        assert_eq!(refused.code, "INVALID_REQUEST", "{bad:?}");
+        // Refused here, so the app says nothing was sent rather than that the server refused it.
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_decision_is_sent_without_a_hash_or_its_type() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let route = |kind: &str| {
+        format!("/api/client/v1/workspaces/ws_acme/approvals/wfnode:run-1:approve_step:1/{kind}")
+    };
+    for (request, kind, body) in [
+        (
+            workflow_decision("approve", "workflow_node", None),
+            "approve",
+            json!({}),
+        ),
+        (
+            workflow_decision("deny", "workflow_node", Some("  wrong data  ")),
+            "deny",
+            json!({ "reason": "wrong data" }),
+        ),
+        (
+            workflow_decision("approve", "workflow_publish", Some("ok")),
+            "approve",
+            json!({ "reason": "ok" }),
+        ),
+    ] {
+        h.server.with(|s| s.decisions.clear());
+        // The server's answer is the server's: this host only shapes what it sends.
+        let _ = h.manager.approval_decide(&request).await;
+        let sent = h.server.with(|s| s.decisions.clone());
+        assert_eq!(sent.len(), 1, "{request:?}");
+        assert_eq!(sent[0].0, route(kind));
+        assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+        assert_eq!(serde_json::from_str::<Value>(&sent[0].2).unwrap(), body);
+    }
+
+    // A served hash is still sent as given, with the type checked and dropped.
+    h.server.with(|s| s.decisions.clear());
+    let hashed = ApprovalDecisionRequest {
+        command_hash: Some("sha256:wf".into()),
+        ..workflow_decision("approve", "workflow_node", None)
+    };
+    h.manager.approval_decide(&hashed).await.unwrap();
+    let sent = h.server.with(|s| s.decisions.clone());
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent[0].2).unwrap(),
+        json!({ "command_hash": "sha256:wf" })
+    );
+
+    // The server's own refusal of a body keeps no `not_sent` code.
+    h.server.with(|s| s.decisions.clear());
+    let refused = h
+        .manager
+        .approval_decide(&workflow_decision("approve", "workflow_node", None))
+        .await
+        .unwrap_err();
+    assert_ne!(
+        refused.details.and_then(|d| d.get("relay_code").cloned()),
+        Some(json!("not_sent"))
+    );
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+}
+
+#[path = "session_file_tests.rs"]
+mod file_open;

@@ -1,11 +1,11 @@
-import { type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
+import { APPROVAL_CONFLICT_REASONS, type ConnectionState, type ErrorKind, RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { readFailure, UnreadableReplyError } from "../../shared/read-failure";
 import { boardSize, buildBoard, COLUMNS, STATUS_VIEW, splitInboxTasks } from "./board";
 import { formatWhen } from "./format";
 import { stopOutcome } from "./hooks";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
-import { isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
+import { isActionableNow, isResolved, NATIVE_STATES, parseApprovalList, parseNativeTask, parseNativeTaskList } from "./parse";
 import { parseTeamList, parseTeamTask, parseTeamTaskList, parseTimeline, TEAM_STATUSES } from "./parse-team";
 import { buildRunView } from "./timeline";
 import { toDate, WireError } from "./wire";
@@ -36,10 +36,39 @@ describe("approval parsing", () => {
     expect(a?.summary).toBe("send quote");
   });
 
+  it("keeps why the workflow withholds approve only for a known code while approve is not allowed", () => {
+    const parse = (over: Record<string, unknown>) => parseApprovalList({ pending: [{ ...row, ...over }] })[0]!;
+    for (const reason of ["requester_cannot_decide", "draft_changed", "optimizer_draft", "invalid_scope"]) {
+      expect(parse({ approveAllowed: false, approveBlockedReason: reason })).toMatchObject({
+        canApprove: false,
+        approveBlockedReason: reason,
+      });
+    }
+    // A newer server's code, server text, or a reason sent with approve allowed: no reason is kept.
+    expect(parse({ approveAllowed: false, approveBlockedReason: "some_new_code" }).approveBlockedReason).toBeUndefined();
+    expect(parse({ approveAllowed: false, approveBlockedReason: "You asked for it." }).approveBlockedReason).toBeUndefined();
+    expect(parse({ approveAllowed: true, approveBlockedReason: "requester_cannot_decide" })).toMatchObject({ canApprove: true });
+    expect(parse({ approveAllowed: true, approveBlockedReason: "requester_cannot_decide" }).approveBlockedReason).toBeUndefined();
+    expect(parse({ approveAllowed: false }).approveBlockedReason).toBeUndefined();
+  });
+
   it("skips rows without an id and rejects a malformed envelope", () => {
     expect(parseApprovalList({ pending: [{ commandSummary: "x" }, null, row] })).toHaveLength(1);
     expect(() => parseApprovalList({ items: [] })).toThrow(WireError);
     expect(() => parseApprovalList(null)).toThrow(WireError);
+  });
+
+  it("can be decided only while not expired, not past its time and not refused by the server", () => {
+    const before = 1_700_000_000_000;
+    const parse = (over: Record<string, unknown>) => parseApprovalList({ pending: [{ ...row, ...over }] })[0]!;
+    expect(isActionableNow(parse({}), before)).toBe(true);
+    expect(parse({}).actionable).toBe(true);
+    expect(isActionableNow(parse({ actionable: true }), before)).toBe(true);
+    expect(isActionableNow(parse({ actionable: false }), before)).toBe(false);
+    expect(isActionableNow(parse({ expired: true }), before)).toBe(false);
+    expect(isActionableNow(parse({ status: "expired" }), before)).toBe(false);
+    expect(isActionableNow(parse({}), 1_700_000_600_000)).toBe(false);
+    expect(isActionableNow(parse({ expiresAt: undefined }), before)).toBe(true);
   });
 
   it("treats only resolved: true as a confirmed decision", () => {
@@ -159,6 +188,15 @@ describe("run timeline", () => {
     const cancelled = parseTimeline({ items: [{ id: "9", seq: 9, item_type: "run.status", status: "cancelled" }] });
     expect(buildRunView([...items, ...cancelled]).steps.filter((s) => s.state === "current")).toHaveLength(0);
     expect(buildRunView([...items, ...cancelled]).steps[1]?.state).toBe("stopped");
+  });
+
+  it("leaves open steps unknown, not in progress, when the run's end lies past the steps read", () => {
+    const view = buildRunView(items, true);
+    expect(view.run).toBe("unknown");
+    expect(view.steps.map((s) => s.state)).toEqual(["done", "unknown", "unknown"]);
+    // An end on the page still closes them, whatever lies past it.
+    const completed = parseTimeline({ items: [{ id: "9", seq: 9, item_type: "run.status", status: "completed" }] });
+    expect(buildRunView([...items, ...completed], true).steps.map((s) => s.state)).toEqual(["done", "done", "done"]);
   });
 
   it("marks failed tool results", () => {
@@ -295,6 +333,34 @@ describe("side-effect outcomes", () => {
     for (const code of ["SOMETHING_NEW", "ALREADY_EXISTS", "IDEMPOTENCY_IN_PROGRESS", "CHALLENGE_REQUIRED"]) {
       expect(outcome(rpc(code, true)).kind, code).toBe("unknown");
     }
+  });
+
+  it("maps every decision conflict reason a host passes on, and treats any other as a refusal, never stale", () => {
+    const conflict = (reason?: string, relayCode = "approval_conflict") =>
+      outcome(new RpcError({ code: "FAILED_PRECONDITION", message: "", details: reason ? { relayCode, reason } : { relayCode } }));
+    const expected: Record<string, SideEffectOutcome> = {
+      already_decided: { kind: "stale", reason: "decided" },
+      command_changed: { kind: "stale", reason: "changed" },
+      approve_not_allowed: { kind: "refused", reason: "invalid" },
+      idempotency_key_reused: { kind: "unknown" },
+      confirmation_not_applicable: { kind: "refused", reason: "invalid" },
+      approval_prior_outcome_unknown: { kind: "prior-unknown" },
+      not_accepted: { kind: "refused", reason: "not-accepted" },
+      expired: { kind: "stale", reason: "expired" },
+      approval_run_not_waiting: { kind: "stale", reason: "withdrawn" },
+      requester_cannot_decide: { kind: "refused", reason: "not-accepted", workflowReason: "requester_cannot_decide" },
+      draft_changed: { kind: "refused", reason: "not-accepted", workflowReason: "draft_changed" },
+      optimizer_draft: { kind: "refused", reason: "not-accepted", workflowReason: "optimizer_draft" },
+      invalid_scope: { kind: "refused", reason: "not-accepted", workflowReason: "invalid_scope" },
+    };
+    // A code added to the hosts' list must get its own mapping here, not fall to the generic refusal.
+    expect(new Set(Object.keys(expected))).toEqual(APPROVAL_CONFLICT_REASONS);
+    for (const [reason, want] of Object.entries(expected)) expect(conflict(reason), reason).toEqual(want);
+    // An older server sends no reason; a host drops a newer code it does not know.
+    expect(conflict()).toEqual({ kind: "refused", reason: "not-accepted" });
+    expect(conflict("publish_requester_cannot_decide")).toEqual({ kind: "refused", reason: "not-accepted" });
+    expect(conflict("draft_withdrawn_by_policy")).toEqual({ kind: "refused", reason: "not-accepted" });
+    expect(conflict(undefined, "approval_expired")).toEqual({ kind: "stale", reason: "expired" });
   });
 
   it("confirms a stop only when the server reports the task stopped", () => {

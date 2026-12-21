@@ -1,36 +1,89 @@
 /**
  * The web transport over the BFF relay. Only the client methods the first-party client
  * contract serves are mapped (agents, own sessions, history, send with streaming, stop,
- * and a chat file's upload);
+ * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
+ * screen's document list and detail reads and its search, the Audit log's activity read and the trace
+ * detail behind its rows, and the Connectors screen's connector list and installed
+ * inventory reads and its reconnect, and the workspace search);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
  */
 import {
   AGENT_KEY,
+  activityQuery,
+  activitySearch,
+  agentFileBaseName,
+  approvalDecisionOf,
+  approvalStatusOf,
   ClientError,
   type ClientMethod,
   type ConnectionState,
   chatErrorShape,
+  chatFileOpenBody,
+  chatFileOpenOf,
+  connectorReconnectOf,
+  DECIDED_APPROVALS_LIMIT,
+  dispositionFileName,
   Emitter,
+  FILE_OTHER_WORKSPACE,
   type HistoryPage,
+  installedKindOf,
+  isSourcesMethod,
+  knowledgeDocumentIdOf,
+  knowledgeDocumentsQuery,
+  knowledgeDocumentsSearch,
+  knowledgeSearchOf,
+  MAX_FILE_BYTES,
   type MediaRef,
+  mapActivityPage,
   mapAgents,
+  mapApprovalDecision,
+  mapApprovalList,
+  mapConnectorReconnect,
+  mapConnectors,
+  mapInstalled,
+  mapKnowledgeDocumentDetail,
+  mapKnowledgeDocumentsPage,
+  mapKnowledgeSearch,
+  mapNativeTaskList,
+  mapNativeTaskOne,
+  mapRunTimeline,
   mapSessionsPage,
+  mapTraceDetail,
+  mapUsageCaps,
+  mapWorkspaceSearch,
+  mapWorkTeams,
+  mapWorkTeamTask,
+  mapWorkTeamTasks,
   mediaOfParams,
   mediaWire,
+  NoAnswerError,
+  type OpenedFile,
   parseMediaRef,
   type RelayFrame,
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  readApprovalsAs,
+  readDecidedApprovals,
   readHistory,
+  readUsageSummary,
   relayPosition,
+  runTimelineOf,
   SESSIONS_PAGE,
+  servedFileType,
   sessionKeySegment,
+  sourcesCall,
   type Transport,
   takeFrame,
+  traceIdOf,
   uploadOfParams,
+  usageSummaryQuery,
+  WORK_LIST_LIMIT,
+  workspaceSearchOf,
+  workTaskIdOf,
+  workTeamIdOf,
 } from "@dewee/core";
 import type { BffClient } from "./bff-client";
 
@@ -122,6 +175,44 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<Rel
     }
   } finally {
     reader.releaseLock();
+  }
+}
+
+/** As the BFF's own refusal of a file declared too large (`file_too_large`). */
+const fileTooLarge = () =>
+  new RpcError({
+    code: "REQUEST_TOO_LARGE",
+    message: "This file is too large to open here.",
+    details: { relayCode: "file_too_large" },
+  });
+
+/**
+ * A file answer's bytes, counted as they arrive. The BFF passes on exactly `MAX_FILE_BYTES` of a
+ * file larger than that and then fails the download, as it never declares a file's length up
+ * front: a download that fails once that many bytes arrived is a file too large to open here,
+ * and one that fails earlier lost its connection. More bytes than the cap are never read.
+ */
+async function readFileBody(res: Response, signal: AbortSignal | undefined): Promise<Uint8Array<ArrayBuffer>[]> {
+  const parts: Uint8Array<ArrayBuffer>[] = [];
+  if (!res.body) return parts;
+  const reader = res.body.getReader();
+  let size = 0;
+  for (;;) {
+    let read: ReadableStreamReadResult<Uint8Array<ArrayBuffer>>;
+    try {
+      read = await reader.read();
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (size >= MAX_FILE_BYTES) throw fileTooLarge();
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+    }
+    if (read.done) return parts;
+    size += read.value.byteLength;
+    if (size > MAX_FILE_BYTES) {
+      void reader.cancel().catch(() => {});
+      throw fileTooLarge();
+    }
+    parts.push(read.value);
   }
 }
 
@@ -243,6 +334,137 @@ export class BffTransport implements Transport {
         if (!segment) throw invalid("A conversation is required.");
         return (await this.client.json("GET", `${await this.workspacePath(fresh)}/sessions/${segment}/status`, undefined, signal)) as T;
       }
+      // The Usage screen: the chosen period's usage (this month unless the screen sends a range),
+      // and its limits from the spend caps (an owner or admin read; anyone else gets the server's
+      // refusal, which the screen explains). The period is checked before the workspace is read.
+      case "usage.summary": {
+        const query = new URLSearchParams({ ...usageSummaryQuery(raw) }).toString();
+        const ws = await this.workspacePath(fresh);
+        // The agent list only labels rows, under its own bound (`readUsageSummary`).
+        return (await readUsageSummary(
+          () => this.client.json("GET", `${ws}/usage?${query}`, undefined, signal),
+          (labels) => this.client.json("GET", `${ws}/agents`, undefined, labels),
+          signal,
+        )) as T;
+      }
+      case "quota.usage":
+        return mapUsageCaps(await this.client.json("GET", `${await this.workspacePath(fresh)}/usage/caps`, undefined, signal)) as T;
+      // The Knowledge screen: one page of documents, and one document with its (masked) text.
+      // Params are checked before the workspace is read, as the relay would refuse them.
+      case "knowledge.documents.list": {
+        const query = knowledgeDocumentsSearch(knowledgeDocumentsQuery(raw));
+        const path = `${await this.workspacePath(fresh)}/knowledge/documents?${query}`;
+        return mapKnowledgeDocumentsPage(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "knowledge.documents.get": {
+        const id = encodeURIComponent(knowledgeDocumentIdOf(raw));
+        const path = `${await this.workspacePath(fresh)}/knowledge/documents/${id}`;
+        return mapKnowledgeDocumentDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The Knowledge search: a read the relay takes as a POST, with the CSRF header of every
+      // POST and the caller's signal. The body is checked first, as the relay would refuse it,
+      // and it is sent once: a failed search is never sent again from here.
+      case "knowledge.documents.search": {
+        const body = knowledgeSearchOf(raw);
+        const path = `${await this.workspacePath(fresh)}/knowledge/search`;
+        return mapKnowledgeSearch(await this.client.json("POST", path, body, signal)) as T;
+      }
+      // The workspace search: a read the relay takes as a POST, with the CSRF header of every POST
+      // and the caller's signal. The body is checked first, as the relay would refuse it, and it is
+      // sent once: each search spends the person's search budget, so a failed one is never sent
+      // again from here.
+      case "search.query": {
+        const body = workspaceSearchOf(raw);
+        const path = `${await this.workspacePath(fresh)}/search`;
+        return mapWorkspaceSearch(await this.client.json("POST", path, body, signal)) as T;
+      }
+      // The Audit log: one page of the activity feed under an outcome filter.
+      case "activity.list": {
+        const query = activitySearch(activityQuery(raw));
+        const path = `${await this.workspacePath(fresh)}/activity?${query}`;
+        return mapActivityPage(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The Connectors screen: the connector list, and the installed skills or packages.
+      case "connectors.list":
+        return mapConnectors(await this.client.json("GET", `${await this.workspacePath(fresh)}/connectors`, undefined, signal)) as T;
+      // Reconnecting one connector: a side effect, so it takes no signal (once sent it cannot be
+      // withdrawn) and goes with the CSRF header of every POST. The key is the person's one
+      // action's, sent again only on that action's Try again; nothing here sends it again.
+      case "connectors.reconnect": {
+        const { connectorId, idempotencyKey } = connectorReconnectOf(raw);
+        const path = `${await this.workspacePath()}/connectors/${encodeURIComponent(connectorId)}/reconnect`;
+        return mapConnectorReconnect(await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      case "installed.list": {
+        const kind = installedKindOf(raw);
+        const path = `${await this.workspacePath(fresh)}/installed?kind=${kind}`;
+        return mapInstalled(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The trace behind an Audit log row; the id is checked before anything is sent.
+      case "activity.trace.get": {
+        const id = traceIdOf(raw);
+        const path = `${await this.workspacePath(fresh)}/traces/${id}`;
+        return mapTraceDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The work group. Approvals are read as this person may see them (`readApprovalsAs`): the
+      // workspace's pending approvals for a decider, otherwise the ones they asked for, read only.
+      case "exec.approval.list": {
+        const ws = await this.workspacePath(fresh);
+        const read = (scope: string) =>
+          this.client.json("GET", `${ws}/approvals?scope=${scope}&status=pending&limit=${WORK_LIST_LIMIT}`, undefined, signal);
+        return (await readApprovalsAs(read, mapApprovalList)) as T;
+      }
+      // This person's own approvals that are no longer waiting: always `scope=mine`, never the
+      // workspace's, so a decider never reads another person's outcome or reason here. The pending
+      // read (requests that ran out of time) is a full page, as the desktop host reads it.
+      case "exec.approval.decided": {
+        const ws = await this.workspacePath(fresh);
+        const read = (status: string) =>
+          this.client.json(
+            "GET",
+            `${ws}/approvals?scope=mine&status=${approvalStatusOf(status)}&limit=${status === "pending" ? WORK_LIST_LIMIT : DECIDED_APPROVALS_LIMIT}`,
+            undefined,
+            signal,
+          );
+        return (await readDecidedApprovals(read)) as T;
+      }
+      // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
+      // POST, under the key of the person's one confirmed action.
+      case "exec.approval.approve":
+      case "exec.approval.deny": {
+        const kind = method === "exec.approval.approve" ? "approve" : "deny";
+        const { approvalId, body, idempotencyKey } = approvalDecisionOf(kind, raw);
+        const path = `${await this.workspacePath()}/approvals/${encodeURIComponent(approvalId)}/${kind}`;
+        return mapApprovalDecision(kind, await this.client.json("POST", path, body, undefined, { idempotencyKey })) as T;
+      }
+      case "native_task.list": {
+        const path = `${await this.workspacePath(fresh)}/tasks?mine=true&limit=${WORK_LIST_LIMIT}`;
+        return mapNativeTaskList(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "native_task.get": {
+        const path = `${await this.workspacePath(fresh)}/tasks/${workTaskIdOf(raw)}`;
+        return mapNativeTaskOne(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "teams.list":
+        return mapWorkTeams(await this.client.json("GET", `${await this.workspacePath(fresh)}/teams`, undefined, signal)) as T;
+      case "teams.tasks.list": {
+        const team = workTeamIdOf(raw);
+        const path = `${await this.workspacePath(fresh)}/teams/${team}/tasks?filter=all&limit=${WORK_LIST_LIMIT}`;
+        return mapWorkTeamTasks(await this.client.json("GET", path, undefined, signal), team) as T;
+      }
+      case "teams.tasks.get": {
+        const team = workTeamIdOf(raw);
+        const path = `${await this.workspacePath(fresh)}/teams/${team}/tasks/${workTaskIdOf(raw)}`;
+        return mapWorkTeamTask(await this.client.json("GET", path, undefined, signal), team) as T;
+      }
+      case "run.timeline.get": {
+        const { runId, limit } = runTimelineOf(raw);
+        const query = limit ? `?limit=${limit}` : "";
+        const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
+        return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      case "chat.file.open":
+        return (await this.openFile(raw, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {
@@ -252,6 +474,13 @@ export class BffTransport implements Transport {
         return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
       }
       default:
+        if (isSourcesMethod(method)) {
+          // The shared rules build the relay path from checked parts; the BFF checks them again.
+          const call = sourcesCall(method, raw);
+          if (call.method === "GET")
+            return (await this.client.json("GET", `${await this.workspacePath(fresh)}/${call.path}`, undefined, signal)) as T;
+          return (await this.client.json(call.method, `${await this.workspacePath()}/${call.path}`, call.body)) as T;
+        }
         throw new ClientError("not-on-web", { code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
     }
   }
@@ -267,6 +496,29 @@ export class BffTransport implements Transport {
     return readHistory({ before: p.before, since: p.since }, (cursor, limit) =>
       this.client.json("POST", path, { session_key: sessionKey, cursor, limit }, signal),
     );
+  }
+
+  /**
+   * Opens a file an agent linked in this person's conversation: posts the conversation and the
+   * path as written, and resolves with the file's bytes, the safe name to save it under and the
+   * type the BFF served it as (passive, or `application/octet-stream`). Only in the workspace the
+   * click happened in: after a switch the open is refused, never sent to the new workspace.
+   * Nothing is cached; every open asks the server again.
+   */
+  private async openFile(raw: unknown, signal: AbortSignal | undefined): Promise<OpenedFile> {
+    const params = chatFileOpenOf(raw);
+    if (this.source.workspaceId() !== params.workspaceId)
+      throw new ClientError("incomplete-request", {
+        code: "INVALID_REQUEST",
+        message: "This file belongs to another workspace.",
+        details: { relayCode: FILE_OTHER_WORKSPACE },
+      });
+    const path = `${await this.workspacePath()}/chat/files/open`;
+    const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
+    const parts = await readFileBody(res, signal);
+    const mimeType = servedFileType(res.headers.get("content-type"));
+    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
+    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
   }
 
   /**

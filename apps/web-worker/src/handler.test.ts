@@ -36,6 +36,10 @@ async function signIn(h: Harness, returnTo = "/chat"): Promise<{ session: string
 
 /** The account the fake issuer signs in by default. */
 const ACCOUNT = "u_1";
+/** A Knowledge Base document id (a UUID). */
+const DOC = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+/** A connector id: an MCP server's UUID under its kind. */
+const MCP = `mcp_${DOC}`;
 
 const postJson = (path: string, body: unknown, c: { session: string; csrf: string }, headers: Record<string, string> = {}) =>
   req(path, {
@@ -307,6 +311,26 @@ describe("session endpoint and capability", () => {
     await expectNoSecrets(res);
   });
 
+  it("says who runs the issuer: Dewee Cloud on Dewee's own domain, else a self-hosted server", async () => {
+    for (const [issuer, kind] of [
+      ["https://app.dewee.sh", "cloud"],
+      ["https://dewee.sh", "cloud"],
+      ["https://staging.app.dewee.sh", "cloud"],
+      [ISSUER, "self-hosted"],
+      ["https://dewee.acme.example", "self-hosted"],
+      // Only a host under the domain is Dewee's: a look-alike name is not.
+      ["https://notdewee.sh", "self-hosted"],
+      ["https://dewee.sh.acme.example", "self-hosted"],
+    ] as const) {
+      const h = createHarness({ ...VARS, DEWEE_ISSUER: issuer });
+      const body = (await (await handle(req("/bff/session"), h.deps)).json()) as { issuer: string; issuerKind: string };
+      expect([issuer, body.issuer, body.issuerKind]).toEqual([issuer, issuer, kind]);
+    }
+    const off = createHarness({ ...VARS, DEWEE_CHAT_SIGN_IN_ENABLED: "0" });
+    const body = (await (await handle(req("/bff/session"), off.deps)).json()) as { issuerKind: unknown };
+    expect(body.issuerKind).toBeNull();
+  });
+
   it("refuses a cross-site read", async () => {
     const res = await handle(req("/bff/session", { headers: { "sec-fetch-site": "cross-site" } }), createHarness().deps);
     expect(res.status).toBe(403);
@@ -323,7 +347,7 @@ describe("sign-in", () => {
     expect(target.searchParams.get("client_id")).toBe("dewee-chat-web");
     expect(target.searchParams.get("redirect_uri")).toBe(`${APP}/bff/auth/callback`);
     expect(target.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(target.searchParams.get("scope")).toBe("workspaces chat");
+    expect(target.searchParams.get("scope")).toBe("workspaces chat work usage knowledge activity connectors");
     expect(target.searchParams.get("state")).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(target.searchParams.has("client_secret")).toBe(false);
     const login = setCookies(res).find((c) => c.startsWith(`${LOGIN_COOKIE}=`))!;
@@ -331,6 +355,28 @@ describe("sign-in", () => {
     expect(login).toContain("Secure");
     expect(login).toContain("SameSite=Lax");
     expect(login).toContain("Path=/");
+  });
+
+  it.each([
+    ["knows workspace search, switched on", () => Response.json({ supports: { workspace_search: true } }), true],
+    ["knows workspace search, switched off", () => Response.json({ supports: { workspace_search: false } }), true],
+    ["an older server without it", () => Response.json({ contract_version: "2026-12-15", supports: { chat_files: true } }), false],
+    ["no server check (404)", () => new Response("Not Found", { status: 404 }), false],
+    ["a failing server check", () => new Response("down", { status: 503 }), false],
+  ])("asks for the search scope only from a server whose check knows it: %s", async (_label, meta, asked) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", meta);
+    const res = await handle(req("/bff/auth/login"), h.deps);
+    expect(res.status).toBe(302);
+    const scope = new URL(res.headers.get("location")!).searchParams.get("scope");
+    expect(scope).toBe(
+      asked
+        ? "workspaces chat work usage knowledge activity connectors search"
+        : "workspaces chat work usage knowledge activity connectors",
+    );
+    const check = h.upstream.callsTo("/api/client/v1/meta");
+    expect(check).toHaveLength(1);
+    expect(check[0]?.headers.get("authorization")).toBeNull();
   });
 
   it("refuses a sign-in started from another site", async () => {
@@ -836,6 +882,8 @@ describe("the account a state-changing request acts for", () => {
     ["history", "/bff/api/workspaces/ws_1/chat/history", { session_key: "k", limit: 50 }],
     ["stream", "/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi", session_key: "k" }],
     ["abort", "/bff/api/workspaces/ws_1/chat/abort", { session_key: "k" }],
+    ["knowledge search", "/bff/api/workspaces/ws_1/knowledge/search", { query: "returns" }],
+    ["workspace search", "/bff/api/workspaces/ws_1/search", { q: "returns" }],
     ["logout", "/bff/auth/logout", {}],
   ];
 
@@ -852,6 +900,8 @@ describe("the account a state-changing request acts for", () => {
           : Response.json({ ok: true }),
       );
     }
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/knowledge/search", () => Response.json({ results: [] }));
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/search", () => Response.json({ sections: [] }));
     const a = await signIn(h);
     expect((await handle(postJson("/bff/auth/logout", {}, a), h.deps)).status).toBe(200);
     h.upstream.routes.set("GET /api/client/v1/me", () =>
@@ -914,6 +964,15 @@ describe("the account a state-changing request acts for", () => {
     "/bff/api/workspaces/ws_1/sessions",
     "/bff/api/workspaces/ws_1/capabilities",
     "/bff/api/workspaces/ws_1/sessions/k/status",
+    "/bff/api/workspaces/ws_1/usage",
+    "/bff/api/workspaces/ws_1/usage/caps",
+    "/bff/api/workspaces/ws_1/knowledge/documents",
+    `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`,
+    "/bff/api/workspaces/ws_1/activity",
+    "/bff/api/workspaces/ws_1/connectors",
+    `/bff/api/workspaces/ws_1/connectors/${MCP}`,
+    "/bff/api/workspaces/ws_1/installed?kind=skill",
+    `/bff/api/workspaces/ws_1/traces/${DOC}`,
   ];
   const read = (path: string, session: string, named?: string) =>
     req(path, { headers: named === undefined ? {} : { [ACCOUNT_HEADER]: named }, cookies: { [SESSION_COOKIE]: session } });
@@ -934,6 +993,15 @@ describe("the account a state-changing request acts for", () => {
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions", () => Response.json({ sessions: [] }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/capabilities", () => Response.json({ features: {} }));
     h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/sessions/k/status", () => Response.json({ running: false, run_id: null }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage", () => Response.json({ total_cost: 0 }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage/caps", () => Response.json({ policies: [], utilization: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/knowledge/documents", () => Response.json({ documents: [] }));
+    h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/knowledge/documents/${DOC}`, () => Response.json({ document: { id: DOC } }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/activity", () => Response.json({ rows: [] }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/connectors", () => Response.json({ connectors: [] }));
+    h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/connectors/${MCP}`, () => Response.json({ connector: {} }));
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/installed", () => Response.json({ items: [] }));
+    h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/traces/${DOC}`, () => Response.json({ trace: { id: DOC, spans: [] } }));
     for (const named of [B, undefined]) {
       const res = await handle(read(path, b.session, named), h.deps);
       expect(res.status).toBe(200);
@@ -1067,6 +1135,153 @@ describe("relay allowlist", () => {
     ["POST", "/bff/api/workspaces/ws_1/capabilities", 405],
     ["GET", "/bff/api/workspaces/ws_1/capabilities?group=chat", 400],
     ["GET", "/bff/api/workspaces/ws_1/capabilities/chat", 404],
+    ["POST", "/bff/api/workspaces/ws_1/usage", 405],
+    ["PUT", "/bff/api/workspaces/ws_1/usage/caps", 405],
+    ["POST", "/bff/api/workspaces/ws_1/usage/quota", 405],
+    ["GET", "/bff/api/workspaces/ws_1/usage?period=this-month", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=2026-12-01&from=2026-11-01", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=yesterday", 400],
+    ["GET", `/bff/api/workspaces/ws_1/usage?to=2${"0".repeat(40)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00:00:00+07:00", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?group_by=tenant", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?group_by=Agent", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage?agent_id=a_b", 400],
+    ["GET", `/bff/api/workspaces/ws_1/usage?agent_id=${"a".repeat(65)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage/quota?fresh=1", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage/caps?agent_id=a", 400],
+    ["GET", "/bff/api/workspaces/ws_1/usage/caps/p1", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage/series", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage%2Fcaps", 404],
+    ["GET", "/bff/api/workspaces/ws_1/usage/", 404],
+    // The knowledge group: GET reads only, each query key once and in the upstream's shape.
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/documents", 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
+    ["PUT", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/entities", 405],
+    // The search is the group's one POST; no other method and no query is carried on it, and
+    // nothing under it is a route. (Its body checks are in their own test below.)
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/search", 405],
+    ["PUT", "/bff/api/workspaces/ws_1/knowledge/search", 405],
+    ["DELETE", "/bff/api/workspaces/ws_1/knowledge/search", 405],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search?query=returns", 400],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search/", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search/documents", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/search%2Fx", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge/entities/search", 404],
+    ["POST", "/bff/api/workspaces/ws_1/knowledge", 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge", 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/", 404],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}/content`, 404],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?scope=shared", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?filter=private", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?filter=Shared", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?filter=shared&filter=team", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=0", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=101", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=-1", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?limit=1e2", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?cursor=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents?cursor=abc%3D", 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents?cursor=${"a".repeat(129)}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}?fresh=1`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/not-a-uuid", 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}x`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/..%2Fentities", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/documents/%E0%A4%A", 400],
+    // Decoded once: a doubly encoded id is not a UUID.
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/documents/${encodeURIComponent(encodeURIComponent(`${DOC}/`))}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?query=a&query=b", 400],
+    ["GET", `/bff/api/workspaces/ws_1/knowledge/entities?query=${"a".repeat(201)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?limit=501", 400],
+    ["GET", "/bff/api/workspaces/ws_1/knowledge/entities?type=person", 400],
+    // The activity group: one GET read, each query key once, non-empty and in the upstream's shape.
+    ["POST", "/bff/api/workspaces/ws_1/activity", 405],
+    ["DELETE", "/bff/api/workspaces/ws_1/activity", 405],
+    ["GET", "/bff/api/workspaces/ws_1/activity/export", 404],
+    ["GET", `/bff/api/workspaces/ws_1/activity/traces/${DOC}`, 404],
+    // One trace: a GET read of a UUID with no query; nothing under it and no list is carried.
+    ["POST", `/bff/api/workspaces/ws_1/traces/${DOC}`, 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/traces/${DOC}`, 405],
+    ["GET", "/bff/api/workspaces/ws_1/traces", 404],
+    ["GET", "/bff/api/workspaces/ws_1/traces/", 404],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}/spans`, 404],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}?fresh=1`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/traces/not-a-uuid", 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}x`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/tr_${DOC}`, 400],
+    // Never trimmed: an id with a space, an ideographic space, a byte-order mark or a newline around it.
+    ["GET", `/bff/api/workspaces/ws_1/traces/%20${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}%20`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/%E3%80%80${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/%EF%BB%BF${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/traces/${DOC}%0A`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/traces/..%2Factivity", 400],
+    ["GET", "/bff/api/workspaces/ws_1/traces/%E0%A4%A", 400],
+    // Decoded once: a doubly encoded id is not a trace id.
+    ["GET", `/bff/api/workspaces/ws_1/traces/${encodeURIComponent(encodeURIComponent(`${DOC}/`))}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?view=breakdown", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=allowed", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=Denied", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?outcome=failed&outcome=denied", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=yesterday", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:61:00Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:00:01Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?to=2026-12-01T24:00:00.5Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T00:00:00", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-02&to=2026-12-01", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?from=2026-12-01T10:00:00Z&to=2026-12-01T09:59:59Z", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=%20%20%20", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=%E3%80%80%20", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=%EF%BB%BF", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=%20%EF%BB%BF%E3%80%80", 400],
+    ["GET", `/bff/api/workspaces/ws_1/activity?actor=${"a".repeat(129)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?actor=a%0Ab", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?action=email%20send", 400],
+    ["GET", `/bff/api/workspaces/ws_1/activity?action=${"a".repeat(129)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?cursor=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?cursor=abc%3D", 400],
+    ["GET", `/bff/api/workspaces/ws_1/activity?cursor=${"a".repeat(201)}`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?limit=0", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?limit=101", 400],
+    ["GET", "/bff/api/workspaces/ws_1/activity?limit=0100", 400],
+    // The connectors group: GET reads, and the reconnect as its one POST (its key, body and
+    // answer checks are in their own tests below). Nothing else under a connector is a route.
+    ["POST", "/bff/api/workspaces/ws_1/connectors", 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/connectors/${MCP}`, 405],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}`, 405],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 405],
+    ["PUT", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 405],
+    ["DELETE", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 405],
+    // No Idempotency-Key.
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`, 400],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect/`, 404],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect/x`, 404],
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}/authorize`, 404],
+    // One segment under `connectors` is a connector's read, which takes GET only.
+    ["POST", `/bff/api/workspaces/ws_1/connectors/${MCP}%2Freconnect`, 405],
+    ["POST", "/bff/api/workspaces/ws_1/connectors/reconnect", 405],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}/tools`, 404],
+    ["GET", "/bff/api/workspaces/ws_1/connectors/", 404],
+    ["GET", "/bff/api/workspaces/ws_1/connectors?kind=mcp", 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}?fresh=1`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/skill_${DOC}`, 400],
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${MCP}x`, 400],
+    ["GET", "/bff/api/workspaces/ws_1/connectors/..%2Fagents", 400],
+    ["GET", "/bff/api/workspaces/ws_1/connectors/%E0%A4%A", 400],
+    // Decoded once: a doubly encoded id is not a connector id.
+    ["GET", `/bff/api/workspaces/ws_1/connectors/${encodeURIComponent(encodeURIComponent(`${MCP}/`))}`, 400],
+    ["POST", "/bff/api/workspaces/ws_1/installed?kind=skill", 405],
+    ["GET", "/bff/api/workspaces/ws_1/installed", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=plugin", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=Skill", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=skill&kind=package", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed?kind=skill&limit=10", 400],
+    ["GET", "/bff/api/workspaces/ws_1/installed/skill", 404],
   ])("refuses %s %s with %i before any upstream call", async (method, path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -1098,6 +1313,876 @@ describe("relay allowlist", () => {
     expect((await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).status).toBe(200);
     expect(h.upstream.callsTo(upstream)).toHaveLength(2);
     for (const call of h.upstream.callsTo(upstream)) expect(call.method).toBe("GET");
+  });
+
+  it("reads usage with only the allowed query keys, built again, as a GET", async () => {
+    const h = createHarness();
+    const usage = "/api/client/v1/workspaces/ws_1/usage";
+    h.upstream.routes.set(`GET ${usage}`, () => Response.json({ total_cost: 1.5, currency: "USD" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(
+      "/bff/api/workspaces/ws_1/usage?from=2026-12-01T00:00:00%2B07:00&to=2026-12-12&group_by=agent&agent_id=0b6f6a4e-1c1f",
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ total_cost: 1.5, currency: "USD" });
+    expect((await get("/bff/api/workspaces/ws_1/usage")).status).toBe(200);
+    const calls = h.upstream.callsTo(usage);
+    expect(calls.map((call) => call.path)).toEqual([
+      `${usage}?from=2026-12-01T00%3A00%3A00%2B07%3A00&to=2026-12-12&group_by=agent&agent_id=0b6f6a4e-1c1f`,
+      usage,
+    ]);
+    for (const call of calls) expect(call.method).toBe("GET");
+  });
+
+  it("signs in when the usage scope is withheld, and relays the usage routes' scope_required as sent", async () => {
+    const h = createHarness();
+    // The upstream leaves `usage` out while its group is off: fewer scopes, never an error.
+    const issue = h.upstream.routes.get("POST /api/client/v1/auth/exchange")!;
+    h.upstream.routes.set("POST /api/client/v1/auth/exchange", async (call) => {
+      const body = (await (await issue(call)).json()) as Record<string, unknown>;
+      return Response.json({ ...body, scope: "workspaces chat" });
+    });
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/usage", () =>
+      Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
+    );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const usage = await get("/bff/api/workspaces/ws_1/usage");
+    expect(usage.status).toBe(403);
+    expect(((await usage.json()) as { error: { code: string } }).error.code).toBe("scope_required");
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(200);
+  });
+
+  it.each(["quota", "caps"])("reads usage/%s as a GET without a query", async (tail) => {
+    const h = createHarness();
+    const upstream = `/api/client/v1/workspaces/ws_1/usage/${tail}`;
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ policies: [], utilization: [] }));
+    const c = await signIn(h);
+    const res = await handle(req(`/bff/api/workspaces/ws_1/usage/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.callsTo(upstream).map((call) => [call.method, call.path])).toEqual([["GET", upstream]]);
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [403, "scope_required"],
+    [404, "client_unavailable"],
+  ])("relays a usage route's %i %s as the server's own answer", async (status, relay) => {
+    const h = createHarness();
+    for (const tail of ["usage", "usage/quota", "usage/caps"])
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: relay, message: "No." } }, { status }),
+      );
+    const c = await signIn(h);
+    for (const tail of ["usage", "usage/quota", "usage/caps"]) {
+      const res = await handle(req(`/bff/api/workspaces/ws_1/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status, tail).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+    }
+  });
+
+  it("reads the document list with only the allowed query keys, built again, as a GET", async () => {
+    const h = createHarness();
+    const documents = "/api/client/v1/workspaces/ws_1/knowledge/documents";
+    h.upstream.routes.set(`GET ${documents}`, () => Response.json({ documents: [], next_cursor: "eyJwIjoyfQ" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get("/bff/api/workspaces/ws_1/knowledge/documents?filter=team&limit=25&cursor=eyJwIjoyLCJsIjoyNX0");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ documents: [], next_cursor: "eyJwIjoyfQ" });
+    expect((await get("/bff/api/workspaces/ws_1/knowledge/documents")).status).toBe(200);
+    // An empty filter is the upstream's "every document", and is passed on as such.
+    expect((await get("/bff/api/workspaces/ws_1/knowledge/documents?filter=&limit=100")).status).toBe(200);
+    const calls = h.upstream.callsTo(documents);
+    expect(calls.map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${documents}?filter=team&limit=25&cursor=eyJwIjoyLCJsIjoyNX0`],
+      ["GET", documents],
+      ["GET", `${documents}?filter=&limit=100`],
+    ]);
+  });
+
+  it("reads one document under its id, decoded once and encoded again as one path segment", async () => {
+    const h = createHarness();
+    const upstream = `/api/client/v1/workspaces/ws_1/knowledge/documents/${DOC}`;
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ document: { id: DOC, content: "" } }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(`/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ document: { id: DOC, content: "" } });
+    // The same id with a percent-encoded hyphen names the same document.
+    expect((await get(`/bff/api/workspaces/ws_1/knowledge/documents/${DOC.replace("-", "%2D")}`)).status).toBe(200);
+    expect(h.upstream.callsTo(upstream).map((call) => [call.method, call.path])).toEqual([
+      ["GET", upstream],
+      ["GET", upstream],
+    ]);
+  });
+
+  it("reads one trace under its id, decoded once and encoded again as one path segment, in any case", async () => {
+    const h = createHarness();
+    const base = "/api/client/v1/workspaces/ws_1/traces";
+    const trace = { trace: { id: DOC, name: "Run", status: "completed", spans: [] } };
+    h.upstream.routes.set(`GET ${base}/${DOC}`, () => Response.json(trace));
+    h.upstream.routes.set(`GET ${base}/${DOC.toUpperCase()}`, () => Response.json(trace));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get(`/bff/api/workspaces/ws_1/traces/${DOC}`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(trace);
+    // The same id with a percent-encoded hyphen names the same trace; an upper-case id goes out as given.
+    expect((await get(`/bff/api/workspaces/ws_1/traces/${DOC.replace("-", "%2D")}`)).status).toBe(200);
+    expect((await get(`/bff/api/workspaces/ws_1/traces/${DOC.toUpperCase()}`)).status).toBe(200);
+    expect(h.upstream.calls.filter((call) => call.path.startsWith(base)).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${base}/${DOC}`],
+      ["GET", `${base}/${DOC}`],
+      ["GET", `${base}/${DOC.toUpperCase()}`],
+    ]);
+  });
+
+  it("reads knowledge graph entities with only the allowed query keys, as a GET", async () => {
+    const h = createHarness();
+    const entities = "/api/client/v1/workspaces/ws_1/knowledge/entities";
+    h.upstream.routes.set(`GET ${entities}`, () => Response.json({ entities: [] }));
+    const c = await signIn(h);
+    const res = await handle(
+      req("/bff/api/workspaces/ws_1/knowledge/entities?query=Lan%20B%C3%ACnh&limit=500", { cookies: { [SESSION_COOKIE]: c.session } }),
+      h.deps,
+    );
+    expect(res.status).toBe(200);
+    expect(h.upstream.callsTo(entities).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${entities}?query=Lan+B%C3%ACnh&limit=500`],
+    ]);
+  });
+
+  describe("knowledge search (the one POST read of the knowledge group)", () => {
+    const SEARCH = "/bff/api/workspaces/ws_1/knowledge/search";
+    const UPSTREAM = "/api/client/v1/workspaces/ws_1/knowledge/search";
+    const hit = { document: { id: DOC, title: "Return policy", scope: "shared" }, score: 0.82 };
+
+    async function searching() {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json({ results: [hit] }));
+      const c = await signIn(h);
+      return { h, c, before: h.upstream.calls.length };
+    }
+    /** A search POST with the page's headers and `raw` as the body's exact text. */
+    const post = (c: { session: string; csrf: string }, raw: string, headers: Record<string, string> = {}) =>
+      req(SEARCH, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+        body: raw,
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+
+    it("forwards a checked body, built again with the query trimmed, as one POST with no query string", async () => {
+      const { h, c } = await searching();
+      const res = await handle(post(c, JSON.stringify({ query: "  return policy　", limit: 50 })), h.deps);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ results: [hit] });
+      // Absent `limit` stays absent: the upstream's default applies.
+      expect((await handle(post(c, JSON.stringify({ query: "Lan Bình" })), h.deps)).status).toBe(200);
+      // U+0085 is not ECMAScript whitespace: a query made of it is a query, on every host.
+      expect((await handle(post(c, JSON.stringify({ query: "\u0085" })), h.deps)).status).toBe(200);
+      // Exactly 500 code points once trimmed, astral characters counted once each.
+      const longest = ` ${"😀".repeat(500)} `;
+      expect((await handle(post(c, JSON.stringify({ query: longest, limit: 1 })), h.deps)).status).toBe(200);
+      const calls = h.upstream.callsTo(UPSTREAM);
+      expect(calls.map((call) => [call.method, call.path, call.headers.get("content-type")])).toEqual([
+        ["POST", UPSTREAM, "application/json"],
+        ["POST", UPSTREAM, "application/json"],
+        ["POST", UPSTREAM, "application/json"],
+        ["POST", UPSTREAM, "application/json"],
+      ]);
+      expect(calls.map((call) => call.body)).toEqual([
+        { query: "return policy", limit: 50 },
+        { query: "Lan Bình" },
+        { query: "\u0085" },
+        { query: "😀".repeat(500), limit: 1 },
+      ]);
+    });
+
+    it.each([
+      ["not an object", "[]"],
+      ["a string", '"returns"'],
+      ["null", "null"],
+      ["not JSON", "{query:"],
+      ["an empty object", "{}"],
+      ["an unknown key", JSON.stringify({ query: "a", filter: "shared" })],
+      ["an unknown key beside a valid body", JSON.stringify({ query: "a", limit: 5, cursor: "x" })],
+      ["a null query", JSON.stringify({ query: null })],
+      ["a number query", JSON.stringify({ query: 5 })],
+      ["an empty query", JSON.stringify({ query: "" })],
+      ["a whitespace-only query", JSON.stringify({ query: " \t\n　 " })],
+      ["a query of byte-order marks", JSON.stringify({ query: "﻿﻿" })],
+      ["a query of line and paragraph separators", JSON.stringify({ query: "  " })],
+      ["501 code points once trimmed", JSON.stringify({ query: "😀".repeat(501) })],
+      ["a lone surrogate", '{"query":"a\\ud800"}'],
+      ["a null limit", JSON.stringify({ query: "a", limit: null })],
+      ["a limit of 0", JSON.stringify({ query: "a", limit: 0 })],
+      ["a limit of 51", JSON.stringify({ query: "a", limit: 51 })],
+      ["a fractional limit", JSON.stringify({ query: "a", limit: 2.5 })],
+      ["a string limit", JSON.stringify({ query: "a", limit: "20" })],
+    ])("refuses %s with 400 before any upstream call", async (_what, raw) => {
+      const { h, c, before } = await searching();
+      const res = await handle(post(c, raw), h.deps);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("invalid_request");
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("caps the body at the upstream's 8 KiB, whatever length is declared, and takes JSON only", async () => {
+      const { h, c, before } = await searching();
+      // The query fits once trimmed; the padding takes the body past 8 KiB.
+      const padded = JSON.stringify({ query: `${" ".repeat(8 * 1024)}a` });
+      const over = await handle(post(c, padded), h.deps);
+      expect(over.status).toBe(413);
+      // The largest body that fits is taken: 8192 bytes exactly.
+      const fits = JSON.stringify({ query: `${" ".repeat(8 * 1024 - 13)}a` });
+      expect(new TextEncoder().encode(fits).byteLength).toBe(8 * 1024);
+      const declaredSmall = await handle(post(c, padded, { "content-length": "20" }), h.deps);
+      expect(declaredSmall.status).toBe(413);
+      const declaredLarge = await handle(post(c, JSON.stringify({ query: "a" }), { "content-length": "9000" }), h.deps);
+      expect(declaredLarge.status).toBe(413);
+      const form = await handle(post(c, "query=a", { "content-type": "application/x-www-form-urlencoded" }), h.deps);
+      expect(form.status).toBe(415);
+      expect(h.upstream.calls.length).toBe(before);
+      expect((await handle(post(c, fits), h.deps)).status).toBe(200);
+      expect(h.upstream.callsTo(UPSTREAM).map((call) => call.body)).toEqual([{ query: "a" }]);
+    });
+
+    it("refuses a query string beside a valid body: the query travels in the body only", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ query: "returns" });
+      for (const query of ["?query=returns", "?limit=5", "?fresh=1"]) {
+        const asked = post(c, body);
+        const res = await handle(new Request(`${asked.url}${query}`, asked), h.deps);
+        expect(res.status, query).toBe(400);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("keeps the origin, CSRF and account checks of every POST", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ query: "returns" });
+      const refused: Record<string, string>[] = [
+        { origin: "https://evil.example" },
+        { [CSRF_HEADER]: "forged" },
+        { "sec-fetch-site": "cross-site" },
+      ];
+      for (const headers of refused) {
+        const res = await handle(post(c, body, headers), h.deps);
+        expect(res.status, JSON.stringify(headers)).toBe(403);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("csrf_failed");
+      }
+      const missing = post(c, body);
+      missing.headers.delete(CSRF_HEADER);
+      expect((await handle(missing, h.deps)).status).toBe(403);
+      const other = await handle(post(c, body, { [ACCOUNT_HEADER]: "u_2" }), h.deps);
+      expect(other.status).toBe(409);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      [403, "forbidden"],
+      [403, "scope_required"],
+      [404, "client_unavailable"],
+      [404, "not_found"],
+      [400, "invalid_request"],
+    ])("relays the search's %i %s as the server's own answer", async (status, relay) => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json({ error: { code: relay, message: "No." } }, { status }));
+      const res = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+
+    it("relays a rate limit with its wait, and sends a failed search once only", async () => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () =>
+        Response.json({ error: { code: "rate_limited", message: "Slow down." } }, { status: 429, headers: { "retry-after": "42" } }),
+      );
+      const limited = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("retry-after")).toBe("42");
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => new Response("down", { status: 503 }));
+      const down = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(down.status).toBe(503);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(2);
+    });
+
+    it("sends the search again only after a 401, once, under the refreshed token", async () => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, (call) =>
+        call.headers.get("authorization") === "Bearer dfa_access_1"
+          ? Response.json({ error: { code: "token_expired", message: "Expired" } }, { status: 401 })
+          : Response.json({ results: [] }),
+      );
+      const res = await handle(post(c, JSON.stringify({ query: "returns" })), h.deps);
+      expect(res.status).toBe(200);
+      expect(h.upstream.callsTo(UPSTREAM).map((call) => call.body)).toEqual([{ query: "returns" }, { query: "returns" }]);
+      expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+    });
+  });
+
+  describe("workspace search (a POST read across knowledge, tasks, team tasks and agents)", () => {
+    const SEARCH = "/bff/api/workspaces/ws_1/search";
+    const UPSTREAM = "/api/client/v1/workspaces/ws_1/search";
+    const answer = {
+      sections: [
+        {
+          scope: "tasks",
+          status: "ok",
+          total: 1,
+          total_capped: false,
+          results: [{ id: "t1", kind: "task", title: [{ text: "Báo giá", match: true }], updated_at: "2026-12-15T08:00:00Z" }],
+        },
+      ],
+    };
+
+    async function searching() {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json(answer));
+      const c = await signIn(h);
+      return { h, c, before: h.upstream.calls.length };
+    }
+    const post = (c: { session: string; csrf: string }, raw: string, headers: Record<string, string> = {}) =>
+      req(SEARCH, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+        body: raw,
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+
+    it("forwards a checked body, built again (q normalized and trimmed, scopes in order), as one POST", async () => {
+      const { h, c } = await searching();
+      const res = await handle(
+        post(c, JSON.stringify({ q: `  ${"Đà Nẵng".normalize("NFD")}\u3000`, scopes: ["agents", "tasks"], limit: 5 })),
+        h.deps,
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual(answer);
+      expect((await handle(post(c, JSON.stringify({ q: "bao gia", scopes: ["team_tasks"], cursor: "c1" })), h.deps)).status).toBe(200);
+      expect((await handle(post(c, JSON.stringify({ q: "ab" })), h.deps)).status).toBe(200);
+      const calls = h.upstream.callsTo(UPSTREAM);
+      expect(calls.map((call) => [call.method, call.path])).toEqual([
+        ["POST", UPSTREAM],
+        ["POST", UPSTREAM],
+        ["POST", UPSTREAM],
+      ]);
+      expect(calls.map((call) => call.body)).toEqual([
+        { q: "Đà Nẵng", scopes: ["tasks", "agents"], limit: 5 },
+        { q: "bao gia", scopes: ["team_tasks"], cursor: "c1" },
+        { q: "ab" },
+      ]);
+    });
+
+    it.each([
+      ["GET", 405],
+      ["PUT", 405],
+      ["DELETE", 405],
+    ])("answers %s with %i", async (method, status) => {
+      const { h, c, before } = await searching();
+      const asked = post(c, "");
+      const res = await handle(new Request(asked.url, { method, headers: asked.headers }), h.deps);
+      expect(res.status).toBe(status);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      ["not an object", "[]"],
+      ["null", "null"],
+      ["not JSON", "{q:"],
+      ["an empty object", "{}"],
+      ["an unknown key", JSON.stringify({ q: "ab", query: "ab" })],
+      ["a one-character query", JSON.stringify({ q: " a " })],
+      ["201 code points", JSON.stringify({ q: "😀".repeat(201) })],
+      ["a lone surrogate", '{"q":"ab\\ud800"}'],
+      ["an unknown scope", JSON.stringify({ q: "ab", scopes: ["messages"] })],
+      ["a repeated scope", JSON.stringify({ q: "ab", scopes: ["tasks", "tasks"] })],
+      ["no scopes", JSON.stringify({ q: "ab", scopes: [] })],
+      ["a null limit", JSON.stringify({ q: "ab", limit: null })],
+      ["a limit of 51", JSON.stringify({ q: "ab", limit: 51 })],
+      ["a cursor without one scope", JSON.stringify({ q: "ab", cursor: "c1" })],
+      ["a cursor with two scopes", JSON.stringify({ q: "ab", scopes: ["tasks", "agents"], cursor: "c1" })],
+      ["a cursor of 513 characters", JSON.stringify({ q: "ab", scopes: ["tasks"], cursor: "x".repeat(513) })],
+    ])("refuses %s with 400 before any upstream call", async (_what, raw) => {
+      const { h, c, before } = await searching();
+      const res = await handle(post(c, raw), h.deps);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("invalid_request");
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("refuses a query string and a body over 8 KiB, and keeps the origin and CSRF checks", async () => {
+      const { h, c, before } = await searching();
+      const body = JSON.stringify({ q: "ab" });
+      const asked = post(c, body);
+      expect((await handle(new Request(`${asked.url}?q=ab`, asked), h.deps)).status).toBe(400);
+      expect((await handle(post(c, JSON.stringify({ q: `${" ".repeat(8 * 1024)}ab` })), h.deps)).status).toBe(413);
+      const forged: Record<string, string>[] = [{ origin: "https://evil.example" }, { [CSRF_HEADER]: "forged" }];
+      for (const headers of forged) {
+        expect((await handle(post(c, body, headers), h.deps)).status, JSON.stringify(headers)).toBe(403);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      [403, "scope_required"],
+      [403, "forbidden"],
+      [404, "client_unavailable"],
+      [429, "rate_limited"],
+      [502, "upstream_unavailable"],
+    ])("relays the search's %i %s as the server's own answer, sent once", async (status, relay) => {
+      const { h, c } = await searching();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => Response.json({ error: { code: relay, message: "No." } }, { status }));
+      const res = await handle(post(c, JSON.stringify({ q: "ab" })), h.deps);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+  });
+
+  describe("connector reconnect (the one POST of the connectors group)", () => {
+    const RECONNECT = `/bff/api/workspaces/ws_1/connectors/${MCP}/reconnect`;
+    const UPSTREAM = `/api/client/v1/workspaces/ws_1/connectors/${MCP}/reconnect`;
+    const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const LINK = `${ISSUER}/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
+    const AT = "2026-12-13T05:10:00.000Z";
+
+    async function reconnecting(answer: () => Response = () => Response.json({ handoff_url: LINK, expires_at: AT })) {
+      const h = createHarness();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, answer);
+      const c = await signIn(h);
+      return { h, c, before: h.upstream.calls.length };
+    }
+    /** A reconnect POST with the page's headers, its key and `raw` as the body's exact text. */
+    const post = (c: { session: string; csrf: string }, raw = "{}", headers: Record<string, string> = {}, path = RECONNECT) =>
+      req(path, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: APP,
+          [CSRF_HEADER]: c.csrf,
+          [ACCOUNT_HEADER]: ACCOUNT,
+          "idempotency-key": KEY,
+          ...headers,
+        },
+        body: raw,
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+
+    it("forwards `{}` once under the page's key, and passes on only the checked link and its expiry", async () => {
+      const { h, c } = await reconnecting(() =>
+        Response.json({ handoff_url: LINK, expires_at: AT, authorization_url: "https://idp.example/authorize?code=x" }),
+      );
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ handoff_url: LINK, expires_at: AT });
+      const calls = h.upstream.callsTo(UPSTREAM);
+      expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.headers.get("content-type"), call.body])).toEqual([
+        ["POST", KEY, "application/json", {}],
+      ]);
+      // Nothing of the page's own headers goes along.
+      expect(calls[0]?.headers.get("origin")).toBeNull();
+      expect(calls[0]?.headers.get(CSRF_HEADER)).toBeNull();
+    });
+
+    it("sends no Idempotency-Key on any other route", async () => {
+      const h = createHarness();
+      h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/knowledge/search", () => Response.json({ results: [] }));
+      const c = await signIn(h);
+      const search = req("/bff/api/workspaces/ws_1/knowledge/search", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: APP,
+          [CSRF_HEADER]: c.csrf,
+          [ACCOUNT_HEADER]: ACCOUNT,
+          "idempotency-key": KEY,
+        },
+        body: JSON.stringify({ query: "a" }),
+        cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+      });
+      expect((await handle(search, h.deps)).status).toBe(200);
+      expect(h.upstream.callsTo("/api/client/v1/workspaces/ws_1/knowledge/search")[0]?.headers.get("idempotency-key")).toBeNull();
+    });
+
+    it.each([
+      ["no key", { "idempotency-key": "" }],
+      ["a key that is not a UUID", { "idempotency-key": "retry-1" }],
+      ["a key of upstream's wider shape", { "idempotency-key": "a".repeat(36) }],
+      ["two keys", { "idempotency-key": `${KEY}, ${KEY}` }],
+    ])("refuses %s with 400 before any upstream call", async (_what, headers) => {
+      const { h, c, before } = await reconnecting();
+      const asked = post(c, "{}", headers);
+      if (!headers["idempotency-key"]) asked.headers.delete("idempotency-key");
+      const res = await handle(asked, h.deps);
+      expect(res.status).toBe(400);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      ["a field", JSON.stringify({ connector_id: MCP })],
+      ["an empty key", JSON.stringify({ "": 1 })],
+      ["an array", "[]"],
+      ["null", "null"],
+      ["a string", '"x"'],
+      ["not JSON", "{"],
+    ])("refuses a body with %s: only `{}` is taken", async (_what, raw) => {
+      const { h, c, before } = await reconnecting();
+      expect((await handle(post(c, raw), h.deps)).status).toBe(400);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("caps the body at the upstream's 1 KiB, takes JSON only, and takes no query", async () => {
+      const { h, c, before } = await reconnecting();
+      expect((await handle(post(c, `{${" ".repeat(1024)}}`), h.deps)).status).toBe(413);
+      expect((await handle(post(c, "{}", { "content-type": "text/plain" }), h.deps)).status).toBe(415);
+      const asked = post(c);
+      expect((await handle(new Request(`${asked.url}?fresh=1`, asked), h.deps)).status).toBe(400);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("checks the connector id the same way as its read: decoded once, never trimmed", async () => {
+      const { h, c, before } = await reconnecting();
+      // The real characters, each encoded once: a space, a byte-order mark and a line feed.
+      const spaced = [encodeURIComponent(` ${MCP}`), encodeURIComponent(`${MCP}﻿`), encodeURIComponent(`${MCP}\n`)];
+      expect(spaced.map((id) => id.replace(MCP, ""))).toEqual(["%20", "%EF%BB%BF", "%0A"]);
+      for (const id of [
+        DOC,
+        `skill_${DOC}`,
+        `${MCP}x`,
+        ...spaced,
+        // Decoded once: a doubly encoded id is not a connector id.
+        encodeURIComponent(encodeURIComponent(`${MCP}/`)),
+        "%E0%A4%A",
+      ]) {
+        const res = await handle(post(c, "{}", {}, `/bff/api/workspaces/ws_1/connectors/${id}/reconnect`), h.deps);
+        expect(res.status, id).toBe(400);
+      }
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it("keeps the origin, CSRF and account checks of every POST", async () => {
+      const { h, c, before } = await reconnecting();
+      const refused: Record<string, string>[] = [
+        { origin: "https://evil.example" },
+        { [CSRF_HEADER]: "forged" },
+        { "sec-fetch-site": "cross-site" },
+      ];
+      for (const headers of refused) {
+        const res = await handle(post(c, "{}", headers), h.deps);
+        expect(res.status, JSON.stringify(headers)).toBe(403);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("csrf_failed");
+      }
+      const other = await handle(post(c, "{}", { [ACCOUNT_HEADER]: "u_2" }), h.deps);
+      expect(other.status).toBe(409);
+      expect(h.upstream.calls.length).toBe(before);
+    });
+
+    it.each([
+      ["on another host", `https://evil.example/workspaces/ws_1/mcp/${DOC}`],
+      ["on a lookalike host", `https://issuer.example.evil.example/x`],
+      ["on another port", "https://issuer.example:8443/x"],
+      ["over http", "http://issuer.example/x"],
+      ["with user info", "https://user@issuer.example/x"],
+      ["not absolute", "/workspaces/ws_1"],
+      ["a script", "javascript:alert(1)"],
+    ])("never passes on a link %s: 502 handoff_refused", async (_what, link) => {
+      const { h, c } = await reconnecting(() => Response.json({ handoff_url: link, expires_at: AT }));
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(502);
+      const body = await res.text();
+      expect(JSON.parse(body).error.code).toBe("handoff_refused");
+      expect(body).not.toContain(link);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+
+    describe("on the console origin the server advertises (`console_origin` in GET /meta)", () => {
+      const META = "/api/client/v1/meta";
+      /** The server checks read after the sign-in (which reads one for its scope). */
+      const metaSince = (h: ReturnType<typeof createHarness>, before: number) =>
+        h.upstream.calls.slice(before).filter((call) => call.path.split("?")[0] === META);
+      const CONSOLE = "https://console.example";
+      const ON_CONSOLE = `${CONSOLE}/workspaces/ws_1/mcp/${DOC}?tab=credentials`;
+
+      it("passes on a link on the console origin, reading the server check once with no credential", async () => {
+        const { h, c, before } = await reconnecting(() => Response.json({ handoff_url: ON_CONSOLE, expires_at: AT }));
+        h.upstream.routes.set(`GET ${META}`, () => Response.json({ contract_version: "2026-12-03", console_origin: CONSOLE }));
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ handoff_url: ON_CONSOLE, expires_at: AT });
+        const meta = metaSince(h, before);
+        expect(meta).toHaveLength(1);
+        expect(meta[0]?.headers.get("authorization")).toBeNull();
+        expect(meta[0]?.headers.get("cookie")).toBeNull();
+        // The write itself is never sent again.
+        expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+      });
+
+      it("does not read the server check for a link on the sign-in origin", async () => {
+        const { h, c, before } = await reconnecting();
+        h.upstream.routes.set(`GET ${META}`, () => Response.json({ console_origin: CONSOLE }));
+        expect((await handle(post(c), h.deps)).status).toBe(200);
+        expect(metaSince(h, before)).toHaveLength(0);
+      });
+
+      it.each([
+        ["another origin than the advertised one", `https://evil.example/x`, () => Response.json({ console_origin: CONSOLE })],
+        ["the console host over http", "http://console.example/x", () => Response.json({ console_origin: CONSOLE })],
+        ["the console host with user info", "https://user@console.example/x", () => Response.json({ console_origin: CONSOLE })],
+        ["an old server without the field", ON_CONSOLE, () => Response.json({ contract_version: "2026-12-03" })],
+        ["a server that advertises none (null)", ON_CONSOLE, () => Response.json({ console_origin: null })],
+        ["a malformed console origin", ON_CONSOLE, () => Response.json({ console_origin: `${CONSOLE}/app` })],
+        ["an http console origin", "http://console.example/x", () => Response.json({ console_origin: "http://console.example" })],
+        ["no server check (404)", ON_CONSOLE, () => new Response("Not Found", { status: 404 })],
+        [
+          "a server check that is a page",
+          ON_CONSOLE,
+          () => new Response(`{"console_origin":"${CONSOLE}"}`, { headers: { "content-type": "text/html" } }),
+        ],
+        ["a redirected server check", ON_CONSOLE, () => new Response(null, { status: 302, headers: { location: `${CONSOLE}/meta` } })],
+      ])("refuses %s: 502 handoff_refused", async (_what, link, meta) => {
+        const { h, c } = await reconnecting(() => Response.json({ handoff_url: link, expires_at: AT }));
+        h.upstream.routes.set(`GET ${META}`, meta);
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(502);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("handoff_refused");
+        expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+      });
+
+      it.each([
+        ["over http", "http://console.example/x", AT],
+        ["with user info", "https://user@console.example/x", AT],
+        ["with a malformed expiry", ON_CONSOLE, ""],
+      ])("does not read the server check for a link no console origin could pass: %s", async (_what, link, expires_at) => {
+        const { h, c, before } = await reconnecting(() => Response.json({ handoff_url: link, expires_at }));
+        h.upstream.routes.set(`GET ${META}`, () => Response.json({ console_origin: CONSOLE }));
+        expect((await handle(post(c), h.deps)).status).toBe(502);
+        expect(metaSince(h, before)).toHaveLength(0);
+      });
+
+      it.each([
+        ["a server failure", () => new Response("Bad Gateway", { status: 502 })],
+        ["a rate limit", () => Response.json({ error: { code: "rate_limited" } }, { status: 429 })],
+        ["no answer", (): Promise<Response> => Promise.reject(new TypeError("network"))],
+        ["a JSON body cut off", () => new Response("{", { headers: { "content-type": "application/json" } })],
+        [
+          "a body too large",
+          () => Response.json({ console_origin: CONSOLE, pad: "x".repeat(17 * 1024) }, { headers: { "content-type": "application/json" } }),
+        ],
+      ])("answers a server check without a usable answer (%s) as upstream_invalid, an unknown outcome", async (_what, meta) => {
+        const { h, c } = await reconnecting(() => Response.json({ handoff_url: ON_CONSOLE, expires_at: AT }));
+        h.upstream.routes.set(`GET ${META}`, meta);
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(502);
+        const body = await res.text();
+        expect(JSON.parse(body).error.code).toBe("upstream_invalid");
+        expect(body).not.toContain(ON_CONSOLE);
+        expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+      });
+    });
+
+    it("answers a success it cannot read as upstream_invalid, never as a link", async () => {
+      for (const answer of [
+        () => new Response("{", { headers: { "content-type": "application/json" } }),
+        // A success that is not JSON is never relayed, whatever link it carries.
+        () => new Response(`data: {"handoff_url":"https://evil.example/x"}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+        () => new Response(`<a href="https://evil.example/x">`, { headers: { "content-type": "text/html" } }),
+        () => new Response(JSON.stringify({ handoff_url: "https://evil.example/x", expires_at: AT })),
+        () =>
+          new Response(JSON.stringify({ handoff_url: LINK, expires_at: AT, pad: "x".repeat(17 * 1024) }), {
+            headers: { "content-type": "application/json" },
+          }),
+      ]) {
+        const { h, c } = await reconnecting(answer);
+        const res = await handle(post(c), h.deps);
+        expect(res.status).toBe(502);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe("upstream_invalid");
+      }
+    });
+
+    it.each([
+      [403, "forbidden"],
+      [403, "scope_required"],
+      [404, "client_unavailable"],
+      [404, "not_found"],
+      [400, "invalid_request"],
+      [429, "rate_limited"],
+    ])("relays the reconnect's %i %s as the server's own answer, sent once", async (status, relay) => {
+      const { h, c } = await reconnecting(() => Response.json({ error: { code: relay, message: "No." } }, { status }));
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(1);
+    });
+
+    it("sends it again only after a 401, once, under the refreshed token and the same key", async () => {
+      const { h, c } = await reconnecting();
+      h.upstream.routes.set(`POST ${UPSTREAM}`, (call) =>
+        call.headers.get("authorization") === "Bearer dfa_access_1"
+          ? Response.json({ error: { code: "token_expired", message: "Expired" } }, { status: 401 })
+          : Response.json({ handoff_url: LINK, expires_at: AT }),
+      );
+      const res = await handle(post(c), h.deps);
+      expect(res.status).toBe(200);
+      expect(h.upstream.callsTo(UPSTREAM).map((call) => call.headers.get("idempotency-key"))).toEqual([KEY, KEY]);
+      expect(h.upstream.callsTo("/api/client/v1/auth/refresh")).toHaveLength(1);
+      // A server failure is relayed, never sent again.
+      h.upstream.routes.set(`POST ${UPSTREAM}`, () => new Response("down", { status: 503 }));
+      expect((await handle(post(c), h.deps)).status).toBe(503);
+      expect(h.upstream.callsTo(UPSTREAM)).toHaveLength(3);
+    });
+  });
+
+  it("signs in when the knowledge scope is withheld, and relays the knowledge routes' scope_required as sent", async () => {
+    const h = createHarness();
+    // The upstream leaves `knowledge` out while its group is off: fewer scopes, never an error.
+    const issue = h.upstream.routes.get("POST /api/client/v1/auth/exchange")!;
+    h.upstream.routes.set("POST /api/client/v1/auth/exchange", async (call) => {
+      const body = (await (await issue(call)).json()) as Record<string, unknown>;
+      return Response.json({ ...body, scope: "workspaces chat usage" });
+    });
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/knowledge/documents", () =>
+      Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
+    );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const documents = await get("/bff/api/workspaces/ws_1/knowledge/documents");
+    expect(documents.status).toBe(403);
+    expect(((await documents.json()) as { error: { code: string } }).error.code).toBe("scope_required");
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(200);
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [403, "scope_required"],
+    [404, "client_unavailable"],
+    [404, "not_found"],
+  ])("relays a knowledge route's %i %s as the server's own answer", async (status, relay) => {
+    const h = createHarness();
+    const tails = ["knowledge/documents", `knowledge/documents/${DOC}`, "knowledge/entities"];
+    for (const tail of tails)
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: relay, message: "No." } }, { status }),
+      );
+    const c = await signIn(h);
+    for (const tail of tails) {
+      const res = await handle(req(`/bff/api/workspaces/ws_1/${tail}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status, tail).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+    }
+  });
+
+  it("reads the activity feed with only the allowed query keys, built again, as a GET", async () => {
+    const h = createHarness();
+    const activity = "/api/client/v1/workspaces/ws_1/activity";
+    h.upstream.routes.set(`GET ${activity}`, () => Response.json({ rows: [], next_cursor: "eyJiIjoiMjAyNiJ9" }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const res = await get("/bff/api/workspaces/ws_1/activity?outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ rows: [], next_cursor: "eyJiIjoiMjAyNiJ9" });
+    expect((await get("/bff/api/workspaces/ws_1/activity")).status).toBe(200);
+    // Every key the upstream takes, at the edges of its shapes; a date `to` covers its whole day.
+    const full =
+      "from=2026-12-01&to=2026-12-01&actor=u_1%20Lan&action=client.connector.reconnect" +
+      `&limit=100&cursor=${"a".repeat(200)}&outcome=denied`;
+    expect((await get(`/bff/api/workspaces/ws_1/activity?${full}`)).status).toBe(200);
+    expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.123%2B07:00&limit=1")).status).toBe(200);
+    // Within one second the bounds are equal, as the upstream compares them.
+    expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-01T09:00:00.900Z&to=2026-12-01T09:00:00.100Z")).status).toBe(200);
+    // The end of a day written as `24:00:00` is taken, as the upstream's date parser reads it.
+    expect((await get("/bff/api/workspaces/ws_1/activity?from=2026-12-02T00:00:00Z&to=2026-12-01T24:00:00.000Z")).status).toBe(200);
+    expect(h.upstream.callsTo(activity).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${activity}?outcome=unknown&limit=50&cursor=eyJiIjoiMjAyNiJ9`],
+      ["GET", activity],
+      [
+        "GET",
+        `${activity}?from=2026-12-01&to=2026-12-01&actor=u_1+Lan&action=client.connector.reconnect&limit=100&cursor=${"a".repeat(200)}&outcome=denied`,
+      ],
+      ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.123%2B07%3A00&limit=1`],
+      ["GET", `${activity}?from=2026-12-01T09%3A00%3A00.900Z&to=2026-12-01T09%3A00%3A00.100Z`],
+      ["GET", `${activity}?from=2026-12-02T00%3A00%3A00Z&to=2026-12-01T24%3A00%3A00.000Z`],
+    ]);
+  });
+
+  it("reads the connector list, one connector and the installed inventory as GETs, nothing else forwarded", async () => {
+    const h = createHarness();
+    const base = "/api/client/v1/workspaces/ws_1";
+    h.upstream.routes.set(`GET ${base}/connectors`, () => Response.json({ connectors: [], truncated: true }));
+    h.upstream.routes.set(`GET ${base}/connectors/${MCP}`, () => Response.json({ connector: { id: MCP }, tools_reported: false }));
+    h.upstream.routes.set(`GET ${base}/installed`, () => Response.json({ items: [], unavailable_sources: ["pip"] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    const list = await get("/bff/api/workspaces/ws_1/connectors");
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ connectors: [], truncated: true });
+    expect((await get(`/bff/api/workspaces/ws_1/connectors/${MCP}`)).status).toBe(200);
+    // The same id with a percent-encoded hyphen names the same connector.
+    expect((await get(`/bff/api/workspaces/ws_1/connectors/${MCP.replace("-", "%2D")}`)).status).toBe(200);
+    const packages = await get("/bff/api/workspaces/ws_1/installed?kind=package");
+    expect(await packages.json()).toEqual({ items: [], unavailable_sources: ["pip"] });
+    expect((await get("/bff/api/workspaces/ws_1/installed?kind=skill")).status).toBe(200);
+    expect(h.upstream.calls.filter((call) => /\/(connectors|installed)/.test(call.path)).map((call) => [call.method, call.path])).toEqual([
+      ["GET", `${base}/connectors`],
+      ["GET", `${base}/connectors/${MCP}`],
+      ["GET", `${base}/connectors/${MCP}`],
+      ["GET", `${base}/installed?kind=package`],
+      ["GET", `${base}/installed?kind=skill`],
+    ]);
+  });
+
+  it("signs in when the activity and connectors scopes are withheld, and relays their scope_required as sent", async () => {
+    const h = createHarness();
+    // The upstream leaves a group's scope out while the group is off: fewer scopes, never an error.
+    const issue = h.upstream.routes.get("POST /api/client/v1/auth/exchange")!;
+    h.upstream.routes.set("POST /api/client/v1/auth/exchange", async (call) => {
+      const body = (await (await issue(call)).json()) as Record<string, unknown>;
+      return Response.json({ ...body, scope: "workspaces chat usage knowledge" });
+    });
+    for (const tail of ["activity", "connectors", "installed", `traces/${DOC}`])
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: "scope_required", message: "Sign in again." } }, { status: 403 }),
+      );
+    h.upstream.routes.set("GET /api/client/v1/workspaces/ws_1/agents", () => Response.json({ agents: [] }));
+    const c = await signIn(h);
+    const get = (path: string) => handle(req(path, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    for (const path of ["activity", "connectors", "installed?kind=skill", `traces/${DOC}`]) {
+      const res = await get(`/bff/api/workspaces/ws_1/${path}`);
+      expect(res.status, path).toBe(403);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe("scope_required");
+    }
+    expect((await get("/bff/api/workspaces/ws_1/agents")).status).toBe(200);
+  });
+
+  it.each([
+    [403, "forbidden"],
+    [403, "scope_required"],
+    [404, "client_unavailable"],
+    [404, "not_found"],
+    [429, "rate_limited"],
+  ])("relays an activity or connectors route's %i %s as the server's own answer", async (status, relay) => {
+    const h = createHarness();
+    const tails = ["activity", "connectors", `connectors/${MCP}`, "installed", `traces/${DOC}`];
+    for (const tail of tails)
+      h.upstream.routes.set(`GET /api/client/v1/workspaces/ws_1/${tail}`, () =>
+        Response.json({ error: { code: relay, message: "No." } }, { status }),
+      );
+    const c = await signIn(h);
+    for (const tail of tails) {
+      const path = tail === "installed" ? "installed?kind=package" : tail;
+      const res = await handle(req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(res.status, tail).toBe(status);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe(relay);
+    }
   });
 
   it.each(["unsupported", "not_found"])("relays a status route's 404 %s as the server's own answer", async (relay) => {
@@ -1680,5 +2765,218 @@ describe("sign-out", () => {
     const res = await handle(postJson("/bff/auth/logout", {}, c, { [CSRF_HEADER]: "nope" }), h.deps);
     expect(res.status).toBe(403);
     expect(h.upstream.callsTo("/api/client/v1/auth/revoke")).toHaveLength(0);
+  });
+});
+
+describe("work group relay (approvals, own tasks, team tasks, run timelines)", () => {
+  const W = "/api/client/v1/workspaces/ws_1";
+  const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const get = (c: { session: string }, path: string) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const decide = (c: { session: string; csrf: string }, path: string, raw: string, headers: Record<string, string> = {}) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: APP,
+        [CSRF_HEADER]: c.csrf,
+        [ACCOUNT_HEADER]: ACCOUNT,
+        "idempotency-key": KEY,
+        ...headers,
+      },
+      body: raw,
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it.each([
+    ["approvals?scope=workspace&status=pending", `${W}/approvals?scope=workspace&status=pending`],
+    ["approvals", `${W}/approvals`],
+    // A requester's decided approvals: their own only, at most twenty.
+    ["approvals?scope=mine&status=approved&limit=20", `${W}/approvals?scope=mine&status=approved&limit=20`],
+    ["approvals?scope=mine&status=denied&limit=20", `${W}/approvals?scope=mine&status=denied&limit=20`],
+    ["approvals?scope=mine&status=expired&limit=1", `${W}/approvals?scope=mine&status=expired&limit=1`],
+    ["approvals?scope=mine&status=pending&limit=20", `${W}/approvals?scope=mine&status=pending&limit=20`],
+    ["approvals/exec-abc?scope=mine", `${W}/approvals/exec-abc?scope=mine`],
+    [`approvals/${DOC}?scope=workspace`, `${W}/approvals/${DOC}?scope=workspace`],
+    ["tasks?mine=true&limit=100", `${W}/tasks?mine=true&limit=100`],
+    [`tasks/${DOC}`, `${W}/tasks/${DOC}`],
+    ["teams", `${W}/teams`],
+    [`teams/${DOC}/tasks?filter=all`, `${W}/teams/${DOC}/tasks?filter=all`],
+    [`teams/${DOC}/tasks/${DOC}`, `${W}/teams/${DOC}/tasks/${DOC}`],
+    ["runs/run-1/timeline?limit=200", `${W}/runs/run-1/timeline?limit=200`],
+  ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${upstream.split("?")[0]}`, () => Response.json({}));
+    const c = await signIn(h);
+    const res = await handle(get(c, path), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.calls.at(-1)?.path).toBe(upstream);
+    expect(h.upstream.calls.at(-1)?.headers.get("idempotency-key")).toBeNull();
+  });
+
+  it.each([
+    ["approvals?scope=all", 400],
+    ["approvals?scope=mine&scope=mine", 400],
+    ["approvals?limit=101", 400],
+    ["approvals?include=command", 400],
+    // A decided status is never relayed workspace-wide, without the person's own scope, or unbounded.
+    ["approvals?scope=workspace&status=denied&limit=20", 400],
+    ["approvals?status=approved&limit=20", 400],
+    ["approvals?scope=mine&status=expired", 400],
+    ["approvals?scope=mine&status=approved&limit=21", 400],
+    ["approvals?scope=mine&status=all&limit=20", 400],
+    // Without a status the upstream serves every status, decided ones included.
+    ["approvals?scope=workspace", 400],
+    ["approvals?scope=workspace&limit=20", 400],
+    ["approvals/..", 404],
+    ["approvals/.../approve", 400],
+    ["approvals/a%2Fb", 400],
+    ["approvals/exec-abc/history", 404],
+    ["tasks?mine=false", 400],
+    ["tasks/not-a-uuid", 400],
+    [`tasks/${DOC}/stop`, 404],
+    [`teams/${DOC}`, 404],
+    ["teams/x/tasks", 400],
+    [`teams/${DOC}/tasks?filter=open`, 400],
+    ["runs/..%2Fx/timeline", 400],
+    ["runs/r1/timeline?limit=500", 400],
+    ["interactions", 404],
+  ])("refuses %s with %i before any upstream call", async (path, status) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(get(c, path), h.deps)).status).toBe(status);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("forwards a decision once under the page's key, with the body rebuilt", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${W}/approvals/exec-abc/deny`, () => Response.json({ approval: { id: "x", status: "denied" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, "approvals/exec-abc/deny", JSON.stringify({ command_hash: "sha256:a", reason: " no " })), h.deps);
+    expect(res.status).toBe(200);
+    const calls = h.upstream.callsTo(`${W}/approvals/exec-abc/deny`);
+    expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([
+      ["POST", KEY, { command_hash: "sha256:a", reason: "no" }],
+    ]);
+  });
+
+  it.each([
+    ["approve", "workflow_node", {}, {}],
+    ["deny", "workflow_node", { reason: " wrong data " }, { reason: "wrong data" }],
+    ["approve", "workflow_publish", { reason: "ok" }, { reason: "ok" }],
+  ] as const)("forwards a %s of a %s approval without a hash or its type", async (kind, type, extra, forwarded) => {
+    // The Gateway serves workflow approvals with no command or command_hash.
+    const h = createHarness();
+    const id = "wfnode:run-1:approve_step:1";
+    const up = `${W}/approvals/${encodeURIComponent(id)}/${kind}`;
+    h.upstream.routes.set(`POST ${up}`, () => Response.json({ approval: { id: "x", status: "pending" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, `approvals/${id}/${kind}`, JSON.stringify({ approval_type: type, ...extra })), h.deps);
+    expect(res.status).toBe(200);
+    const calls = h.upstream.callsTo(up);
+    expect(calls.map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([["POST", KEY, forwarded]]);
+  });
+
+  it.each([
+    ["approve", { approval_type: "workflow_node" }, {}],
+    ["deny", { approval_type: "workflow_publish", reason: "no" }, { reason: "no" }],
+    ["approve", { command_hash: "sha256:a" }, { command_hash: "sha256:a" }],
+  ] as const)("forwards a %s addressed by the approval's row id to that row id, unencoded", async (kind, sent, forwarded) => {
+    const h = createHarness();
+    const up = `${W}/approvals/${DOC}/${kind}`;
+    h.upstream.routes.set(`POST ${up}`, () => Response.json({ approval: { id: DOC, status: "pending" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, `approvals/${DOC}/${kind}`, JSON.stringify(sent)), h.deps);
+    expect(res.status).toBe(200);
+    const calls = h.upstream.callsTo(up);
+    expect(calls.map((call) => [call.path, call.body])).toEqual([[up, forwarded]]);
+    expect(calls[0]?.path).not.toContain("%3A");
+  });
+
+  it("passes a conflict through as the upstream answered it", async () => {
+    const h = createHarness();
+    const conflict = {
+      error: { code: "approval_conflict", message: "Already decided.", details: { reason: "already_decided" } },
+      approval: {},
+    };
+    h.upstream.routes.set(`POST ${W}/approvals/exec-abc/approve`, () => Response.json(conflict, { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" })), h.deps);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: { code: "approval_conflict", details: { reason: "already_decided" } } });
+  });
+
+  it.each([
+    ["no key", JSON.stringify({ command_hash: "h", reason: "x" }), { "idempotency-key": "" }],
+    ["a key that is not a UUID", JSON.stringify({ command_hash: "h", reason: "x" }), { "idempotency-key": "retry-1" }],
+    ["a deny without a reason", JSON.stringify({ command_hash: "h" }), {}],
+    ["no command hash", JSON.stringify({ reason: "x" }), {}],
+    ["no command hash for a command's approval", JSON.stringify({ approval_type: "exec_shell", reason: "x" }), {}],
+    ["an empty command hash on a workflow approval", JSON.stringify({ approval_type: "workflow_node", command_hash: "", reason: "x" }), {}],
+    ["a workflow deny without a reason", JSON.stringify({ approval_type: "workflow_node" }), {}],
+    ["an unknown field", JSON.stringify({ command_hash: "h", reason: "x", confirm_unknown_outcome: true }), {}],
+  ])("refuses a decision with %s before any upstream call", async (_what, raw, headers: Record<string, string>) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const asked = decide(c, "approvals/exec-abc/deny", raw, headers);
+    if (headers["idempotency-key"] === "") asked.headers.delete("idempotency-key");
+    expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("takes decisions as POST only and reads as GET only, under the CSRF check of every POST", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(get(c, "approvals/exec-abc/approve"), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, "approvals", "{}"), h.deps)).status).toBe(405);
+    const forged = decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" }), { [CSRF_HEADER]: "wrong" });
+    expect((await handle(forged, h.deps)).status).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("file tokens in a chat answer", () => {
+  const TOKEN = "a_B-9.1767225600.0b7c1f0e-7f4a";
+
+  it("never relays the server's file token in the chat stream: not in the text, not in the delivered files", async () => {
+    const h = createHarness();
+    // The server writes `&` in JSON as &.
+    const data = JSON.stringify({
+      message: { role: "assistant", content: `Here: /v1/files/ws/a.pdf?dl=1&ft=${TOKEN}` },
+      media: [{ path: `/v1/files/ws/a.pdf?ft=${TOKEN}`, content_type: "application/pdf" }],
+    }).replace("&", "\\u0026");
+    h.upstream.routes.set(
+      "POST /api/client/v1/workspaces/ws_1/chat/stream",
+      () => new Response(`event: message.completed\ndata: ${data}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+    );
+    const c = await signIn(h);
+    const res = await handle(postJson("/bff/api/workspaces/ws_1/chat/stream", { agent_key: "super-agent", message: "Hi" }, c), h.deps);
+    const body = await res.text();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/^text\/event-stream/);
+    expect(body).not.toContain(TOKEN);
+    expect(body).toContain("event: message.completed\n");
+    expect(body).toContain('"path":"/v1/files/ws/a.pdf"');
+    expect(body).toContain("/v1/files/ws/a.pdf?dl=1");
+  });
+
+  it("never relays the server's file token in a history read", async () => {
+    const h = createHarness();
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/history", () =>
+      Response.json({
+        messages: [
+          { role: "assistant", content: `[a](/v1/files/ws/a.pdf?ft=${TOKEN})`, media_refs: [{ path: `/v1/files/ws/a.pdf?ft=${TOKEN}` }] },
+        ],
+      }),
+    );
+    const c = await signIn(h);
+    const res = await handle(postJson("/bff/api/workspaces/ws_1/chat/history", { session_key: "k" }, c), h.deps);
+    const body = (await res.json()) as { messages: Array<{ content: string; media_refs: Array<{ path: string }> }> };
+    expect(res.status).toBe(200);
+    expect(body.messages[0]?.content).toBe("[a](/v1/files/ws/a.pdf)");
+    expect(body.messages[0]?.media_refs[0]?.path).toBe("/v1/files/ws/a.pdf");
   });
 });

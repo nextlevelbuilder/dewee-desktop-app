@@ -776,6 +776,8 @@ export function useChatSession(target: ChatTarget | null) {
     messages,
     run: current ? state.run : null,
     connection,
+    // Agent file links open only in the person's own conversation; a shared room keeps them text.
+    ownSessionKey: ownSession ? sessionKey : undefined,
     // A failed read stays explained, with its Try again in place, while that retry runs.
     historyStatus: historyShown.failed ? "error" : history.status,
     historyError: historyShown.error,

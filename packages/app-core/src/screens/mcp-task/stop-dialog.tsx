@@ -138,6 +138,10 @@ function StopResult({
           <>
             <Chip tone="bad">{tw("status.blocked")}</Chip> {t("stop.refused")} {t(`refusedWhy.${outcome.reason}`)}
           </>
+        ) : outcome.kind === "not-sent" ? (
+          <>
+            <Chip tone="neutral">{tw("status.not-sent")}</Chip> {t("stop.not-sent")}
+          </>
         ) : outcome.kind === "signed-out" ? (
           <>
             <Chip tone="warn">{tw("status.signed-out")}</Chip> {t("stop.signed-out")}

@@ -1,5 +1,5 @@
 import type { FeatureId, GateReason } from "@dewee/core";
-import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, matchesShortcut, StateNotice } from "@dewee/ui";
+import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, StateNotice } from "@dewee/ui";
 import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import { useHostSignIn } from "../features/start/sign-in-adapter";
@@ -25,7 +25,8 @@ import {
 } from "./nav";
 import { IosInstallHelp, PwaPrompts, useInstallAction } from "./pwa-prompts";
 import { useSession } from "./session";
-import { isTypingTarget, ShortcutHelp } from "./shortcut-help";
+import { ShortcutHelp } from "./shortcut-help";
+import { bindingMatches, GLOBAL_SHORTCUTS } from "./shortcut-registry";
 import { PageFallback, ShellSkeleton, SystemBanners } from "./system-states";
 import { WorkspaceMenu } from "./workspace-menu";
 
@@ -49,7 +50,11 @@ function useNav(items: readonly NavItem[]): NavEntry[] {
   const { capabilities } = useRuntime();
   // Renders again when the server's capability read changes the map.
   useCapabilityRevision();
-  return navEntries(items, (f: FeatureId) => capabilities.get(f));
+  return navEntries(
+    items,
+    (f: FeatureId) => capabilities.get(f),
+    (f: FeatureId) => capabilities.reason?.(f),
+  );
 }
 
 /** Rail and bottom-bar link; `current` comes from the section map, so sub-pages keep their item lit. */
@@ -58,14 +63,21 @@ function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; curr
   const inboxCount = useSession((s) => s.inboxCount);
   const page = t(item.label);
   const unread = item.label === "inbox" && inboxCount > 0;
-  const label = item.off ? t("offInBuild", { page }) : unread ? t("inboxUnread", { count: inboxCount }) : page;
+  const label = item.off
+    ? t("offInBuild", { page })
+    : item.signInAgain
+      ? t("signInAgainNav", { page })
+      : unread
+        ? t("inboxUnread", { count: inboxCount })
+        : page;
   return (
     <Link
       to={item.to}
       aria-label={label}
       aria-current={current ? "page" : undefined}
-      title={showLabelAsTitle ? label : undefined}
-      className={["ri", current ? "on" : "", item.off ? "off" : ""].filter(Boolean).join(" ")}
+      // An entry carrying a status always names it in its tooltip, in the bottom bar too.
+      title={showLabelAsTitle || item.off || item.signInAgain ? label : undefined}
+      className={["ri", current ? "on" : "", item.off ? "off" : "", item.signInAgain ? "reauth" : ""].filter(Boolean).join(" ")}
     >
       <Icon name={item.icon} />
       {/* Count is in the link's accessible name; the visual badge hides on the current page. */}
@@ -75,6 +87,12 @@ function NavItemLink({ item, current, showLabelAsTitle }: { item: NavEntry; curr
         </span>
       )}
       {item.off && <span className="off-mark" aria-hidden="true" />}
+      {/* A lock, not the off ring: this sign-in lacks access, the build has not switched it off. */}
+      {item.signInAgain && (
+        <span className="reauth-mark" aria-hidden="true">
+          <Icon name="lock" size={10} strokeWidth={2.4} />
+        </span>
+      )}
     </Link>
   );
 }
@@ -99,14 +117,14 @@ function Topbar({ onOpenPalette, onShowShortcuts, onInstall }: { onOpenPalette()
         type="button"
         className="searchbox"
         onClick={onOpenPalette}
-        aria-keyshortcuts={ariaKeyShortcut("Mod+K")}
+        aria-keyshortcuts={ariaKeyShortcut(GLOBAL_SHORTCUTS.palette.keys)}
         style={{ cursor: "text" }}
       >
         <Icon name="search" size={14} strokeWidth={2} />
         <span className="grow" style={{ textAlign: "left" }}>
           {t("search")}
         </span>
-        <Kbd>{formatShortcut("Mod+K")}</Kbd>
+        <Kbd>{formatShortcut(GLOBAL_SHORTCUTS.palette.keys)}</Kbd>
       </button>
       <ConnectionIndicator />
       {inboxAvailable && (
@@ -222,13 +240,13 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
     );
   } else if (!dark && reason === "scope-required") {
     action = (
-      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+      <Link className="btn-p" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
         {t("signInAgain")}
       </Link>
     );
   } else if (signIn) {
     action = (
-      <Link className="btn" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
+      <Link className="btn-p" to="/login" state={{ from: `${pathname}${search}${hash}` }}>
         {t("signIn")}
       </Link>
     );
@@ -253,14 +271,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   useDockPersistence();
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
+  const { platform } = useRuntime();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (matchesShortcut(e, "Mod+K")) {
+      if (bindingMatches(e, GLOBAL_SHORTCUTS.palette, platform)) {
         e.preventDefault();
         setHelpOpen(false);
         setPaletteOpen((o) => !o);
-      } else if (matchesShortcut(e, "?") && !isTypingTarget(e.target) && !e.defaultPrevented) {
+      } else if (bindingMatches(e, GLOBAL_SHORTCUTS.help, platform)) {
         e.preventDefault();
         setPaletteOpen(false);
         setHelpOpen(true);
@@ -268,7 +287,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [platform]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: close the palette whenever the route changes
   useEffect(() => setPaletteOpen(false), [location.pathname]);
 

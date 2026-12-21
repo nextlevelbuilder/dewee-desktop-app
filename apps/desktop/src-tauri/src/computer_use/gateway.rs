@@ -213,6 +213,7 @@ mod tests {
                 message: String::new(),
                 retry_after_seconds: retry,
                 reason: None,
+                owner_can_reconnect: false,
             },
             true,
         ))

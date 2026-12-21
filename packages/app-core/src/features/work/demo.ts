@@ -190,6 +190,7 @@ function findNative(params: unknown): DemoNative {
 
 export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
   "exec.approval.list": () => ({ pending: [...pending.values()] }),
+  "exec.approval.decided": () => ({ decided: [] }),
   "exec.approval.approve": async (params) => {
     await delay(700);
     const id = String(rec(params).id ?? "");

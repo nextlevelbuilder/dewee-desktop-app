@@ -10,6 +10,7 @@ use tauri_plugin_opener::OpenerExt;
 
 mod app_menu;
 mod app_view_scheme;
+mod app_view_window;
 mod auth;
 mod auth_commands;
 mod browser;
@@ -211,6 +212,9 @@ pub fn run() {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 window.set_title(&app.package_info().name)?;
             }
+            // The mini-app view window's egress proxy and mount; nothing starts until a
+            // view opens (src/app_view_window.rs).
+            app.manage(app_view_window::AppViews::default());
             // Before any page can report unsent work.
             app.manage(end_session::Unsent::default());
             let (session, refused) = auth_commands::start(auth_commands::create(app.handle()));
@@ -235,11 +239,33 @@ pub fn run() {
             if payload.event() == PageLoadEvent::Started {
                 end_session::page_started(webview);
             }
+            // A reloaded main page has lost the bridge to its view: close the view.
+            if payload.event() == PageLoadEvent::Started && webview.label() == MAIN_WINDOW {
+                app_view_window::close_window(webview.app_handle());
+            }
+        })
+        // The view window never outlives the main window, and main hears when it goes.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                match window.label() {
+                    MAIN_WINDOW => app_view_window::close_window(window.app_handle()),
+                    app_view_window::LABEL => {
+                        app_view_window::window_destroyed(window.app_handle())
+                    }
+                    _ => {}
+                }
+            }
         })
         .register_uri_scheme_protocol(app_view_scheme::SCHEME, app_view_scheme::serve)
+        .register_uri_scheme_protocol(app_view_window::HOST_SCHEME, app_view_scheme::serve_host)
         .invoke_handler(tauri::generate_handler![
             open_external,
             app_view_scheme::app_view_origin,
+            app_view_window::app_view_open,
+            app_view_window::app_view_post,
+            app_view_window::app_view_focus,
+            app_view_window::app_view_close,
+            app_view_window::app_view_reply,
             auth_commands::auth_session,
             auth_commands::auth_managed_server,
             auth_commands::auth_discover,
@@ -255,6 +281,31 @@ pub fn run() {
             auth_commands::client_sessions,
             auth_commands::client_history,
             auth_commands::client_run_status,
+            auth_commands::client_sources_read,
+            auth_commands::client_sources_step,
+            auth_commands::client_usage,
+            auth_commands::client_usage_quota,
+            auth_commands::client_usage_caps,
+            auth_commands::client_knowledge_documents,
+            auth_commands::client_knowledge_document,
+            auth_commands::client_knowledge_entities,
+            auth_commands::client_knowledge_search,
+            auth_commands::client_workspace_search,
+            auth_commands::client_activity,
+            auth_commands::client_connectors,
+            auth_commands::client_connector,
+            auth_commands::client_connector_reconnect,
+            auth_commands::client_chat_file_open,
+            auth_commands::client_installed,
+            auth_commands::client_approvals,
+            auth_commands::client_approval_decide,
+            auth_commands::client_work_tasks,
+            auth_commands::client_work_task,
+            auth_commands::client_teams,
+            auth_commands::client_team_tasks,
+            auth_commands::client_team_task,
+            auth_commands::client_run_timeline,
+            auth_commands::client_trace,
             auth_commands::client_cancel,
             auth_commands::client_abort,
             auth_commands::client_stream,

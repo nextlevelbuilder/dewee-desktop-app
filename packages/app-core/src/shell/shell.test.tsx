@@ -140,6 +140,8 @@ describe("Gate", () => {
     );
     expect(await screen.findByText("Sign in to see this")).toBeTruthy();
     expect(screen.queryByText("Sign-in isn't available yet")).toBeNull();
+    // Both sign-in actions on an unavailable page are the page's one primary action.
+    expect(screen.getByRole("link", { name: "Sign in" }).className).toBe("btn-p");
     fireEvent.click(screen.getByRole("link", { name: "Sign in" }));
     expect(router.state.location.pathname).toBe("/login");
     expect(router.state.location.state).toEqual({ from: "/agents?tab=all" });
@@ -199,6 +201,7 @@ describe("Gate", () => {
     const router = chatGate({ ...runtime({}), demo: false, capabilities: caps });
     await answer("scope_required");
     expect(await screen.findByText("Your sign-in doesn't include this")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Sign in again" }).className).toBe("btn-p");
     fireEvent.click(await screen.findByRole("link", { name: "Sign in again" }));
     expect(router.state.location.pathname).toBe("/login");
   });
@@ -265,6 +268,68 @@ describe("AppShell navigation", () => {
     expect(labels()).not.toContain("Chat");
     await act(async () => answer({ features: { chat: { state: "on" } } }));
     expect(labels()).toContain("Chat");
+  });
+
+  it.each([
+    ["scope_required", ["Inbox, sign in again to use", "Tasks, sign in again to use"]],
+    ["unsupported", []],
+    ["on", ["Inbox", "Tasks"]],
+  ])("keeps the work entries in the rail by the work read (%s)", async (state, expected) => {
+    useSession.setState({ inboxCount: 0 });
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    shell({ ...runtime({}), capabilities: caps });
+    const rail = screen.getByRole("navigation", { name: "Main navigation" });
+    const work = () =>
+      Array.from(rail.querySelectorAll("a"))
+        .filter((a) => a.getAttribute("href") === "/inbox" || a.getAttribute("href") === "/tasks")
+        .map((a) => a.getAttribute("aria-label"));
+    await act(async () => answer({ features: { chat: { state: "on" }, work: { state } } }));
+    expect(work()).toEqual(expected);
+  });
+
+  it("marks a sign-in-again entry apart from an off one, in the rail and the bottom bar", async () => {
+    useSession.setState({ inboxCount: 0 });
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    // Workbench ships dark in this runtime, so the rail carries both states side by side.
+    shell({ ...runtime({ workbench: "dark" }), capabilities: { ...caps, get: (f) => (f === "workbench" ? "dark" : caps.get(f)) } });
+    await act(async () => answer({ features: { chat: { state: "on" }, work: { state: "scope_required" } } }));
+    const link = (nav: string, href: string) =>
+      screen.getByRole("navigation", { name: nav }).querySelector<HTMLAnchorElement>(`a[href="${href}"]`)!;
+    const off = link("Main navigation", "/workbench");
+    expect(off.classList.contains("off")).toBe(true);
+    expect(off.querySelector(".off-mark")).toBeTruthy();
+    expect(off.querySelector(".reauth-mark")).toBeNull();
+    for (const nav of ["Main navigation", "Quick navigation"]) {
+      const inbox = link(nav, "/inbox");
+      expect(inbox.classList.contains("reauth")).toBe(true);
+      expect(inbox.classList.contains("off")).toBe(false);
+      expect(inbox.querySelector(".reauth-mark")).toBeTruthy();
+      expect(inbox.querySelector(".off-mark")).toBeNull();
+      // The status reaches sighted users as a tooltip too, not only the accessible name.
+      expect(inbox.getAttribute("title")).toBe("Inbox, sign in again to use");
+    }
+  });
+
+  it("leads a work entry without its scope to the explanation and Sign in again", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const caps = createServerCapabilities({ scope: () => "u1|w1", read: () => new Promise((resolve) => (answer = resolve)) });
+    caps.sync();
+    const router = renderAt(
+      { ...runtime({}), demo: false, capabilities: caps },
+      <Suspense fallback={null}>
+        <Gate route={{ feature: "inbox", component: stub("inbox body") }} />
+      </Suspense>,
+    );
+    await act(async () => answer({ features: { chat: { state: "on" }, work: { state: "scope_required" } } }));
+    expect(await screen.findByText("Your sign-in doesn't include this")).toBeTruthy();
+    expect(screen.queryByText("inbox body")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Sign in again" }));
+    expect(router.state.location.pathname).toBe("/login");
+    expect(router.state.location.state).toEqual({ from: "/" });
   });
 
   it("shows the demo transport as not connected", () => {

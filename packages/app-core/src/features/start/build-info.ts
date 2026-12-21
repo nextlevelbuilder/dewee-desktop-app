@@ -6,6 +6,9 @@ export const BUILD_VERSION: string | null = typeof rawVersion === "string" && ra
 /** Public release notes for this open-source client. */
 export const RELEASE_NOTES_URL = "https://github.com/nextlevelbuilder/dewee-desktop-app/releases";
 
+/** Public download page for desktop builds. */
+export const DESKTOP_RELEASES_URL = "https://github.com/nextlevelbuilder/dewee-desktop-app/releases";
+
 /** Bytes as a short human size (KB below 1 MB, MB with one decimal otherwise). */
 export function formatBytes(bytes: number, locale: "en" | "vi"): string {
   const nf = (n: number, digits: number) =>

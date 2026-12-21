@@ -1,7 +1,9 @@
+import { WORK_LIST_LIMIT } from "@dewee/core";
 import { Chip, Segmented, Skeleton, StateNotice } from "@dewee/ui";
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { type Board, boardSize, buildBoard, COLUMNS, type ColumnId } from "../../features/work/board";
+import { useActionableApprovals } from "../../features/work/clock";
 import { canQuery, useApprovals, useNativeTasks, useTeams, useTeamTasks } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import { DisabledAction, LoadError, WorkDemoBadge } from "../../features/work/parts";
@@ -28,11 +30,17 @@ export default function TasksScreen() {
   const view: View = params.get("view") === "list" ? "list" : "board";
   const tasksOn = canQuery(useAvailability("tasks"));
   const approvalsOn = canQuery(useAvailability("approvals"));
+  // Team tasks need team management (`work.teams`): a member without it reads only their own.
+  const teamTasksOn = canQuery(useAvailability("team-tasks"));
+  const teamsOn = tasksOn && teamTasksOn;
   const approvals = useApprovals(approvalsOn);
+  // Waiting holds only the requests that can still be decided, as in the Inbox's Needs me. A
+  // request that runs out of time while the board is open leaves the column at that moment.
+  const actionable = useActionableApprovals(approvals.data);
   const native = useNativeTasks(tasksOn);
-  const teams = useTeams(tasksOn);
+  const teams = useTeams(teamsOn);
   const teamId = params.get("team") ?? teams.data?.[0]?.id;
-  const teamTasks = useTeamTasks(teamId, tasksOn);
+  const teamTasks = useTeamTasks(teamId, teamsOn);
   // A person's Try again keeps each notice (and the focused button) in place while it runs,
   // instead of the loading board replacing it.
   const approvalsShown = useRetryInPlace(approvals);
@@ -51,12 +59,12 @@ export default function TasksScreen() {
   const board = useMemo(
     () =>
       buildBoard({
-        approvals: approvals.data ?? [],
+        approvals: actionable,
         native: native.data ?? [],
         team: teamTasks.data ?? [],
         mineUserId: scope === "mine" ? (userId ?? "") : undefined,
       }),
-    [approvals.data, native.data, teamTasks.data, scope, userId],
+    [actionable, native.data, teamTasks.data, scope, userId],
   );
   // Nothing is read without a signed-in identity: where the screen would wait for data,
   // say so instead of loading forever.
@@ -66,10 +74,11 @@ export default function TasksScreen() {
   // A source whose failure is held on screen during a retry is failed, not loading.
   const pending = (q: { isPending: boolean }, shown: { failed: boolean }) => q.isPending && !shown.failed;
   const loading =
-    (tasksOn && (pending(native, nativeShown) || pending(teams, teamsShown) || (!!teamId && pending(teamTasks, teamTasksShown)))) ||
+    (tasksOn && pending(native, nativeShown)) ||
+    (teamsOn && (pending(teams, teamsShown) || (!!teamId && pending(teamTasks, teamTasksShown)))) ||
     (approvalsOn && pending(approvals, approvalsShown));
   const primaryError = tasksOn && nativeShown.failed ? nativeShown : approvalsOn && approvalsShown.failed ? approvalsShown : null;
-  const teamError = !tasksOn ? null : teamsShown.failed ? teamsShown : teamTasksShown.failed ? teamTasksShown : null;
+  const teamError = !teamsOn ? null : teamsShown.failed ? teamsShown : teamTasksShown.failed ? teamTasksShown : null;
   const empty = tasksOn && !loading && !primaryError && !teamError && boardSize(board) === 0;
 
   return (
@@ -125,6 +134,11 @@ export default function TasksScreen() {
         </div>
       </div>
       <div className="tile-band thin" aria-hidden="true" />
+      {(approvals.more || native.more || teamTasks.more) && (
+        <p className="small muted" style={{ margin: 0 }}>
+          {tw("listCapped", { n: WORK_LIST_LIMIT })}
+        </p>
+      )}
       {!tasksOn && (
         <StateNotice
           title={t("tasksOffTitle")}

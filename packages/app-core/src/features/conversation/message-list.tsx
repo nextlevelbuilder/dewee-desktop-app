@@ -3,7 +3,7 @@ import { Avatar, Chip } from "@dewee/ui";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
-import { MarkdownText } from "./markdown-text";
+import { MarkdownText, spokenText } from "./markdown-text";
 import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
 import type { ChatMessage } from "./types";
@@ -49,7 +49,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
         <div className="who">
           <b>{agentName}</b> <span className="tag">{t("agentTag")}</span>
         </div>
-        {run.text && <MarkdownText text={run.text} names={names} small={compact} />}
+        {run.text && <MarkdownText text={run.text} names={names} small={compact} fromAgent />}
         {status && (
           <div className="row small muted" style={{ gap: 6 }}>
             <span className="cv-dots" aria-hidden="true">
@@ -231,7 +231,9 @@ export function MessageList({
     lastAnnounced.current = last.id;
     // Loading history is not news; only messages arriving afterwards are announced.
     if (!primed) return;
-    const text = (last.text || last.widget?.kind || "").slice(0, 240);
+    // Plain words, never the text's marks or a file's path or token; a reply of files only is read as their names.
+    const files = (last.attachments ?? []).flatMap((a) => (a.name ? [a.name] : [])).join(", ");
+    const text = (spokenText(last.text) || files || last.widget?.kind || "").slice(0, 240);
     if (last.author.kind === "agent") setAnnounce(t("announceDone", { agent: last.author.name || t("agentFallback"), text }));
     else if (last.author.kind === "person") setAnnounce(t("announceNew", { name: last.author.name || t("unknownMember"), text }));
   }, [last, t]);

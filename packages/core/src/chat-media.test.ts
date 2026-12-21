@@ -8,6 +8,7 @@ import {
   mediaOfParams,
   mediaWire,
   parseMediaRef,
+  shownFileName,
   uploadOfParams,
 } from "./chat-media";
 import { createFixtureTransport } from "./fixture-transport";
@@ -115,5 +116,23 @@ describe("chat media", () => {
     const transport = recheckOnRefusal(inner, { recheck });
     await expect(transport.request("chat.media.upload", { file: new Blob(["a"]), fileName: "a.txt" })).rejects.toBe(refusal);
     expect(recheck).toHaveBeenCalledWith(refusal);
+  });
+});
+
+describe("a file name as a message shows it", () => {
+  it("drops bidi overrides, isolates and controls, keeps the name's own letters, and is empty when nothing is left", () => {
+    expect(shownFileName("invoice\u202Efdp.exe")).toBe("invoicefdp.exe");
+    expect(shownFileName("\u2067report\u2069.pdf")).toBe("report.pdf");
+    expect(shownFileName("báo cáo quý 3.docx")).toBe("báo cáo quý 3.docx");
+    expect(shownFileName("تقرير.pdf")).toBe("تقرير.pdf");
+    expect(shownFileName("\u202e\u200f ")).toBe("");
+    expect(shownFileName("")).toBe("");
+    expect(shownFileName("dir/..")).toBe("");
+  });
+
+  it("keeps a long name's extension within the name limit", () => {
+    const shown = shownFileName(`${"x".repeat(400)}.xlsx`);
+    expect(shown.length).toBeLessThanOrEqual(MAX_MEDIA_FILENAME);
+    expect(shown.endsWith(".xlsx")).toBe(true);
   });
 });

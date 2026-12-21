@@ -25,13 +25,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
-use super::api::{Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID};
+use super::api::{
+    Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, SOURCE_NOT_CONNECTED,
+};
+use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
 use super::managed::{ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
+use super::search::{server_knows_search_scope, workspace_search_body, WorkspaceSearchRequest};
 use super::secret::{random_token, Pkce, Secret};
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
@@ -135,6 +139,11 @@ pub struct AccountView {
     pub server: &'static str,
     #[serde(rename = "where")]
     pub location: String,
+    /// The exact origin of the server the account signed in to (scheme, host and port, no
+    /// trailing slash), from the stored sign-in. The app trusts only this origin to receive the
+    /// file token the server signs into an agent's file link. None when it cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -294,6 +303,12 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// A file opened from chat could not be saved or shown on this device.
+    pub(crate) fn file_not_saved() -> Self {
+        Self::new("UNAVAILABLE", "The file could not be saved on this device.")
+            .with_relay_code("file_not_saved")
+    }
+
     /// The app stopped waiting for this read and cancelled it. The WebView has already
     /// moved on, so nobody sees this answer.
     fn cancelled() -> Self {
@@ -319,6 +334,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         message,
         retry_after_seconds,
         reason,
+        owner_can_reconnect,
     } = error
     else {
         if matches!(error, ApiError::CertificateChanged) {
@@ -361,7 +377,10 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         (403, _) => "PERMISSION_DENIED",
         (404, _) => "NOT_FOUND",
         (409, "run_in_progress") => "SESSION_CONFLICT",
+        // An approval no longer takes the decision as asked; `reason` says why.
+        (409, "approval_conflict" | "approval_expired") => "FAILED_PRECONDITION",
         (429, _) => "RATE_LIMITED",
+        (413, _) => "REQUEST_TOO_LARGE",
         (400, _) => "INVALID_REQUEST",
         (s, _) if s >= 500 && side_effect => "INTERNAL",
         (s, _) if s >= 500 => "UNAVAILABLE",
@@ -378,21 +397,34 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // The server will not take this kind of file: sending it again cannot help.
         out.retryable = Some(false);
     }
-    out.details = Some(match reason {
-        Some(reason) => json!({ "relay_code": code, "status": status, "reason": reason }),
-        None => json!({ "relay_code": code, "status": status }),
-    });
+    let mut details = json!({ "relay_code": code, "status": status });
+    if let Some(reason) = reason {
+        details["reason"] = json!(reason);
+    }
+    if code == SOURCE_NOT_CONNECTED {
+        // Whether this person may reconnect the source, so the screen offers the right step.
+        details["owner_can_reconnect"] = json!(owner_can_reconnect);
+    }
+    out.details = Some(details);
     out
 }
 
 /// Relay code of an upload whose file type the server does not take.
 pub const MEDIA_TYPE_REFUSED: &str = "media_type_refused";
 
+/// Relay code of a reconnect answer whose link is not on the signed-in server or its advertised
+/// console origin (see `reconnect_handoff`); the web Worker answers the same code.
+pub const HANDOFF_REFUSED: &str = "handoff_refused";
+
 /// Relay code of a call that got no answer at all (see `map_api_error`).
 pub const NO_ANSWER: &str = "no_answer";
 
 /// Relay code of a call whose answer came but could not be read (see `map_api_error`).
 pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
+
+/// Relay code of a side effect this host refused itself before sending anything (its params
+/// were not ones the server takes), so the app never presents it as the server's refusal.
+pub const NOT_SENT: &str = "not_sent";
 
 /// What a relay call is. Only a read can be cancelled; a side effect that was sent
 /// cannot be withdrawn, so it has no way to take a cancel.
@@ -994,6 +1026,14 @@ impl SessionManager {
             .await
             .map_err(|_| AuthFailure::LocalCheck)?
             .map_err(|_| AuthFailure::LocalCheck)?;
+        // `search` is asked for only when the server's check says it knows it: a server without
+        // workspace search refuses a sign-in naming a scope it does not know. A check without a
+        // usable answer leaves it out, so the sign-in works as before and search reads "sign in
+        // again" until a later sign-in on a server that knows it.
+        let knows_search = matches!(
+            self.host.api.meta(&issuer).await,
+            Ok(Some(ref meta)) if server_knows_search_scope(meta)
+        );
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let mut loopback = Loopback::bind(same_user)
@@ -1009,9 +1049,18 @@ impl SessionManager {
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            // `computer` is granted only while the workspace has Computer Use on; otherwise
-            // the server drops it and every other feature works as before.
-            .append_pair("scope", "workspaces chat computer");
+            // `computer` is granted only while the workspace has Computer Use on, and `work`, `usage`,
+            // `knowledge`, `activity`, `connectors` and `search` only while the server's group of
+            // that name is on; otherwise the server drops them without an error and every other
+            // feature works as before.
+            .append_pair(
+                "scope",
+                if knows_search {
+                    SIGN_IN_SCOPE_WITH_SEARCH
+                } else {
+                    SIGN_IN_SCOPE
+                },
+            );
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -1602,7 +1651,10 @@ impl SessionManager {
             body["limit"] = json!(limit.clamp(1, 200));
         }
         let read = self.start_read(id)?;
-        self.post(path, body, Call::Read(read.as_ref())).await
+        let mut history = self.post(path, body, Call::Read(read.as_ref())).await?;
+        // The WebView opens files by path through the authorized route: no signed file token reaches it.
+        super::file_tokens::strip(&mut history);
+        Ok(history)
     }
 
     /// Whether a run is in flight in one conversation: `{running, run_id}`. The session key
@@ -1619,6 +1671,511 @@ impl SessionManager {
         self.call(Call::Read(read.as_ref()), |issuer, token| {
             let path = path.clone();
             async move { api.get_json(&issuer, &path, &[], &token).await }
+        })
+        .await
+    }
+
+    /// The workspace's usage for a period, read as `GET …/usage`. Only the four keys the
+    /// server takes are sent, each in its shape (see `usage_query`); the range itself is the
+    /// Gateway's to judge.
+    pub async fn usage(
+        &self,
+        request: &UsageRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "usage")?;
+        let query = usage_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// Today's quota of the workspace (`GET …/usage/quota`). No query.
+    pub async fn usage_quota(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "usage/quota")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's spend caps (`GET …/usage/caps`): an owner or admin read, which the
+    /// server refuses for anyone else. No query.
+    pub async fn usage_caps(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "usage/caps")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One page of the workspace's Knowledge Base documents (`GET …/knowledge/documents`).
+    /// Only the three keys the server takes are sent, each in its shape
+    /// (`knowledge_documents_query`); the server applies the document read rule.
+    pub async fn knowledge_documents(
+        &self,
+        request: &KnowledgeDocumentsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "knowledge/documents")?;
+        let query = knowledge_documents_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// One Knowledge Base document with its masked text (`GET …/knowledge/documents/{id}`).
+    /// The id is the one path segment the app supplies, so it must be a UUID. No query.
+    pub async fn knowledge_document(
+        &self,
+        request: &KnowledgeDocumentRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.document_id) {
+            return Err(ClientError::invalid("invalid document id"));
+        }
+        let tail = format!("knowledge/documents/{}", request.document_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's knowledge graph entities (`GET …/knowledge/entities`), with only the
+    /// two keys the server takes (`knowledge_entities_query`).
+    pub async fn knowledge_entities(
+        &self,
+        request: &KnowledgeEntitiesRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "knowledge/entities")?;
+        let query = knowledge_entities_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// The Knowledge Base search (`POST …/knowledge/search`): a read the server takes as a POST,
+    /// so the query stays out of URLs and logs. The body is built here under the rule every host
+    /// applies (`knowledge_search_body`) and sent once; like every call, it is sent again only
+    /// after a 401, with a fresh token, as the same account. Cancellable under `id` like a read.
+    pub async fn knowledge_search(
+        &self,
+        request: &KnowledgeSearchRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "knowledge/search")?;
+        let body = knowledge_search_body(request)?;
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
+    }
+
+    /// The workspace search (`POST …/search`) across knowledge, the person's own tasks, team tasks
+    /// and agents: a read the server takes as a POST, so the query stays out of URLs and logs. The
+    /// body is built here under the rule every host applies (`workspace_search_body`) and sent
+    /// once; like every call, it is sent again only after a 401, with a fresh token, as the same
+    /// account. Cancellable under `id` like a read.
+    pub async fn workspace_search(
+        &self,
+        request: &WorkspaceSearchRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "search")?;
+        let body = workspace_search_body(request)?;
+        let read = self.start_read(id)?;
+        self.post(path, body, Call::Read(read.as_ref())).await
+    }
+
+    /// One page of the workspace activity feed (`GET …/activity`). Only the seven keys the
+    /// server takes are sent, each in its shape (`activity_query`); the server applies the
+    /// Activity surface rule and its per-viewer visibility.
+    pub async fn activity(
+        &self,
+        request: &ActivityRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(&request.workspace_id, "activity")?;
+        let query = activity_query(request)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// The trace behind an activity row (`GET …/traces/{id}`), a redacted span summary. The id
+    /// is the one path segment the app supplies, so it must be a UUID, taken as given (never
+    /// trimmed). No query. The server applies the Traces surface rule and, for a member who is
+    /// not an admin, answers a trace that is not theirs as `not_found`.
+    pub async fn trace(
+        &self,
+        request: &TraceRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.trace_id) {
+            return Err(ClientError::invalid("invalid trace id"));
+        }
+        let tail = format!("traces/{}", request.trace_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's MCP servers and channels (`GET …/connectors`). No query.
+    pub async fn connectors(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "connectors")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Opens a file an agent linked in the person's own conversation: checks the conversation
+    /// and the path, posts them with the stored bearer (a refused token is refreshed once, as the
+    /// same account), reads at most `files::MAX_FILE_BYTES` and saves the file under
+    /// `cache_root`, in the signed-in account's own folder, never over another file. Nothing is
+    /// kept between opens: each asks the server again. The bytes and the token stay here; only
+    /// the saved file's place and name go back.
+    pub async fn chat_file_open(
+        &self,
+        request: &ChatFileOpenRequest,
+        cache_root: &std::path::Path,
+    ) -> Result<SavedFile, ClientError> {
+        check_session_key(&request.session_key)?;
+        if !files::is_agent_file_path(&request.path) {
+            return Err(ClientError::invalid(
+                "This link doesn't name a file Dewee can open.",
+            ));
+        }
+        let path = workspace_path(&request.workspace_id, "chat/files/open")?;
+        let before = self.snapshot();
+        let SessionView::SignedIn { account } = &before.session else {
+            return Err(ClientError::signed_out());
+        };
+        let body = json!({ "session_key": request.session_key, "path": request.path });
+        let api = &self.host.api;
+        let download = self
+            .call(Call::Read(None), |issuer, token| {
+                let (path, body) = (path.clone(), &body);
+                async move {
+                    api.download(&issuer, &path, body, &token, files::MAX_FILE_BYTES)
+                        .await
+                }
+            })
+            .await?;
+        // Saved only for the account it was opened as.
+        let same = matches!(&self.snapshot().session, SessionView::SignedIn { account: now } if now.id == account.id);
+        if !same {
+            return Err(ClientError::account_changed());
+        }
+        let fallback = files::path_base_name(&request.path);
+        let name = files::disposition_file_name(download.disposition.as_deref(), &fallback);
+        let dir = files::account_folder(cache_root, &account.id);
+        let saved =
+            files::save(&dir, &name, &download.bytes).map_err(|_| ClientError::file_not_saved())?;
+        if let Some(error) = &saved.unmarked {
+            // Still given to the person, who is told (`SavedFile::unmarked`): the mark is the
+            // system's extra check, not the only one.
+            (self.host.log)(&format!(
+                "Opened files: a saved file could not be marked as downloaded: {:?}",
+                error.kind()
+            ));
+        }
+        let unmarked = saved.unmarked.is_some();
+        let saved = saved.path;
+        let file_name = saved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(name);
+        Ok(SavedFile {
+            path: saved,
+            file_name,
+            passive_type: files::is_passive_type(download.content_type.as_deref()),
+            unmarked,
+        })
+    }
+
+    /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
+    /// writes an audit row) that answers a link to the Dewee console page where a workspace
+    /// owner or admin authorizes the MCP server again. The server starts no OAuth flow and
+    /// returns no token. The id must be `mcp_<uuid>` or `channel_<uuid>` and the key a UUID, both
+    /// never trimmed, and the body is `{}`. It is sent once: only a 401 sends it again, with a
+    /// fresh token, as the same account and under the same key. The answer is passed on only as
+    /// `{handoff_url, expires_at}`, and only when its link is https on the server this account
+    /// signed in to or on the console origin that server advertises (`reconnect_handoff`; the
+    /// server check is read only for a well-formed link off the sign-in origin). A link anywhere
+    /// else is `UNAVAILABLE` with relay code `handoff_refused` and is never opened. A server check
+    /// without a usable answer opens nothing either and is `INTERNAL` (the outcome is unknown).
+    pub async fn connector_reconnect(
+        &self,
+        request: &ConnectorReconnectRequest,
+    ) -> Result<Value, ClientError> {
+        if !valid_connector_id(&request.connector_id) {
+            return Err(ClientError::invalid("invalid connector id"));
+        }
+        if !valid_document_id(&request.idempotency_key) {
+            return Err(ClientError::invalid("invalid idempotency key"));
+        }
+        let tail = format!("connectors/{}/reconnect", request.connector_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        let api = &self.host.api;
+        let key = request.idempotency_key.as_str();
+        let (issuer, answer, check) = self
+            .call(Call::SideEffect, |issuer, token| {
+                let path = path.clone();
+                async move {
+                    let answer = api
+                        .post_json_keyed(&issuer, &path, &json!({}), &token, key)
+                        .await?;
+                    // A well-formed link off the sign-in origin: read the server check for its
+                    // console origin, only once the write was answered. Its outcome is kept in
+                    // the answer, never returned as this call's error, so it can never send the
+                    // write again; and the call's account check runs after it.
+                    let check = if needs_console_origin(&issuer, &answer) {
+                        Some(api.meta(&issuer).await)
+                    } else {
+                        None
+                    };
+                    Ok((issuer, answer, check))
+                }
+            })
+            .await?;
+        let meta = match check {
+            None => None,
+            Some(Ok(meta)) => meta,
+            // The write was answered but the check got no usable answer: nothing is opened, and
+            // the outcome is unknown, so the person may try again under the same key.
+            Some(Err(_)) => return Err(map_api_error(&ApiError::Unreadable, true)),
+        };
+        reconnect_handoff(&issuer, &answer, meta.as_ref()).ok_or_else(|| {
+            ClientError::new(
+                "UNAVAILABLE",
+                "The server's reconnect link is not on this server or its console, so it was not opened.",
+            )
+            .with_relay_code(HANDOFF_REFUSED)
+        })
+    }
+
+    /// One MCP server or channel (`GET …/connectors/{id}`). The id is the one path segment the
+    /// app supplies, so it must be `mcp_<uuid>` or `channel_<uuid>`. No query.
+    pub async fn connector(
+        &self,
+        request: &ConnectorRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_connector_id(&request.connector_id) {
+            return Err(ClientError::invalid("invalid connector id"));
+        }
+        let tail = format!("connectors/{}", request.connector_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's skills or its runtime's packages (`GET …/installed?kind=`). `kind` is
+    /// `skill` or `package`; the server also checks that kind's own permission.
+    pub async fn installed(
+        &self,
+        request: &InstalledRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !matches!(request.kind.as_str(), "skill" | "package") {
+            return Err(ClientError::invalid("invalid kind"));
+        }
+        let path = workspace_path(&request.workspace_id, "installed")?;
+        self.get_read(path, vec![("kind", request.kind.clone())], id)
+            .await
+    }
+
+    /// The workspace's approvals as this person may see them (`GET …/approvals`): `scope` is
+    /// `workspace` (a decider's read: a workspace owner or admin who manages tasks) or `mine`
+    /// (the ones this person asked for), the pending ones unless `status` names another, at most
+    /// 100. A decided status (`approved`, `denied` or `expired`) is read only as `mine`, whatever
+    /// scope was asked, and at most 20, so the outcome of another person's request and its
+    /// reason are never read for a requester's view. The server checks the scope's permission;
+    /// the app falls back to `mine` when `workspace` is refused.
+    pub async fn approvals(
+        &self,
+        request: &ApprovalsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let scope = approval_scope(&request.scope)?;
+        let status = approval_status(request.status.as_deref())?;
+        let path = workspace_path(&request.workspace_id, "approvals")?;
+        let decided = status != "pending";
+        let query = vec![
+            ("scope", if decided { "mine".to_owned() } else { scope }),
+            ("status", status.to_owned()),
+            (
+                "limit",
+                if decided {
+                    DECIDED_APPROVALS_LIMIT
+                } else {
+                    "100"
+                }
+                .to_owned(),
+            ),
+        ];
+        self.get_read(path, query, id).await
+    }
+
+    /// Approve or deny one approval (`POST …/approvals/{id}/approve|deny`): a side effect the
+    /// server takes only from a workspace owner or admin who manages tasks. The body is
+    /// `{command_hash, reason?}`, or `{reason?}` for a workflow approval served without a hash
+    /// (proposed: the upstream route does not take it yet), under `approval_decision_body` (a
+    /// deny needs a reason), never `confirm_unknown_outcome`, and
+    /// the key is the person's one confirmed decision's UUID. Params this host refuses carry the
+    /// `not_sent` relay code: nothing reached the server. It is
+    /// sent once: only a 401 sends it again, with a fresh token, as the same account and under
+    /// the same key. A conflict (409 `approval_conflict` or `approval_expired`) keeps its reason
+    /// code (`details.reason`).
+    pub async fn approval_decide(
+        &self,
+        request: &ApprovalDecisionRequest,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_approval_id(&request.approval_id) {
+            return Err(not_sent("invalid approval id"));
+        }
+        if !valid_document_id(&request.idempotency_key) {
+            return Err(not_sent("invalid idempotency key"));
+        }
+        let decision = match request.decision.as_str() {
+            "approve" | "deny" => request.decision.as_str(),
+            _ => return Err(not_sent("invalid decision")),
+        };
+        let body = approval_decision_body(
+            decision,
+            request.command_hash.as_deref(),
+            request.approval_type.as_deref(),
+            request.reason.as_deref(),
+        )
+        .ok_or_else(|| not_sent("invalid decision body"))?;
+        let tail = format!("approvals/{}/{decision}", request.approval_id);
+        let path = workspace_path(&request.workspace_id, &tail)
+            .map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        let key = request.idempotency_key.as_str();
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
+    }
+
+    /// This person's own tasks (`GET …/tasks?mine=true`), at most 100. The server serves only
+    /// a person's own tasks to this app.
+    pub async fn work_tasks(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "tasks")?;
+        let query = vec![("mine", "true".to_owned()), ("limit", "100".to_owned())];
+        self.get_read(path, query, id).await
+    }
+
+    /// One of this person's tasks (`GET …/tasks/{uuid}`). No query. Stopping a task is not
+    /// relayed: the server does not serve it to this app.
+    pub async fn work_task(
+        &self,
+        request: &WorkTaskRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.task_id) {
+            return Err(ClientError::invalid("invalid task id"));
+        }
+        let tail = format!("tasks/{}", request.task_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The workspace's teams (`GET …/teams`); the server needs team management.
+    pub async fn teams(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "teams")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One team's tasks (`GET …/teams/{uuid}/tasks?filter=all`), at most 100.
+    pub async fn team_tasks(
+        &self,
+        request: &TeamTasksRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.team_id) {
+            return Err(ClientError::invalid("invalid team id"));
+        }
+        let tail = format!("teams/{}/tasks", request.team_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        let query = vec![("filter", "all".to_owned()), ("limit", "100".to_owned())];
+        self.get_read(path, query, id).await
+    }
+
+    /// One team task (`GET …/teams/{uuid}/tasks/{uuid}`). No query.
+    pub async fn team_task(
+        &self,
+        request: &TeamTaskRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.team_id) || !valid_document_id(&request.task_id) {
+            return Err(ClientError::invalid("invalid team task id"));
+        }
+        let tail = format!("teams/{}/tasks/{}", request.team_id, request.task_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// One run's archived steps (`GET …/runs/{run_id}/timeline?limit=`), `limit` 1 to 499.
+    pub async fn run_timeline(
+        &self,
+        request: &RunTimelineRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_run_id(&request.run_id) {
+            return Err(ClientError::invalid("invalid run id"));
+        }
+        let mut query = Vec::new();
+        if let Some(limit) = request.limit {
+            if !(1..=499).contains(&limit) {
+                return Err(ClientError::invalid("invalid limit"));
+            }
+            query.push(("limit", limit.to_string()));
+        }
+        let tail = format!("runs/{}/timeline", request.run_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, query, id).await
+    }
+
+    /// One `GET` read of an already checked path and query.
+    async fn get_read(
+        &self,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let read = self.start_read(id)?;
+        let api = &self.host.api;
+        self.call(Call::Read(read.as_ref()), |issuer, token| {
+            let (path, query) = (path.clone(), query.clone());
+            async move { api.get_json(&issuer, &path, &query, &token).await }
+        })
+        .await
+    }
+
+    /// A read of `path` (already built from validated parts) with `query`, cancellable by `id`.
+    pub(crate) async fn relay_get(
+        &self,
+        path: String,
+        query: Vec<(&'static str, String)>,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        self.get_read(path, query, id).await
+    }
+
+    /// A step (a side effect) at `path` (already built from validated parts) with `body`.
+    pub(crate) async fn relay_step(&self, path: String, body: Value) -> Result<Value, ClientError> {
+        self.post(path, body, Call::SideEffect).await
+    }
+
+    /// The person's own Google disconnect at `path` (already built from validated parts): a
+    /// side effect with no body.
+    pub(crate) async fn relay_delete(&self, path: String) -> Result<Value, ClientError> {
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let path = path.clone();
+            async move { api.delete_json(&issuer, &path, &token).await }
         })
         .await
     }
@@ -1754,6 +2311,557 @@ pub struct RunStatusRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UsageRequest {
+    pub workspace_id: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub group_by: Option<String>,
+    pub agent_id: Option<String>,
+}
+
+/// A UTC date or an RFC 3339 time in the server's shape (`^[0-9][0-9T:.+\-Z]{0,39}$`); whether
+/// it is a valid one is the Gateway's rule.
+fn valid_usage_time(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 40
+        && bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b':' | b'.' | b'+' | b'-' | b'Z'))
+}
+
+/// An agent id for the usage filter, in the server's shape (`^[A-Za-z0-9-]{1,64}$`).
+fn valid_usage_agent_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The usage query: each key the app gave, checked in its shape, or the request is refused
+/// before it leaves the host.
+fn usage_query(request: &UsageRequest) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    for (key, value) in [("from", &request.from), ("to", &request.to)] {
+        if let Some(value) = value {
+            if !valid_usage_time(value) {
+                return Err(ClientError::invalid(&format!("invalid {key}")));
+            }
+            query.push((key, value.clone()));
+        }
+    }
+    if let Some(group_by) = &request.group_by {
+        if !matches!(
+            group_by.as_str(),
+            "agent" | "provider" | "model" | "channel"
+        ) {
+            return Err(ClientError::invalid("invalid group_by"));
+        }
+        query.push(("group_by", group_by.clone()));
+    }
+    if let Some(agent_id) = &request.agent_id {
+        if !valid_usage_agent_id(agent_id) {
+            return Err(ClientError::invalid("invalid agent id"));
+        }
+        query.push(("agent_id", agent_id.clone()));
+    }
+    Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeDocumentsRequest {
+    pub workspace_id: String,
+    pub filter: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeDocumentRequest {
+    pub workspace_id: String,
+    pub document_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeEntitiesRequest {
+    pub workspace_id: String,
+    pub query: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// A Knowledge Base document or trace id in the server's shape: a UUID (any case), and nothing
+/// else, so it can only ever name one document or trace as one path segment. Nothing is trimmed:
+/// a value with any whitespace or byte-order mark around it is refused, as the web relay does.
+fn valid_document_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// The server's opaque document list cursor, in its shape (`^[A-Za-z0-9_-]{1,128}$`); it is
+/// never decoded here.
+fn valid_knowledge_cursor(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A page size within the server's bounds, or the request is refused (never clamped).
+fn bounded_limit(limit: Option<u32>, max: u32) -> Result<Option<String>, ClientError> {
+    match limit {
+        None => Ok(None),
+        Some(n) if (1..=max).contains(&n) => Ok(Some(n.to_string())),
+        Some(_) => Err(ClientError::invalid("invalid limit")),
+    }
+}
+
+/// The document list query, as the server accepts it: `filter` empty (every document),
+/// `shared`, `team` or `personal`; `limit` 1 to 100; and the server's `cursor`.
+fn knowledge_documents_query(
+    request: &KnowledgeDocumentsRequest,
+) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    if let Some(filter) = &request.filter {
+        if !matches!(filter.as_str(), "" | "shared" | "team" | "personal") {
+            return Err(ClientError::invalid("invalid filter"));
+        }
+        query.push(("filter", filter.clone()));
+    }
+    if let Some(limit) = bounded_limit(request.limit, 100)? {
+        query.push(("limit", limit));
+    }
+    if let Some(cursor) = &request.cursor {
+        if !valid_knowledge_cursor(cursor) {
+            return Err(ClientError::invalid("invalid cursor"));
+        }
+        query.push(("cursor", cursor.clone()));
+    }
+    Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeSearchRequest {
+    pub workspace_id: String,
+    pub query: String,
+    /// Absent (`None`) is the server's default; an explicit `null` (`Some(None)`) is refused,
+    /// as the server refuses it.
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<Option<u64>>,
+}
+
+/// The scopes a sign-in asks for.
+pub(crate) const SIGN_IN_SCOPE: &str =
+    "workspaces chat computer work usage knowledge activity connectors";
+/// `SIGN_IN_SCOPE` and `search`, asked for only of a server whose check knows workspace search.
+pub(crate) const SIGN_IN_SCOPE_WITH_SEARCH: &str =
+    "workspaces chat computer work usage knowledge activity connectors search";
+
+/// A field that was sent, `null` included: `Some(None)` for `null`, so it is told apart from
+/// a field that is absent (`None`, through `#[serde(default)]`).
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// The server's longest search query, in characters once trimmed.
+const KNOWLEDGE_SEARCH_QUERY_MAX: usize = 500;
+/// The server's most search results per request.
+const KNOWLEDGE_SEARCH_LIMIT_MAX: u64 = 50;
+/// The server's largest search request body, in bytes.
+const KNOWLEDGE_SEARCH_BODY_MAX: usize = 8 * 1024;
+
+/// ECMAScript's whitespace and line terminators, which its `String.prototype.trim` strips (the
+/// web Worker and the server trim with it). Rust's `char::is_whitespace` differs both ways: it
+/// leaves U+FEFF and strips U+0085, so it is not used here.
+pub(crate) fn ecma_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{9}'..='\u{D}'
+            | ' '
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+            | '\u{FEFF}'
+    )
+}
+
+/// The search body, as the server takes it and the web Worker forwards it: `query` trimmed as
+/// ECMAScript trims, not empty and at most 500 characters after trimming; `limit` 1 to 50 when
+/// sent. The body as a client sends it (`{query, limit?}`, untrimmed) must fit the server's
+/// 8 KiB, as the Worker requires. Nothing else is sent.
+fn knowledge_search_body(request: &KnowledgeSearchRequest) -> Result<Value, ClientError> {
+    let limit = match request.limit {
+        None => None,
+        Some(Some(n)) if (1..=KNOWLEDGE_SEARCH_LIMIT_MAX).contains(&n) => Some(n),
+        Some(_) => return Err(ClientError::invalid("invalid limit")),
+    };
+    let sent = match limit {
+        Some(n) => json!({ "query": request.query, "limit": n }),
+        None => json!({ "query": request.query }),
+    };
+    let size = serde_json::to_vec(&sent).map_or(usize::MAX, |bytes| bytes.len());
+    let query = request.query.trim_matches(ecma_space);
+    if query.is_empty()
+        || query.chars().count() > KNOWLEDGE_SEARCH_QUERY_MAX
+        || size > KNOWLEDGE_SEARCH_BODY_MAX
+    {
+        return Err(ClientError::invalid("invalid query"));
+    }
+    Ok(match limit {
+        Some(n) => json!({ "query": query, "limit": n }),
+        None => json!({ "query": query }),
+    })
+}
+
+/// The knowledge graph entities query, as the server accepts it: `query` at most 200
+/// characters once trimmed, and `limit` 1 to 500.
+fn knowledge_entities_query(
+    request: &KnowledgeEntitiesRequest,
+) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    if let Some(text) = &request.query {
+        if text.trim().chars().count() > 200 {
+            return Err(ClientError::invalid("invalid query"));
+        }
+        query.push(("query", text.clone()));
+    }
+    if let Some(limit) = bounded_limit(request.limit, 500)? {
+        query.push(("limit", limit));
+    }
+    Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityRequest {
+    pub workspace_id: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub outcome: Option<String>,
+    pub actor: Option<String>,
+    pub action: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TraceRequest {
+    pub workspace_id: String,
+    pub trace_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorRequest {
+    pub workspace_id: String,
+    pub connector_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstalledRequest {
+    pub workspace_id: String,
+    pub kind: String,
+}
+
+/// Opening a file an agent linked in the person's own conversation (`chat.file.open`). A
+/// PROPOSAL until the server route ships.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatFileOpenRequest {
+    pub workspace_id: String,
+    pub session_key: String,
+    /// The path exactly as the agent wrote it (`files::is_agent_file_path`), never rewritten.
+    pub path: String,
+}
+
+/// A file opened from chat and saved on this device, in the account's own folder.
+#[derive(Debug)]
+pub struct SavedFile {
+    pub path: std::path::PathBuf,
+    /// The name it was saved under, to tell the person.
+    pub file_name: String,
+    /// The server served it as a passive type (`files::is_passive_type`).
+    pub passive_type: bool,
+    /// It could not be marked as downloaded from the internet (`files::mark_downloaded`), so the
+    /// system may not check it before it opens: said to the person when it is shown in its folder.
+    pub unmarked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConnectorReconnectRequest {
+    pub workspace_id: String,
+    pub connector_id: String,
+    /// The key of the person's one reconnect action, a UUID made in the app when they confirm,
+    /// and sent again only on that action's Try again.
+    pub idempotency_key: String,
+}
+
+/// The longest `expires_at` of a reconnect answer passed on, in UTF-16 code units as the web
+/// Worker counts it (`RECONNECT_EXPIRY_MAX`); the server sends an ISO 8601 time of 24.
+const RECONNECT_EXPIRY_MAX: usize = 64;
+
+/// The reconnect answer as it is passed on, built again, under the rule the web Worker applies
+/// (`reconnectHandoff` in `packages/core/src/connector-reconnect.ts`): `handoff_url` an absolute
+/// https URL with no user info on the host and port of `issuer`, the server the account signed in
+/// to (an https origin outside tests, so this is its exact origin), or exactly on the console
+/// origin `meta` advertises (`console_origin_of`; `meta` is the server check's answer, None when it
+/// was not read or could not be); `expires_at` a string of 1 to 64 characters with no control
+/// character. Any other field is dropped. None: not a link to open. The server builds the link
+/// from its configured public app URL (`DEWEE_APP_PUBLIC_URL`), never from the request's host,
+/// and advertises that URL's origin as `console_origin`. A server that advertises none (an older
+/// one, or `null`) leaves the issuer's origin as the only one accepted.
+pub(crate) fn reconnect_handoff(
+    issuer: &Issuer,
+    answer: &Value,
+    meta: Option<&Value>,
+) -> Option<Value> {
+    let link = answer.get("handoff_url")?.as_str()?;
+    let expires = answer.get("expires_at")?.as_str()?;
+    let length = expires.encode_utf16().count();
+    if length == 0 || length > RECONNECT_EXPIRY_MAX || expires.chars().any(char::is_control) {
+        return None;
+    }
+    let link = url::Url::parse(link).ok()?;
+    let server = issuer.url("/");
+    if link.scheme() != "https" || !link.username().is_empty() || link.password().is_some() {
+        return None;
+    }
+    let on_server = link.host_str() == server.host_str()
+        && link.port_or_known_default() == server.port_or_known_default();
+    let on_console = || {
+        meta.and_then(console_origin_of)
+            .is_some_and(|console| link.origin().ascii_serialization() == console)
+    };
+    if !on_server && !on_console() {
+        return None;
+    }
+    Some(json!({ "handoff_url": link.as_str(), "expires_at": expires }))
+}
+
+/// The console origin a server check (`GET /api/client/v1/meta`) advertises, under the rule the
+/// web Worker applies (`consoleOriginOf`): `console_origin` a string that is exactly an https
+/// origin as the URL standard writes it, with no user info, path, query or fragment (so a trailing
+/// slash, a default port written out or an upper-case host is refused too). None otherwise,
+/// including an answer without the field (an older server) or with `null`.
+pub(crate) fn console_origin_of(meta: &Value) -> Option<String> {
+    let raw = meta.get("console_origin")?.as_str()?;
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let origin = url.origin().ascii_serialization();
+    (origin == raw).then_some(origin)
+}
+
+/// Whether the server check decides this reconnect answer, as the web Worker decides it
+/// (`needsConsoleOrigin`): it is refused on `issuer` alone, and would be passed on if the server
+/// advertised its link's origin as the console origin. So the check is read only for a
+/// well-formed answer whose link is off the sign-in origin, never for one any console origin
+/// would still refuse (http, user info, a malformed expiry).
+pub(crate) fn needs_console_origin(issuer: &Issuer, answer: &Value) -> bool {
+    if reconnect_handoff(issuer, answer, None).is_some() {
+        return false;
+    }
+    let Some(link) = answer.get("handoff_url").and_then(Value::as_str) else {
+        return false;
+    };
+    let Ok(link) = url::Url::parse(link) else {
+        return false;
+    };
+    let meta = json!({ "console_origin": link.origin().ascii_serialization() });
+    reconnect_handoff(issuer, answer, Some(&meta)).is_some()
+}
+
+/// A connector id in the server's shape: `mcp_` or `channel_` (any case) and a UUID, so it can
+/// only ever name one connector as one path segment.
+fn valid_connector_id(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    let uuid = lower
+        .strip_prefix("mcp_")
+        .or_else(|| lower.strip_prefix("channel_"));
+    uuid.is_some_and(valid_document_id)
+}
+
+/// The days from 1970-01-01 to a civil date (proleptic Gregorian). A day past its month's end
+/// rolls into the next month, as the server's date parser reads it.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The number written by `bytes`, all ASCII digits, or None.
+fn digits(bytes: &[u8]) -> Option<i64> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// The whole second (since 1970) an activity time bound stands for, as the server reads it: a
+/// UTC date (`YYYY-MM-DD`, covering its whole day: its start for `from`, its last second for
+/// `to`) or an RFC 3339 time with seconds, an optional fraction of 1 to 9 digits and `Z` or an
+/// offset; at most 40 characters. None: not a bound the server takes.
+fn activity_bound(value: &str, end: bool) -> Option<i64> {
+    let b = value.as_bytes();
+    if b.len() < 10 || b.len() > 40 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let (year, month, day) = (digits(&b[0..4])?, digits(&b[5..7])?, digits(&b[8..10])?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if b.len() == 10 {
+        return Some(days * 86_400 + if end { 86_399 } else { 0 });
+    }
+    if b.len() < 20 || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (hour, minute, second) = (
+        digits(&b[11..13])?,
+        digits(&b[14..16])?,
+        digits(&b[17..19])?,
+    );
+    if hour > 24 || minute > 59 || second > 59 {
+        return None;
+    }
+    let mut rest = &b[19..];
+    let mut whole = true;
+    if rest.first() == Some(&b'.') {
+        let fraction = rest[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=9).contains(&fraction) {
+            return None;
+        }
+        whole = rest[1..=fraction].iter().all(|&c| c == b'0');
+        rest = &rest[1 + fraction..];
+    }
+    // `24:00:00` is the end of the day, as the server's date parser reads it; nothing later.
+    if hour == 24 && (minute != 0 || second != 0 || !whole) {
+        return None;
+    }
+    let offset = match rest {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] => {
+            let (oh, om) = (digits(&[*h1, *h2])?, digits(&[*m1, *m2])?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            let span = oh * 3_600 + om * 60;
+            if *sign == b'+' {
+                span
+            } else {
+                -span
+            }
+        }
+        _ => return None,
+    };
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second - offset)
+}
+
+/// The server's opaque activity cursor, in its shape (`^[A-Za-z0-9_-]{1,200}$`); it is never
+/// decoded here.
+fn valid_activity_cursor(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 200
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The activity query, as the server accepts it: `from`/`to` (`activity_bound`, `from` not
+/// after `to`), `outcome` one of `succeeded`, `failed`, `denied`, `unknown`, `actor` 1 to 128
+/// characters without a control character, `action` `^[A-Za-z0-9_.:-]{1,128}$`, the server's
+/// `cursor` and `limit` 1 to 100. Each is non-empty: the server reads an empty value as absent.
+fn activity_query(request: &ActivityRequest) -> Result<Vec<(&'static str, String)>, ClientError> {
+    let mut query = Vec::new();
+    let mut bounds = [None, None];
+    for (i, (key, value)) in [("from", &request.from), ("to", &request.to)]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(value) = value {
+            let bound = activity_bound(value, key == "to")
+                .ok_or_else(|| ClientError::invalid(&format!("invalid {key}")))?;
+            bounds[i] = Some(bound);
+            query.push((key, value.clone()));
+        }
+    }
+    if let [Some(from), Some(to)] = bounds {
+        if from > to {
+            return Err(ClientError::invalid("from is after to"));
+        }
+    }
+    if let Some(outcome) = &request.outcome {
+        if !matches!(
+            outcome.as_str(),
+            "succeeded" | "failed" | "denied" | "unknown"
+        ) {
+            return Err(ClientError::invalid("invalid outcome"));
+        }
+        query.push(("outcome", outcome.clone()));
+    }
+    if let Some(actor) = &request.actor {
+        let count = actor.chars().count();
+        // The server reads a value that is only whitespace as absent: refused here instead.
+        // ECMAScript's trim also strips U+FEFF, which Rust's `char::is_whitespace` does not.
+        if !(1..=128).contains(&count)
+            || actor.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}')
+            || actor.chars().any(char::is_control)
+        {
+            return Err(ClientError::invalid("invalid actor"));
+        }
+        query.push(("actor", actor.clone()));
+    }
+    if let Some(action) = &request.action {
+        let shaped = action
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'));
+        if action.is_empty() || action.len() > 128 || !shaped {
+            return Err(ClientError::invalid("invalid action"));
+        }
+        query.push(("action", action.clone()));
+    }
+    if let Some(cursor) = &request.cursor {
+        if !valid_activity_cursor(cursor) {
+            return Err(ClientError::invalid("invalid cursor"));
+        }
+        query.push(("cursor", cursor.clone()));
+    }
+    if let Some(limit) = bounded_limit(request.limit, 100)? {
+        query.push(("limit", limit));
+    }
+    Ok(query)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AbortRequest {
     pub workspace_id: String,
     pub session_key: String,
@@ -1787,7 +2895,166 @@ pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
         })
 }
 
-fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalsRequest {
+    pub workspace_id: String,
+    /// `mine` or `workspace`.
+    pub scope: String,
+    /// `pending` (the default), `approved`, `denied` or `expired`.
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApprovalDecisionRequest {
+    pub workspace_id: String,
+    pub approval_id: String,
+    /// `approve` or `deny`.
+    pub decision: String,
+    /// The reviewed command's hash, so the server refuses the decision when the command changed.
+    /// Absent only for a workflow approval the server serves without one (`approval_type`).
+    pub command_hash: Option<String>,
+    /// `workflow_node` or `workflow_publish`, named in place of a hash the server never served.
+    /// Checked here and never forwarded.
+    pub approval_type: Option<String>,
+    pub reason: Option<String>,
+    /// The key of the person's one confirmed decision, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkTaskRequest {
+    pub workspace_id: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamTasksRequest {
+    pub workspace_id: String,
+    pub team_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamTaskRequest {
+    pub workspace_id: String,
+    pub team_id: String,
+    pub task_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunTimelineRequest {
+    pub workspace_id: String,
+    pub run_id: String,
+    pub limit: Option<u32>,
+}
+
+/// The most decided approvals one read asks for (`DECIDED_APPROVALS_LIMIT` in
+/// packages/core/src/work-routes.ts).
+const DECIDED_APPROVALS_LIMIT: &str = "20";
+
+/// An approvals read's `status`: one of the four the server filters by, `pending` when none is
+/// given, nothing else.
+fn approval_status(status: Option<&str>) -> Result<&'static str, ClientError> {
+    match status {
+        None | Some("pending") => Ok("pending"),
+        Some("approved") => Ok("approved"),
+        Some("denied") => Ok("denied"),
+        Some("expired") => Ok("expired"),
+        Some(_) => Err(ClientError::invalid("invalid approval status")),
+    }
+}
+
+/// An approvals read's `scope`: `mine` or `workspace`, nothing else.
+fn approval_scope(scope: &str) -> Result<String, ClientError> {
+    match scope {
+        "mine" | "workspace" => Ok(scope.to_owned()),
+        _ => Err(ClientError::invalid("invalid approval scope")),
+    }
+}
+
+/// One path segment of letters, digits, `.`, `_`, `:` and `-`, at most `max` long and never dots
+/// only, so it names one resource. The rule of `isApprovalId` and `isRunId` in
+/// packages/core/src/work-routes.ts.
+fn valid_work_segment(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        && !value.bytes().all(|b| b == b'.')
+}
+
+/// An approval id as the server takes it: a row UUID or a chat card's external id.
+fn valid_approval_id(value: &str) -> bool {
+    valid_work_segment(value, 100)
+}
+
+/// A run id as this app sends it (the ids the Gateway mints).
+fn valid_run_id(value: &str) -> bool {
+    valid_work_segment(value, 200)
+}
+
+/// The upstream's longest `command_hash` and decision reason (code points, once trimmed).
+const COMMAND_HASH_MAX: usize = 256;
+const DECISION_REASON_MAX: usize = 1000;
+
+/// The approval types the server serves without a command or `command_hash`
+/// (`WORKFLOW_APPROVAL_TYPES` in packages/core/src/work-routes.ts).
+const WORKFLOW_APPROVAL_TYPES: [&str; 2] = ["workflow_node", "workflow_publish"];
+
+/// The decision body to forward, under the rule of `approvalDecisionBody` in
+/// packages/core/src/work-routes.ts: a printable ASCII `command_hash` of at most 256, taken as
+/// given, required unless `approval_type` names a workflow approval (then none is forwarded, nor
+/// the type); a type, when given, is one of those; a reason trimmed (as ECMAScript `trim` does),
+/// at most 1000 code points, with no control character but a line break or tab, and required to
+/// deny. `None` when it is not one.
+fn approval_decision_body(
+    decision: &str,
+    command_hash: Option<&str>,
+    approval_type: Option<&str>,
+    reason: Option<&str>,
+) -> Option<Value> {
+    if approval_type.is_some_and(|t| !WORKFLOW_APPROVAL_TYPES.contains(&t)) {
+        return None;
+    }
+    match command_hash {
+        None if approval_type.is_none() => return None,
+        Some(hash)
+            if hash.is_empty()
+                || hash.len() > COMMAND_HASH_MAX
+                || !hash.bytes().all(|b| (0x21..=0x7e).contains(&b)) =>
+        {
+            return None;
+        }
+        _ => {}
+    }
+    let reason = reason
+        .unwrap_or("")
+        .trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let control = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}');
+    if reason.chars().any(control) || reason.chars().count() > DECISION_REASON_MAX {
+        return None;
+    }
+    if decision == "deny" && reason.is_empty() {
+        return None;
+    }
+    let mut body = serde_json::Map::new();
+    if let Some(hash) = command_hash {
+        body.insert("command_hash".to_owned(), json!(hash));
+    }
+    if !reason.is_empty() {
+        body.insert("reason".to_owned(), json!(reason));
+    }
+    Some(Value::Object(body))
+}
+
+pub(crate) fn workspace_path(workspace_id: &str, tail: &str) -> Result<String, ClientError> {
     if !valid_segment(workspace_id) {
         return Err(ClientError::invalid("invalid workspace id"));
     }
@@ -1873,6 +3140,11 @@ fn account_view(record: &AccountRecord) -> AccountView {
             .ok()
             .and_then(|u| u.host_str().map(str::to_string))
             .unwrap_or_default(),
+        origin: url::Url::parse(&record.issuer)
+            .ok()
+            .map(|u| u.origin())
+            .filter(url::Origin::is_tuple)
+            .map(|o| o.ascii_serialization()),
     }
 }
 
@@ -2091,6 +3363,7 @@ mod computer_tests {
             message: "server text rk_secret_value".into(),
             retry_after_seconds: None,
             reason: Some("computer_use_disabled".into()),
+            owner_can_reconnect: false,
         };
         let refused = computer_error(map_api_error(&server, true));
         assert_eq!(refused.code, "NOT_IMPLEMENTED");

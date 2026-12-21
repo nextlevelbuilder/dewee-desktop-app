@@ -84,3 +84,7 @@ Transaction commits message + event + outbox before ACK. Outbox at-least-once, c
 ## Compatibility
 
 Canonical JSON Schema/OpenAPI and fixtures live in contracts/ after joint review. Generate Rust and TS types in CI; round-trip golden fixtures. Additive changes within major version; unknown optional fields tolerated, invalid scopes/commands denied. Versioned extension and realtime contracts independent of app version. Dewee CI verifies Gateway/CCP/RGD/CLI/MCP coverage where applicable, and Dewee client CI verifies compatibility against supported Dewee versions. Privileged surfaces ship off by default.
+
+## Adaptive Intelligence contract consumption
+
+[Design](ADAPTIVE-INTELLIGENCE.md) uses Gateway-owned scoped candidate/revision/TTL, capability, policy/receipt and effective target contracts; version pins and conformance fixtures, no handwritten competing schema. Deterministic authorization never client-side or model-derived. New wire shapes remain proposals.

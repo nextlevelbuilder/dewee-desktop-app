@@ -1,6 +1,7 @@
 import type { TimelineItem } from "./parse-team";
 
-export type StepState = "done" | "current" | "failed" | "stopped";
+/** `unknown`: the step was open on the page read, and how it went lies in steps not read. */
+export type StepState = "done" | "current" | "failed" | "stopped" | "unknown";
 
 export interface RunStep {
   key: string;
@@ -52,8 +53,12 @@ function runState(status: string | undefined): RunState {
  * Fold raw run timeline items into ordered steps: a tool call and its result
  * become one step (paired by tool call id), run status items set the run state,
  * and steps left open by a finished run are closed to match it.
+ *
+ * `more` says the run has steps past the ones read. The server reads them in `seq` order, so
+ * the run's end and the results of open steps can lie past the page: an open step is then
+ * `unknown` and the run `unknown`, rather than shown in progress.
  */
-export function buildRunView(items: TimelineItem[]): RunView {
+export function buildRunView(items: TimelineItem[], more = false): RunView {
   const sorted = [...items].sort((a, b) => a.seq - b.seq);
   const steps: RunStep[] = [];
   const byCall = new Map<string, RunStep>();
@@ -84,6 +89,9 @@ export function buildRunView(items: TimelineItem[]): RunView {
   if (run === "completed" || run === "failed" || run === "cancelled") {
     const closed: StepState = run === "completed" ? "done" : run === "failed" ? "failed" : "stopped";
     for (const step of steps) if (step.state === "current") step.state = closed;
+  } else if (more) {
+    for (const step of steps) if (step.state === "current") step.state = "unknown";
+    run = "unknown";
   }
   return { steps, run };
 }

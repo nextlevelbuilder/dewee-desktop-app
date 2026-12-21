@@ -1,5 +1,10 @@
 export { App, createRouter } from "./app";
 export {
+  type AppViewNotice,
+  type AppViewWindowHost,
+  parseAppViewNotice,
+} from "./features/apps/panel/view-window";
+export {
   COMPUTER_USE_OFF,
   type ComputerUseHost,
   type ComputerUseView,
@@ -15,6 +20,7 @@ export {
   parseManagedServer,
 } from "./features/start/managed-server";
 export {
+  type OwnServer,
   type SecureStoreKind,
   type SignedOutNotice,
   type SignInAdapter,
@@ -25,6 +31,9 @@ export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure,
 export { parseUpdateView, type UpdaterHost, type UpdateView } from "./features/updates/host";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export {
+  type AgentFileOutcome,
+  type AgentFileRequest,
+  type ExternalTab,
   type Platform,
   type Runtime,
   RuntimeProvider,
