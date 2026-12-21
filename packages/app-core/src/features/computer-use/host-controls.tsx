@@ -104,21 +104,63 @@ const STATE_KEY = { running: "stateRunning", paused: "statePaused", stopped: "st
 const STATE_TONE = { running: "ok", paused: "warn", stopped: "neutral" } as const;
 
 /**
- * The stop bar: shown on every screen while the broker runs, with Stop and its shortcut.
- * Stop is a local call to the host, which tells the broker's stop lane; it never waits on the
- * network. Resume shows once stopped or paused.
+ * The stop bar: shown on every screen while the person has opted in and the broker runs,
+ * with Stop and its shortcut. Stop is a local call to the host, which tells the broker's stop
+ * lane; it never waits on the network. Resume shows once stopped or paused.
+ *
+ * A stopped device keeps its stop across launches, so stopped shows as one compact line with
+ * Resume (nothing can run, so it needs no full bar); the person can open the details. Running
+ * and paused always show the full bar, so Stop is never hidden while something can run.
  */
 export function ComputerUseBar({ host }: { host: ComputerUseHost }) {
   const view = useComputerUseView(host);
-  if (view.status !== "running") return null;
+  // The host only runs after the opt-in; checked here too so the bar can never show without it.
+  if (view.status !== "running" || !view.optIn) return null;
   return <ComputerUseBarBody host={host} view={view} />;
 }
 
 function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: ComputerUseView }) {
-  const t = useT(computerUseMessages);
-  const locale = useLocale();
   const stop = useCallback(() => host.stop(), [host]);
   useLaneStopShortcut(stop);
+  // Opened details close again whenever the device leaves the stopped state.
+  const [open, setOpen] = useState(false);
+  const [wasStopped, setWasStopped] = useState(view.stopped);
+  if (wasStopped !== view.stopped) {
+    setWasStopped(view.stopped);
+    setOpen(false);
+  }
+  if (view.stopped && !open && !view.grantFailed) return <StoppedLine host={host} onOpen={() => setOpen(true)} />;
+  return <FullBar host={host} view={view} stop={stop} onHide={view.stopped ? () => setOpen(false) : undefined} />;
+}
+
+/** The stopped device, in one line: Resume stays one click away. */
+function StoppedLine({ host, onOpen }: { host: ComputerUseHost; onOpen: () => void }) {
+  const t = useT(computerUseMessages);
+  const bar = useRef<HTMLElement>(null);
+  useReservedSpace(bar);
+  return (
+    <section ref={bar} className="cu-statusbar cu-host-bar cu-host-bar-compact" aria-label={t("barLabel")}>
+      <span className="row grow" style={{ gap: 6, minWidth: 0 }}>
+        <Chip tone={STATE_TONE.stopped}>{t(STATE_KEY.stopped)}</Chip>
+        <span className="small" role="status">
+          {t("barLabel")}
+        </span>
+      </span>
+      <span className="row">
+        <Button small onClick={() => host.resume()}>
+          {t("resume")}
+        </Button>
+        <Button small onClick={onOpen} aria-expanded={false}>
+          {t("barDetails")}
+        </Button>
+      </span>
+    </section>
+  );
+}
+
+function FullBar({ host, view, stop, onHide }: { host: ComputerUseHost; view: ComputerUseView; stop: () => void; onHide?: () => void }) {
+  const t = useT(computerUseMessages);
+  const locale = useLocale();
   const bar = useRef<HTMLElement>(null);
   useReservedSpace(bar);
   const global = GLOBAL_STOP_KEYS[view.platform];
@@ -175,6 +217,11 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             </span>
             <span className="sr">{t("stopInApp", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </button>
+        )}
+        {onHide && (
+          <Button small onClick={onHide} aria-expanded={true}>
+            {t("barHide")}
+          </Button>
         )}
       </span>
       {/* Below Stop, so Stop keeps its place. */}

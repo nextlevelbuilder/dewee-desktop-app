@@ -220,10 +220,56 @@ describe("the stop bar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(1);
     act(() => host.set({ paused: false, stopped: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByRole("status").textContent).toContain("Stopped. Nothing runs until you resume.");
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it("never shows on a device that has not opted in, whatever the host reports", () => {
+    const host = new TestHost({ ...RUNNING, optIn: false, stopped: true });
+    const view = mount(<ComputerUseBar host={host} />, { host });
+    expect(view.container.innerHTML).toBe("");
+    expect(document.documentElement.hasAttribute("data-cu-bar")).toBe(false);
+    act(() => host.set({ stopped: false }));
+    expect(view.container.innerHTML).toBe("");
+  });
+
+  it("shows a stopped device as one compact line with Resume, and opens and hides the details", () => {
+    const host = new TestHost({ ...RUNNING, stopped: true });
+    mount(<ComputerUseBar host={host} />, { host });
+    const bar = screen.getByRole("region", { name: "Computer Use" });
+    expect(bar.classList.contains("cu-host-bar-compact")).toBe(true);
+    expect(bar.textContent).not.toContain("Nothing runs until you resume");
+    expect(document.documentElement.hasAttribute("data-cu-bar")).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(host.resume).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByRole("status").textContent).toContain("Stopped. Nothing runs until you resume.");
+    fireEvent.click(screen.getByRole("button", { name: "Hide details" }));
+    expect(screen.getByRole("region", { name: "Computer Use" }).classList.contains("cu-host-bar-compact")).toBe(true);
+    // The Dewee stop shortcut keeps working while compact.
+    fireEvent.keyDown(window, { code: "Period", ctrlKey: true, shiftKey: true });
+    expect(host.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the full bar with Stop and no way to hide it while running, also after a resume", () => {
+    const host = new TestHost({ ...RUNNING, stopped: true });
+    mount(<ComputerUseBar host={host} />, { host });
+    act(() => host.set({ stopped: false }));
+    const bar = screen.getByRole("region", { name: "Computer Use" });
+    expect(bar.classList.contains("cu-host-bar-compact")).toBe(false);
+    expect(screen.getByRole("button", { name: /Stop/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Hide details|Details/ })).toBeNull();
+    act(() => host.set({ paused: true }));
+    expect(screen.queryByRole("button", { name: /Hide details|Details/ })).toBeNull();
+  });
+
+  it("names the compact line's buttons in Vietnamese", () => {
+    const host = new TestHost({ ...RUNNING, stopped: true });
+    mount(<ComputerUseBar host={host} />, { host, locale: "vi" });
+    expect(screen.getByRole("button", { name: "Chi tiết" })).toBeTruthy();
   });
 
   it("says when an approval did not take effect, until it is dismissed", () => {
