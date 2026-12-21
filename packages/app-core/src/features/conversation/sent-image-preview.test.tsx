@@ -141,11 +141,40 @@ describe("an image a person attached on this device", () => {
       0,
     );
     s = chatReducer(s, { type: "history", messages: parseHistory(mapped, { ownSession: true }) });
+    s = chatReducer(s, { type: "delivery", id: "c1", delivery: "sent" });
+    expect(s.local).toHaveLength(0);
     const [landed] = visibleMessages(s);
     if (!landed) throw new Error("message not shown");
     expect(sentFiles(landed)).toEqual([{ kind: "image", name: "shot.png", size: 4, previewRef: "/u/live-4" }]);
     renderItem(landed);
     expect(screen.getByRole("button", { name: "Preview shot.png" }).title).toBe("shot.png · Image · 1 KB");
+  });
+
+  it("keeps its thumbnail while the send is still in flight and history already shows it", () => {
+    rememberLocalPreview("/u/live-5", png());
+    let s: ChatState = chatReducer(initialChatState, { type: "history", messages: [] });
+    s = chatReducer(s, {
+      type: "send",
+      id: "c1",
+      text: "Look",
+      at: 1,
+      author: { kind: "me", name: "Duy" },
+      queued: false,
+      media: [{ path: "/u/live-5", filename: "shot.png", mimeType: "image/png" }],
+    });
+    const mapped = mapHistory(
+      {
+        messages: [
+          { id: "h1", role: "user", content: "Look", attachments: [{ filename: "shot.png", mime_type: "image/png", kind: "image" }] },
+        ],
+      },
+      0,
+    );
+    s = chatReducer(s, { type: "history", messages: parseHistory(mapped, { ownSession: true }) });
+    expect(s.local.some((m) => m.landed)).toBe(true);
+    const shown = visibleMessages(s);
+    expect(shown).toHaveLength(1);
+    expect(sentFiles(shown[0] as ChatMessage)[0]?.previewRef).toBe("/u/live-5");
   });
 
   it("stays a chip after a reload, saying the preview is not kept, in Vietnamese too", () => {
