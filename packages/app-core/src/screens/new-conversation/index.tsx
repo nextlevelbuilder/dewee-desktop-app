@@ -8,6 +8,7 @@ import { REFUSED_COPY } from "../../features/conversation/message-item";
 import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
 import { ListFailure } from "../../features/conversation/room-sidebar";
 import { useConversationScope } from "../../features/conversation/scope";
+import { startedState } from "../../features/conversation/started-conversation";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
 import { useRuntime, useT } from "../../runtime";
@@ -62,7 +63,8 @@ export default function NewConversationScreen() {
       const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
       await queryClient.invalidateQueries({ queryKey: listKey });
       const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
-      navigate(key ? `/chat/${encodeURIComponent(key)}` : "/chat", { replace: true });
+      if (key) navigate(`/chat/${encodeURIComponent(key)}`, { replace: true, state: startedState({ agentId, sessionKey: key }) });
+      else navigate("/chat", { replace: true });
     } catch (err) {
       const f = sendFailure(err, transport.state());
       if (f.delivery === "failed") {

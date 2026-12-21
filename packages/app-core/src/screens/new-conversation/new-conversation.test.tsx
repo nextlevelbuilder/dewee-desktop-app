@@ -7,11 +7,13 @@ import {
   type FixtureHandler,
   memoryStorage,
   RpcError,
+  type Transport,
 } from "@dewee/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatRoom } from "../../features/conversation/room";
 import { RoomSidebar } from "../../features/conversation/room-sidebar";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -25,12 +27,32 @@ const AGENTS = {
 };
 const NEW_KEY = "agent:writer:app:direct:me-1-abc";
 
-function renderAt(path: string, element: ReactNode, handlers: Record<string, FixtureHandler>, demo = false) {
+/** The transport, telling the test when a screen starts listening to an event. */
+function watched(transport: Transport, onSubscribe?: (event: string) => void): Transport {
+  if (!onSubscribe) return transport;
+  return {
+    ...transport,
+    subscribe(event, listener) {
+      const off = transport.subscribe(event, listener);
+      onSubscribe(event);
+      return off;
+    },
+  };
+}
+
+function renderAt(
+  path: string,
+  element: ReactNode,
+  handlers: Record<string, FixtureHandler>,
+  demo = false,
+  room: ReactNode = <p>conversation open</p>,
+  onSubscribe?: (event: string) => void,
+) {
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
   const router = createMemoryRouter(
     [
       { path: "/chat/new", element },
-      { path: "/chat/:roomId?", element: <p>conversation open</p> },
+      { path: "/chat/:roomId?", element: room },
       { path: "/rooms/new", element: <p>sample room form</p> },
     ],
     { initialEntries: [path] },
@@ -40,7 +62,7 @@ function renderAt(path: string, element: ReactNode, handlers: Record<string, Fix
       runtime={{
         platform: "web",
         demo,
-        transport: createFixtureTransport(handlers),
+        transport: watched(createFixtureTransport(handlers), onSubscribe),
         capabilities: createCapabilities({ chat: "live" }),
         preferences: createPreferences(memoryStorage(), "en"),
         openExternal: () => {},
@@ -136,5 +158,59 @@ describe("a new conversation", () => {
   it("sends a demo build to its sample rooms", async () => {
     renderAt("/chat/new", <NewConversationScreen />, {}, true);
     expect(await screen.findByText("sample room form")).toBeTruthy();
+  });
+});
+
+describe("landing in the conversation just started", () => {
+  afterEach(cleanup);
+
+  it("opens it before the list holds it and shows the whole first answer", async () => {
+    const base = { runId: "r1", sessionKey: NEW_KEY, agentId: "writer" };
+    let rest: (() => void) | null = null;
+    let answered = false;
+    let listening = false;
+    renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        // The server has not listed the conversation yet.
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => {
+          const asked = { id: "u1", role: "user", content: "Draft a launch post", createdAt: "2026-12-21T10:00:00Z" };
+          // Once the run ended, history holds the stored reply too, as the server keeps it.
+          const reply = { id: "a1", role: "assistant", content: "Here is the post.", createdAt: "2026-12-21T10:00:05Z" };
+          return { messages: answered ? [asked, reply] : [asked] };
+        },
+        "chat.send": (_p, emit) => {
+          // The run starts, and its first chunk streams, before the conversation is open.
+          emit("agent", { ...base, type: "run.started" });
+          emit("agent", { ...base, type: "chunk", payload: { content: "Here is " } });
+          rest = () => {
+            rest = null;
+            emit("agent", { ...base, type: "chunk", payload: { content: "the post." } });
+            answered = true;
+            emit("agent", { ...base, type: "run.completed", payload: { content: "Here is the post." } });
+          };
+          return { runId: "r1", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Draft a launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    // The first message shows from history in the conversation, not a "not found" notice.
+    expect(await screen.findByText("Draft a launch post")).toBeTruthy();
+    expect(screen.queryByText(/not found/i)).toBeNull();
+    // The answer goes on streaming once the opened conversation listens to it.
+    await vi.waitFor(() => expect(listening).toBe(true));
+    act(() => rest?.());
+    // The reply is whole, though its first chunk streamed before the conversation opened.
+    expect(await screen.findByText("Here is the post.")).toBeTruthy();
   });
 });

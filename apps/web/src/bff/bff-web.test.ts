@@ -1967,6 +1967,11 @@ describe("new conversations", () => {
     const call = bff.calls.find((c) => c.path.endsWith("/chat/stream"))!;
     expect(call.body).toEqual({ agent_key: "super-agent", message: "Hi" });
   });
+
+  it("keeps team rooms gated: a new conversation is not a room", async () => {
+    const { parts } = await boot({});
+    expect(parts.parts.capabilities.get("rooms")).toBe("gated");
+  });
 });
 
 describe("failures this client writes", () => {

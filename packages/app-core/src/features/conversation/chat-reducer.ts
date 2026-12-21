@@ -29,6 +29,12 @@ export interface RunState {
    * reach this page, so its end is learnt from the status read and its answer from history.
    */
   resumed?: boolean;
+  /**
+   * This page joined the run after its start (a conversation opened while its first turn was
+   * already answering): the streamed text lacks its beginning, so the full answer the run
+   * ends with is preferred over it.
+   */
+  joinedLate?: boolean;
 }
 
 /**
@@ -155,7 +161,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
   // Late events from an older run are ignored once a newer run is known.
   if (event.type !== "run.started" && active?.runId && event.runId && event.runId !== active.runId) return state;
   const agentId = event.agentId ?? active?.agentId;
-  const cur = { ...(active ?? emptyRun(event.runId)), agentName, agentId };
+  const cur = { ...(active ?? { ...emptyRun(event.runId), joinedLate: true }), agentName, agentId };
   const content = contentText(event.payload?.content);
 
   switch (event.type) {
@@ -188,7 +194,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       return { ...state, run: { ...cur, status: "retrying", attempt, text: "", thinking: false } };
     }
     case "run.completed": {
-      const text = cur.text || content;
+      const text = cur.joinedLate || cur.resumed ? content || cur.text : cur.text || content;
       // The files the run delivered, checked again: only their names, kinds and token-free paths.
       const attachments = historyAttachments(event.payload?.attachments, true);
       const extra = attachments.length ? { attachments } : {};
