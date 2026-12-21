@@ -1,7 +1,7 @@
 import { Avatar, Chip, Icon, Skeleton, Tag } from "@dewee/ui";
 import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { Link, NavLink, useSearchParams } from "react-router";
-import { useRuntime, useT } from "../../runtime";
+import { useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
@@ -9,6 +9,7 @@ import { panelHref, safeAppId } from "../apps/panel/panel-link";
 import { useReadReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
+import { useNewConversationLink } from "./new-conversation-link";
 import { useConversationSamples } from "./samples";
 import { SignInLink } from "./sign-in-link";
 import type { AgentSummary } from "./types";
@@ -182,10 +183,9 @@ export function RoomSidebar({
   const listRef = useRef<HTMLElement>(null);
   const tc = useT(convMessages);
   const { samples } = useConversationSamples();
-  // Demo builds create sample rooms; live builds start a conversation with an agent.
-  const { demo } = useRuntime();
-  const newHref = demo ? "/rooms/new" : "/chat/new";
-  const newLabel = demo ? t("newRoom") : t("newConversation");
+  const newLink = useNewConversationLink();
+  const newHref = newLink.to;
+  const newLabel = newLink.room ? t("newRoom") : t("newConversation");
   // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
   // for with `?app=` stays open in the room picked next.
   const [search] = useSearchParams();

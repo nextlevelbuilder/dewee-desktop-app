@@ -222,16 +222,16 @@ describe("useChatSession outbox", () => {
 
   it("keeps a refusal this client wrote by its reason, so it is shown in the person's language", async () => {
     const send = vi.fn(() => {
-      throw new ClientError("new-conversation-unavailable", {
+      throw new ClientError("not-on-web", {
         code: "METHOD_NOT_FOUND",
-        message: "Starting a new conversation isn't available.",
+        message: "This is not available on the web.",
       });
     });
     const { result } = harness({ "chat.history": () => ({ messages: [] }), "chat.send": send });
     await waitFor(() => expect(result.current.historyStatus).toBe("success"));
     act(() => result.current.send("xin chào"));
     await waitFor(() => expect(result.current.messages.at(-1)?.delivery).toBe("failed"));
-    expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, clientReason: "new-conversation-unavailable" });
+    expect(result.current.messages.at(-1)?.failure).toEqual({ retryable: false, clientReason: "not-on-web" });
   });
   it("cancels a history read that is still waiting when the conversation closes", async () => {
     let signal: AbortSignal | undefined;

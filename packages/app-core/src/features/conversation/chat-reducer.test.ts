@@ -332,11 +332,11 @@ describe("sendFailure", () => {
   });
 
   it("names a refusal this client wrote by its reason, never by its English words", () => {
-    const fresh = new ClientError("new-conversation-unavailable", {
+    const fresh = new ClientError("not-on-web", {
       code: "METHOD_NOT_FOUND",
-      message: "Starting a new conversation isn't available.",
+      message: "This is not available on the web.",
     });
-    expect(sendFailure(fresh, "connected")).toEqual({ delivery: "failed", retryable: false, clientReason: "new-conversation-unavailable" });
+    expect(sendFailure(fresh, "connected")).toEqual({ delivery: "failed", retryable: false, clientReason: "not-on-web" });
   });
 
   it("is failed, not unknown, when the web BFF refused a page older than itself, with its reason", () => {

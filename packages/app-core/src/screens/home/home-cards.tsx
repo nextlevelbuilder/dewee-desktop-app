@@ -1,5 +1,6 @@
 import { Avatar, appAgentWikiUrl, Chip, Tag } from "@dewee/ui";
 import { Link } from "react-router";
+import { useNewConversationLink } from "../../features/conversation/new-conversation-link";
 import type { HomeSummary } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useLocale, useT } from "../../runtime";
@@ -116,10 +117,11 @@ export function TodayCard({ data, load }: Props) {
 export function RoomsCard({ data, load }: Props) {
   const t = useT(homeMessages);
   const rooms = data?.rooms ?? [];
+  const newLink = useNewConversationLink();
   return (
     <HomeCard title={t("rooms")} load={load}>
       {rooms.length === 0 ? (
-        <CardEmpty text={t("roomsEmpty")} action={{ to: "/rooms/new", label: t("newRoom") }} />
+        <CardEmpty text={t("roomsEmpty")} action={{ to: newLink.to, label: newLink.room ? t("newRoom") : t("newConversation") }} />
       ) : (
         rooms.map((r) => (
           <Link key={r.id} className="list-i" to={r.to}>

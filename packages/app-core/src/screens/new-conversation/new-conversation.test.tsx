@@ -213,4 +213,100 @@ describe("landing in the conversation just started", () => {
     // The reply is whole, though its first chunk streamed before the conversation opened.
     expect(await screen.findByText("Here is the post.")).toBeTruthy();
   });
+
+  it("shows the reply once, whole, when the history read at open answers after the run ended", async () => {
+    const base = { runId: "r1", sessionKey: NEW_KEY, agentId: "writer" };
+    const asked = { id: "u1", role: "user", content: "Draft a launch post", createdAt: "2026-12-21T10:00:00Z" };
+    const reply = { id: "a1", role: "assistant", content: "Here is the post.", createdAt: "2026-12-21T10:00:05Z" };
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    let listening = false;
+    // Each history read waits until the test answers it, with what the server held then.
+    const reads: Array<(messages: unknown[]) => void> = [];
+    renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => new Promise((resolve) => reads.push((messages) => resolve({ messages }))),
+        "chat.send": (_p, emit) => {
+          emit("agent", { ...base, type: "run.started" });
+          emitRun = emit;
+          return { runId: "r1", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Draft a launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() => expect(listening && reads.length > 0).toBe(true));
+    // The run ends while the history read made at open is still out.
+    act(() => {
+      emitRun?.("agent", { ...base, type: "chunk", payload: { content: "post." } });
+      emitRun?.("agent", { ...base, type: "run.completed", payload: { content: "Here is the post." } });
+    });
+    // That read answers late, already holding the stored reply; any read after it does too.
+    await act(async () => {
+      while (reads.length) reads.shift()?.([asked, reply]);
+    });
+    await vi.waitFor(async () => {
+      await act(async () => {
+        while (reads.length) reads.shift()?.([asked, reply]);
+      });
+      expect(screen.getAllByText("Here is the post.")).toHaveLength(1);
+    });
+    expect(screen.getAllByText("Draft a launch post")).toHaveLength(1);
+    expect(screen.queryByText("post.")).toBeNull();
+  });
+
+  it("still shows the reply when the late history read predates it", async () => {
+    const base = { runId: "r1", sessionKey: NEW_KEY, agentId: "writer" };
+    const asked = { id: "u1", role: "user", content: "Draft a launch post", createdAt: "2026-12-21T10:00:00Z" };
+    const reply = { id: "a1", role: "assistant", content: "Here is the post.", createdAt: "2026-12-21T10:00:05Z" };
+    let emitRun: ((event: string, payload: unknown) => void) | null = null;
+    let listening = false;
+    const reads: Array<(messages: unknown[]) => void> = [];
+    renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => new Promise((resolve) => reads.push((messages) => resolve({ messages }))),
+        "chat.send": (_p, emit) => {
+          emit("agent", { ...base, type: "run.started" });
+          emitRun = emit;
+          return { runId: "r1", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+    );
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Draft a launch post" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() => expect(listening && reads.length > 0).toBe(true));
+    const atOpen = reads.shift();
+    act(() => {
+      emitRun?.("agent", { ...base, type: "run.completed", payload: { content: "Here is the post." } });
+    });
+    // The read made at open answers last, from before the reply was stored.
+    await act(async () => {
+      atOpen?.([asked]);
+    });
+    await vi.waitFor(async () => {
+      await act(async () => {
+        while (reads.length) reads.shift()?.([asked, reply]);
+      });
+      expect(screen.getAllByText("Here is the post.")).toHaveLength(1);
+    });
+  });
 });

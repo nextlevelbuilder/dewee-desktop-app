@@ -76,7 +76,6 @@ export const CLIENT_REASONS = [
   "unreadable-answer",
   "closed-early",
   "incomplete-request",
-  "new-conversation-unavailable",
   "not-on-web",
   "files-used",
 ] as const;
