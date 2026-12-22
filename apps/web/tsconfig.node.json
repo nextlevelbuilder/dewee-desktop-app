@@ -1,5 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "types": ["node"] },
-  "include": ["vite.config.ts", "dev"]
+  "include": ["vite.config.ts", "dev"],
+  // A browser page with its own globals and aliases.
+  "exclude": ["dev/long-conversation/main.tsx"]
 }

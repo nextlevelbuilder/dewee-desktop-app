@@ -1,0 +1,293 @@
+import { matchesShortcut } from "@dewee/ui";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useRuntime } from "../../runtime";
+import { mountedRows, type RowRange, rowOffsets, rowsBetween, skippedHeight } from "./row-window";
+
+/** Rows of the log, each one `<li data-row={key}>`; dividers never hold the reading place. */
+export interface LogRow {
+  key: string;
+  divider?: boolean;
+}
+
+/** Rows mounted before the log has been laid out: the newest ones. */
+const FIRST_ROWS = 40;
+/** The most rows added between known ones that mount before the log is measured again. */
+const MAX_NEW_ROWS = 50;
+/** Rows kept on each side of the focused one, so Tab reaches its real neighbours. */
+const FOCUS_NEIGHBOURS = 3;
+/** Within this distance of the end, the reader follows new messages. */
+const FOLLOW_PX = 80;
+const MIN_OVERSCAN_PX = 600;
+const CONTROLS = "button,a,input,select,textarea,summary,label,[role=button],[role=checkbox]";
+/** The browser's own find in page, which only sees mounted rows. */
+const FIND_KEYS = ["Mod+F", "Mod+G", "F3"];
+
+/** The rows last chosen to mount, by key so that messages added above do not shift them. */
+interface Shown {
+  keys: string[];
+  /** It reached the newest row, so newer ones join it. */
+  toEnd: boolean;
+}
+
+/** Where the log stood: its scroll position, and the place of each message then in view. */
+interface Place {
+  top: number;
+  height: number;
+  client: number;
+  rows: { key: string; y: number }[];
+}
+
+/** The part of the log a selection covers; a missing end reaches past the log. */
+interface Selected {
+  from?: string;
+  to?: string;
+}
+
+function shownRange(shown: Shown | null, count: number, indexOf: ReadonlyMap<string, number>): RowRange {
+  const newest = { start: Math.max(0, count - FIRST_ROWS), end: count };
+  if (!shown) return newest;
+  const firstKey = shown.keys.find((k) => indexOf.has(k));
+  const lastKey = shown.keys.findLast((k) => indexOf.has(k));
+  if (firstKey === undefined || lastKey === undefined) return newest;
+  const start = indexOf.get(firstKey) as number;
+  const end = shown.toEnd ? count : (indexOf.get(lastKey) as number) + 1;
+  return { start, end: Math.min(Math.max(start, end), start + shown.keys.length + MAX_NEW_ROWS) };
+}
+
+const rowOf = (node: Node | null): HTMLElement | null =>
+  (node instanceof Element ? node : (node?.parentElement ?? null))?.closest<HTMLElement>("li[data-row]") ?? null;
+
+/**
+ * Keeps the reading place of a message log, and in a long one (`windowed`) mounts only the
+ * rows near the viewport, with empty stretches of the right height for the others.
+ *
+ * The place is a message and its offset, so it holds whatever changes around it: earlier
+ * messages, a streamed answer, an image or widget that gets its height late, a resize. A
+ * reader at the end follows the end instead. Focus is never moved.
+ *
+ * Rows that would lose something by going away stay mounted wherever they are: the focused
+ * one, all of a text selection, and any whose controls the person used (their open or filled
+ * state lives in the row).
+ */
+export function useMessageWindow({
+  rows,
+  windowed,
+  estimate,
+}: {
+  rows: readonly LogRow[];
+  windowed: boolean;
+  /** Height of a row never measured yet, for a log `width` pixels wide. */
+  estimate(index: number, width: number): number;
+}) {
+  const { platform } = useRuntime();
+  const scroller = useRef<HTMLElement>(null);
+  const list = useRef<HTMLOListElement>(null);
+  const following = useRef(true);
+  const place = useRef<Place>({ top: 0, height: 0, client: 0, rows: [] });
+  const heights = useRef(new Map<string, number>());
+  const width = useRef(0);
+  const [gap, setGap] = useState(0);
+  const [shown, setShown] = useState<Shown | null>(null);
+  const [used, setUsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [focused, setFocused] = useState<string>();
+  const [selected, setSelected] = useState<Selected | null>(null);
+  const [everything, setEverything] = useState(false);
+
+  const indexOf = useMemo(() => new Map(rows.map((r, i) => [r.key, i])), [rows]);
+  const range = shownRange(shown, rows.length, indexOf);
+
+  /** Row tops, computed again only when a height, the rows or the gap changed. */
+  const cached = useRef<{ rows: readonly LogRow[]; gap: number; offsets: Float64Array } | null>(null);
+  const offsetsNow = () => {
+    if (cached.current?.rows !== rows || cached.current.gap !== gap) {
+      const heightOf = (i: number) => heights.current.get((rows[i] as LogRow).key) ?? estimate(i, width.current);
+      cached.current = { rows, gap, offsets: rowOffsets(rows.length, heightOf, gap) };
+    }
+    return cached.current.offsets;
+  };
+
+  /** Rows to mount, or null for all of them. */
+  let mounted: number[] | null = null;
+  if (windowed && !everything) {
+    const ranges = [range];
+    const hold = (key: string | undefined, around: number) => {
+      const i = key === undefined ? undefined : indexOf.get(key);
+      if (i !== undefined) ranges.push({ start: i - around, end: i + around + 1 });
+    };
+    for (const key of used) hold(key, 0);
+    hold(focused, FOCUS_NEIGHBOURS);
+    if (selected) {
+      const start = selected.from === undefined ? 0 : indexOf.get(selected.from);
+      const end = selected.to === undefined ? rows.length : indexOf.get(selected.to);
+      if (start !== undefined && end !== undefined) ranges.push({ start, end: end + 1 });
+    }
+    mounted = mountedRows(rows.length, ranges);
+  }
+  const skipped = (from: number, to: number) => skippedHeight(offsetsNow(), from, to, gap);
+
+  /** Notes where each message in view is now. */
+  const notePlace = (el: HTMLElement, ol: HTMLElement) => {
+    const top = el.scrollTop;
+    const view = el.getBoundingClientRect();
+    const children = ol.children;
+    // Rows are in order from top to bottom: find the first one in view.
+    let lo = 0;
+    let hi = children.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((children[mid] as Element).getBoundingClientRect().bottom > view.top) hi = mid;
+      else lo = mid + 1;
+    }
+    const inView: Place["rows"] = [];
+    for (let i = lo; i < children.length; i++) {
+      const child = children[i] as HTMLElement;
+      const y = child.getBoundingClientRect().top;
+      if (inView.length > 0 && y >= view.bottom) break;
+      if (child.dataset.row !== undefined && child.dataset.divider === undefined)
+        inView.push({ key: child.dataset.row, y: y - view.top + top });
+    }
+    place.current = { top, height: el.scrollHeight, client: el.clientHeight, rows: inView };
+  };
+
+  /** Chooses the rows to mount when those in view come near the edge of the mounted ones. */
+  const chooseRows = (el: HTMLElement, ol: HTMLElement, sync: boolean) => {
+    if (el.clientHeight === 0 || rows.length === 0) return;
+    const offsets = offsetsNow();
+    // Where the view is by these heights, read off a message in it: the empty stretches on
+    // screen may still be as tall as an earlier guess (a resize changes every guess at once).
+    const at = place.current.rows[0];
+    const i = at && indexOf.get(at.key);
+    const top =
+      at && i !== undefined
+        ? (offsets[i] as number) + place.current.top - at.y
+        : el.getBoundingClientRect().top - ol.getBoundingClientRect().top;
+    const bottom = top + el.clientHeight;
+    const over = Math.max(MIN_OVERSCAN_PX, el.clientHeight);
+    const covers = (r: RowRange) => r.start >= range.start && r.end <= range.end;
+    const want = rowsBetween(offsets, top - over, bottom + over);
+    const tooMany = range.end - range.start > 3 * (want.end - want.start) + FIRST_ROWS;
+    if (shown && covers(rowsBetween(offsets, top - over / 2, bottom + over / 2)) && !tooMany) return;
+    const next = { keys: rows.slice(want.start, want.end).map((r) => r.key), toEnd: want.end === rows.length };
+    // Rows already in view must be there in this frame; the margin around them can wait.
+    if (sync && windowed && !covers(rowsBetween(offsets, top, bottom))) flushSync(() => setShown(next));
+    else setShown(next);
+  };
+
+  /** Puts the log back in its place after anything changed, then notes the new one. */
+  const settle = (sync: boolean) => {
+    const el = scroller.current;
+    const ol = list.current;
+    if (!el || !ol) return;
+    const nodes = new Map<string, Element>();
+    for (const child of ol.children) {
+      const key = (child as HTMLElement).dataset.row;
+      if (key === undefined) continue;
+      nodes.set(key, child);
+      if (!indexOf.has(key)) continue;
+      const height = child.getBoundingClientRect().height;
+      if (heights.current.get(key) === height) continue;
+      heights.current.set(key, height);
+      cached.current = null;
+    }
+    width.current = el.clientWidth;
+    setGap(Number.parseFloat(getComputedStyle(ol).rowGap) || 0);
+
+    const was = place.current;
+    const end = el.scrollHeight - el.clientHeight;
+    // A log that got shorter is moved up by the browser; any other move is the reader's, not reported yet.
+    const pulledUp = el.scrollTop < was.top && el.scrollTop >= end - 1;
+    if (el.scrollTop !== was.top && !pulledUp) following.current = was.height - el.scrollTop - was.client < FOLLOW_PX;
+    if (following.current) el.scrollTop = el.scrollHeight;
+    else {
+      const viewTop = el.getBoundingClientRect().top;
+      const kept = was.rows.find((r) => nodes.has(r.key));
+      if (kept) {
+        const y = (nodes.get(kept.key) as Element).getBoundingClientRect().top - viewTop + el.scrollTop;
+        const target = (pulledUp ? was.top : el.scrollTop) + y - kept.y;
+        if (target !== el.scrollTop) el.scrollTop = target;
+      }
+    }
+    notePlace(el, ol);
+    chooseRows(el, ol, sync);
+  };
+
+  // After every render: what it added, removed or resized must not move what is being read.
+  useLayoutEffect(() => settle(false));
+
+  const latest = useRef(settle);
+  useLayoutEffect(() => {
+    latest.current = settle;
+  });
+  // Heights that change without a render: images, fonts, a widget's own state, the window.
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined" || !scroller.current || !list.current) return;
+    const observer = new ResizeObserver(() => latest.current(true));
+    observer.observe(scroller.current);
+    observer.observe(list.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const ol = list.current;
+    if (!ol) return;
+    const keyOf = (target: EventTarget | null) => rowOf(target as Node | null)?.dataset.row;
+    const onUse = (e: Event) => {
+      const key = keyOf(e.target);
+      if (key !== undefined && (e.target as Element).closest?.(CONTROLS)) setUsed((s) => (s.has(key) ? s : new Set(s).add(key)));
+    };
+    const onFocusIn = (e: FocusEvent) => setFocused(keyOf(e.target));
+    // Focus that goes nowhere (another window or tab) comes back to the same row.
+    const onFocusOut = (e: FocusEvent) => {
+      if (e.relatedTarget) setFocused(undefined);
+    };
+    const onSelection = () => {
+      const selection = document.getSelection();
+      const at = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+      const next = at?.intersectsNode(ol) ? { from: keyOf(at.startContainer), to: keyOf(at.endContainer) } : null;
+      setSelected((s) => (s?.from === next?.from && s?.to === next?.to && !s === !next ? s : next));
+    };
+    ol.addEventListener("click", onUse, true);
+    ol.addEventListener("input", onUse, true);
+    ol.addEventListener("focusin", onFocusIn);
+    ol.addEventListener("focusout", onFocusOut);
+    document.addEventListener("selectionchange", onSelection);
+    return () => {
+      ol.removeEventListener("click", onUse, true);
+      ol.removeEventListener("input", onUse, true);
+      ol.removeEventListener("focusin", onFocusIn);
+      ol.removeEventListener("focusout", onFocusOut);
+      document.removeEventListener("selectionchange", onSelection);
+    };
+  }, []);
+
+  // Find in page only sees mounted rows: once someone searches, this log stays whole.
+  useEffect(() => {
+    if (!windowed || platform !== "web") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (FIND_KEYS.some((k) => matchesShortcut(e, k))) startTransition(() => setEverything(true));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [windowed, platform]);
+
+  /** The reader scrolled. Returns whether they are at the end. */
+  const scrolled = () => {
+    const el = scroller.current;
+    const ol = list.current;
+    if (!el || !ol) return following.current;
+    // The event for a move made by `settle` says nothing new, and the log may have grown since.
+    if (el.scrollTop !== place.current.top) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_PX;
+    notePlace(el, ol);
+    chooseRows(el, ol, true);
+    return following.current;
+  };
+  const toEnd = useCallback(() => {
+    // Forget the old place first, so its position is not read as the reader scrolling away.
+    if (scroller.current) place.current = { ...place.current, top: scroller.current.scrollTop };
+    following.current = true;
+    latest.current(true);
+  }, []);
+
+  return { scroller, list, following, mounted, skipped, scrolled, toEnd };
+}
