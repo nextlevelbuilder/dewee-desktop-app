@@ -36,6 +36,15 @@ export interface RunState {
    * ends with is preferred over it.
    */
   joinedLate?: boolean;
+  /** The message typed here that the run answers, as of its start; a setup card it shows goes below it. */
+  question?: AskedHere;
+}
+
+/** A message typed here. `before`: the own copies of its words sent earlier (`ownBefore`). */
+interface AskedHere {
+  id: string;
+  words: string;
+  before: number;
 }
 
 /**
@@ -89,8 +98,8 @@ export interface ChatState {
  */
 export interface PlacedCard {
   row: ChatMessage;
-  /** The message typed here that the turn answers. `before`: the own copies of its words sent earlier (`ownBefore`). */
-  question?: { id: string; words: string; before: number };
+  /** The message typed here that the turn answers. */
+  question?: AskedHere;
   copy?: string;
   after?: string;
   /** It came before history was read, so rows of any age may be new to this state. */
@@ -156,6 +165,12 @@ export const initialChatState: ChatState = { history: [], local: [], run: null }
 
 const emptyRun = (runId?: string): RunState => ({ runId, status: "running", text: "", thinking: false, tools: [] });
 
+/** What a run starting now answers: the newest message that left this device. One waiting or refused started none. */
+function askedHere(local: ChatMessage[]): Pick<RunState, "question"> {
+  const q = local.findLast((m) => m.author.kind !== "agent" && m.delivery !== "failed" && m.delivery !== "queued");
+  return q ? { question: { id: q.id, words: q.text, before: q.ownBefore ?? 0 } } : {};
+}
+
 function commit(state: ChatState, text: string, agentName: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage[] {
   // A reply that only delivered files is still a reply.
   if (!text.trim() && !extra.widget && !extra.attachments?.length) return state.local;
@@ -183,12 +198,12 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
   // Late events from an older run are ignored once a newer run is known.
   if (event.type !== "run.started" && active?.runId && event.runId && event.runId !== active.runId) return state;
   const agentId = event.agentId ?? active?.agentId;
-  const cur = { ...(active ?? { ...emptyRun(event.runId), joinedLate: true }), agentName, agentId };
+  const cur = { ...(active ?? { ...emptyRun(event.runId), ...askedHere(state.local), joinedLate: true }), agentName, agentId };
   const content = contentText(event.payload?.content);
 
   switch (event.type) {
     case "run.started":
-      return { ...state, run: { ...emptyRun(event.runId), agentName, agentId } };
+      return { ...state, run: { ...emptyRun(event.runId), ...askedHere(state.local), agentName, agentId } };
     case "chunk":
       return { ...state, run: { ...cur, text: cur.text + content, thinking: false, runId: cur.runId ?? event.runId } };
     case "thinking":
@@ -203,7 +218,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       const id = event.payload?.id === undefined ? undefined : String(event.payload.id);
       const idx = id ? cur.tools.findIndex((t) => t.id === id) : cur.tools.findIndex((t) => !t.done);
       const tools = cur.tools.map((t, i) => (i === idx ? { ...t, done: true } : t));
-      return { ...withCard(state, a), run: { ...cur, tools } };
+      return { ...withCard(state, a, cur.question), run: { ...cur, tools } };
     }
     case "block.reply":
     case "message": {
@@ -260,7 +275,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "resume":
       // A finished run on screen (failed, interrupted, stopped) gives way to the one the server reports.
-      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), resumed: true } };
+      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), ...askedHere(state.local), resumed: true } };
     case "history": {
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       const retired: ChatMessage[] = [];
@@ -347,7 +362,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 }
 
 /** `state` with the setup card a tool result carries, if any. A card shown again updates in place. */
-function withCard(state: ChatState, a: Extract<ChatAction, { type: "event" }>): ChatState {
+function withCard(state: ChatState, a: Extract<ChatAction, { type: "event" }>, question?: AskedHere): ChatState {
   const card = parseSetupCard(a.event.payload, a.sessionKey);
   if (!card) return state;
   const cards = state.cards ?? [];
@@ -356,15 +371,13 @@ function withCard(state: ChatState, a: Extract<ChatAction, { type: "event" }>): 
   if (cards.some((c) => c.row.id === id)) {
     return { ...state, cards: cards.map((c) => (c.row.id === id ? { ...c, row: { ...row, at: c.row.at } } : c)) };
   }
-  // The turn answers the newest message that left this device; one waiting or refused started none.
-  const q = state.local.findLast((m) => m.author.kind !== "agent" && m.delivery !== "failed" && m.delivery !== "queued");
   const last = state.history.at(-1);
   const placed: PlacedCard = {
     row,
-    ...(q ? { question: { id: q.id, words: q.text, before: q.ownBefore ?? 0 } } : {}),
+    ...(question ? { question } : {}),
     ...(last ? { after: copyKey(last) } : {}),
     ...(state.historyRead ? {} : { unread: true }),
-    ...(!q && (!last || last.author.kind === "agent") ? { seeking: true } : {}),
+    ...(!question && (!last || last.author.kind === "agent") ? { seeking: true } : {}),
   };
   return settleCards({ ...state, cards: [...cards, placed] });
 }

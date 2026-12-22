@@ -9,7 +9,7 @@ import {
   memoryStorage,
   type Transport,
 } from "@dewee/core";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
@@ -17,11 +17,18 @@ import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter } from "../start/test-runtime.test-utils";
+import { ConversationView } from "./conversation-view";
+import { keepCards, keptCards } from "./kept-cards";
 import { discardUnsettled, keptUnsettled, recordUnsettled, unsettledCount } from "./unsettled";
 // The page-unload warning lives with the shared count; the app loads it at start.
 import "./unsent";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
-import { announceSignOut, discardIfSignedOut } from "./verified-key";
+import { announceSignOut, discardIfSignedOut, verifiedKey } from "./verified-key";
+
+vi.mock("./kept-cards", async (original) => {
+  const real = await original<typeof import("./kept-cards")>();
+  return { ...real, keepCards: vi.fn(real.keepCards) };
+});
 
 const ACC_A: SignedInAccount = {
   id: "acc-a",
@@ -83,7 +90,7 @@ function setup(
     epoch += 1;
     hook.rerender(target);
   };
-  return { ...hook, setConnection, switchTo, verify, remount };
+  return { ...hook, wrapper, setConnection, switchTo, verify, remount };
 }
 
 const lastText = (messages: { text: string; delivery?: string }[]) => messages.at(-1);
@@ -451,6 +458,14 @@ describe("Check and retry when the user switches away during the check", () => {
   });
 });
 
+/** The conversation on screen, as a room shows it. */
+function Screen() {
+  const model = useChatSession(ROOM_1);
+  return (
+    <ConversationView model={model} header={null} agentName="Agent" names={[]} draftKey="d" placeholder="" emptyBody="" label="Chat" />
+  );
+}
+
 describe("setup cards for the app session", () => {
   // Kept cards outlive a test like they outlive a screen: only a sign-out drops them.
   afterEach(() => announceSignOut(ACC_A));
@@ -465,22 +480,25 @@ describe("setup cards for the app session", () => {
     expires_at: "2099-01-01T00:00:00Z",
   };
   /** A conversation whose turn showed a card, and whose answer is in history. */
-  async function withCard() {
+  async function withCard(opts: { adapterSignedIn?: boolean } = {}) {
     let stored: unknown[] = [];
-    const view = setup({
-      "chat.history": (params) => ({ messages: (params as { sessionKey: string }).sessionKey === ROOM_1.sessionKey ? stored : [] }),
-      "chat.send": (_params, emit) => {
-        const event = (type: string, payload?: unknown) => emit("agent", { type, sessionKey: ROOM_1.sessionKey, runId: "r1", payload });
-        event("run.started");
-        event("tool.result", { id: "t1", ui_action });
-        stored = [
-          { role: "user", content: "set up" },
-          { role: "assistant", content: "See the card" },
-        ];
-        event("run.completed", { content: "See the card" });
-        return { runId: "r1" };
+    const view = setup(
+      {
+        "chat.history": (params) => ({ messages: (params as { sessionKey: string }).sessionKey === ROOM_1.sessionKey ? stored : [] }),
+        "chat.send": (_params, emit) => {
+          const event = (type: string, payload?: unknown) => emit("agent", { type, sessionKey: ROOM_1.sessionKey, runId: "r1", payload });
+          event("run.started");
+          event("tool.result", { id: "t1", ui_action });
+          stored = [
+            { role: "user", content: "set up" },
+            { role: "assistant", content: "See the card" },
+          ];
+          event("run.completed", { content: "See the card" });
+          return { runId: "r1" };
+        },
       },
-    });
+      opts,
+    );
     await waitFor(() => expect(view.result.current.historyStatus).toBe("success"));
     act(() => view.result.current.send("set up"));
     const rows = () => view.result.current.messages.map((m) => (m.setupCard ? "card" : m.text));
@@ -501,6 +519,55 @@ describe("setup cards for the app session", () => {
     switchTo(ACC_A);
     remount(ROOM_1);
     await waitFor(() => expect(rows()).toEqual(["set up", "card", "See the card"]));
+  });
+
+  const keyOf = (account: SignedInAccount) => verifiedKey(account, JSON.stringify([ROOM_1.agentId, ROOM_1.sessionKey]));
+
+  it("move with the conversation when its verified key changes, leaving none under the old one", async () => {
+    const { verify, rows } = await withCard();
+    expect(keptCards(keyOf(ACC_A))).toHaveLength(1);
+    const moved = { ...ACC_A, where: "sg-2" };
+    verify(moved);
+    await waitFor(() => expect(keptCards(keyOf(moved))).toHaveLength(1));
+    expect(keptCards(keyOf(ACC_A))).toBeUndefined();
+    expect(rows()).toEqual(["set up", "card", "See the card"]);
+    await act(async () => void (await announceSignOut(moved)));
+  });
+
+  it("are kept only once the identity is verified, and then join the ones kept before", async () => {
+    const first = await withCard();
+    const before = keptCards(keyOf(ACC_A)) ?? [];
+    first.unmount();
+    const earlier = before.map((c) => ({ ...c, row: { ...c.row, id: "card:earlier" } }));
+    keepCards(keyOf(ACC_A), earlier);
+
+    vi.mocked(keepCards).mockClear();
+    const { verify, rows } = await withCard({ adapterSignedIn: false });
+    expect(keepCards).not.toHaveBeenCalled();
+    verify(ACC_A);
+    await waitFor(() => expect(rows()).toEqual(["set up", "card", "card", "See the card"]));
+    expect(keptCards(keyOf(ACC_A))).toHaveLength(2);
+  });
+
+  it("do not hide that the conversation could not be read, nor its Try again", async () => {
+    const first = await withCard();
+    first.unmount();
+    let down = true;
+    const history = vi.fn(() => {
+      if (down) throw new Error("socket closed");
+      return { messages: [{ role: "user", content: "set up" }] };
+    });
+    const { result, wrapper } = setup({ "chat.history": history });
+    await waitFor(() => expect(result.current.historyStatus).toBe("error"), { timeout: 5_000 });
+    cleanup();
+    render(<Screen />, { wrapper });
+    const retry = await screen.findByRole("button", { name: "Try again" }, { timeout: 5_000 });
+    expect(screen.getByRole("region", { name: "Allow it" })).toBeTruthy();
+    down = false;
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Try again" })).toBeNull());
+    expect(screen.getByText("set up")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Allow it" })).toBeTruthy();
   });
 
   it("are never shown to another person, and go when their account signs out", async () => {

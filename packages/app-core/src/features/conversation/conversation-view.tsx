@@ -208,14 +208,13 @@ export function ConversationView({
         <Skeleton lines={4} />
       </div>
     );
-  } else if (model.historyStatus === "error" && model.messages.length === 0) {
-    content = (
-      <div className="cv-list">
-        <HistoryFailure error={model.historyError} onRetry={() => void model.reloadHistory()} busy={!!model.historyBusy} />
-      </div>
-    );
   } else {
-    content = (
+    // Setup cards kept on this device are not the conversation: alone, they never hide that it could not be read.
+    const unread = model.historyStatus === "error" && !model.messages.some((m) => !m.setupCard);
+    const failure = unread && (
+      <HistoryFailure error={model.historyError} onRetry={() => void model.reloadHistory()} busy={!!model.historyBusy} />
+    );
+    const list = (
       <MessageList
         label={label}
         messages={model.messages}
@@ -230,6 +229,15 @@ export function ConversationView({
         empty={<StateNotice title={t("emptyRoom")} body={emptyBody} />}
       />
     );
+    if (!failure) content = list;
+    else if (model.messages.length === 0) content = <div className="cv-list">{failure}</div>;
+    else
+      content = (
+        <>
+          <div style={{ padding: "18px 22px 0" }}>{failure}</div>
+          {list}
+        </>
+      );
   }
 
   return (
