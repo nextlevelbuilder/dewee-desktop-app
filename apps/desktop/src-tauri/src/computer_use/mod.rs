@@ -25,9 +25,10 @@ mod wire;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::auth::session::SessionManager;
+use crate::end_session::Unsent;
 use consent::Locale;
 use gateway::{Gateway, SessionGateway};
 use native_prompt::{NativeFolderPicker, NativePrompter};
@@ -184,14 +185,63 @@ pub async fn computer_use_request_permission(
 }
 
 /// Quits and reopens Dewee, which macOS needs before a new Screen Recording grant applies.
+/// Refused while the page reports unsent work, as an update's restart is.
 #[tauri::command]
-pub fn computer_use_restart_app(app: AppHandle) {
+pub fn computer_use_restart_app<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
+    app.state::<Unsent>().allow_restart()?;
     app.restart();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::valid_workspace_id;
+    use super::{computer_use_restart_app, valid_workspace_id};
+    use crate::end_session::{Unsent, UNSENT_WORK};
+    use crate::MAIN_WINDOW;
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+    /// Called as the WebView calls it. Only the refusal: an allowed restart ends the process.
+    #[test]
+    fn a_restart_is_refused_while_work_is_unsent() {
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![
+                crate::end_session::open_page,
+                crate::end_session::report_unsent,
+                computer_use_restart_app
+            ])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        app.manage(Unsent::default());
+        let webview = WebviewWindowBuilder::new(&app, MAIN_WINDOW, WebviewUrl::default())
+            .build()
+            .unwrap();
+        let call = |cmd: &str, body: serde_json::Value| {
+            tauri::test::get_ipc_response(
+                &webview,
+                tauri::webview::InvokeRequest {
+                    cmd: cmd.into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: webview.url().unwrap(),
+                    body: tauri::ipc::InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+            )
+        };
+        let page = call("open_page", serde_json::json!({}))
+            .unwrap()
+            .deserialize::<u64>()
+            .unwrap();
+        call(
+            "report_unsent",
+            serde_json::json!({ "page": page, "seq": 1, "reason": "Dewee has 1 draft." }),
+        )
+        .unwrap();
+        assert_eq!(
+            call("computer_use_restart_app", serde_json::json!({})).unwrap_err(),
+            serde_json::json!(UNSENT_WORK)
+        );
+    }
 
     #[test]
     fn takes_only_a_plain_workspace_id() {
