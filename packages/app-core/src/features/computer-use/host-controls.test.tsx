@@ -372,7 +372,7 @@ describe("the macOS permission steps", () => {
     }
     permissions = vi.fn(async () => this.steps as never);
     requestPermission = vi.fn(async (_p: string) => {});
-    restartApp = vi.fn();
+    restartApp = vi.fn(async (): Promise<"restarting" | "unsent-work"> => "restarting");
   }
   const MAC_ON: Partial<ComputerUseView> = { platform: "macos", optIn: true, serverSwitch: "on", status: "running" };
 
@@ -396,6 +396,17 @@ describe("the macOS permission steps", () => {
     expect(screen.getByText(/restart Dewee so macOS applies it/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restart Dewee" }));
     expect(host.restartApp).toHaveBeenCalled();
+  });
+
+  it("explains why the restart is held while work is unsent", async () => {
+    const host = new MacHost(MAC_ON, { accessibility: "granted", screenRecording: "asked" });
+    host.restartApp.mockResolvedValueOnce("unsent-work");
+    mount(<ComputerUseSection />, { host });
+    const restart = await screen.findByRole("button", { name: "Restart Dewee" });
+    fireEvent.click(restart);
+    expect((await screen.findByRole("alert")).textContent).toBe("Send or discard your unsent work first, then restart Dewee.");
+    await act(async () => fireEvent.click(restart));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("rechecks while one is off and moves on when it is allowed", async () => {
