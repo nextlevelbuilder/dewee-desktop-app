@@ -630,6 +630,13 @@ describe("interaction cases", () => {
     expect(mapInteractionCase(wireCase({ state: "weird" }))?.state).toBe("unknown");
   });
 
+  it("keeps a trace id only when it is a bare UUID", () => {
+    expect(mapInteractionCase(wireCase({ trace_id: OTHER.toUpperCase() }))?.traceId).toBe(OTHER);
+    for (const trace_id of [undefined, null, 7, "", "tr_1", `${OTHER}/x`, ` ${OTHER}`, "../audit"]) {
+      expect(mapInteractionCase(wireCase({ trace_id }))?.traceId, String(trace_id)).toBe("");
+    }
+  });
+
   it("withholds a fact too large to show, whole, and stands in for facts past the bound", () => {
     const big = mapInteractionCase(wireCase({ action_facts: [{ label: "Plan", value: "x".repeat(65_537) }] }));
     expect(big?.actionFacts).toEqual([{ label: "Plan", value: "65537 bytes", withheld: true }]);

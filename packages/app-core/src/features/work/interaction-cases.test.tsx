@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { caseMessages } from "../../screens/inbox/case-messages";
 import { readMessages } from "../../shared/messages";
+import { scopeOf } from "../conversation/scope";
 import { caseOutcome, parseCase } from "./interactions";
 import { workMessages } from "./messages";
-import { expectBlocked, renderScreen } from "./test-utils";
+import { reviewLinkState } from "./return-path";
+import { expectBlocked, renderScreen, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
 const CASE_A = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 const CASE_Q = "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e";
@@ -511,6 +513,169 @@ describe("deciding a case", () => {
     expect(within(dialog).queryByText("Approved. The agent goes ahead.")).toBeNull();
     await act(async () => answer({ resolved: true, case: kase(CASE_A, { state: "approved" }) }));
     expect(await within(dialog).findByText("Approved. The agent goes ahead.")).toBeTruthy();
+  });
+});
+
+describe("the trace behind a case", () => {
+  const TRACE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const WITH_AUDIT = { ...LIVE, audit: "live" } as const;
+  const traced = (extra: Record<string, unknown> = {}) =>
+    handlers({
+      "interaction.list": () => ({ cases: [kase(CASE_A, { traceId: TRACE }), question({ traceId: TRACE })], more: false }),
+      "interaction.get": (p: unknown) => ({
+        case: (p as { caseId: string }).caseId === CASE_Q ? question({ traceId: TRACE }) : kase(CASE_A, { traceId: TRACE }),
+      }),
+      ...extra,
+    });
+  const link = (dialog: HTMLElement) => within(dialog).queryByRole("link", { name: "See what led to this" });
+
+  it("links to the trace where the Audit log is on, and reads nothing from it before that", async () => {
+    const { request } = renderScreen(InboxScreen, { path: "/inbox", capabilities: WITH_AUDIT, handlers: traced() });
+    const dialog = await openCase("Send the March invoice to Acme");
+    expect(link(dialog)?.getAttribute("href")).toBe(`/audit/${TRACE}`);
+    expect(request.mock.calls.some(([method]) => method === "activity.trace.get")).toBe(false);
+  });
+
+  it("offers no link where the Audit log is not live, or the server named no trace", async () => {
+    const off = renderScreen(InboxScreen, { path: "/inbox", capabilities: LIVE, handlers: traced() });
+    expect(link(await openCase("Send the March invoice to Acme"))).toBeNull();
+    off.unmount();
+    renderScreen(InboxScreen, { path: "/inbox", capabilities: WITH_AUDIT, handlers: handlers() });
+    expect(link(await openCase("Send the March invoice to Acme"))).toBeNull();
+  });
+
+  it("takes the link away while a typed answer would be lost, or a decision is on its way", async () => {
+    const view = renderScreen(InboxScreen, { path: "/inbox", capabilities: WITH_AUDIT, handlers: traced() });
+    const asked = await openCase("Which address should the invoice use?");
+    const box = within(asked).getByRole("textbox");
+    expect(link(asked)).toBeTruthy();
+    fireEvent.change(box, { target: { value: "The Hanoi office" } });
+    expect(link(asked)).toBeNull();
+    fireEvent.change(box, { target: { value: "" } });
+    expect(link(asked)).toBeTruthy();
+    view.unmount();
+
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: WITH_AUDIT,
+      handlers: traced({ "interaction.resolve": () => new Promise(() => {}) }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: caseMessages.en.confirmApproveBtn }));
+    await waitFor(() => expect(link(dialog)).toBeNull());
+  });
+
+  it("offers no link once the case is no longer this person's to see", async () => {
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: WITH_AUDIT,
+      handlers: traced({
+        "interaction.get": () => {
+          throw new RpcError({ code: "NOT_FOUND", message: "" });
+        },
+      }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    await waitFor(() => expect(link(dialog)).toBeNull(), { timeout: 4000 });
+  });
+
+  it("offers no link when the case comes back in a shape this app cannot read", async () => {
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: WITH_AUDIT,
+      handlers: traced({ "interaction.get": () => ({}) }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    await waitFor(() => expect(link(dialog)).toBeNull(), { timeout: 4000 });
+  });
+
+  it("opens the request again when its history entry is returned to, and not after it was closed", async () => {
+    const { router } = renderScreen(InboxScreen, {
+      path: "/inbox?tab=needs-me",
+      capabilities: WITH_AUDIT,
+      strict: true,
+      handlers: traced(),
+    });
+    const entry = () => router.state.location;
+    await openCase("Send the March invoice to Acme");
+    expect(entry().search).toBe("?tab=needs-me");
+    const state = entry().state;
+    cleanup();
+
+    const back = renderScreen(InboxScreen, { path: "/inbox", state, capabilities: WITH_AUDIT, strict: true, handlers: traced() });
+    const again = await screen.findByRole("dialog");
+    expect(within(again).getByText("Send the March invoice to Acme")).toBeTruthy();
+    fireEvent.click(within(again).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(back.router.state.location.state).not.toHaveProperty("openCase");
+  });
+
+  it("opens nothing over what the person moved on to while the list was still being read", async () => {
+    const state = { ...reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE })), openCase: CASE_A };
+    const approval = {
+      id: "apv-1",
+      commandSummary: "Send restock quote",
+      command: "python send_quote.py",
+      approveAllowed: true,
+      agentId: "agent-1",
+      riskClass: "external_send",
+      status: "pending",
+      createdAt: Date.now() - 60_000,
+      expiresAt: Date.now() + 3_600_000,
+    };
+    const arrive = () => {
+      let answer = () => {};
+      const late = new Promise((resolve) => {
+        answer = () => resolve({ cases: [kase(CASE_A, { traceId: TRACE })], more: false });
+      });
+      const view = renderScreen(InboxScreen, {
+        path: "/inbox",
+        state,
+        capabilities: WITH_AUDIT,
+        handlers: traced({ "interaction.list": () => late, "exec.approval.list": () => ({ pending: [approval] }) }),
+      });
+      return { view, answer: () => act(async () => answer()) };
+    };
+
+    const tab = arrive();
+    fireEvent.click(await screen.findByRole("tab", { name: /^Waiting/ }));
+    await tab.answer();
+    // Back on Needs me the late list shows, so it did arrive.
+    fireEvent.click(screen.getByRole("tab", { name: /^Needs me/ }));
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    tab.view.unmount();
+
+    const review = arrive();
+    fireEvent.click(await screen.findByRole("button", { name: /^Review/ }));
+    await screen.findByRole("dialog", { name: "Dewee approval" });
+    await review.answer();
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Dewee approval" })).toBeTruthy();
+  });
+
+  it("opens nothing on arrival for another session, or once the request left the list", async () => {
+    const other = renderScreen(InboxScreen, {
+      path: "/inbox",
+      state: { workScope: "another-session", openCase: CASE_A },
+      capabilities: WITH_AUDIT,
+      handlers: traced(),
+    });
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    other.unmount();
+
+    const state = { ...reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE })), openCase: CASE_A };
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      state,
+      capabilities: WITH_AUDIT,
+      handlers: traced({ "interaction.list": () => ({ cases: [question()], more: false }) }),
+    });
+    await screen.findByText("Which address should the invoice use?");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

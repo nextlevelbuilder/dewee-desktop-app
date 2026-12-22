@@ -4,6 +4,7 @@
  * and desktop transports hand them the same shapes. Params are checked here under the rule
  * every host applies (`work-routes.ts`); each host checks them again.
  */
+import { TRACE_ID } from "./client-relay";
 import { relayCodeOf } from "./server-capabilities";
 import { ClientError } from "./transport";
 import {
@@ -561,6 +562,8 @@ export function mapInteractionCase(raw: unknown): Record<string, unknown> | null
     // Detail only: the answer given to a question, and why a case closed.
     response: bounded(raw.response, INTERACTION_RESPONSE_MAX * 4),
     closedReason: caseCode(raw.closed_reason),
+    // The trace of the run that asked; empty when the server named none or not a bare UUID.
+    traceId: typeof raw.trace_id === "string" && TRACE_ID.test(raw.trace_id) ? raw.trace_id.toLowerCase() : "",
   };
 }
 
