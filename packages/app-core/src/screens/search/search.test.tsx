@@ -588,6 +588,13 @@ describe("Recent searches", () => {
     expect(recentSearches(HOME)).toEqual([]);
   });
 
+  it("takes a divided run for a key from ten tiny pieces on", () => {
+    rememberSearch(HOME, "a1/b2/c3/d4/e5/suffixes");
+    expect(recentSearches(HOME)).toEqual([]);
+    rememberSearch(HOME, "a1/b2/c3/d4/e/suffixes");
+    expect(recentSearches(HOME)).toEqual(["a1/b2/c3/d4/e/suffixes"]);
+  });
+
   it("writes no search text to storage", async () => {
     open("/search?q=sales");
     await flush(SEARCH_DEBOUNCE_MS + 50);
