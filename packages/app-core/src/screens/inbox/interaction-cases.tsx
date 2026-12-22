@@ -2,6 +2,7 @@ import { CHOICE_CASE_ACTION_KIND, formatDateTime, INTERACTION_RESPONSE_MAX, INTE
 import { Button, Chip, Dialog, Icon, Skeleton } from "@dewee/ui";
 import { onlineManager } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
+import { Link } from "react-router";
 import { useIsPast } from "../../features/work/clock";
 import {
   type CaseDecision,
@@ -13,7 +14,7 @@ import {
 } from "../../features/work/hooks";
 import { type CaseOutcome, hasWithheldFact, type InteractionCase } from "../../features/work/interactions";
 import { GuardedButton, LoadError, TechDetails } from "../../features/work/parts";
-import { useLocale, useT } from "../../runtime";
+import { useAvailability, useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
 import { caseMessages } from "./case-messages";
@@ -197,6 +198,10 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
   const sending = useRef(false);
 
   const trimmed = answer.trim();
+  // The link leaves this dialog, where a typed answer lives, so it is offered only while there is
+  // no answer to lose and no decision on its way.
+  const traceOn = useAvailability("audit") === "live";
+  const traceId = traceOn && !busy && !blocked && trimmed === "" ? shown.traceId : "";
   const answerBlock =
     trimmed === ""
       ? t("answerRequired")
@@ -267,6 +272,11 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
             ))}
           </dl>
         </div>
+      )}
+      {traceId && (
+        <Link className="s13" to={`/audit/${traceId}`} style={{ alignSelf: "flex-start" }}>
+          {t("openTrace")}
+        </Link>
       )}
       <TechDetails rows={[{ label: "Case", value: shown.code || shown.id }]} />
 

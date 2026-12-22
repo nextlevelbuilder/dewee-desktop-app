@@ -514,6 +514,71 @@ describe("deciding a case", () => {
   });
 });
 
+describe("the trace behind a case", () => {
+  const TRACE = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const WITH_AUDIT = { ...LIVE, audit: "live" } as const;
+  const traced = (extra: Record<string, unknown> = {}) =>
+    handlers({
+      "interaction.list": () => ({ cases: [kase(CASE_A, { traceId: TRACE }), question({ traceId: TRACE })], more: false }),
+      "interaction.get": (p: unknown) => ({
+        case: (p as { caseId: string }).caseId === CASE_Q ? question({ traceId: TRACE }) : kase(CASE_A, { traceId: TRACE }),
+      }),
+      ...extra,
+    });
+  const link = (dialog: HTMLElement) => within(dialog).queryByRole("link", { name: "See what led to this" });
+
+  it("links to the trace where the Audit log is on, and reads nothing from it before that", async () => {
+    const { request } = renderScreen(InboxScreen, { path: "/inbox", capabilities: WITH_AUDIT, handlers: traced() });
+    const dialog = await openCase("Send the March invoice to Acme");
+    expect(link(dialog)?.getAttribute("href")).toBe(`/audit/${TRACE}`);
+    expect(request.mock.calls.some(([method]) => method === "activity.trace.get")).toBe(false);
+  });
+
+  it("offers no link where the Audit log is not live, or the server named no trace", async () => {
+    const off = renderScreen(InboxScreen, { path: "/inbox", capabilities: LIVE, handlers: traced() });
+    expect(link(await openCase("Send the March invoice to Acme"))).toBeNull();
+    off.unmount();
+    renderScreen(InboxScreen, { path: "/inbox", capabilities: WITH_AUDIT, handlers: handlers() });
+    expect(link(await openCase("Send the March invoice to Acme"))).toBeNull();
+  });
+
+  it("takes the link away while a typed answer would be lost, or a decision is on its way", async () => {
+    const view = renderScreen(InboxScreen, { path: "/inbox", capabilities: WITH_AUDIT, handlers: traced() });
+    const asked = await openCase("Which address should the invoice use?");
+    const box = within(asked).getByRole("textbox");
+    expect(link(asked)).toBeTruthy();
+    fireEvent.change(box, { target: { value: "The Hanoi office" } });
+    expect(link(asked)).toBeNull();
+    fireEvent.change(box, { target: { value: "" } });
+    expect(link(asked)).toBeTruthy();
+    view.unmount();
+
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: WITH_AUDIT,
+      handlers: traced({ "interaction.resolve": () => new Promise(() => {}) }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Approve" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: caseMessages.en.confirmApproveBtn }));
+    await waitFor(() => expect(link(dialog)).toBeNull());
+  });
+
+  it("offers no link once the case is no longer this person's to see", async () => {
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: WITH_AUDIT,
+      handlers: traced({
+        "interaction.get": () => {
+          throw new RpcError({ code: "NOT_FOUND", message: "" });
+        },
+      }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    await waitFor(() => expect(link(dialog)).toBeNull(), { timeout: 4000 });
+  });
+});
+
 describe("case outcome and parsing", () => {
   it("reads a reused key as an unknown outcome and an unknown conflict reason generically", () => {
     const conflict = (reason?: string) =>
