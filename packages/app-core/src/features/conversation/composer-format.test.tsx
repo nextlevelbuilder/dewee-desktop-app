@@ -145,6 +145,24 @@ describe("inline formats around other blocks", () => {
     expect(apply(`[[${table}]]`, "quote")).toBe("[[> | a | b |\n> |---|---|\n> | c | d |]]");
   });
 
+  it("takes a quote off a whole code block or table, never off a part", () => {
+    const code = "> ```\n> x\n> ```";
+    const quoted = "> | a | b |\n> |---|---|\n> | c | d |";
+    expect(apply("> ```\n> [[x]]\n> ```", "quote")).toBeNull();
+    expect(apply("> ```\n> x‸\n> ```", "quote")).toBeNull();
+    expect(apply("> | a | b |\n> |---|---|\n> | c | d‸ |", "quote")).toBeNull();
+    expect(apply("> | a | b |\n[[> |---|---|\n> | c | d |]]", "quote")).toBeNull();
+    expect(refusalOf(code, 8, 8, "quote")).toBe("cutBlock");
+    expect(refusalOf(quoted, quoted.length, quoted.length, "quote")).toBe("cutBlock");
+    expect(apply(`[[${code}]]`, "quote")).toBe("[[```\nx\n```]]");
+    expect(apply(`[[${quoted}]]`, "quote")).toBe(`[[${table}]]`);
+  });
+
+  it("refuses text in cells past the head's, which messages do not show", () => {
+    expect(apply("| a | b |\n|---|---|\n| c | d | [[e]] |", "bold")).toBeNull();
+    expect(apply("| a | b |\n|---|---|\n[[| c | d | e |]]", "bold")).toBe("| a | b |\n|---|---|\n| **[[c** | **d]]** | e |");
+  });
+
   it("leaves a horizontal rule alone", () => {
     expect(apply("[[a\n\n---\n\nb]]", "bold")).toBe("**[[a**\n\n---\n\n**b]]**");
     expect(apply("a\n\n[[---]]\n\nb", "bold")).toBeNull();
@@ -162,6 +180,8 @@ describe("inline formats around other blocks", () => {
     expect(apply("x [[`a\nb`]] y", "bold")).toBeNull();
     expect(apply("> x `a\n> [[b]]` y", "italic")).toBeNull();
     expect(apply("x `a\nb` [[y]]", "bold")).toBe("x `a\nb` **[[y]]**");
+    // Marks as code would pair up with the ticks of the code already there.
+    expect(apply("``a\n[[b]]\n`", "code")).toBeNull();
     // Two paragraphs: neither tick has a partner.
     expect(apply("x ` a\n\nb ` [[y]]", "bold")).toBe("x ` a\n\nb ` **[[y]]**");
   });
@@ -241,6 +261,34 @@ describe("line formats", () => {
 
   it("leaves a line the selection only reaches the start of", () => {
     expect(apply("[[one\n]]two", "bullets")).toBe("[[- one]]\ntwo");
+  });
+
+  it.each<[string, Format]>([
+    ["[[bb ```]]\n_  bb `", "quote"],
+    ["``\n[[`]]", "numbers"],
+    ["x `a\n[[b` y]]", "bullets"],
+    ["[[x `a\nb` y]]", "bullets"],
+    ["x `a\n[[b` y]]", "codeblock"],
+    // Without its mark the line would join the one above, and the ticks would pair up.
+    ["x ` a\n[[- b ` y]]", "bullets"],
+    ["x ` a\n```\n[[b ` y]]\n```", "codeblock"],
+  ])("refuses to change which backticks pair up: %j, %s", (marked, format) => {
+    expect(apply(marked, format)).toBeNull();
+    const { value, start, end } = read(marked);
+    expect(refusalOf(value, start, end, format)).toBe("marks");
+  });
+
+  it("takes code that runs over a line break whole", () => {
+    expect(apply("[[x `a\nb` y]]", "quote")).toBe("[[> x `a\n> b` y]]");
+    expect(apply("[[x `a\nb` y]]", "codeblock")).toBe("```\n[[x `a\nb` y]]\n```");
+    expect(apply("`x` [[y\nz]]", "bullets")).toBe("[[- `x` y\n- z]]");
+  });
+
+  it("takes a code block off the line of its list mark, and keeps the item", () => {
+    expect(apply("- ```\n  x‸\n  ```", "codeblock")).toBe("- x‸");
+    expect(apply("[[- ```\n  x\n    y\n  ```]]", "codeblock")).toBe("- [[x\n    y]]");
+    expect(apply("> 1. ```\n>    [[x]]\n>    ```\nz", "codeblock")).toBe("> 1. [[x]]\nz");
+    expect(apply("- [ ] ```‸\n  ```", "codeblock")).toBe("- [ ] ‸");
   });
 
   it("refuses to cut a code block, or to mark up its lines", () => {

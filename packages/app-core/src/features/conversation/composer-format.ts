@@ -239,6 +239,28 @@ function keepsWords(value: string, changes: readonly Change[]): boolean {
   return written("was") === written("now");
 }
 
+/** The inline code a message shows, in order. Spaces are evened out: a list item takes some off its lines. */
+const codeOf = (blocks: readonly Block[]): string[] =>
+  blocks.flatMap((b) => {
+    if (b.t === "quote") return codeOf(b.blocks);
+    if (b.t === "list") return b.items.flatMap((it) => codeOf(it.blocks));
+    const texts = b.t === "p" || b.t === "h" ? [b.text] : b.t === "table" ? [b.head, ...b.rows].flat() : [];
+    return texts.flatMap((text) =>
+      spansOf(text)
+        .filter((s) => s.format === "code")
+        .map((s) => text.slice(s.innerStart, s.innerEnd).replace(/\s+/g, " ")),
+    );
+  });
+
+/**
+ * Whether two readings, each of one or more texts apart from each other, show the same inline
+ * code. A mark on one line ends its paragraph, so backticks could lose or change their partner.
+ */
+function keepsCode(was: readonly string[], now: readonly string[]): boolean {
+  const read = (texts: readonly string[]) => JSON.stringify(texts.flatMap((t) => codeOf(parseBlocks(t))));
+  return read(was) === read(now);
+}
+
 /** The innermost span of `format` that holds the whole range, its marks included. */
 const holding = (spans: readonly Span[], format: InlineFormat, [a, b]: Range) =>
   spans.findLast((s) => s.format === format && a >= s.start && b <= s.end);
@@ -557,6 +579,8 @@ const cutsBlock = (picked: readonly Line[], first: number, last: number) =>
   picked.some(({ region, table }) => [region, table].some((b) => b && (b.open < first || b.last > last)));
 
 function quoteEdit(picked: readonly Line[], first: number, last: number, start: number, end: number): FormatEdit | null {
+  // On or off, half a code block or table quoted breaks it.
+  if (cutsBlock(picked, first, last)) return null;
   if (picked.every((l) => l.quote > 0)) {
     return linesEdit(
       picked,
@@ -565,7 +589,6 @@ function quoteEdit(picked: readonly Line[], first: number, last: number, start: 
       end,
     );
   }
-  if (cutsBlock(picked, first, last)) return null;
   return linesEdit(
     picked,
     picked.map((l) => (l.text || picked.length === 1 ? `> ${l.text}` : ">")),
@@ -580,13 +603,21 @@ function codeBlockEdit(lines: readonly Line[], first: number, last: number, star
   if (region && region === lines[last]?.region) {
     const all = lines.slice(region.open, region.last + 1);
     const open = all[0] as Line;
-    // Its opening fence shares a line with a list mark: taking the line would take the item.
-    if (fenceStart(open.text.slice(open.quote)) === null) return null;
     const body = all.slice(1, region.closed ? -1 : undefined);
-    const text = body.map((l) => l.text).join("\n");
+    let text = body.map((l) => l.text).join("\n");
+    let lead = "";
+    let dropped = 0;
+    if (fenceStart(open.text.slice(open.quote)) === null) {
+      // The opening fence shares its line with a list mark, which stays and takes the first code line.
+      lead = open.text.slice(0, open.body);
+      const line = body[0];
+      const indent = line ? (/^\s*/.exec(line.text.slice(line.quote))?.[0].length ?? 0) : 0;
+      dropped = line ? line.quote + Math.min(indent, open.body - open.quote) : 0;
+      text = lead + text.slice(dropped);
+    }
     const lastLine = all[all.length - 1] as Line;
-    const inner = open.start + open.text.length + 1;
-    const move = (p: number) => open.start + Math.min(text.length, Math.max(0, p - inner));
+    const inner = open.start + open.text.length + 1 + dropped;
+    const move = (p: number) => open.start + Math.min(text.length, lead.length + Math.max(0, p - inner));
     return { from: open.start, to: lastLine.start + lastLine.text.length, text, start: move(start), end: move(end) };
   }
   if (cutsBlock(picked, first, last)) return null;
@@ -605,6 +636,32 @@ function codeBlockEdit(lines: readonly Line[], first: number, last: number, star
   };
 }
 
+/** A line format's edit, unless it would change which backticks pair up around it. */
+function lineEdit(
+  value: string,
+  lines: readonly Line[],
+  [first, last]: Range,
+  start: number,
+  end: number,
+  format: Format,
+): FormatEdit | null {
+  const picked = lines.slice(first, last + 1);
+  const block = format === "codeblock" || format === "code";
+  const e = block
+    ? codeBlockEdit(lines, first, last, start, end)
+    : format === "quote"
+      ? quoteEdit(picked, first, last, start, end)
+      : listEdit(picked, format === "numbers", start, end);
+  if (!e) return null;
+  const [head, tail] = [value.slice(0, e.from), value.slice(e.to)];
+  const next = head + e.text + tail;
+  if (!block) return keepsCode([value], [next]) ? e : null;
+  // A code block parts the text above it from the text below, and its own text shows as typed.
+  const off = lines[first]?.region;
+  const text = off ? e.text : value.slice(e.from, e.to);
+  return keepsCode([off ? next : value], [head, text, tail]) ? e : null;
+}
+
 /**
  * What a format command does to `value` with `start`..`end` selected: puts the format on, or
  * takes it off where the whole selection already has it. Null when it cannot be shown there.
@@ -612,14 +669,12 @@ function codeBlockEdit(lines: readonly Line[], first: number, last: number, star
 export function formatEdit(value: string, start: number, end: number, format: Format): FormatEdit | null {
   const lines = readLines(value);
   const [first, last] = lineRange(lines, start, end);
-  const picked = lines.slice(first, last + 1);
-  if (format === "codeblock") return codeBlockEdit(lines, first, last, start, end);
-  if (format === "quote") return quoteEdit(picked, first, last, start, end);
-  if (format === "bullets" || format === "numbers") return listEdit(picked, format === "numbers", start, end);
+  const line = () => lineEdit(value, lines, [first, last], start, end, format);
+  if (format === "codeblock" || format === "quote" || format === "bullets" || format === "numbers") return line();
   const segs = start === end ? [] : segmentsOf(lines, start, end);
   // Code over several lines, or in a code block, is a code block; in a table it is code in each cell.
   if (format === "code" && (lines[first]?.region || (segs.some((s) => s.line !== segs[0]?.line) && !segs.every((s) => s.line.table))))
-    return codeBlockEdit(lines, first, last, start, end);
+    return line();
   if (start === end) return caretEdit(value, format, start);
 
   if (segs.length === 0 || segs.some((s) => s.literal)) return null;
@@ -664,7 +719,10 @@ export function refusalOf(value: string, start: number, end: number, format: For
   const lines = readLines(value);
   const [first, last] = lineRange(lines, start, end);
   const picked = lines.slice(first, last + 1);
-  if (format === "bullets" || format === "numbers") return "listBlock";
+  if (format === "bullets" || format === "numbers") return picked.some((l) => l.region || l.table) ? "listBlock" : "marks";
+  const region = lines[first]?.region;
+  // The whole block would come off, but its text would pair up with backticks outside it.
+  if ((format === "codeblock" || format === "code") && region && region === lines[last]?.region) return "marks";
   if (format === "quote" || format === "codeblock" || (format === "code" && picked.some((l) => l.region)))
     return cutsBlock(picked, first, last) ? "cutBlock" : "marks";
   if (start !== end && !value.slice(start, end).trim()) return "noText";
