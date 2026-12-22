@@ -23,6 +23,7 @@ import {
   chatErrorShape,
   chatFileOpenBody,
   chatFileOpenOf,
+  chatImageType,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
   deviceGrantRevokeOf,
@@ -30,6 +31,7 @@ import {
   dispositionFileName,
   Emitter,
   FILE_OTHER_WORKSPACE,
+  type FileOpenParams,
   type HistoryPage,
   INTERACTION_LIST_READS,
   INTERACTIONS_LIMIT,
@@ -43,6 +45,7 @@ import {
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
   MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -68,6 +71,7 @@ import {
   mapWorkTeams,
   mapWorkTeamTask,
   mapWorkTeamTasks,
+  mayBeChatImage,
   mediaOfParams,
   mediaWire,
   NoAnswerError,
@@ -189,13 +193,16 @@ const fileTooLarge = () =>
     details: { relayCode: "file_too_large" },
   });
 
+/** An answer that is not the raster image it was asked for as: never shown, and asking again would not change it. */
+const notAnImage = () => new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "This file is not an image Dewee shows." });
+
 /**
  * A file answer's bytes, counted as they arrive. The BFF passes on exactly `MAX_FILE_BYTES` of a
  * file larger than that and then fails the download, as it never declares a file's length up
  * front: a download that fails once that many bytes arrived is a file too large to open here,
- * and one that fails earlier lost its connection. More bytes than the cap are never read.
+ * and one that fails earlier lost its connection. More bytes than `max` are never read.
  */
-async function readFileBody(res: Response, signal: AbortSignal | undefined): Promise<Uint8Array<ArrayBuffer>[]> {
+async function readFileBody(res: Response, signal: AbortSignal | undefined, max = MAX_FILE_BYTES): Promise<Uint8Array<ArrayBuffer>[]> {
   const parts: Uint8Array<ArrayBuffer>[] = [];
   if (!res.body) return parts;
   const reader = res.body.getReader();
@@ -206,12 +213,12 @@ async function readFileBody(res: Response, signal: AbortSignal | undefined): Pro
       read = await reader.read();
     } catch (error) {
       if (signal?.aborted) throw error;
-      if (size >= MAX_FILE_BYTES) throw fileTooLarge();
+      if (size >= max) throw fileTooLarge();
       throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
     if (read.done) return parts;
     size += read.value.byteLength;
-    if (size > MAX_FILE_BYTES) {
+    if (size > max) {
       void reader.cancel().catch(() => {});
       throw fileTooLarge();
     }
@@ -522,6 +529,8 @@ export class BffTransport implements Transport {
       }
       case "chat.file.open":
         return (await this.openFile(raw, signal)) as T;
+      case "chat.file.image":
+        return (await this.readImage(raw, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {
@@ -564,18 +573,40 @@ export class BffTransport implements Transport {
    */
   private async openFile(raw: unknown, signal: AbortSignal | undefined): Promise<OpenedFile> {
     const params = chatFileOpenOf(raw);
+    const res = await this.askForFile(params, signal);
+    const parts = await readFileBody(res, signal);
+    const mimeType = servedFileType(res.headers.get("content-type"));
+    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
+    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
+  }
+
+  /**
+   * An image an agent delivered, to show in the conversation: the same request as `openFile`, but
+   * only a raster type is read, at most `MAX_IMAGE_BYTES` of it, and only bytes that are the type
+   * the BFF served are handed on (`chatImageType`). Aborting `signal` ends the read.
+   */
+  private async readImage(raw: unknown, signal: AbortSignal | undefined): Promise<Blob> {
+    const res = await this.askForFile(chatFileOpenOf(raw), signal);
+    const served = res.headers.get("content-type");
+    if (!mayBeChatImage({ name: "", mimeType: servedFileType(served) })) {
+      void res.body?.cancel().catch(() => {});
+      throw notAnImage();
+    }
+    const blob = new Blob(await readFileBody(res, signal, MAX_IMAGE_BYTES));
+    const type = chatImageType(served, new Uint8Array(await blob.slice(0, 16).arrayBuffer()));
+    if (!type) throw notAnImage();
+    return blob.slice(0, blob.size, type);
+  }
+
+  /** Asks for a file by checked params, only while the workspace it belongs to is the open one. */
+  private async askForFile(params: FileOpenParams, signal: AbortSignal | undefined): Promise<Response> {
     if (this.source.workspaceId() !== params.workspaceId)
       throw new ClientError("incomplete-request", {
         code: "INVALID_REQUEST",
         message: "This file belongs to another workspace.",
         details: { relayCode: FILE_OTHER_WORKSPACE },
       });
-    const path = `${await this.workspacePath()}/chat/files/open`;
-    const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
-    const parts = await readFileBody(res, signal);
-    const mimeType = servedFileType(res.headers.get("content-type"));
-    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
-    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
+    return this.client.call("POST", `${await this.workspacePath()}/chat/files/open`, chatFileOpenBody(params), signal);
   }
 
   /**

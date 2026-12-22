@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fileOpenFailure, MAX_FILE_BYTES, NoAnswerError, type OpenedFile, RpcError } from "@dewee/core";
+import { fileOpenFailure, MAX_FILE_BYTES, MAX_IMAGE_BYTES, NoAnswerError, type OpenedFile, RpcError } from "@dewee/core";
 import { ACCOUNT_HEADER, accountHeaderValue } from "@dewee/web-worker/account-header";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentFileOpener, FILE_URL_LIFETIME_MS, type FileOpenerEnv } from "./agent-file-opener";
@@ -251,5 +251,63 @@ describe("chat.file.open over the BFF", () => {
       details: { relayCode: "file_other_workspace" },
     });
     expect(calls()).toEqual([]);
+  });
+});
+
+describe("chat.file.image over the BFF", () => {
+  const PNG = Uint8Array.from("\x89PNG\r\n\x1a\nIHDR", (c) => c.charCodeAt(0));
+  const as = (type: string, body: BodyInit) => new Response(body, { headers: { "content-type": type } });
+
+  it("reads an image over the same route, as a blob of the type its bytes are", async () => {
+    const { transport, calls } = await transportWith(() => as("image/png", PNG));
+    const blob = await transport.request<Blob>("chat.file.image", REQUEST);
+    expect(blob.type).toBe("image/png");
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(PNG);
+    const [call] = calls();
+    expect(call?.path).toBe(OPEN);
+    expect(JSON.parse(String(call?.init.body))).toEqual({ session_key: REQUEST.sessionKey, path: REQUEST.path });
+  });
+
+  it("refuses SVG, HTML and bytes that are not the type served", async () => {
+    for (const [type, body] of [
+      ["image/svg+xml", "<svg/>"],
+      ["text/html", "<html>"],
+      ["application/octet-stream", PNG],
+      ["image/png", "<svg onload=alert(1)>"],
+      ["image/jpeg", PNG],
+    ] as const) {
+      const { transport } = await transportWith(() => as(type, body));
+      const error = await transport.request("chat.file.image", REQUEST).catch((e: unknown) => e);
+      expect(fileOpenFailure(error), type).toBe("unexpected");
+    }
+  });
+
+  it("stops reading past the image limit, well before the file one", async () => {
+    let read = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) {
+        read += 1024 * 1024;
+        c.enqueue(new Uint8Array(1024 * 1024));
+      },
+    });
+    const { transport } = await transportWith(() => as("image/png", endless));
+    const error = await transport.request("chat.file.image", REQUEST).catch((e: unknown) => e);
+    expect(fileOpenFailure(error)).toBe("too-large");
+    expect(read).toBeLessThan(MAX_IMAGE_BYTES + 4 * 1024 * 1024);
+  });
+
+  it("checks the path and the workspace before any request, and hands its signal on", async () => {
+    const { transport, calls } = await transportWith(() => as("image/png", PNG));
+    await expect(transport.request("chat.file.image", { ...REQUEST, path: "/v1/media/a.png" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    await expect(transport.request("chat.file.image", { ...REQUEST, workspaceId: "ws_2" })).rejects.toMatchObject({
+      details: { relayCode: "file_other_workspace" },
+    });
+    expect(calls()).toEqual([]);
+    const stop = new AbortController();
+    await transport.request("chat.file.image", REQUEST, { signal: stop.signal });
+    stop.abort();
+    expect(calls()[0]?.init.signal?.aborted).toBe(true);
   });
 });

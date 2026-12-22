@@ -1598,6 +1598,56 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toHaveLength(1);
   });
 
+  it("reads an image an agent delivered as raw bytes through the host, which saves nothing", async () => {
+    const request = { workspaceId: "ws_acme", sessionKey: "agent:super-agent:app:direct:u_1", path: "/v1/files/app/u_1/chart.png" };
+    const png = Uint8Array.from("\x89PNG\r\n\x1a\nIHDR", (c) => c.charCodeAt(0));
+    let answer: unknown;
+    const host = fakeHost({ auth_session: ready(), client_chat_file_image: () => answer });
+    const { transport } = await createDesktopSession(host.bridge);
+    const calls = () => host.calls.filter((c) => c.command === "client_chat_file_image");
+    // An ArrayBuffer, or an array of numbers from Tauri's fallback bridge.
+    for (answer of [png.buffer, [...png]]) {
+      const blob = await transport.request<Blob>("chat.file.image", request);
+      expect(blob.type).toBe("image/png");
+      expect(new Uint8Array(await blob.arrayBuffer())).toEqual(png);
+    }
+    expect(calls()[0]?.args).toMatchObject({ request });
+    for (answer of [new TextEncoder().encode("<svg/>").buffer, "data", null, { outcome: "opened" }]) {
+      await expect(transport.request("chat.file.image", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    }
+    const asked = calls().length;
+    await expect(transport.request("chat.file.image", { ...request, workspaceId: "ws_other" })).rejects.toMatchObject({
+      details: { relayCode: "file_other_workspace" },
+    });
+    await expect(transport.request("chat.file.image", { ...request, path: "/v1/files/a/../b" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(calls()).toHaveLength(asked);
+    expect(host.calls.some((c) => c.command === "client_chat_file_open")).toBe(false);
+  });
+
+  it("cancels an image read in the host when the conversation stops waiting for it", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_chat_file_image: () => new Promise(() => {}),
+      client_cancel: () => undefined,
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const stop = new AbortController();
+    const read = transport.request(
+      "chat.file.image",
+      { workspaceId: "ws_acme", sessionKey: "agent:super-agent:app:direct:u_1", path: "/v1/files/a.png" },
+      { signal: stop.signal },
+    );
+    const refused = expect(read).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(host.calls.some((c) => c.command === "client_chat_file_image")).toBe(true));
+    stop.abort();
+    await refused;
+    const requestId = host.calls.find((c) => c.command === "client_chat_file_image")?.args?.requestId;
+    expect(requestId).toBeTruthy();
+    expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([{ command: "client_cancel", args: { requestId } }]);
+  });
+
   it("opens an agent's file through the host, which answers only the saved name and what it did", async () => {
     const path = "/v1/files/app/u_1/q3%20final.pdf";
     const sessionKey = "agent:super-agent:app:direct:u_1";

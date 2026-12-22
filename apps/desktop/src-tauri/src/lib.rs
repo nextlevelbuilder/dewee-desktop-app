@@ -296,6 +296,7 @@ pub fn run() {
             auth_commands::client_connector,
             auth_commands::client_connector_reconnect,
             auth_commands::client_chat_file_open,
+            auth_commands::client_chat_file_image,
             auth_commands::client_installed,
             auth_commands::client_approvals,
             auth_commands::client_approval_decide,

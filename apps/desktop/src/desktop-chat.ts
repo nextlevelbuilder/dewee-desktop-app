@@ -32,6 +32,7 @@ import {
   knowledgeDocumentsQuery,
   knowledgeSearchOf,
   type Locale,
+  MAX_IMAGE_BYTES,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -63,6 +64,7 @@ import {
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  rasterImageType,
   readApprovalsAs,
   readDecidedApprovals,
   readHistory,
@@ -104,6 +106,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "connectors.list",
   "connectors.reconnect",
   "chat.file.open",
+  "chat.file.image",
   "installed.list",
   "activity.trace.get",
   "exec.approval.list",
@@ -139,6 +142,18 @@ function fileOpened(raw: unknown): DesktopFileOpened {
   )
     return { outcome: raw.outcome, filename: raw.filename, ...(raw.unmarked ? { unmarked: true as const } : {}) };
   throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
+}
+
+/**
+ * The host's answer to an image read, as a `Blob` of the raster type its bytes begin as, or an
+ * unexpected-answer error for anything else. The host answers raw bytes, which reach the page as an
+ * `ArrayBuffer`, or as an array of numbers where Tauri has to fall back to its message bridge.
+ */
+function imageBlob(raw: unknown): Blob {
+  const bytes = raw instanceof ArrayBuffer || Array.isArray(raw) ? new Uint8Array(raw) : undefined;
+  const type = bytes && bytes.length <= MAX_IMAGE_BYTES ? rasterImageType(bytes) : undefined;
+  if (!bytes || !type) throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
+  return new Blob([bytes], { type });
 }
 
 /** A file link clicked in a workspace the app has since left: refused, never opened in the one open now. */
@@ -467,6 +482,13 @@ export function createDesktopChat(
           const params = chatFileOpenOf(raw);
           if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
           return fileOpened(await relay.fileOpen(params)) as T;
+        }
+        // An image an agent delivered, to show in the conversation: the host answers its bytes
+        // (bounded, checked against the served type) and saves nothing.
+        case "chat.file.image": {
+          const params = chatFileOpenOf(raw);
+          if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
+          return imageBlob(await relay.fileImage(params, { signal })) as T;
         }
         case "installed.list": {
           const kind = installedKindOf(raw);

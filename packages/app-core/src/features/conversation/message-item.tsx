@@ -1,4 +1,4 @@
-import { formatTime, isRunId, withoutFileTokens } from "@dewee/core";
+import { formatTime, isRunId, mayBeChatImage, withoutFileTokens } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { memo, useId } from "react";
 import { useLocale, useT } from "../../runtime";
@@ -7,7 +7,7 @@ import { useSecondsLeft } from "../start/countdown";
 import { useServerOrigin } from "../start/sign-in-adapter";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
-import { MarkdownText, useAgentFilesOn } from "./markdown-text";
+import { type DeliveredFile, MarkdownText, useAgentFilesOn } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
 import { SentFileChips, sentFiles } from "./sent-files";
 import { SetupCardView } from "./setup-card-view";
@@ -82,12 +82,17 @@ function linksPath(text: string, path: string, server: string | null): boolean {
 }
 
 /**
- * The files an agent's message delivered that open by their path, less those its text already
- * links (shown once, where the text puts them).
+ * The files an agent's message delivered that open by their path. One its text already links is
+ * linked once, where the text puts it: it is listed only when it is an image, for its thumbnail.
  */
-function deliveredFiles(m: ChatMessage, server: string | null): { path: string; name: string }[] {
+function deliveredFiles(m: ChatMessage, server: string | null): DeliveredFile[] {
   const text = withoutFileTokens(m.text);
-  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path, server) ? [{ path: a.path, name: a.name }] : []));
+  return (m.attachments ?? []).flatMap((a) => {
+    if (!a.path) return [];
+    const linked = linksPath(text, a.path, server);
+    const image = mayBeChatImage(a);
+    return linked && !image ? [] : [{ path: a.path, name: a.name, image, linked }];
+  });
 }
 
 /** The names of the files a message carried, as sent or as history lists them. */

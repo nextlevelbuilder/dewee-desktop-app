@@ -608,6 +608,22 @@ impl FileOpened {
     }
 }
 
+/// An image an agent delivered in the person's own conversation, to show there
+/// (`chat.file.image`): its bytes, at most `files::MAX_IMAGE_BYTES`, sent as raw bytes rather than
+/// JSON. Nothing is saved or opened on the device, and `request_id` cancels the read.
+#[tauri::command]
+pub async fn client_chat_file_image(
+    session: State<'_, Session>,
+    request: ChatFileOpenRequest,
+    request_id: Option<String>,
+) -> Result<tauri::ipc::Response, ClientError> {
+    let bytes = session
+        .relay()?
+        .chat_file_image(&request, request_id.as_deref())
+        .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Open a file an agent linked in the person's own conversation (`chat.file.open`). The native
 /// session downloads it with the stored bearer and saves it in the app's cache, in the account's
 /// own folder (`auth::files`). A passive type is opened with the system's viewer; anything else

@@ -7,6 +7,7 @@ import { useRetryInPlace } from "../../shared/retry-action";
 import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, type RunState, visibleMessages } from "./chat-reducer";
+import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
@@ -278,8 +279,10 @@ export function useChatSession(target: ChatTarget | null) {
       dispatch({ type: "retag", owner, keep, local, cards });
     } else {
       aliases.current.clear();
-      // Another conversation, account or workspace: the previews of images sent here go.
+      // Another conversation, account or workspace: the previews of images sent here go, and so
+      // do the images agents delivered.
       clearLocalPreviews();
+      clearDeliveredImages();
       dispatch({ type: "reset", owner, keep, local, cards });
       setStopError(false);
       lastAsk.current = null;

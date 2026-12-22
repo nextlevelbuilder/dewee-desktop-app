@@ -197,6 +197,11 @@ export interface ClientRelay {
    * and the bearer never reach the page.
    */
   fileOpen(request: { workspaceId: string; sessionKey: string; path: string }): Promise<unknown>;
+  /**
+   * The bytes of an image an agent delivered, to show in the conversation. The host reads at most
+   * 10 MiB, checks they are the raster type the server served, and saves nothing.
+   */
+  fileImage(request: { workspaceId: string; sessionKey: string; path: string }, options?: ReadOptions): Promise<unknown>;
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
    * The work group, each id checked by the host as one path segment: approvals read as `scope`
@@ -660,6 +665,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     connector: (request, options) => read("client_connector", { request }, options?.signal),
     connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
     fileOpen: (request) => relay("client_chat_file_open", { request }),
+    fileImage: (request, options) => read("client_chat_file_image", { request }, options?.signal),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
     approvals: (request, options) => read("client_approvals", { request }, options?.signal),
     approvalDecide: (request) => relay("client_approval_decide", { request }),

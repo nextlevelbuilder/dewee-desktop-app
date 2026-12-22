@@ -66,6 +66,10 @@ export const CLIENT_METHODS = [
   // conversation (`POST …/chat/files/open`). Takes `{workspaceId, sessionKey, path}` (see
   // `chatFileOpenOf`); a host answers the file, never a link to it.
   "chat.file.open",
+  // PROPOSAL (client method name): the same file, over the same route and params, when it is a
+  // raster image to show in the conversation. A host answers a `Blob` of at most
+  // `MAX_IMAGE_BYTES` whose bytes are the type it names (`chatImageType`), and saves nothing.
+  "chat.file.image",
   "chat.history",
   "chat.abort",
   "chat.session.status",
