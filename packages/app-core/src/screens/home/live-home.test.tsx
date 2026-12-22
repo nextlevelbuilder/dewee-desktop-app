@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { createFixtureTransport, createServerCapabilities, type FixtureHandler, type Locale, RpcError } from "@dewee/core";
-import { onlineManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createFakeAdapter,
   createTestRuntime,
@@ -10,6 +10,7 @@ import {
   stubMatchMedia,
   TEST_ACCOUNT,
 } from "../../features/start/test-runtime.test-utils";
+import { APPROVALS_LIVE_RECHECK_MS } from "../../features/work/hooks";
 import { useSession } from "../../shell/session";
 import HomeScreen from "./index";
 
@@ -17,6 +18,8 @@ beforeAll(stubMatchMedia);
 afterEach(() => {
   cleanup();
   onlineManager.setOnline(true);
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
   useSession.getState().setSession(null, null);
 });
 
@@ -81,6 +84,8 @@ function home(handlers: Handlers, states: Record<string, string> = {}, locale: L
 }
 
 const card = (name: string) => screen.findByRole("region", { name });
+const greeting = () => screen.getByRole("heading", { level: 1 }).textContent;
+const CAPPED = "Home reads at most 100 items from each list, so some may be missing.";
 
 describe("live Home", () => {
   it("shows what waits, running work, conversations and spend from the served reads, each opening its item", async () => {
@@ -174,7 +179,8 @@ describe("live Home", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).not.toMatch(/wait/);
     answer = denied;
     await reread();
-    expect(await needs.findByText("You don't have access to this")).toBeTruthy();
+    // Only one of the card's two reads is refused, so the notice names it.
+    expect(await needs.findByText("You don't have access to approvals.")).toBeTruthy();
     expect(needs.queryByRole("link", { name: /Run a\/1/ })).toBeNull();
   });
 
@@ -189,12 +195,152 @@ describe("live Home", () => {
     expect(needs.queryByText(/You're offline/)).toBeNull();
   });
 
-  it("shows five things that wait and says how many more the Inbox holds, without a count for a cut-off list", async () => {
-    home({ ...served(), "exec.approval.list": () => ({ pending: Array.from({ length: 6 }, (_, i) => approval(`n${i}`)), more: true }) });
+  it("shows five things that wait and says how many more the Inbox holds, giving no number for a cut-off list", async () => {
+    const six = Array.from({ length: 6 }, (_, i) => approval(`n${i}`));
+    home({ ...served(), "exec.approval.list": () => ({ pending: six }) });
+    let needs = within(await card("Needs you"));
+    expect((await needs.findByRole("link", { name: "2 more in the Inbox" })).getAttribute("href")).toBe("/inbox");
+    expect(needs.getAllByRole("link", { name: /Run n/ })).toHaveLength(5);
+    expect(greeting()).toContain("7 things wait for you.");
+    cleanup();
+    home({ ...served(), "exec.approval.list": () => ({ pending: six, more: true }) });
+    needs = within(await card("Needs you"));
+    expect((await needs.findByRole("link", { name: "More in the Inbox" })).getAttribute("href")).toBe("/inbox");
+    expect(needs.getByText(CAPPED)).toBeTruthy();
+    expect(needs.queryByText(/2 more/)).toBeNull();
+    expect(greeting()).not.toMatch(/wait/);
+  });
+
+  it("never says nothing waits or runs when the tasks list is cut off, and counts nothing", async () => {
+    home({
+      ...served(),
+      "exec.approval.list": () => ({ pending: [] }),
+      "native_task.list": () => ({ tasks: [task("done", "completed")], more: true }),
+    });
     const needs = within(await card("Needs you"));
-    expect(await needs.findAllByRole("link", { name: /Run n/ })).toHaveLength(5);
-    expect(needs.getByRole("link", { name: "2 more in the Inbox" }).getAttribute("href")).toBe("/inbox");
-    expect(screen.getByRole("heading", { level: 1 }).textContent).not.toMatch(/wait/);
+    const running = within(await card("Running now"));
+    expect(await needs.findByText(CAPPED)).toBeTruthy();
+    expect(await running.findByText(CAPPED)).toBeTruthy();
+    expect(needs.queryByText(/Nothing needs you/)).toBeNull();
+    expect(running.queryByText(/No task of yours is running/)).toBeNull();
+    expect(greeting()).not.toMatch(/waits? for you|Nothing needs you/);
+  });
+
+  it("does not count what waits from a cut-off tasks list", async () => {
+    const work = served();
+    home({ ...work, "native_task.list": () => ({ tasks: [task("t1", "needs_human")], more: true }) });
+    const needs = within(await card("Needs you"));
+    expect(await needs.findByRole("link", { name: /Task t1/ })).toBeTruthy();
+    expect(await needs.findByRole("link", { name: /Run a\/1/ })).toBeTruthy();
+    expect(greeting()).not.toMatch(/wait/);
+  });
+
+  it("reads approvals and tasks again on a timer while visible, and nothing while hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = { pending: [approval("a/1")], tasks: [task("t2", "running", { progress_percent: 40 })] };
+    const { seen } = home({
+      ...served(),
+      "exec.approval.list": () => ({ pending: server.pending }),
+      "native_task.list": () => ({ tasks: server.tasks }),
+    });
+    const needs = within(await card("Needs you"));
+    expect(await needs.findByRole("link", { name: /Run a\/1/ })).toBeTruthy();
+    expect(await screen.findByText("40%")).toBeTruthy();
+    server.pending = [];
+    server.tasks = [task("t2", "needs_human")];
+    await act(async () => void (await vi.advanceTimersByTimeAsync(APPROVALS_LIVE_RECHECK_MS)));
+    expect(await needs.findByRole("link", { name: /Task t2/ })).toBeTruthy();
+    expect(needs.queryByRole("link", { name: /Run a\/1/ })).toBeNull();
+    expect(screen.queryByText("40%")).toBeNull();
+    expect(greeting()).toContain("One thing waits for you.");
+    act(() => focusManager.setFocused(false));
+    const reads = seen.length;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(3 * APPROVALS_LIVE_RECHECK_MS)));
+    expect(seen).toHaveLength(reads);
+  });
+
+  it("reads every card again when the app is shown again", async () => {
+    const { seen } = home(served());
+    await screen.findByRole("link", { name: /Weekly plan/ });
+    await screen.findByText("$12.50");
+    await screen.findByRole("link", { name: /Run a\/1/ });
+    await screen.findByText("40%");
+    act(() => focusManager.setFocused(false));
+    seen.length = 0;
+    act(() => focusManager.setFocused(true));
+    await waitFor(() =>
+      expect(new Set(seen)).toEqual(new Set(["exec.approval.list", "native_task.list", "sessions.list", "usage.summary"])),
+    );
+  });
+
+  it("shows a loaded approval, or its failure, while the tasks read is still under way", async () => {
+    const never = () => new Promise<never>(() => {});
+    home({ ...served(), "native_task.list": never });
+    const needs = within(await card("Needs you"));
+    expect(await needs.findByRole("link", { name: /Run a\/1/ })).toBeTruthy();
+    expect(greeting()).not.toMatch(/wait/);
+    cleanup();
+    home({ ...served(), "exec.approval.list": busy, "native_task.list": never });
+    const failing = within(await card("Needs you"));
+    expect(await failing.findByText("Approvals couldn't load.")).toBeTruthy();
+    expect(failing.queryByText(/Nothing needs you/)).toBeNull();
+  });
+
+  it("says a shared refusal, sign-in or failed refresh once, and one Try again repeats both reads", async () => {
+    home({ ...served(), "exec.approval.list": denied, "native_task.list": denied });
+    expect(await within(await card("Needs you")).findAllByText("You don't have access to this")).toHaveLength(1);
+    cleanup();
+    const expired = () => {
+      throw new RpcError({ code: "UNAUTHENTICATED", message: "expired" });
+    };
+    home({ ...served(), "exec.approval.list": expired, "native_task.list": expired });
+    expect(await within(await card("Needs you")).findAllByRole("link", { name: "Sign in again" })).toHaveLength(1);
+    cleanup();
+    let fail = false;
+    const work = served();
+    const flaky =
+      (method: string): FixtureHandler =>
+      (...args) =>
+        fail ? broken() : work[method]!(...args);
+    const { queryClient, seen } = home({
+      ...work,
+      "exec.approval.list": flaky("exec.approval.list"),
+      "native_task.list": flaky("native_task.list"),
+    });
+    const needs = within(await card("Needs you"));
+    await needs.findByRole("link", { name: /Run a\/1/ });
+    await needs.findByRole("link", { name: /Task t1/ });
+    fail = true;
+    await act(async () => void (await queryClient().refetchQueries({ queryKey: ["work"] })));
+    expect(await needs.findAllByText("Couldn't refresh. This may be out of date.")).toHaveLength(1);
+    fail = false;
+    seen.length = 0;
+    fireEvent.click(needs.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(needs.queryByText(/Couldn't refresh/)).toBeNull());
+    expect([...seen].sort()).toEqual(["exec.approval.list", "native_task.list"]);
+  });
+
+  it("marks what it read as possibly old once a re-read waits for a connection, and stops counting", async () => {
+    const { queryClient } = home(served());
+    const needs = within(await card("Needs you"));
+    await needs.findByRole("link", { name: /Run a\/1/ });
+    await waitFor(() => expect(greeting()).toContain("2 things wait for you."));
+    act(() => onlineManager.setOnline(false));
+    act(() => void queryClient().refetchQueries({ queryKey: ["work"] }));
+    expect(await needs.findAllByText("You're offline. This may be out of date.")).toHaveLength(1);
+    expect(needs.getByRole("link", { name: /Run a\/1/ })).toBeTruthy();
+    expect(greeting()).not.toMatch(/wait/);
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(needs.queryByText(/You're offline/)).toBeNull());
+    expect(greeting()).toContain("2 things wait for you.");
+  });
+
+  it("tells a waiting task from an approval, and says when a task's outcome is unknown", async () => {
+    home({ ...served(), "native_task.list": () => ({ tasks: [task("t1", "needs_human"), task("t9", "outcome_unknown")] }) });
+    const needs = within(await card("Needs you"));
+    expect((await needs.findByRole("link", { name: /Task t1/ })).textContent).toBe("taskTask t1");
+    expect(needs.getByRole("link", { name: /Task t9/ }).textContent).toBe("Outcome unknownTask t9");
+    expect((await needs.findByRole("link", { name: /Run a\/1/ })).textContent).toBe("approvalRun a/1");
   });
 
   it("starts a conversation from an empty list, in Vietnamese too", async () => {

@@ -1,4 +1,4 @@
-import { formatNumber } from "@dewee/core";
+import { formatNumber, WORK_LIST_LIMIT } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
@@ -14,8 +14,8 @@ import { workMessages } from "../../features/work/messages";
 import type { Approval, NativeTask } from "../../features/work/parse";
 import { SignInAgain, StatusChip } from "../../features/work/parts";
 import { reviewLinkState } from "../../features/work/return-path";
-import { useLocale, useT } from "../../runtime";
-import { useReadFailure } from "../../shared/read-failure";
+import { useConnectionState, useLocale, useT } from "../../runtime";
+import { readFailure, useReadFailure } from "../../shared/read-failure";
 import { ReadRetry, type RetryableRead, useRetryInPlace } from "../../shared/retry-action";
 import { CardEmpty, HomeCard } from "./home-card";
 import { homeMessages } from "./messages";
@@ -30,60 +30,109 @@ interface Failed {
 }
 
 /**
- * One read as a card shows it. `ready` may carry the failure of a later read: what was read
- * stays, marked as possibly out of date. A refusal never keeps it, so nothing this person may no
- * longer see remains on screen.
+ * One read as a card shows it. `ready` may carry the failure of a later read, or say that a later
+ * read waits for a connection: what was read stays, marked as possibly out of date. A refusal
+ * never keeps it, so nothing this person may no longer see remains on screen.
  */
-type ReadState = { state: "pending" } | { state: "offline" } | { state: "failed"; failed: Failed } | { state: "ready"; stale?: Failed };
+type ReadState =
+  | { state: "pending" }
+  | { state: "offline" }
+  | { state: "failed"; failed: Failed }
+  | { state: "ready"; stale?: Failed | "offline" };
 
 function useReadState(query: RetryableRead & { data: unknown; fetchStatus: string }): ReadState {
   const { failed, error, busy, retry } = useRetryInPlace(query);
   const { retryable } = useReadFailure(error);
+  const paused = query.fetchStatus === "paused";
+  const kept = query.data !== undefined && (!failed || retryable);
+  // A paused read starts by itself when a connection returns, so it offers no Try again.
+  if (kept && paused) return { state: "ready", stale: "offline" };
   if (failed) {
     const failure = { error, busy, retry };
-    return query.data !== undefined && retryable ? { state: "ready", stale: failure } : { state: "failed", failed: failure };
+    return kept ? { state: "ready", stale: failure } : { state: "failed", failed: failure };
   }
-  if (query.data !== undefined) return { state: "ready" };
-  // The read waits for a connection and starts by itself when one returns.
-  return { state: query.fetchStatus === "paused" ? "offline" : "pending" };
+  if (kept) return { state: "ready" };
+  return { state: paused ? "offline" : "pending" };
 }
 
-/** What a read that has nothing to show says: loading, waiting for a connection, or why it failed. */
-function ReadNotice({ read, failedText }: { read: ReadState; failedText: string }) {
+/** A read a card explains, with the words that name it when another read in the card does not share its state. */
+interface NamedRead {
+  read: ReadState;
+  failedText: string;
+  deniedText?: string;
+}
+
+/**
+ * What a card's reads that have nothing current to show say: loading, waiting for a connection, or
+ * why they failed. Reads in the same state share one notice and one action; a refusal that is only
+ * one read's names that read.
+ */
+function ReadNotices({ reads }: { reads: NamedRead[] }) {
   const t = useT(homeMessages);
   const tw = useT(workMessages);
-  const failed = read.state === "failed" ? read.failed : read.state === "ready" ? read.stale : undefined;
-  const { kind } = useReadFailure(failed?.error);
-  if (read.state === "pending") return <Skeleton lines={3} />;
-  if (read.state === "offline")
+  const connection = useConnectionState();
+  const groups = new Map<string, { of: NamedRead[]; failed: Failed[] }>();
+  for (const [i, named] of reads.entries()) {
+    const { read } = named;
+    const failure = read.state === "failed" ? read.failed : read.state === "ready" ? read.stale : undefined;
+    if (read.state === "ready" && !failure) continue;
+    let key: string = read.state;
+    if (read.state === "ready") key = failure === "offline" ? "offline-stale" : "stale";
+    else if (read.state === "failed") {
+      const { kind } = readFailure(read.failed.error, connection);
+      // Any other failure is told in the read's own words, so it is never shared.
+      key = kind === "signed-out" || kind === "not-member" || kind === "denied" || kind === "unreadable" ? kind : `failed:${i}`;
+    }
+    const group = groups.get(key) ?? { of: [], failed: [] };
+    group.of.push(named);
+    if (failure && failure !== "offline") group.failed.push(failure);
+    groups.set(key, group);
+  }
+  const textOf = (key: string, of: NamedRead[]): string => {
+    const [first] = of;
+    const shared = of.length === reads.length;
+    if (key === "stale") return t("cardStale");
+    if (key === "signed-out") return tw("signedOut");
+    if (key === "not-member") return tw("notMember");
+    if (key === "denied") return shared ? tw("noAccess") : (first?.deniedText ?? tw("noAccess"));
+    if (key === "unreadable" && shared) return tw("unreadable");
+    return first?.failedText ?? "";
+  };
+  return [...groups].map(([key, { of, failed }]) => {
+    if (key === "pending") return <Skeleton key={key} lines={3} />;
+    if (key === "offline" || key === "offline-stale")
+      return (
+        <p key={key} className="sub s13 home-line" role="status">
+          {t(key === "offline" ? "cardOffline" : "cardOfflineStale")}
+        </p>
+      );
+    // One Try again covers every read in the notice, after the longest wait the server asked for.
+    const wait = (f: Failed) => readFailure(f.error, connection).retryAfterMs ?? 0;
+    const longest = failed.reduce((a, b) => (wait(b) > wait(a) ? b : a));
     return (
-      <p className="sub s13 home-line" role="status">
-        {t("cardOffline")}
-      </p>
+      <div key={key} className="row wrap s13" role={key === "stale" ? "status" : "alert"}>
+        <span className="grow">{textOf(key, of)}</span>
+        {key === "signed-out" ? (
+          <SignInAgain />
+        ) : (
+          <ReadRetry
+            error={longest.error}
+            onRetry={() => {
+              for (const f of failed) f.retry();
+            }}
+            busy={failed.some((f) => f.busy)}
+            className="btn btn-sm"
+          />
+        )}
+      </div>
     );
-  if (!failed) return null;
-  const text =
-    read.state === "ready"
-      ? t("cardStale")
-      : kind === "signed-out"
-        ? tw("signedOut")
-        : kind === "denied"
-          ? tw("noAccess")
-          : kind === "not-member"
-            ? tw("notMember")
-            : kind === "unreadable"
-              ? tw("unreadable")
-              : failedText;
-  return (
-    <div className="row wrap s13" role={read.state === "ready" ? "status" : "alert"}>
-      <span className="grow">{text}</span>
-      {kind === "signed-out" ? (
-        <SignInAgain />
-      ) : (
-        <ReadRetry error={failed.error} onRetry={failed.retry} busy={failed.busy} className="btn btn-sm" />
-      )}
-    </div>
-  );
+  });
+}
+
+/** Says that a list was cut off, so what is missing from the card may still exist. */
+function CappedNote() {
+  const t = useT(homeMessages);
+  return <p className="small muted home-line">{t("listCapped", { n: WORK_LIST_LIMIT })}</p>;
 }
 
 /** One row that opens an item: tall enough to tap, its text wrapping rather than widening the page. */
@@ -105,17 +154,21 @@ export interface HomeWork {
   tasks: { needsMe: NativeTask[]; running: NativeTask[] };
   approvalsRead: ReadState;
   tasksRead: ReadState;
+  /** The server holds more than the list read carries, so an empty card proves nothing. */
+  approvalsMore: boolean;
+  tasksMore: boolean;
   /** Undefined until both reads answered, and while either may be out of date or is cut off. */
   count?: number;
 }
 
 /**
  * Approvals and the person's own tasks, counted the way the Inbox's "Needs me" counts them.
- * Approvals are read again while Home is visible, so one decided elsewhere leaves the list.
+ * Both are read again while Home is visible and when it is shown again, so an app resumed hours
+ * later does not keep showing old work as current.
  */
 export function useHomeWork(enabled: boolean): HomeWork {
   const approvalsQ = useApprovals(enabled, { live: true });
-  const tasksQ = useNativeTasks(enabled);
+  const tasksQ = useNativeTasks(enabled, { live: true });
   const approvalsRead = useReadState(approvalsQ);
   const tasksRead = useReadState(tasksQ);
   const actionable = useActionableApprovals(approvalsQ.data);
@@ -123,17 +176,28 @@ export function useHomeWork(enabled: boolean): HomeWork {
   const approvals = approvalsRead.state === "ready" ? actionable : [];
   const tasks = tasksRead.state === "ready" ? { needsMe: split.needsMe, running: split.waiting } : { needsMe: [], running: [] };
   const sure = (r: ReadState) => r.state === "ready" && !r.stale;
-  const known = enabled && sure(approvalsRead) && sure(tasksRead) && !approvalsQ.more && !tasksQ.more;
-  return { approvals, tasks, approvalsRead, tasksRead, ...(known ? { count: approvals.length + tasks.needsMe.length } : {}) };
+  const approvalsMore = approvalsRead.state === "ready" && approvalsQ.more;
+  const tasksMore = tasksRead.state === "ready" && tasksQ.more;
+  const known = enabled && sure(approvalsRead) && sure(tasksRead) && !approvalsMore && !tasksMore;
+  return {
+    approvals,
+    tasks,
+    approvalsRead,
+    tasksRead,
+    approvalsMore,
+    tasksMore,
+    ...(known ? { count: approvals.length + tasks.needsMe.length } : {}),
+  };
 }
 
 function NeedsYou({ work }: { work: HomeWork }) {
   const t = useT(homeMessages);
   const scope = useWorkScope();
   const { approvals, tasks, approvalsRead, tasksRead } = work;
-  const loading = approvalsRead.state === "pending" || tasksRead.state === "pending";
+  // One slow read never hides what the other already answered: its own notice holds its place.
+  const loading = approvalsRead.state === "pending" && tasksRead.state === "pending";
   const answered = approvalsRead.state === "ready" && tasksRead.state === "ready";
-  const offline = approvalsRead.state === "offline" && tasksRead.state === "offline";
+  const more = work.approvalsMore || work.tasksMore;
   const shownApprovals = approvals.slice(0, ROWS);
   const shownTasks = tasks.needsMe.slice(0, ROWS - shownApprovals.length);
   const total = approvals.length + tasks.needsMe.length;
@@ -150,7 +214,8 @@ function NeedsYou({ work }: { work: HomeWork }) {
           ))}
           {shownTasks.map((task) => (
             <Row key={`t:${task.id}`} to={`/tasks/${encodeURIComponent(task.id)}`}>
-              <StatusChip status={nativeCard(task).status} />
+              {/* The card already says it needs the person; only an unknown outcome adds something. */}
+              {task.state === "needs_human" ? <Chip tone="warn">{t("task")}</Chip> : <StatusChip status={nativeCard(task).status} />}
               <span className="grow home-text">{task.subject}</span>
             </Row>
           ))}
@@ -158,20 +223,25 @@ function NeedsYou({ work }: { work: HomeWork }) {
       )}
       {hidden > 0 && (
         <Link to="/inbox" className="small">
-          {t("moreInInbox", { n: hidden })}
+          {more ? t("moreInInboxSome") : t("moreInInbox", { n: hidden })}
         </Link>
       )}
-      {/* Said only when both reads answered: a read that failed may hold something that waits. */}
-      {total === 0 && answered && <CardEmpty text={t("needsYouClear")} />}
-      <ReadNotice read={approvalsRead} failedText={t("approvalsFailed")} />
-      {!offline && <ReadNotice read={tasksRead} failedText={t("tasksFailed")} />}
+      {/* Said only when both reads answered in full: one that failed or was cut off may hold something that waits. */}
+      {total === 0 && answered && !more && <CardEmpty text={t("needsYouClear")} />}
+      {more && <CappedNote />}
+      <ReadNotices
+        reads={[
+          { read: approvalsRead, failedText: t("approvalsFailed"), deniedText: t("approvalsDenied") },
+          { read: tasksRead, failedText: t("tasksFailed"), deniedText: t("tasksDenied") },
+        ]}
+      />
     </HomeCard>
   );
 }
 
 function RunningWork({ work }: { work: HomeWork }) {
   const t = useT(homeMessages);
-  const { tasksRead } = work;
+  const { tasksRead, tasksMore } = work;
   const { running } = work.tasks;
   return (
     <HomeCard
@@ -192,8 +262,9 @@ function RunningWork({ work }: { work: HomeWork }) {
           ))}
         </Rows>
       )}
-      {tasksRead.state === "ready" && running.length === 0 && <CardEmpty text={t("runningEmpty")} />}
-      <ReadNotice read={tasksRead} failedText={t("tasksFailed")} />
+      {tasksRead.state === "ready" && running.length === 0 && !tasksMore && <CardEmpty text={t("runningEmpty")} />}
+      {tasksMore && <CappedNote />}
+      <ReadNotices reads={[{ read: tasksRead, failedText: t("tasksFailed") }]} />
     </HomeCard>
   );
 }
@@ -201,7 +272,7 @@ function RunningWork({ work }: { work: HomeWork }) {
 function RecentConversations() {
   const t = useT(homeMessages);
   const locale = useLocale();
-  const sessions = useSessions();
+  const sessions = useSessions(true, { rereadOnShow: true });
   const read = useReadState(sessions);
   const list = read.state === "ready" ? (sessions.data ?? []) : [];
   return (
@@ -223,7 +294,7 @@ function RecentConversations() {
       {read.state === "ready" && list.length === 0 && (
         <CardEmpty text={t("conversationsEmpty")} action={{ to: "/chat/new", label: t("newConversation") }} />
       )}
-      <ReadNotice read={read} failedText={t("conversationsFailed")} />
+      <ReadNotices reads={[{ read, failedText: t("conversationsFailed") }]} />
     </HomeCard>
   );
 }
@@ -231,7 +302,7 @@ function RecentConversations() {
 function SpendThisMonth() {
   const t = useT(homeMessages);
   const locale = useLocale();
-  const summary = useUsageSummary({ kind: "this-month" });
+  const summary = useUsageSummary({ kind: "this-month" }, { rereadOnShow: true });
   const read = useReadState(summary);
   const data = read.state === "ready" ? summary.data : undefined;
   return (
@@ -249,7 +320,7 @@ function SpendThisMonth() {
             {data.period && <div className="small muted">{monthName(data.period, locale)}</div>}
           </div>
         ))}
-      <ReadNotice read={read} failedText={t("spendFailed")} />
+      <ReadNotices reads={[{ read, failedText: t("spendFailed") }]} />
     </HomeCard>
   );
 }
