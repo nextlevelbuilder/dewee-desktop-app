@@ -1,4 +1,4 @@
-import { formatDateTime, INTERACTION_RESPONSE_MAX, INTERACTIONS_LIMIT, MORE_FACTS_LABEL } from "@dewee/core";
+import { CHOICE_CASE_ACTION_KIND, formatDateTime, INTERACTION_RESPONSE_MAX, INTERACTIONS_LIMIT, MORE_FACTS_LABEL } from "@dewee/core";
 import { Button, Chip, Dialog, Icon, Skeleton } from "@dewee/ui";
 import { onlineManager } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import { type CaseOutcome, hasWithheldFact, type InteractionCase } from "../../f
 import { GuardedButton, LoadError, TechDetails } from "../../features/work/parts";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
-import { useRetryInPlace } from "../../shared/retry-action";
+import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
 import { caseMessages } from "./case-messages";
 
 type T = (key: keyof typeof caseMessages.en, vars?: Record<string, string | number>) => string;
@@ -125,9 +125,10 @@ type Step = "review" | "approve" | "deny" | "respond";
 type ReadBlock = "gone" | "refused.access" | "openNotMember";
 
 /**
- * The case is gone (not found, or an answer that is not a case) or not this person's to see (403,
- * or no longer a member), as its detail read answered; null while that read has not said so. Any
- * other failure leaves the opened case shown, and the server still checks the decision.
+ * The case is gone (not found, or of a kind this app does not show) or not this person's to see
+ * (403, or no longer a member), as its detail read answered; null while that read has not said so.
+ * An answer this app cannot read is `UnreadableCase`. Any other failure leaves the opened case
+ * shown, and the server still checks the decision.
  */
 function useReadBlock(detail: ReturnType<typeof useInteractionCase>): ReadBlock | null {
   const failure = useReadFailure(detail.error);
@@ -145,6 +146,24 @@ function useReadBlock(detail: ReturnType<typeof useInteractionCase>): ReadBlock 
   }
 }
 
+/** The case's detail came back in a shape this app cannot read: no decision is offered on it, only another read. */
+function UnreadableCase({ read, onClose }: { read: ReturnType<typeof useRetryInPlace>; onClose: () => void }) {
+  const t = useT(caseMessages);
+  const failure = useReadFailure(read.error);
+  return (
+    <LoadError
+      error={read.error}
+      onRetry={read.retry}
+      next={
+        <div className="row wrap">
+          <RetryAction failure={failure} error={read.error} onRetry={read.retry} busy={read.busy} />
+          <Button onClick={onClose}>{t("close")}</Button>
+        </div>
+      }
+    />
+  );
+}
+
 function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () => void }) {
   const t = useT(caseMessages);
   const locale = useLocale();
@@ -153,6 +172,8 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
   const [kase, setKase] = useState(opened);
   const detail = useInteractionCase(kase.id, true);
   const blocked = useReadBlock(detail);
+  const read = useRetryInPlace(detail);
+  const unreadable = useReadFailure(read.error).kind === "unreadable" && read.failed;
   const [step, setStep] = useState<Step>("review");
   const [answer, setAnswer] = useState("");
   const answerId = useId();
@@ -272,6 +293,8 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
             <Button onClick={onClose}>{t("close")}</Button>
           </div>
         </section>
+      ) : unreadable ? (
+        <UnreadableCase read={read} onClose={onClose} />
       ) : state !== "pending" ? (
         <section role="status" className="card pad col" aria-label={stateLabel(t, state)}>
           <p className="s13" style={{ margin: 0 }}>
@@ -295,6 +318,16 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
         <section role="status" className="card pad col" aria-label={t("expiredChip")}>
           <p className="s13" style={{ margin: 0 }}>
             {t("expiredNote")}
+          </p>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("close")}</Button>
+          </div>
+        </section>
+      ) : kase.actionKind === CHOICE_CASE_ACTION_KIND ? (
+        <section role="status" className="card pad col" aria-label={t("choiceTitle")}>
+          <b>{t("choiceTitle")}</b>
+          <p className="s13 sub" style={{ margin: 0 }}>
+            {t("choiceBody")}
           </p>
           <div className="row wrap">
             <Button onClick={onClose}>{t("close")}</Button>

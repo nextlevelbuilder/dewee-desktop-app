@@ -12,6 +12,7 @@ import {
   mapApprovalDecision,
   mapApprovalList,
   mapInteractionCase,
+  mapInteractionOne,
   mapInteractionPages,
   mapInteractionResolve,
   mapNativeTaskList,
@@ -647,6 +648,23 @@ describe("interaction cases", () => {
     expect(listed.cases.map((c) => c.id)).toEqual([OTHER, CASE]);
     expect(listed.more).toBe(true);
     expect(mapInteractionPages([{ cases: [] }, { cases: [], truncated: false }]).more).toBe(false);
+  });
+
+  it("tells a case of a kind it does not show from an answer that is not a case", () => {
+    expect(mapInteractionOne({ case: wireCase() }).case).toMatchObject({ id: CASE });
+    expect(mapInteractionOne({ case: wireCase({ kind: "takeover" }) })).toEqual({ case: null });
+    for (const wrong of [
+      undefined,
+      null,
+      [],
+      {},
+      { case: null },
+      { case: "x" },
+      { case: wireCase({ id: "7" }) },
+      { case: wireCase({ kind: 3 }) },
+    ]) {
+      expect(mapInteractionOne(wrong)).toEqual({});
+    }
   });
 
   it("says a decision stands only when the case's state follows from it", () => {

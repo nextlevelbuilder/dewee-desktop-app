@@ -4,7 +4,9 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { caseMessages } from "../../screens/inbox/case-messages";
+import { readMessages } from "../../shared/messages";
 import { caseOutcome, parseCase } from "./interactions";
+import { workMessages } from "./messages";
 import { expectBlocked, renderScreen } from "./test-utils";
 
 const CASE_A = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
@@ -258,6 +260,54 @@ describe("deciding a case", () => {
       expect(request.mock.calls.filter(([m]) => m === "interaction.resolve")).toHaveLength(0);
     });
   }
+
+  for (const locale of ["en", "vi"] as const) {
+    it(`reports a detail it cannot read as unreadable, not as gone, and reads it again on request (${locale})`, async () => {
+      let readable = false;
+      const { request } = renderScreen(InboxScreen, {
+        path: "/inbox",
+        capabilities: LIVE,
+        locale,
+        // What a host hands over when the server's answer is not a case, then a readable one.
+        handlers: handlers({ "interaction.get": () => (readable ? { case: kase(CASE_A) } : { case: { state: "pending" } }) }),
+      });
+      const copy = caseMessages[locale];
+      fireEvent.click(await screen.findByRole("button", { name: `${copy.open}: Send the March invoice to Acme` }));
+      const dialog = await screen.findByRole("dialog");
+      expect(await within(dialog).findByText(workMessages[locale].unreadable)).toBeTruthy();
+      expect(within(dialog).queryByText(copy.gone)).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: copy.approve })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: copy.deny })).toBeNull();
+      readable = true;
+      fireEvent.click(within(dialog).getByRole("button", { name: readMessages[locale].retry }));
+      expect(await within(dialog).findByRole("button", { name: copy.approve })).toBeTruthy();
+      expect(within(dialog).queryByText(workMessages[locale].unreadable)).toBeNull();
+      expect(request.mock.calls.filter(([m]) => m === "interaction.resolve")).toHaveLength(0);
+    });
+  }
+
+  it("still says a case of a kind this app does not show is no longer available", async () => {
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: LIVE,
+      handlers: handlers({ "interaction.get": () => ({ case: null }) }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    expect(await within(dialog).findByText(caseMessages.en.gone)).toBeTruthy();
+  });
+
+  it("sends a question with set options back to its conversation instead of taking a typed answer", async () => {
+    const choice = () => question({ actionKind: "ui_action.choice" });
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: LIVE,
+      handlers: handlers({ "interaction.list": () => ({ cases: [choice()], more: false }), "interaction.get": () => ({ case: choice() }) }),
+    });
+    const dialog = await openCase("Which address should the invoice use?");
+    expect(within(dialog).getByText(caseMessages.en.choiceTitle)).toBeTruthy();
+    expect(within(dialog).queryByLabelText("Your answer")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Send answer" })).toBeNull();
+  });
 
   it("offers a review of the changed case, whose new hash a new decision sends under a new key", async () => {
     const sent: Record<string, unknown>[] = [];

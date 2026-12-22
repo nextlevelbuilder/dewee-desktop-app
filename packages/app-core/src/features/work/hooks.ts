@@ -8,7 +8,7 @@ import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
 import { holdApprove, useApproveHoldKey } from "./approve-holds";
-import { type CaseOutcome, caseOutcome, type InteractionCase, parseCaseList, parseCaseOne } from "./interactions";
+import { type CaseOutcome, caseOutcome, type InteractionCase, parseCase, parseCaseList, parseCaseOne } from "./interactions";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
 import {
   isResolved,
@@ -666,7 +666,7 @@ export function useResolveCase() {
             // One key per confirmed decision: never reused for a later decision on the same case.
             idempotencyKey: decisionKey(),
           });
-          const now: InteractionCase | null = parseCaseOne(res);
+          const now: InteractionCase | null = parseCase(res?.case);
           return res?.resolved === true ? { kind: "confirmed", case: now } : { kind: "unknown" };
         },
         () => reconcile(qc, { queryKey: workKeys.interactions(scope), exact: true }, { queryKey: workKeys.interaction(scope, d.caseId) }),

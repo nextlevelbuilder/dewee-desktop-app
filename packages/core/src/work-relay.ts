@@ -380,6 +380,13 @@ export function mapRunTimeline(raw: unknown): { items: Record<string, unknown>[]
  */
 export const EXEC_CASE_ACTION_KIND = "exec.command";
 
+/**
+ * The action kind of a question with set options (`ui_action.choice`). The server takes only its
+ * option ids as an answer and the client relay does not carry the options, so a typed answer
+ * would always be refused: the screens show the question and send the person to where it was asked.
+ */
+export const CHOICE_CASE_ACTION_KIND = "ui_action.choice";
+
 /** The reads behind the case list: one per kind this client shows, pending cases only, one full page each. */
 export const INTERACTION_LIST_READS: readonly string[] = INTERACTION_KINDS;
 
@@ -517,9 +524,17 @@ export function mapInteractionPages(pages: readonly unknown[]): { cases: Record<
   return { cases, more };
 }
 
-/** One case (`{case}`), or `{case: null}` when the answer is not one this client shows. */
-export function mapInteractionOne(raw: unknown): { case: Record<string, unknown> | null } {
-  return { case: mapInteractionCase(isRec(raw) ? raw.case : undefined) };
+/**
+ * One case (`{case}`). `{case: null}` is a case of a kind this client does not show; an answer that
+ * is not a case at all (no `case`, no usable id or kind) has no `case` key, so the screens report a
+ * reply they cannot read rather than a request that is gone.
+ */
+export function mapInteractionOne(raw: unknown): { case?: Record<string, unknown> | null } {
+  const given = isRec(raw) ? raw.case : undefined;
+  const mapped = mapInteractionCase(given);
+  if (mapped !== null) return { case: mapped };
+  const otherKind = isRec(given) && isInteractionCaseId(given.id) && str(given.kind) !== "" && !INTERACTION_KINDS.includes(str(given.kind));
+  return otherKind ? { case: null } : {};
 }
 
 /** The states after which a person's decision stands, as the upstream reads them: an approved case goes on to run. */

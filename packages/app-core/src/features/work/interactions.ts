@@ -1,5 +1,6 @@
 import { type ConnectionState, INTERACTION_CONFLICT, interactionConflictCase, RpcError, relayCodeOf } from "@dewee/core";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
+import { WireError } from "./wire";
 
 /**
  * One fact of a case's action, shown whole. A withheld fact was too large to show (its value
@@ -77,9 +78,15 @@ export function parseCaseList(raw: unknown): { items: InteractionCase[]; more: b
   return { items: cases.flatMap((c) => parseCase(c) ?? []), more: isRec(raw) && raw.more === true };
 }
 
-/** One case (`{case}`); null when the server's answer is not one this app shows. */
+/**
+ * One case (`{case}`); null when it is a case of a kind this app does not show
+ * (`mapInteractionOne`). Any other answer is a reply this app cannot read, and throws.
+ */
 export function parseCaseOne(raw: unknown): InteractionCase | null {
-  return parseCase(isRec(raw) ? raw.case : undefined);
+  if (isRec(raw) && raw.case === null) return null;
+  const one = parseCase(isRec(raw) ? raw.case : undefined);
+  if (one === null) throw new WireError("case");
+  return one;
 }
 
 /** A case is approved only when every fact of its action can be shown. */

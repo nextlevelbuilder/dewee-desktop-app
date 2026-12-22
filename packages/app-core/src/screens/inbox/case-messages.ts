@@ -54,6 +54,8 @@ export const caseMessages = defineMessages({
     pendingHint: "Waiting for Dewee to confirm. Nothing is shown as decided until it does.",
     readOnlyTitle: "Someone else decides this",
     readOnlyBody: "You can see this request, but Dewee asked other people to decide it.",
+    choiceTitle: "Choose where the agent asked",
+    choiceBody: "This question has set options, and this app can't send one yet. Pick one in the conversation where the agent asked it.",
     "state.pending": "Waiting for a decision",
     "state.approved": "Approved",
     "state.executing": "Approved · running",
@@ -144,6 +146,9 @@ export const caseMessages = defineMessages({
     pendingHint: "Đang chờ Dewee xác nhận. Chưa có gì được xem là đã quyết định cho đến khi Dewee xác nhận.",
     readOnlyTitle: "Người khác quyết định việc này",
     readOnlyBody: "Bạn có thể xem yêu cầu này, nhưng Dewee đã hỏi người khác quyết định.",
+    choiceTitle: "Hãy chọn ở nơi agent đã hỏi",
+    choiceBody:
+      "Câu hỏi này có sẵn các lựa chọn, và ứng dụng chưa gửi được lựa chọn từ đây. Hãy chọn trong cuộc trò chuyện nơi agent đã hỏi.",
     "state.pending": "Đang chờ quyết định",
     "state.approved": "Đã duyệt",
     "state.executing": "Đã duyệt · đang chạy",
