@@ -105,6 +105,13 @@ describe("shortcutGroups", () => {
   const flat = (host: Platform, mac: boolean) =>
     shortcutGroups({ host, platform: mac ? "mac" : "other", search: true }).flatMap((g) => g.rows.flatMap((r) => r.keys));
 
+  it("lists Ctrl/Cmd+F in the desktop app only, since a browser keeps it", () => {
+    for (const mac of [true, false]) {
+      expect(flat("desktop", mac)).toContain("Mod+F");
+      expect(flat("web", mac)).not.toContain("Mod+F");
+    }
+  });
+
   it("adds Settings and Quit for the macOS desktop app only", () => {
     expect(flat("desktop", true)).toEqual(expect.arrayContaining(["Mod+,", "Mod+Q"]));
     for (const [host, mac] of [
