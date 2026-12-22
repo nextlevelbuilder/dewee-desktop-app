@@ -3,6 +3,7 @@ import { Icon } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
+import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { sendFailure } from "../../features/conversation/errors";
 import { REFUSED_COPY } from "../../features/conversation/message-item";
 import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
@@ -11,9 +12,13 @@ import { useConversationScope } from "../../features/conversation/scope";
 import { startedState } from "../../features/conversation/started-conversation";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
+import { useVerifiedKey } from "../../features/conversation/verified-key";
 import { useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { newConversationMessages } from "./messages";
+
+/** The first message's draft key; a composer's names its conversation (`room:…`), never this. */
+const DRAFT_PART = "new-conversation";
 
 type Problem = { kind: "refused"; reason: string } | { kind: "unknown" };
 
@@ -22,6 +27,10 @@ type Problem = { kind: "refused"; reason: string } | { kind: "unknown" };
  * sent without a key and names it in the turn's start, so the person picks an agent, writes
  * the first message, and lands in the conversation the server made. Demo builds keep their
  * sample rooms (`/rooms/new`).
+ *
+ * What is written is a draft like a composer's (`drafts.ts`): quitting or signing out warns
+ * about it, and it is there again after leaving for another screen. It goes only when the
+ * server confirms the conversation started, on Cancel, or with the account's sign-out.
  */
 export default function NewConversationScreen() {
   const t = useT(newConversationMessages);
@@ -35,14 +44,33 @@ export default function NewConversationScreen() {
   const agentsShown = useRetryInPlace(agentsQ);
   const agents = agentsQ.data ?? [];
   const [picked, setPicked] = useState("");
-  const [text, setText] = useState("");
+  const scopedKey = `${scope}|${DRAFT_PART}`;
+  const verified = useVerifiedKey(DRAFT_PART);
+  const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
+  const setText = (v: string) => {
+    setTextState(v);
+    writeDraft(verified, scopedKey, v);
+  };
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
   const ids = { title: useId(), agent: useId(), message: useId(), hint: useId(), problem: useId() };
   // The first agent listed is the preset; the person may pick another.
   const agentId = picked || agents[0]?.id || "";
-  const close = () => goBack(navigate, "/chat");
+  const close = () => {
+    setText("");
+    goBack(navigate, "/chat");
+  };
+
+  useEffect(() => setTextState(adoptDraft(verified, scopedKey)), [verified, scopedKey]);
+  // Signed out on purpose (in another window, say) while this is open: its text goes too.
+  useEffect(
+    () =>
+      onDraftsDiscarded((keys) => {
+        if (verified && keys.includes(verified)) setTextState("");
+      }),
+    [verified],
+  );
 
   const ready = agents.length > 0;
   useEffect(() => {
@@ -62,6 +90,8 @@ export default function NewConversationScreen() {
       // No key: the server starts a new conversation and answers its key once the run started.
       const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
       const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
+      // Sent: no longer a draft, unless it was rewritten since (left and came back meanwhile).
+      if (peekDraft(verified, scopedKey) === text) writeDraft(verified, scopedKey, "");
       // The run has started: open it now; the list catches up on its own.
       void queryClient.invalidateQueries({ queryKey: listKey });
       if (key) navigate(`/chat/${encodeURIComponent(key)}`, { replace: true, state: startedState({ agentId, sessionKey: key }) });

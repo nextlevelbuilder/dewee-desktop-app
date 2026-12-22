@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { draftCount } from "../../features/conversation/drafts";
 import { ChatRoom } from "../../features/conversation/room";
 import { RoomSidebar } from "../../features/conversation/room-sidebar";
 import { RuntimeProvider } from "../../runtime";
@@ -158,6 +159,88 @@ describe("a new conversation", () => {
   it("sends a demo build to its sample rooms", async () => {
     renderAt("/chat/new", <NewConversationScreen />, {}, true);
     expect(await screen.findByText("sample room form")).toBeTruthy();
+  });
+});
+
+describe("a first message not sent yet", () => {
+  afterEach(() => {
+    cleanup();
+    // Another workspace drops the drafts these tests left.
+    act(() => useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-other", name: "Other" }));
+  });
+
+  const field = async () => (await screen.findByRole("textbox", { name: "Message" })) as HTMLTextAreaElement;
+  const write = async (value: string) => fireEvent.change(await field(), { target: { value } });
+
+  it("counts as unsent work and is there again after leaving for another screen", async () => {
+    const router = renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS });
+    await write("Draft a launch post");
+    expect(draftCount()).toBe(1);
+    await act(() => router.navigate("/chat"));
+    expect(screen.getByText("conversation open")).toBeTruthy();
+    expect(draftCount()).toBe(1);
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Draft a launch post");
+  });
+
+  it("is dropped by Cancel", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS });
+    await write("Never mind");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByText("conversation open");
+    expect(draftCount()).toBe(0);
+  });
+
+  it("still counts while it is being sent, and no longer once the conversation started", async () => {
+    let answer: (v: unknown) => void = () => {};
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => new Promise((resolve) => (answer = resolve)),
+    });
+    await write("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    expect(draftCount()).toBe(1);
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    await screen.findByText("conversation open");
+    expect(draftCount()).toBe(0);
+  });
+
+  it("keeps what was written after leaving and coming back while the first send was out", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const router = renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => new Promise((resolve) => (answer = resolve)),
+    });
+    await write("First");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    await act(() => router.navigate("/chat"));
+    await act(() => router.navigate("/chat/new"));
+    await write("Second");
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Second");
+  });
+
+  it("still counts when the send failed or its outcome is unknown", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => {
+        throw new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" });
+      },
+    });
+    await write("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("alert");
+    expect(draftCount()).toBe(1);
+  });
+
+  it("is never shown under another workspace", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS });
+    await write("For Live only");
+    act(() => useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-other", name: "Other" }));
+    expect((await field()).value).toBe("");
   });
 });
 
