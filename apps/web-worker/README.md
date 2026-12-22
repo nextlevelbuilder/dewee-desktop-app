@@ -387,4 +387,6 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   - a lost refresh answer ends the sign-in (tracked upstream, with a proposed grace window or
     idempotent refresh);
   - run status;
-  - setup-card actions (`ui_action` frames are not shown).
+  - answering a setup card: the client API has no route for it, and history does not list the cards.
+    A card in a streamed turn (`ui_action`) is shown read only, until the page is reloaded, with a
+    link to the conversation in the signed-in server's Dewee console.

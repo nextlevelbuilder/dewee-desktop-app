@@ -6,6 +6,7 @@ import { isRunActive, type RunState } from "./chat-reducer";
 import { MarkdownText, spokenText } from "./markdown-text";
 import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
+import { setupCardMessages } from "./setup-card-messages";
 import type { ChatMessage } from "./types";
 import { type LogRow, useMessageWindow } from "./use-message-window";
 
@@ -55,7 +56,8 @@ function rowHeight({ m, divider, continued }: Row, width: number): number {
   if (divider) return 20;
   // About 7.2px a character, in lines of at most 64ch.
   const lines = Math.ceil(m.text.length / Math.min(74, Math.max(20, (width - 90) / 7.2)));
-  const extras = (m.widget ? 180 : 0) + (m.attachments?.length || m.media?.length || m.fileNames?.length ? 40 : 0) + (m.thread ? 30 : 0);
+  const extras =
+    (m.widget || m.setupCard ? 180 : 0) + (m.attachments?.length || m.media?.length || m.fileNames?.length ? 40 : 0) + (m.thread ? 30 : 0);
   return Math.max(continued ? 22 : 32, (continued ? 0 : 20) + lines * 22 + extras);
 }
 
@@ -235,6 +237,7 @@ export function MessageList({
   older?: OlderMessages;
 }) {
   const t = useT(convMessages);
+  const tc = useT(setupCardMessages);
   const dayLabel = useDayLabel();
   // A streamed chunk hands over new arrays with the same messages and names in them.
   const messages = useSameItems(given);
@@ -301,10 +304,11 @@ export function MessageList({
     if (!primed) return;
     // Plain words, never the text's marks or a file's path or token; a reply of files only is read as their names.
     const files = (last.attachments ?? []).flatMap((a) => (a.name ? [a.name] : [])).join(", ");
-    const text = (spokenText(last.text) || files || last.widget?.kind || "").slice(0, 240);
+    const card = last.setupCard && (last.setupCard.supported ? last.setupCard.title : tc("unsupportedTitle"));
+    const text = (spokenText(last.text) || files || last.widget?.kind || card || "").slice(0, 240);
     if (last.author.kind === "agent") setAnnounce(t("announceDone", { agent: last.author.name || t("agentFallback"), text }));
     else if (last.author.kind === "person") setAnnounce(t("announceNew", { name: last.author.name || t("unknownMember"), text }));
-  }, [last, t]);
+  }, [last, t, tc]);
   useEffect(() => {
     if (active) setAnnounce(t("announceStart", { agent: run?.agentName || agentName }));
   }, [active, run?.agentName, agentName, t]);

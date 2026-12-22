@@ -10,6 +10,7 @@ import { turnRefusalCopy } from "./file-problem-copy";
 import { MarkdownText, useAgentFilesOn } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
 import { SentFileChips, sentFiles } from "./sent-files";
+import { SetupCardView } from "./setup-card-view";
 import type { Author, ChatMessage } from "./types";
 import { WidgetView } from "./widgets/widget-view";
 
@@ -233,6 +234,7 @@ export const MessageItem = memo(function MessageItem({
           </ul>
         )}
         {m.widget && <WidgetView data={m.widget} />}
+        {m.setupCard && <SetupCardView card={m.setupCard} />}
         {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
         {m.thread &&
           (handlers.onOpenThread ? (

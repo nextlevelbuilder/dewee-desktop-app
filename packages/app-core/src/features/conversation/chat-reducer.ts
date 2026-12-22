@@ -1,5 +1,6 @@
 import { type AgentEvent, type HistoryAttachment, historyAttachments, isRunId, type MediaRef } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
+import { parseSetupCard } from "./setup-card";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
 export type RunStatus = "running" | "stopping" | "retrying" | "failed" | "cancelled";
@@ -77,6 +78,20 @@ export interface ChatState {
    * history copy still opens its steps (`visibleMessages`). Memory only; a reset forgets them.
    */
   replyRuns?: ReplyRun[];
+  /** Setup cards streamed here, oldest first. History lists none, so they stay until a reset. */
+  cards?: PlacedCard[];
+}
+
+/**
+ * A setup card's row and the turn it belongs to: the `turns`-th person's message after the history
+ * row `after` (`copyKey`; undefined: from the start). `unread`: it came before history was read, so
+ * that read places it.
+ */
+export interface PlacedCard {
+  row: ChatMessage;
+  after?: string;
+  turns: number;
+  unread?: boolean;
 }
 
 /**
@@ -183,7 +198,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       const id = event.payload?.id === undefined ? undefined : String(event.payload.id);
       const idx = id ? cur.tools.findIndex((t) => t.id === id) : cur.tools.findIndex((t) => !t.done);
       const tools = cur.tools.map((t, i) => (i === idx ? { ...t, done: true } : t));
-      return { ...state, run: { ...cur, tools } };
+      return { ...withCard(state, a), run: { ...cur, tools } };
     }
     case "block.reply":
     case "message": {
@@ -242,7 +257,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withReplyRuns(withSentFiles({ ...state, history: action.messages, historyRead: true, local }, retired), retired);
+      const cards = state.cards?.map((c) => (c.unread ? firstPlace(c, action.messages, local) : c));
+      const read = { ...state, history: action.messages, historyRead: true, local, ...(cards ? { cards } : {}) };
+      return withReplyRuns(withSentFiles(read, retired), retired);
     }
     case "pin":
       return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
@@ -315,6 +332,63 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "dismissRun":
       return state.run && (state.run.status === "failed" || state.run.status === "cancelled") ? { ...state, run: null } : state;
   }
+}
+
+/** Whether a row on screen is a person's message that starts a turn: not an agent's, nor one that never reached the server. */
+function startsTurn(m: ChatMessage): boolean {
+  return m.author.kind !== "agent" && !m.landed && !m.unconfirmed && m.delivery !== "failed" && m.delivery !== "queued";
+}
+
+/** `state` with the setup card a tool result carries, if any. A card shown again updates in place. */
+function withCard(state: ChatState, a: Extract<ChatAction, { type: "event" }>): ChatState {
+  const card = parseSetupCard(a.event.payload, a.sessionKey);
+  if (!card) return state;
+  const cards = state.cards ?? [];
+  const id = `card:${card.id}`;
+  const row: ChatMessage = { id, author: { kind: "agent", name: a.agentName }, text: "", at: a.at, setupCard: card };
+  if (cards.some((c) => c.row.id === id)) {
+    return { ...state, cards: cards.map((c) => (c.row.id === id ? { ...c, row: { ...row, at: c.row.at } } : c)) };
+  }
+  const last = state.history.at(-1);
+  const placed: PlacedCard = {
+    row,
+    turns: state.local.filter(startsTurn).length,
+    ...(last ? { after: copyKey(last) } : {}),
+    ...(state.historyRead ? {} : { unread: true }),
+  };
+  return { ...state, cards: [...cards, placed] };
+}
+
+/** Places a card that came before the first history read: after the question still on this device, else history's newest. */
+function firstPlace(card: PlacedCard, history: ChatMessage[], local: ChatMessage[]): PlacedCard {
+  const turns = local.filter(startsTurn).length;
+  const after = turns ? history.at(-1) : history.findLast(startsTurn);
+  return { row: card.row, turns, ...(after ? { after: copyKey(after) } : {}) };
+}
+
+/**
+ * `rows` with each setup card right below the message its turn started with, so the answer that
+ * follows it stays below it, streamed or read back. A card whose turn is no longer among the rows
+ * (the log moved on) is shown first rather than lost.
+ */
+function withCards(rows: ChatMessage[], cards: PlacedCard[] | undefined): ChatMessage[] {
+  if (!cards?.length) return rows;
+  const slots = cards.map((c) => {
+    const start = c.after === undefined ? 0 : rows.findIndex((m) => copyKey(m) === c.after) + 1;
+    if (!c.turns || (c.after !== undefined && !start)) return start;
+    let turns = 0;
+    const at = rows.findIndex((m, i) => i >= start && startsTurn(m) && ++turns === c.turns);
+    return at < 0 ? rows.length : at + 1;
+  });
+  const out: ChatMessage[] = [];
+  for (let i = 0; i <= rows.length; i++) {
+    cards.forEach((c, k) => {
+      if (slots[k] === i) out.push(c.row);
+    });
+    const m = rows[i];
+    if (m) out.push(m);
+  }
+  return out;
 }
 
 /**
@@ -486,8 +560,15 @@ function withFileNames(history: ChatMessage[], sent: SentFiles[] | undefined): C
   return out;
 }
 
-/** Messages in display order: earlier pages read on request, confirmed history, then this device's local tail. */
+/**
+ * Messages in display order: earlier pages read on request, confirmed history, then this device's
+ * local tail, with setup cards in their turns.
+ */
 export function visibleMessages(state: ChatState): ChatMessage[] {
+  return withCards(messageRows(state), state.cards);
+}
+
+function messageRows(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
   // A send still in flight that history already shows lends that copy its files too, so an
   // image's preview never blinks out while the send settles.

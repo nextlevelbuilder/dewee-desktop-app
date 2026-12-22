@@ -5,6 +5,7 @@
 
 import type { ClientReason, HistoryAttachment, MediaRef } from "@dewee/core";
 import type { TurnRefusal } from "./errors";
+import type { SetupCard } from "./setup-card";
 import type { TypeRefusal } from "./use-attachments";
 
 /** Delivery state of a message the user typed on this device. */
@@ -95,6 +96,8 @@ export interface ChatMessage {
   /** Agent reply scoped to the person who asked ("for {name}"). */
   forName?: string;
   widget?: WidgetData;
+  /** A setup card the agent showed, as a row of its own (display only). Memory only: history lists none. */
+  setupCard?: SetupCard;
   thread?: ThreadSummary;
   seenBy?: string;
   edited?: boolean;
