@@ -22,16 +22,16 @@ Desktop stable **v0.1.0 is published** and the `dev` freeze is lifted. Do not re
 
 ## P1, in priority order
 
-The changes merged on 2026-12-22 (#424, #425, #446–#448, #450–#455, #457–#460, #462) have not been checked signed in on staging, on a real device or in an installed PWA. Each item below says which evidence is still missing.
+The user-visible changes merged on 2026-12-22 after the release (#424, #425, #446–#455, #457–#460, #462) have not been checked signed in on staging, on a real device or in an installed PWA. Each item below says which evidence is still missing.
 
 1. **#336, agent action Inbox and run visibility.**
    - Merged: accurate empty steps copy (#424), and listing, opening and resolving agent interaction cases (#425).
-   - Open: staging evidence for #425 (list, open, resolve, a stale resolve, and the denied and off states). Then the trace view in the Right Inspector, and the split between the action Inbox and mentions and reactions. Check the served contract before each slice.
+   - Open: staging evidence for #425 (list, open, resolve, a stale resolve, and the denied and off states). The trace of a reply's run waits on nextlevelbuilder/dewee#4932, which gives the client its id. Then the split between the action Inbox and mentions and reactions. Check the served contract before each slice.
    - Whisper cards, Catch Me Up and scheduled send have no client route.
    - Questions with set options can only be answered in the conversation: the client case detail does not carry the options (nextlevelbuilder/dewee#4931).
    - Steps on history replies are blocked on nextlevelbuilder/dewee#4283. When history rows carry `run_id`, open steps by id and delete the matching by words; for an older server, offer no steps instead of guessing.
 2. **#372, everyday mobile-first PWA.**
-   - Merged: one-button sign-in (#376), live approvals, tasks and Inbox (#377), a live Home (#447), message formatting (#454) and correct handling of input-method keys (#455).
+   - Merged: one-button sign-in (#376), live approvals, tasks and Inbox (#377), a live Home (#447), message formatting (#454, for #330) and correct handling of input-method keys (#455).
    - Open: checks at 390 and 768 px on a real mobile browser and as an installed PWA, with denied and offline states. Web Push is #256.
    - Pause all, voice input, rooms, members and onboarding have no client route. An offline read cache needs a product and security decision first.
 3. **#98, unsent work at exit and OS shutdown.**
@@ -41,7 +41,7 @@ The changes merged on 2026-12-22 (#424, #425, #446–#448, #450–#455, #457–#
    - The first client slice (#406) and recent searches (#450) are merged and on staging. The signed-in checks wait for a maintainer to sign in again with the `search` permission. The cross-member checks need a second existing test account.
    - nextlevelbuilder/dewee#4429 decides whether search stays on when the Gateway is promoted.
 5. **#329, long conversations.**
-   - Merged: conversations of more than 200 messages mount only the rows near the view (#448). Find in the loaded messages (#452), with Ctrl/Cmd+F on desktop (#457), and a resizable steps panel (#453). Checked in Chromium only.
+   - Merged: conversations of more than 200 messages mount only the rows near the view (#448), find in the loaded messages (#452, for #334), Ctrl/Cmd+F for it in the desktop app (#457, for #334), and a resizable steps panel (#453). #448, #452 and #453 were checked in Chromium only; #457 only in unit tests, not in a real desktop window.
    - Open: checks in Safari, the desktop WebViews, on real phones and with screen readers, and Ctrl+F in WebView2 on Windows, which has its own find box; inspector tabs once there is a second kind of content; then the sidebar quick filter and multi-select copy.
 6. **Verification and CI reliability.**
    - #158 and #404: run the missing checks above and add the result to each issue. Reopen it if the check fails.
@@ -54,7 +54,7 @@ The changes merged on 2026-12-22 (#424, #425, #446–#448, #450–#455, #457–#
 | --- | --- |
 | #410, only terminal run-status values count as ended | nextlevelbuilder/dewee#4452, the outcome of the last run |
 | #148, edit spend caps | An upstream caps write for clients. Upstream `dev` does not serve one |
-| #432, a person's own attachments after a reload | nextlevelbuilder/dewee#4774. Images an agent sent show as thumbnails, also after a reload (#460) |
+| #432, a person's own attachments after a reload, and files in shared rooms | nextlevelbuilder/dewee#4774 for own attachments; a room-scoped file read upstream for rooms. PNG, JPEG, GIF and WebP images an agent sent in the person's own conversation show as thumbnails, also after a reload (#460) |
 | #252, trusted approval detail and new-task dialog | Owner approval for a staging test workspace. The requester outcome slice (#403) is merged |
 | #4, setup cards | Read only with a console link (#451). Answering one needs nextlevelbuilder/dewee#3362 |
 | Asking for the `devices` and `workspace_controls` scopes without guessing | nextlevelbuilder/dewee#4930 |
@@ -63,7 +63,7 @@ The changes merged on 2026-12-22 (#424, #425, #446–#448, #450–#455, #457–#
 
 Five workstreams, each with its own owner and worktree: onboarding (#4), team rooms (#5, #328–#335), agent collaboration (#6, #252, #336), Computer Use (#12, #16–#19, #344) and DevBox (#9, #11). One integration owner agrees changes to shared protocol, capability, sign-in and native IPC code before anyone implements them.
 
-First slices merged: a person lists and revokes their own devices and grants (#458, for #16), and approves or rejects a team task in review or cancels their own task (#459, for #6). Both issues stay open for staging evidence. Team rooms and DevBox wait on Gateway contracts named in their issues.
+First slices merged: a person lists and revokes their own devices and grants (#458, for #16); a team task in review can be approved or rejected, and a workspace owner or admin can cancel their own running task (#459, for #6). Neither slice is checked on staging, and both issues have more open than that: #16 still needs its browser and folder demos, a locked-desktop test and a signed provider, and #6 needs native rooms and nextlevelbuilder/dewee#3231. Team rooms and DevBox wait on Gateway contracts named in their issues.
 
 ## Working rules
 
