@@ -234,7 +234,7 @@ export function ConversationView({
     else
       content = (
         <>
-          <div style={{ padding: "18px 22px 0" }}>{failure}</div>
+          <div className="cv-list-notice">{failure}</div>
           {list}
         </>
       );

@@ -202,8 +202,12 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
   const content = contentText(event.payload?.content);
 
   switch (event.type) {
-    case "run.started":
-      return { ...state, run: { ...emptyRun(event.runId), ...askedHere(state.local), agentName, agentId } };
+    case "run.started": {
+      // Told again of the run in flight: it still answers the message it began with.
+      const again = isRunActive(run) && !!run?.runId && run.runId === event.runId;
+      const asked = again && run.question ? { question: run.question } : askedHere(state.local);
+      return { ...state, run: { ...emptyRun(event.runId), ...asked, agentName, agentId } };
+    }
     case "chunk":
       return { ...state, run: { ...cur, text: cur.text + content, thinking: false, runId: cur.runId ?? event.runId } };
     case "thinking":

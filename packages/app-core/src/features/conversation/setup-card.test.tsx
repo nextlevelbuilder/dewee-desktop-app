@@ -161,6 +161,8 @@ describe("a setup card in a streamed turn", () => {
     s = reduce(s, history(mine("h1", "hi"), mine("h2", "q1", 2), reply("h3", "a1", 3)));
     expect(s.local.map((m) => m.text)).toEqual(["stuck"]);
     expect(rows(reduce(s, shown(CARD)))).toEqual(["hi", "q1", "card", "a1", "stuck"]);
+    // Also when the start of the same run is told a second time.
+    expect(rows(reduce(s, ev({ type: "run.started" }), shown(CARD)))).toEqual(["hi", "q1", "card", "a1", "stuck"]);
   });
 
   it("updates in place when shown again, and is forgotten with the conversation", () => {
