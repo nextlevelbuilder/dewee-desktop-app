@@ -134,6 +134,10 @@ label.cv-off {
   /* Earlier messages are anchored by hand; the browser's own anchoring would move them twice. */
   overflow-anchor: none;
 }
+/* Above the list, on the same edges as its rows. */
+.cv-list-notice {
+  padding: 18px 22px 0;
+}
 .cv-older {
   align-self: center;
   display: flex;
@@ -148,6 +152,54 @@ label.cv-off {
 }
 .cv-composer {
   padding: 10px 22px 16px;
+}
+/* One row at any width: where the buttons do not fit, the row scrolls instead of taking a second. */
+.cv-format {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cv-format-btn {
+  flex: none;
+  min-width: 34px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  display: inline-grid;
+  place-items: center;
+}
+.cv-format-btn:hover {
+  background: var(--paper-2);
+}
+.cv-format-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.cv-format-btn:focus-visible {
+  outline-offset: -2px;
+}
+.cv-format-bold {
+  font-weight: 700;
+}
+.cv-format-italic {
+  font-style: italic;
+}
+.cv-format-strike {
+  text-decoration: line-through;
+}
+/* Beside the text, not among the chips, where on a phone it would take them a second row. */
+.cv-write {
+  align-items: flex-end;
+  gap: 6px;
+}
+.cv-format-toggle[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+/* Empty, it stays for screen readers but gives back the card's gap. */
+.cv-format-note:empty {
+  margin-top: -8px;
 }
 .cv-files {
   list-style: none;
@@ -352,6 +404,9 @@ label.cv-off {
 .cv-frame .cv-list {
   padding: 14px;
 }
+.cv-frame .cv-list-notice {
+  padding: 14px 14px 0;
+}
 .cv-frame .cv-composer {
   padding: 8px 10px 10px;
 }
@@ -403,6 +458,9 @@ label.cv-off {
   }
   .cv-list {
     padding: 14px;
+  }
+  .cv-list-notice {
+    padding: 14px 14px 0;
   }
   .cv-composer {
     padding: 8px 10px 10px;
@@ -732,6 +790,11 @@ label.cv-off {
 }
 @media (pointer: coarse) {
   .btn-g.cv-msg-act {
+    min-height: 44px;
+  }
+  .cv-format-btn,
+  .cv-format-toggle {
+    min-width: 44px;
     min-height: 44px;
   }
 }

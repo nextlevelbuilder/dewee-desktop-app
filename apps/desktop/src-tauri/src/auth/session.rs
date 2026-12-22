@@ -145,6 +145,10 @@ pub struct AccountView {
     /// file token the server signs into an agent's file link. None when it cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The origin of that server's console, when its server check named one at this sign-in. For
+    /// links the person opens only: no token ever goes to it. A `Box<str>` keeps `SessionView` small.
+    #[serde(rename = "consoleOrigin", skip_serializing_if = "Option::is_none")]
+    pub console_origin: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1047,10 +1051,10 @@ impl SessionManager {
         // workspace search: a server refuses a sign-in naming a scope it does not know. A check
         // without a usable answer leaves both out, so the sign-in works as before and Devices and
         // search read "sign in again" until a later sign-in on a server that knows them.
-        let knows_search = matches!(
-            self.host.api.meta(&issuer).await,
-            Ok(Some(ref meta)) if server_knows_search_scope(meta)
-        );
+        let meta = self.host.api.meta(&issuer).await.ok().flatten();
+        let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
+        // The same check says where the console is, kept with the account for links to it.
+        let console = meta.as_ref().and_then(console_origin_of);
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let mut loopback = Loopback::bind(same_user)
@@ -1107,8 +1111,15 @@ impl SessionManager {
                     CallbackError::Unchecked => AuthFailure::LocalCheck,
                     CallbackError::Refused(_) => AuthFailure::Failed,
                 })?;
-            self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
-                .await
+            self.complete(
+                &issuer,
+                &code,
+                &pkce.verifier,
+                &redirect_uri,
+                attempt,
+                console,
+            )
+            .await
         }
         .await;
         let mut pending = lock(&self.pending);
@@ -1135,6 +1146,7 @@ impl SessionManager {
         verifier: &Secret,
         redirect_uri: &str,
         attempt: u64,
+        console_origin: Option<String>,
     ) -> Result<AccountView, AuthFailure> {
         let sign_in = new_sign_in_id().ok_or(AuthFailure::Failed)?;
         let tokens = self
@@ -1166,6 +1178,7 @@ impl SessionManager {
         // A new sign-in id: no mark from an earlier sign-out can name this sign-in.
         let mut record = record;
         record.sign_in = sign_in;
+        record.set_console_origin(console_origin);
         lock(&self.stored_this_run).insert(record.sign_in.clone());
         let (id, saved, token) = (record.id.clone(), record.clone(), tokens.refresh.clone());
         let saved = self
@@ -1322,9 +1335,15 @@ impl SessionManager {
                     .await
                     .map_err(|_| AuthFailure::SecureStore)?;
                 self.forget_list();
+                // No usable answer keeps the console origin this account had.
+                if let Ok(meta) = self.host.api.meta(&candidate.issuer).await {
+                    self.keep_console(&mut candidate.record, meta.as_ref())
+                        .await;
+                }
+                let view = account_view(&candidate.record);
                 *active = Some(candidate);
                 self.publish(&active, None);
-                Ok(account_view(&record))
+                Ok(view)
             }
             Err(RefreshError::Definitive | RefreshError::LostThenRefused) => {
                 self.remove_stored(&record).await;
@@ -1468,7 +1487,45 @@ impl SessionManager {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
-        let _ = self.bearer(None).await;
+        if let Ok((issuer, _, generation)) = self.bearer(None).await {
+            self.reread_console(&issuer, generation).await;
+        }
+    }
+
+    /// Read the active account's console origin from the server check again, without holding the
+    /// session lock, so no request waits for it. The session's number does not grow and nobody is
+    /// notified: only a link's address changed, and a new number would end the running requests.
+    /// The WebView reads it with the session, at its next load.
+    async fn reread_console(&self, issuer: &Issuer, generation: u64) {
+        let Ok(meta) = self.host.api.meta(issuer).await else {
+            return;
+        };
+        let mut active = self.active.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let Some(account) = active.as_mut() else {
+            return;
+        };
+        if self.keep_console(&mut account.record, meta.as_ref()).await {
+            lock(&self.view).session = SessionView::SignedIn {
+                account: account_view(&account.record),
+            };
+        }
+    }
+
+    /// Keep the console origin `meta` names with a stored account; true when it changed. A store
+    /// that refuses it leaves the earlier one for the next start. Callers hold the session lock.
+    async fn keep_console(&self, record: &mut AccountRecord, meta: Option<&Value>) -> bool {
+        let before = record.console_origin.clone();
+        record.set_console_origin(meta.and_then(console_origin_of));
+        if record.console_origin == before {
+            return false;
+        }
+        let saved = record.clone();
+        let _ = self.store(move |a| a.save_record(&saved)).await;
+        self.forget_list();
+        true
     }
 
     /// A valid access token for the active session, refreshing it when needed.
@@ -3581,6 +3638,7 @@ fn account_view(record: &AccountRecord) -> AccountView {
             .map(|u| u.origin())
             .filter(url::Origin::is_tuple)
             .map(|o| o.ascii_serialization()),
+        console_origin: record.console_origin.as_deref().map(Into::into),
     }
 }
 

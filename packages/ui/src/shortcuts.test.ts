@@ -175,6 +175,8 @@ describe("shortcutsCollide", () => {
     expect(shortcutsCollide("?", "Mod+K", "other")).toBe(false);
     // "1" has no physical-key fallback in matchesShortcut, so "!" does not fire it.
     expect(shortcutsCollide("!", "1", "other")).toBe(false);
+    // With Shift named it has one: Shift+9 is the key that types "(".
+    expect(shortcutsCollide("Mod+Shift+9", "Mod+(", "other")).toBe(true);
   });
 
   it("matches a bare symbol to the punctuation key that types it", () => {

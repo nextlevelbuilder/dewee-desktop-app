@@ -450,11 +450,12 @@ describe("find in a long conversation", () => {
   const messages = range(1, 1000).map((m, i) =>
     [100, 900].includes(i + 1) ? { ...m, text: "Gửi báo giá" } : i + 1 === 500 ? { ...m, text: "Báo giá cũ, báo giá mới" } : m,
   );
-  const page = (given = messages) =>
-    list(given, null, "web", (shown) => (
-      <FindProvider available>
+  const page = (given = messages, platform: Platform = "web", available = true) =>
+    list(given, null, platform, (shown) => (
+      <FindProvider available={available}>
         <FindButton />
         {shown}
+        <textarea aria-label="Message" />
       </FindProvider>
     ));
   const bar = () => document.querySelector("search");
@@ -695,6 +696,9 @@ describe("find in a long conversation", () => {
     type("bao gia");
     fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
     fireEvent.keyDown(box(), { key: "Escape", isComposing: true });
+    // WebKit marks the key that ends a composition only with code 229.
+    fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(box(), { key: "Escape", keyCode: 229 });
     expect(at()).toBe("m900");
   });
 
@@ -722,6 +726,89 @@ describe("find in a long conversation", () => {
     render(page());
     expect(fireEvent.keyDown(window, { key: "f", ctrlKey: true })).toBe(true);
     expect(bar()).toBeNull();
+  });
+
+  describe("with Ctrl/Cmd+F in the desktop app", () => {
+    /** Returns whether the key was left to others. */
+    const press = (init = {}, on: Element | Window = document.activeElement ?? window) =>
+      fireEvent.keyDown(on, { key: "f", ctrlKey: true, ...init });
+
+    it("opens find, and closing it goes back to the message being written", () => {
+      render(page(messages, "desktop"));
+      const composer = screen.getByRole("textbox", { name: "Message" });
+      composer.focus();
+      expect(press()).toBe(false);
+      expect(document.activeElement).toBe(box());
+      key("Escape");
+      expect(bar()).toBeNull();
+      expect(document.activeElement).toBe(composer);
+      // Opened with the button, it goes back to the button.
+      open();
+      key("Escape");
+      expect(document.activeElement).toBe(opener());
+    });
+
+    it("goes back to the field with its text selected when find is already open", () => {
+      render(page(messages, "desktop"));
+      press();
+      type("bao gia");
+      expect(at()).toBe("m900");
+      screen.getByRole("textbox", { name: "Message" }).focus();
+      expect(press()).toBe(false);
+      expect(document.activeElement).toBe(box());
+      expect([box().selectionStart, box().selectionEnd]).toEqual([0, 7]);
+      expect(at()).toBe("m900");
+    });
+
+    it("stands aside for a dialog, an input method, Shift, a key already handled and a log with nothing to search", () => {
+      const { rerender } = render(page(messages, "desktop"));
+      const dialog = document.body.appendChild(document.createElement("div"));
+      dialog.setAttribute("aria-modal", "true");
+      expect(press()).toBe(true);
+      dialog.remove();
+      expect(press({ isComposing: true })).toBe(true);
+      expect(press({ shiftKey: true })).toBe(true);
+      const handle = (e: Event) => e.preventDefault();
+      document.addEventListener("keydown", handle);
+      press();
+      document.removeEventListener("keydown", handle);
+      expect(bar()).toBeNull();
+      rerender(page(messages, "desktop", false));
+      expect(press()).toBe(true);
+      expect(bar()).toBeNull();
+    });
+
+    it("goes back to the button when nothing had focus, or what had it is gone", () => {
+      render(page(messages, "desktop"));
+      press({}, window);
+      key("Escape");
+      expect(document.activeElement).toBe(opener());
+      const gone = document.body.appendChild(document.createElement("button"));
+      gone.focus();
+      press();
+      gone.remove();
+      key("Escape");
+      expect(document.activeElement).toBe(opener());
+    });
+
+    it("keeps the key while find is open, even once there is nothing left to search", () => {
+      const { rerender } = render(page(messages, "desktop"));
+      press();
+      rerender(page(messages, "desktop", false));
+      screen.getByRole("textbox", { name: "Message" }).focus();
+      expect(press()).toBe(false);
+      expect(document.activeElement).toBe(box());
+    });
+
+    it("names the key on the button there, and not in a browser", () => {
+      const { unmount } = render(page(messages, "desktop"));
+      expect(opener().title).toBe("Find in this conversation (Ctrl+F)");
+      expect(opener().getAttribute("aria-keyshortcuts")).toBe("Control+F");
+      unmount();
+      render(page());
+      expect(opener().title).toBe("Find in this conversation");
+      expect(opener().hasAttribute("aria-keyshortcuts")).toBe(false);
+    });
   });
 
   it("starts afresh the next time", () => {

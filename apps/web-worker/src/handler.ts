@@ -10,7 +10,7 @@
  */
 
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
-import { needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
+import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
@@ -41,7 +41,6 @@ import {
   createTokenClient,
   loggableCode,
   pkceChallenge,
-  readJson,
   redirectUriFor,
   SCOPE,
   SCOPE_WITH_DEVICES_AND_SEARCH,
@@ -51,6 +50,7 @@ import {
 } from "./oauth";
 import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
+import { readMeta } from "./server-check";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 import { withoutFileTokensResponse } from "./without-file-tokens";
@@ -295,8 +295,8 @@ function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
 
 /**
  * What the page may know: whether sign-in is offered, the issuer it signs in to and who runs
- * it, the signed-in display identity, and the origin mini-app views are framed from (null
- * while views are off). Never a token.
+ * it, the signed-in display identity and that server's console origin (null: none named), and
+ * the origin mini-app views are framed from (null while views are off). Never a token.
  */
 async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
@@ -313,7 +313,7 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
     // Who runs that issuer, for the sign-in copy only: "cloud" or "self-hosted".
     issuerKind: signIn.available ? issuerKind(signIn.issuer) : null,
     appViewOrigin: config.appViewOrigin,
-    session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string },
+    session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string; consoleOrigin: string | null },
     csrfToken: null as string | null,
   };
   const id = sessionId(request);
@@ -325,7 +325,7 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
   const stored = namedAccount(request) === null ? null : await session.identity();
   const view = stored && namesAnotherAccount(request, stored.user.id) ? stored : await session.view();
   if (!view) return withCookies(jsonResponse(body), clearSessionCookies());
-  body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString() };
+  body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString(), consoleOrigin: view.consoleOrigin ?? null };
   body.csrfToken = view.csrf;
   const maxAge = (view.expiresAt - deps.now()) / 1000;
   return withCookies(jsonResponse(body), [sessionCookie(id, maxAge), csrfCookie(view.csrf, maxAge)]);
@@ -353,18 +353,21 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const loginId = randomToken();
   const state = randomToken();
   const codeVerifier = randomToken(48);
+  // The server check, read once per sign-in: which scope to ask for, and where the console is.
+  const check = await readMeta(config.signIn.issuer, deps.fetch);
+  const consoleOrigin = consoleOriginOf(check?.meta);
   await deps.session(loginId).startLogin({
     state,
     codeVerifier,
     returnTo: safeReturnPath(url.searchParams.get("return_to")),
     expiresAt: deps.now() + LOGIN_TTL_MS,
     ...(superseded.length > 0 ? { superseded } : {}),
+    ...(consoleOrigin ? { consoleOrigin } : {}),
   });
   // `devices` and `search` are asked for only when the server's check says it knows workspace
   // search: a server refuses a sign-in naming a scope it does not know. A check without a usable
   // answer leaves both out, so the sign-in works as before and Devices and search read "sign in
   // again" until a later sign-in on a server that knows them.
-  const check = await readMeta(config.signIn.issuer, deps.fetch);
   // `workspace_controls` is asked for only when this page was signed in and its capability read
   // proved the server takes it; nothing before sign-in says so.
   const known = url.searchParams.get(WORKSPACE_CONTROLS_PARAM) === "1" ? SCOPE_WITH_WORKSPACE_CONTROLS : SCOPE_WITH_DEVICES_AND_SEARCH;
@@ -434,7 +437,12 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
   // A fresh id at sign-in: an id that existed before authentication is never promoted.
   const id = randomToken();
   const csrf = randomToken();
-  await deps.session(id).create({ tokens: exchanged.tokens, user, csrf });
+  await deps.session(id).create({
+    tokens: exchanged.tokens,
+    user,
+    csrf,
+    ...(pending.consoleOrigin ? { consoleOrigin: pending.consoleOrigin } : {}),
+  });
   const maxAge = (exchanged.tokens.refreshExpiresAt - deps.now()) / 1000;
   return withCookies(redirect(pending.returnTo, 303), [clearLogin, sessionCookie(id, maxAge), csrfCookie(csrf, maxAge)]);
 }
@@ -648,39 +656,6 @@ async function startsWithContent(res: Response): Promise<boolean> {
 
 /** Largest reconnect answer read; the upstream's is two short fields. */
 const MAX_RECONNECT_BYTES = 16 * 1024;
-
-/** How long the server check read for a reconnect link may take, body included. */
-const META_TIMEOUT_MS = 5_000;
-
-/**
- * The issuer's server check (`GET /api/client/v1/meta`), read with no credential (no token, client
- * secret or cookie) and no redirect followed, within `META_TIMEOUT_MS` and `MAX_TOKEN_BODY`, under
- * the rule the desktop host applies (`Api::meta`). `{meta}`: a 200 JSON answer. `{meta: null}`: a
- * server without the check (a 200 that is not JSON, such as an older server's page, or any other
- * answer below 500 but 408 and 429), so it advertises no console origin. `null`: no usable answer
- * (no answer, a timeout, 408, 429, 5xx, or a JSON body that is empty, too large or cut off), an
- * unknown outcome. It never throws.
- */
-async function readMeta(issuer: string, doFetch: typeof fetch): Promise<{ meta: unknown } | null> {
-  const deadline = AbortSignal.timeout(META_TIMEOUT_MS);
-  try {
-    const res = await doFetch(new URL(`${CLIENT_API}/meta`, issuer).toString(), {
-      method: "GET",
-      headers: { accept: "application/json" },
-      redirect: "manual",
-      signal: deadline,
-    });
-    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
-    if (res.status !== 200 || !json) {
-      void res.body?.cancel().catch(() => undefined);
-      return res.status >= 500 || res.status === 408 || res.status === 429 ? null : { meta: null };
-    }
-    const meta = await readJson(res);
-    return meta === null ? null : { meta };
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Relays a reconnect answer. A success is read (up to `MAX_RECONNECT_BYTES`) and passed on only

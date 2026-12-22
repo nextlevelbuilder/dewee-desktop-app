@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { renderScreen } from "../../features/agents/screen-test-harness";
 import { ThreadPanel } from "./thread-panel";
 
@@ -16,4 +16,16 @@ it("replies with Enter, but not with the one that confirms a composition in WebK
   fireEvent.keyDown(box, { key: "Enter" });
   expect(box.value).toBe("");
   expect(screen.getByText("xin chào")).toBeTruthy();
+});
+
+it("closes on Escape, but not on the one that cancels a word in an input method", () => {
+  const onClose = vi.fn();
+  const thread = { id: "t-1", title: "Orders", replies: [] };
+  renderScreen(<ThreadPanel thread={thread} names={[]} onClose={onClose} onAlsoSend={() => {}} />, { handlers: {} });
+  const box = screen.getByRole("textbox");
+  fireEvent.keyDown(box, { key: "Escape", isComposing: true });
+  fireEvent.keyDown(box, { key: "Escape", keyCode: 229 });
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.keyDown(box, { key: "Escape" });
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

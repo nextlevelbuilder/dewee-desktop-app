@@ -42,7 +42,7 @@ export function ThreadPanel({
     const opener = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLElement>("textarea")?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onClose();
+      if (e.key === "Escape" && !e.defaultPrevented && !isComposingKey(e)) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => {

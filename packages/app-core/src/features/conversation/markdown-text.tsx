@@ -46,7 +46,7 @@ import { splitMentions } from "./ui-helpers";
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
  */
 
-type Block =
+export type Block =
   | { t: "p"; text: string }
   | { t: "h"; level: number; text: string }
   | { t: "code"; lang: string; text: string }
@@ -62,26 +62,26 @@ interface ListItem {
 }
 
 /** Only the prefix: the closing # run comes off in code (`headingText`), so matching stays linear. */
-const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
+export const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
 const BULLET = /^(\s*)([-*+])(\s+)([\s\S]*)$/;
 const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)([\s\S]*)$/;
-const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+export const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 /** One cell of a table's delimiter row, already trimmed: `---`, `:--`, `--:` or `:-:`. */
 const SEP_CELL = /^:?-+:?$/;
-const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
-const QUOTE = /^\s*>/;
+export const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
+export const QUOTE = /^\s*>/;
 /** A language name is only ever shown as a label, and only when it looks like one. */
 const LANG = /^[\w#+.-]{1,24}$/;
 /** Quotes and lists inside quotes and lists: deeper than this is shown as plain text. */
-const MAX_DEPTH = 6;
+export const MAX_DEPTH = 6;
 
-interface Fence {
+export interface Fence {
   char: string;
   len: number;
   lang: string;
 }
 
-function fenceStart(line: string): Fence | null {
+export function fenceStart(line: string): Fence | null {
   const m = /^\s*(`{3,}|~{3,})([\s\S]*)$/.exec(line);
   if (!m) return null;
   const run = m[1] ?? "";
@@ -93,7 +93,7 @@ function fenceStart(line: string): Fence | null {
 }
 
 /** Only a bare fence of the same character, at least as long, closes a block. */
-function closesFence(line: string, f: Fence): boolean {
+export function closesFence(line: string, f: Fence): boolean {
   const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
   return !!m && (m[1] ?? "")[0] === f.char && (m[1] ?? "").length >= f.len;
 }
@@ -125,7 +125,7 @@ function dedent(line: string, cols: number): string {
   return line.slice(i);
 }
 
-interface Marker {
+export interface Marker {
   ordered: boolean;
   indent: number;
   /** Column where the item's text starts; continuation lines are dedented to it. */
@@ -143,7 +143,7 @@ interface RawItem {
   least: number;
 }
 
-function marker(line: string): Marker | null {
+export function marker(line: string): Marker | null {
   const b = BULLET.exec(line);
   if (b) {
     const indent = indentOf(b[1] ?? "");
@@ -158,13 +158,27 @@ function marker(line: string): Marker | null {
   return null;
 }
 
-function cells(line: string): string[] {
-  const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+/** Where each cell of a table row is in the line, without the spaces around it. */
+export function cellRanges(line: string): (readonly [start: number, end: number])[] {
+  let from = line.length - line.trimStart().length;
+  let to = line.trimEnd().length;
+  if (line[from] === "|") from++;
+  if (to > from && line[to - 1] === "|") to--;
+  const out: (readonly [number, number])[] = [];
+  for (let i = from; i <= to; i++) {
+    if (i < to && (line[i] !== "|" || line[i - 1] === "\\")) continue;
+    const cell = line.slice(from, i);
+    const start = from + cell.length - cell.trimStart().length;
+    out.push([start, start + cell.trim().length]);
+    from = i + 1;
+  }
+  return out;
 }
 
+const cells = (line: string) => cellRanges(line).map(([a, b]) => line.slice(a, b).replace(/\\\|/g, "|"));
+
 /** A heading's text: trimmed, without a closing run of # that stands apart from it ("# C#" keeps its #). */
-function headingText(raw: string): string {
+export function headingText(raw: string): string {
   const s = raw.trim();
   let end = s.length;
   while (end > 0 && s[end - 1] === "#") end--;
@@ -177,7 +191,7 @@ function headingText(raw: string): string {
  * delimiter row with a pipe and as many cells as the line, as on GitHub. Checked cell by cell
  * rather than with one pattern, so a line full of spaces costs its length, not its square.
  */
-function tableStart(line: string, next: string | undefined): boolean {
+export function tableStart(line: string, next: string | undefined): boolean {
   if (!line.includes("|") || !next?.includes("|")) return false;
   const sep = cells(next);
   return sep.length === cells(line).length && sep.every((c) => SEP_CELL.test(c));
@@ -526,8 +540,9 @@ const LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 // backslash stays. A relative path whose only backslashes come before a mark (logs\*.log)
 // still loses them. A link target ends at whitespace, "[" or the ")" that closes it, and may
 // hold one level of balanced parentheses (https://en.wikipedia.org/wiki/Rust_(lang)), so
-// matching stays linear.
-const INLINE =
+// matching stays linear. The composer's format commands (composer-format.ts) read spans with this
+// same pattern, by group number, so what they write is what is shown.
+export const INLINE =
   /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)|\*\*(?![\s*])((?:\\.|[^*\n\\]|\*(?!\*))+)(?<!\s)\*\*|(?<![\p{L}\p{M}\p{N}_])__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<![\p{L}\p{M}\p{N}_])_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/u;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {

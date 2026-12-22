@@ -2,6 +2,7 @@ import { Icon } from "@dewee/ui";
 import { useId, useState } from "react";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { newRoomMessages } from "./messages";
 
 /** Searchable people picker (combobox + listbox) with removable chips. */
@@ -59,6 +60,8 @@ export function PeoplePicker({ options, value, onChange }: { options: string[]; 
             setActive(0);
           }}
           onKeyDown={(e) => {
+            // Backspace stays: it only acts while the field is empty, and Android can mark any key as composing.
+            if (e.key !== "Backspace" && isComposingKey(e.nativeEvent)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setOpen(true);
