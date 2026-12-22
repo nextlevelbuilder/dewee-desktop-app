@@ -23,12 +23,13 @@ use crate::auth::search::WorkspaceSearchRequest;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
     AuthError, AuthFailure, ChatFileOpenRequest, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, InteractionRequest,
-    InteractionResolveRequest, InteractionsRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
-    RunStatusRequest, RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
-    TraceRequest, UsageRequest, WorkTaskRequest, CALLBACK_TIMEOUT,
+    ConnectorRequest, DeviceGrantRevokeRequest, DeviceRevokeRequest, HistoryRequest, Host,
+    InstalledRequest, InteractionRequest, InteractionResolveRequest, InteractionsRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest, ServerView,
+    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
+    TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest, WorkTaskRequest,
+    CALLBACK_TIMEOUT,
 };
 use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
@@ -779,6 +780,51 @@ pub async fn client_interaction_resolve(
     request: InteractionResolveRequest,
 ) -> Result<Value, ClientError> {
     session.relay()?.interaction_resolve(&request).await
+}
+
+/// The signed-in person's own devices.
+#[tauri::command]
+pub async fn client_devices(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .devices(&workspace_id, request_id.as_deref())
+        .await
+}
+
+/// Revoke one device: a side effect, so it takes no `request_id` and cannot be cancelled once sent.
+#[tauri::command]
+pub async fn client_device_revoke(
+    session: State<'_, Session>,
+    request: DeviceRevokeRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.device_revoke(&request).await
+}
+
+/// The active grants on the signed-in person's own devices.
+#[tauri::command]
+pub async fn client_device_grants(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .device_grants(&workspace_id, request_id.as_deref())
+        .await
+}
+
+/// Revoke one device grant: a side effect, so it takes no `request_id` and cannot be cancelled
+/// once sent.
+#[tauri::command]
+pub async fn client_device_grant_revoke(
+    session: State<'_, Session>,
+    request: DeviceGrantRevokeRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.device_grant_revoke(&request).await
 }
 
 #[tauri::command]

@@ -14,7 +14,9 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::{FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DOCUMENT, FAKE_TRACE};
+use super::fake_server::{
+    FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DEVICE, FAKE_DOCUMENT, FAKE_TRACE,
+};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -27,12 +29,13 @@ use super::session::{
     console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
     unless_cancelled, AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest,
     ApprovalsRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, InteractionRequest,
-    InteractionResolveRequest, InteractionsRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
-    RunStatusRequest, RunTimelineRequest, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
-    TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    ConnectorRequest, DeviceGrantRevokeRequest, DeviceRevokeRequest, HistoryRequest, Host,
+    InstalledRequest, InteractionRequest, InteractionResolveRequest, InteractionsRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
+    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
+    TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER,
+    SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -1623,7 +1626,7 @@ async fn the_workspace_search_keeps_a_rate_limit_and_is_sent_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
+async fn sign_in_asks_for_the_devices_and_search_scopes_only_from_a_server_that_knows_search() {
     for (meta, asked) in [
         (None, false),
         (
@@ -1644,7 +1647,7 @@ async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
         h.sign_in().await;
         let base = "workspaces chat computer work usage knowledge activity connectors";
         let expected = if asked {
-            format!("{base} search")
+            format!("{base} devices search")
         } else {
             base.to_string()
         };
@@ -4585,6 +4588,83 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
     assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_and_their_grants_are_read_and_revoked_on_one_route_each() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let base = "/api/client/v1/workspaces/ws_acme/devices";
+    let listed = h.manager.devices("ws_acme", None).await.unwrap();
+    assert_eq!(listed["devices"][0]["id"], json!(FAKE_DEVICE));
+    h.manager.device_grants("ws_acme", None).await.unwrap();
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![base.to_string(), format!("{base}/grants")]
+    );
+
+    let device = |id: &str, key: &str| DeviceRevokeRequest {
+        workspace_id: "ws_acme".into(),
+        device_id: id.into(),
+        idempotency_key: key.into(),
+    };
+    let grant = |id: &str, key: &str| DeviceGrantRevokeRequest {
+        workspace_id: "ws_acme".into(),
+        grant_id: id.into(),
+        idempotency_key: key.into(),
+    };
+    let gone = h
+        .manager
+        .device_revoke(&device(FAKE_DEVICE, DECISION_KEY))
+        .await
+        .unwrap();
+    assert_eq!(gone["device"]["state"], json!("revoked"));
+    let ended = h
+        .manager
+        .device_grant_revoke(&grant(WORK_UUID, DECISION_KEY))
+        .await
+        .unwrap();
+    assert_eq!(ended["grant"]["id"], json!(WORK_UUID));
+    let key = Some(DECISION_KEY.to_string());
+    assert_eq!(
+        h.server.with(|s| s.decisions.clone()),
+        vec![
+            (
+                format!("{base}/{FAKE_DEVICE}/revoke"),
+                key.clone(),
+                "{}".to_string()
+            ),
+            (
+                format!("{base}/grants/{WORK_UUID}/revoke"),
+                key,
+                "{}".to_string()
+            ),
+        ]
+    );
+
+    // A malformed id or key, or a workspace id that is not one, never reaches the server.
+    let mut elsewhere = device(FAKE_DEVICE, DECISION_KEY);
+    elsewhere.workspace_id = "../x".into();
+    let mut refused = vec![h.manager.device_revoke(&elsewhere).await.unwrap_err()];
+    for (id, key) in [
+        ("grants", DECISION_KEY),
+        ("../x", DECISION_KEY),
+        ("", DECISION_KEY),
+        (FAKE_DEVICE, ""),
+        (FAKE_DEVICE, "revoke-1"),
+    ] {
+        refused.push(h.manager.device_revoke(&device(id, key)).await.unwrap_err());
+        refused.push(
+            h.manager
+                .device_grant_revoke(&grant(id, key))
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in refused {
+        assert_eq!(error.details.unwrap()["relay_code"], json!("not_sent"));
+    }
+    assert_eq!(h.server.with(|s| s.decisions.len()), 2);
 }
 
 const DECISION_KEY: &str = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";

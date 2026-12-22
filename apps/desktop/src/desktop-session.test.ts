@@ -492,6 +492,8 @@ describe("desktop session", () => {
       "client_interaction",
       (relay, signal) => relay.interaction({ workspaceId: "ws_acme", caseId: "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b" }, { signal }),
     ],
+    ["device list", "client_devices", (relay, signal) => relay.devices("ws_acme", { signal })],
+    ["device grant list", "client_device_grants", (relay, signal) => relay.deviceGrants("ws_acme", { signal })],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -1451,6 +1453,40 @@ describe("desktop chat over the relay", () => {
       await expect(transport.request("interaction.get", { caseId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
       expect(host.calls.length).toBe(before);
     });
+  });
+
+  it("reads devices and their grants, and revokes each as one keyed host side effect with no request id", async () => {
+    const devices = { devices: [{ kind: "browser", id: DOC, name: "Chrome", state: "online" }] };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_devices: () => devices,
+      client_device_grants: () => ({ grants: [] }),
+      client_device_revoke: () => ({ device: { id: DOC, state: "revoked" } }),
+      client_device_grant_revoke: reject({ code: "UNAVAILABLE", message: "", retryable: true }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("browser.device.list", {})).toEqual(devices);
+    expect(await transport.request("devices.grants.list", {})).toEqual({ grants: [] });
+    expect(await transport.request("devices.revoke", { deviceId: DOC, idempotencyKey: RECONNECT_KEY })).toEqual({
+      device: { id: DOC, state: "revoked" },
+    });
+    // An unknown outcome is handed on, never sent again.
+    await expect(transport.request("devices.grants.revoke", { grantId: DOC, idempotencyKey: RECONNECT_KEY })).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
+    expect(host.calls.filter((c) => c.command.endsWith("_revoke"))).toEqual([
+      { command: "client_device_revoke", args: { request: { workspaceId: "ws_acme", deviceId: DOC, idempotencyKey: RECONNECT_KEY } } },
+      { command: "client_device_grant_revoke", args: { request: { workspaceId: "ws_acme", grantId: DOC, idempotencyKey: RECONNECT_KEY } } },
+    ]);
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["devices.revoke", { deviceId: "grants", idempotencyKey: RECONNECT_KEY }],
+      ["devices.revoke", { deviceId: DOC }],
+      ["devices.grants.revoke", { grantId: "../x", idempotencyKey: RECONNECT_KEY }],
+      ["devices.grants.revoke", { grantId: DOC, idempotencyKey: "revoke-1" }],
+    ] as const)
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
   });
 
   it("reconnects a connector through the host as a side effect: one command, the key, no request id", async () => {

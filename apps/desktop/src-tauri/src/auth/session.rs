@@ -1033,10 +1033,10 @@ impl SessionManager {
             .await
             .map_err(|_| AuthFailure::LocalCheck)?
             .map_err(|_| AuthFailure::LocalCheck)?;
-        // `search` is asked for only when the server's check says it knows it: a server without
-        // workspace search refuses a sign-in naming a scope it does not know. A check without a
-        // usable answer leaves it out, so the sign-in works as before and search reads "sign in
-        // again" until a later sign-in on a server that knows it.
+        // `devices` and `search` are asked for only when the server's check says it knows
+        // workspace search: a server refuses a sign-in naming a scope it does not know. A check
+        // without a usable answer leaves both out, so the sign-in works as before and Devices and
+        // search read "sign in again" until a later sign-in on a server that knows them.
         let knows_search = matches!(
             self.host.api.meta(&issuer).await,
             Ok(Some(ref meta)) if server_knows_search_scope(meta)
@@ -1057,13 +1057,13 @@ impl SessionManager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             // `computer` is granted only while the workspace has Computer Use on, and `work`, `usage`,
-            // `knowledge`, `activity`, `connectors` and `search` only while the server's group of
-            // that name is on; otherwise the server drops them without an error and every other
+            // `knowledge`, `activity`, `connectors`, `devices` and `search` only while the server's
+            // group of that name is on; otherwise the server drops them without an error and every other
             // feature works as before.
             .append_pair(
                 "scope",
                 if knows_search {
-                    SIGN_IN_SCOPE_WITH_SEARCH
+                    SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH
                 } else {
                     SIGN_IN_SCOPE
                 },
@@ -2223,6 +2223,85 @@ impl SessionManager {
         .await
     }
 
+    /// The signed-in person's own devices (`GET …/devices`). No query.
+    pub async fn devices(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "devices")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The active grants on those devices (`GET …/devices/grants`). No query.
+    pub async fn device_grants(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "devices/grants")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Revoke one device (`POST …/devices/{uuid}/revoke`): ends its enrolment, its grants and
+    /// its session.
+    pub async fn device_revoke(&self, request: &DeviceRevokeRequest) -> Result<Value, ClientError> {
+        self.revoke_at(
+            &request.workspace_id,
+            "devices",
+            &request.device_id,
+            &request.idempotency_key,
+        )
+        .await
+    }
+
+    /// Revoke one device grant (`POST …/devices/grants/{uuid}/revoke`); the device stays
+    /// enrolled.
+    pub async fn device_grant_revoke(
+        &self,
+        request: &DeviceGrantRevokeRequest,
+    ) -> Result<Value, ClientError> {
+        self.revoke_at(
+            &request.workspace_id,
+            "devices/grants",
+            &request.grant_id,
+            &request.idempotency_key,
+        )
+        .await
+    }
+
+    /// One revoke of the devices group, by the rule of packages/core/src/device-routes.ts: a
+    /// side effect with the fixed body `{}`, the id and the key each a UUID. Params this host
+    /// refuses carry the `not_sent` relay code: nothing reached the server. It is sent once: only
+    /// a 401 sends it again, with a fresh token, as the same account and under the same key. No
+    /// answer is an unknown outcome, which the app reconciles by reading the list again.
+    async fn revoke_at(
+        &self,
+        workspace_id: &str,
+        group: &str,
+        id: &str,
+        key: &str,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_document_id(id) {
+            return Err(not_sent("invalid device or grant id"));
+        }
+        if !valid_document_id(key) {
+            return Err(not_sent("invalid idempotency key"));
+        }
+        let path = workspace_path(workspace_id, &format!("{group}/{id}/revoke"))
+            .map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let path = path.clone();
+            async move {
+                api.post_json_keyed(&issuer, &path, &json!({}), &token, key)
+                    .await
+            }
+        })
+        .await
+    }
+
     /// One `GET` read of an already checked path and query.
     async fn get_read(
         &self,
@@ -2548,9 +2627,11 @@ pub struct KnowledgeSearchRequest {
 /// The scopes a sign-in asks for.
 pub(crate) const SIGN_IN_SCOPE: &str =
     "workspaces chat computer work usage knowledge activity connectors";
-/// `SIGN_IN_SCOPE` and `search`, asked for only of a server whose check knows workspace search.
-pub(crate) const SIGN_IN_SCOPE_WITH_SEARCH: &str =
-    "workspaces chat computer work usage knowledge activity connectors search";
+/// `SIGN_IN_SCOPE` with `devices` and `search`, asked for only of a server whose check knows
+/// workspace search. The check does not name `devices`; the server learned that scope before it
+/// learned `search`, so one that knows `search` knows both.
+pub(crate) const SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH: &str =
+    "workspaces chat computer work usage knowledge activity connectors devices search";
 
 /// A field that was sent, `null` included: `Some(None)` for `null`, so it is told apart from
 /// a field that is absent (`None`, through `#[serde(default)]`).
@@ -3037,6 +3118,24 @@ pub struct RunTimelineRequest {
     pub workspace_id: String,
     pub run_id: String,
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceRevokeRequest {
+    pub workspace_id: String,
+    pub device_id: String,
+    /// The key of the person's one confirmed revoke, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceGrantRevokeRequest {
+    pub workspace_id: String,
+    pub grant_id: String,
+    /// The key of the person's one confirmed revoke, a UUID made in the app.
+    pub idempotency_key: String,
 }
 
 #[derive(Debug, Deserialize)]
