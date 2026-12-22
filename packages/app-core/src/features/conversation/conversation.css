@@ -233,6 +233,49 @@ label.cv-off {
   animation: none;
   opacity: 0.55;
 }
+/* The docked steps panel and its left edge, which resizes it (steps-panel-resize.tsx). The handle
+   lies mostly inside the panel, clear of the conversation's scrollbar. */
+.cv-steps {
+  position: relative;
+}
+.cv-steps-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 12px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cv-steps-resize::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 3px;
+}
+.cv-steps-resize:hover::before,
+.cv-steps-resize:active::before,
+.cv-steps-resize:focus-visible::before {
+  background: var(--accent);
+}
+/* The full-height accent line above is the focus mark; high-contrast themes draw the outline. */
+.cv-steps-resize:focus-visible {
+  outline-color: transparent;
+}
+@media (pointer: coarse) {
+  .cv-steps-resize {
+    left: -12px;
+    width: 24px;
+  }
+  .cv-steps-resize::before {
+    left: 10px;
+  }
+}
 .cv-sheet {
   position: fixed;
   left: 0;

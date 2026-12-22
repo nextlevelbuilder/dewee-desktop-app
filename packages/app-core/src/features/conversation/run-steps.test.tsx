@@ -21,6 +21,7 @@ import { type Runtime, RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { type ChatAction, type ChatState, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
 import { ChatRoom } from "./room";
+import { useStepsWidth } from "./steps-panel-resize";
 import type { ChatMessage } from "./types";
 import { discardUnsettled } from "./unsettled";
 
@@ -150,6 +151,7 @@ describe("an agent reply's steps", () => {
   beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
   afterEach(() => {
     cleanup();
+    useStepsWidth.setState({ width: 340 });
     discardUnsettled();
     vi.useRealTimers();
   });
@@ -313,6 +315,7 @@ describe("an agent reply's steps", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Xem các bước" }));
     await flush(50);
     expect(screen.getByRole("complementary", { name: "Các bước của câu trả lời này" })).toBeTruthy();
+    expect(screen.getByRole("separator", { name: "Đổi độ rộng bảng các bước" }).getAttribute("aria-valuetext")).toBe("Rộng 340 pixel");
   });
 
   it("says in Vietnamese that no steps are recorded yet when only the run's start is", async () => {
@@ -331,16 +334,35 @@ describe("an agent reply's steps", () => {
     expect(within(panel).getByRole("button", { name: "Kiểm tra lại" })).toBeTruthy();
   });
 
-  it("opens as a dialog on a narrow window", async () => {
+  it("opens as a full-height sheet on a narrow window, and gives focus back on Escape", async () => {
     setup({ "run.timeline.get": () => TIMELINE }, WORK_ON, "en", true);
     await flush(50);
     await ask();
     fireEvent.click(screen.getByRole("button", { name: "View steps" }));
     await flush(50);
     const dialog = screen.getByRole("dialog", { name: "Steps of this reply" });
+    expect(dialog.classList.contains("full")).toBe(true);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(within(dialog).queryByRole("separator")).toBeNull();
     expect(await within(dialog).findByText("Search suppliers")).toBeTruthy();
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Steps of this reply" })).toBeNull();
+    // The click left focus on the page, as Safari does: the opener is still the way back.
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "View steps" }));
+  });
+
+  it("closes the sheet for good on a switch to another conversation", async () => {
+    const { router } = setup({ "run.timeline.get": () => TIMELINE }, WORK_ON, "en", true);
+    await flush(50);
+    await ask();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    expect(screen.getByRole("dialog", { name: "Steps of this reply" })).toBeTruthy();
+    for (const to of [OTHER, SESSION]) {
+      await act(() => router.navigate(`/chat/${to}`));
+      await flush(50);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
   });
 
   it("explains signing in again for the desktop host's scope_required too", async () => {
@@ -398,6 +420,89 @@ describe("an agent reply's steps", () => {
     await flush(50);
     expect(await within(stepsPanel() as HTMLElement).findByText("Search suppliers")).toBeTruthy();
   }
+
+  const edge = () => screen.getByRole("separator", { name: "Resize steps panel" });
+  const widthNow = () => {
+    const shown = Number(edge().getAttribute("aria-valuenow"));
+    expect((stepsPanel() as HTMLElement).style.width).toBe(`${shown}px`);
+    return shown;
+  };
+
+  it("resizes with the keyboard between its limits, and keeps the width when opened again", async () => {
+    setup({ "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    await openSteps();
+    expect(edge().getAttribute("aria-controls")).toBe(stepsPanel()?.id);
+    expect([edge().getAttribute("aria-valuemin"), edge().getAttribute("aria-valuemax")]).toEqual(["340", "480"]);
+    expect(widthNow()).toBe(340);
+    const press = (key: string, mods = {}) => fireEvent.keyDown(edge(), { key, ...mods });
+    press("ArrowRight");
+    expect(widthNow()).toBe(340);
+    press("ArrowLeft");
+    expect(widthNow()).toBe(360);
+    // Alt+Left belongs to the browser.
+    expect(press("ArrowLeft", { altKey: true })).toBe(true);
+    expect(widthNow()).toBe(360);
+    press("End");
+    press("ArrowLeft");
+    expect(widthNow()).toBe(480);
+    press("Home");
+    expect(widthNow()).toBe(340);
+    press("ArrowLeft");
+    press("Escape");
+    expect(stepsPanel()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View steps" }));
+    await flush(50);
+    expect(widthNow()).toBe(360);
+  });
+
+  it("resizes by dragging its edge, and only while the pointer that took it is down", async () => {
+    setup({ "run.timeline.get": () => TIMELINE });
+    await flush(50);
+    await openSteps();
+    const at = (clientX: number, pointerId = 1) => ({ clientX, pointerId, button: 0 });
+    fireEvent.pointerMove(edge(), at(500));
+    expect(widthNow()).toBe(340);
+    fireEvent.pointerDown(edge(), at(600));
+    fireEvent.pointerMove(edge(), at(530));
+    expect(widthNow()).toBe(410);
+    fireEvent.pointerMove(edge(), at(400, 2));
+    expect(widthNow()).toBe(410);
+    fireEvent.pointerMove(edge(), at(100));
+    expect(widthNow()).toBe(480);
+    fireEvent.pointerMove(edge(), at(550));
+    expect(widthNow()).toBe(390);
+    fireEvent.pointerUp(edge(), at(550));
+    fireEvent.pointerMove(edge(), at(500));
+    expect(widthNow()).toBe(390);
+  });
+
+  it("leaves the conversation a usable width, and takes the chosen width back once there is room", async () => {
+    let room = 1200;
+    const size = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => room);
+    try {
+      setup({ "run.timeline.get": () => TIMELINE });
+      await flush(50);
+      await openSteps();
+      fireEvent.keyDown(edge(), { key: "End" });
+      expect(widthNow()).toBe(480);
+      const resizeTo = (width: number) => {
+        room = width;
+        act(() => void window.dispatchEvent(new Event("resize")));
+      };
+      resizeTo(780);
+      expect(edge().getAttribute("aria-valuemax")).toBe("420");
+      expect(widthNow()).toBe(420);
+      // No room to choose: the panel keeps its minimum and offers no edge to move.
+      resizeTo(650);
+      expect(screen.queryByRole("separator", { name: "Resize steps panel" })).toBeNull();
+      expect(stepsPanel()?.style.width).toBe("340px");
+      resizeTo(1200);
+      expect(widthNow()).toBe(480);
+    } finally {
+      size.mockRestore();
+    }
+  });
 
   it("closes for good on a switch to another conversation: coming back does not reopen it", async () => {
     const { router } = setup({ "run.timeline.get": () => TIMELINE });

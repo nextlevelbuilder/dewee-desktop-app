@@ -11,6 +11,7 @@ import { SignInAgain, TechDetails } from "../work/parts";
 import { useWorkSignedOut } from "../work/signed-out";
 import { buildRunView } from "../work/timeline";
 import { runStepsMessages } from "./messages";
+import { StepsResizeHandle, useDockedWidth } from "./steps-panel-resize";
 
 /**
  * Whether an agent reply's steps can be offered: the work group is live, or this sign-in only
@@ -123,10 +124,14 @@ function holdsText(target: EventTarget | null): boolean {
   return (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.value !== "";
 }
 
+/** Where focus goes once the control that opened the steps is gone. */
+const composer = () => document.querySelector<HTMLElement>(".cv-room .cv-main textarea");
+
 /**
  * The steps of the run that wrote an agent reply, read from the served run timeline: a side
- * panel beside the conversation on wide windows, a dialog on narrow ones. Escape from inside
- * closes it, and focus returns to the control that opened it.
+ * panel beside the conversation on wide windows, whose width the person can change, and a
+ * full-height sheet on narrow ones. Escape from inside closes it, and focus returns to the
+ * control that opened it.
  */
 export function RunStepsPanel({
   runId,
@@ -142,16 +147,19 @@ export function RunStepsPanel({
 }) {
   const t = useT(runStepsMessages);
   const titleId = useId();
+  const panelId = useId();
   const closeLabel = t("close", { key: formatShortcut("Esc") });
   const ref = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const openerRef = useRef(opener);
   openerRef.current = opener;
+  const { width, max } = useDockedWidth(ref, variant === "panel");
 
   // The side panel takes focus when it opens and, if it still held focus when it closes, gives
   // it back to the control that opened it, or to the composer once that control is gone (the
-  // reply re-rendered as its history copy, say). The dialog does both on its own. The opener is
-  // read once, on mount: a host showing another reply's steps keys the panel by its run.
+  // reply re-rendered as its history copy, say). The sheet takes and holds focus on its own.
+  // The opener is read once, on mount: a host showing another reply's steps keys the panel by
+  // its run.
   useLayoutEffect(() => {
     if (variant !== "panel") return;
     const active = document.activeElement;
@@ -161,7 +169,7 @@ export function RunStepsPanel({
     return () => {
       const now = document.activeElement;
       if (now && now !== document.body && !panel?.contains(now)) return;
-      for (const el of [back, document.querySelector<HTMLElement>(".cv-room .cv-main textarea")]) {
+      for (const el of [back, composer()]) {
         if (el?.isConnected && !panel?.contains(el)) {
           el.focus();
           if (document.activeElement === el) return;
@@ -180,9 +188,16 @@ export function RunStepsPanel({
   );
 
   if (variant === "sheet") {
+    // The same way back as the panel's. Where the window grew instead, the docked panel is
+    // already there and keeps the focus it took.
+    const returnFocus = () => {
+      if (closeRef.current) return closeRef.current;
+      const back = openerRef.current?.current;
+      return back?.isConnected ? back : composer();
+    };
     return (
-      <Dialog open onClose={onClose} title={t("title")}>
-        <div className="row">
+      <Dialog open full onClose={onClose} title={t("title")} returnFocus={returnFocus}>
+        <div className="apphead">
           <h2 className="h3 grow" style={{ margin: 0 }}>
             {t("title")}
           </h2>
@@ -201,7 +216,8 @@ export function RunStepsPanel({
     onClose();
   };
   return (
-    <aside ref={ref} className="apppanel" aria-labelledby={titleId} onKeyDown={onKeyDown}>
+    <aside ref={ref} id={panelId} className="apppanel cv-steps" style={{ width }} aria-labelledby={titleId} onKeyDown={onKeyDown}>
+      <StepsResizeHandle panelId={panelId} width={width} max={max} />
       <div className="apphead">
         <h2 id={titleId} className="s13 grow" style={{ margin: 0 }}>
           {t("title")}
