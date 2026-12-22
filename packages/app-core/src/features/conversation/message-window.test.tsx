@@ -674,6 +674,9 @@ describe("find in a long conversation", () => {
     type("bao gia");
     fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
     fireEvent.keyDown(box(), { key: "Escape", isComposing: true });
+    // WebKit marks the key that ends a composition only with code 229.
+    fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
+    fireEvent.keyDown(box(), { key: "Escape", keyCode: 229 });
     expect(at()).toBe("m900");
   });
 
