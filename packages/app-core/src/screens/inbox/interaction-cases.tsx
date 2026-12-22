@@ -199,9 +199,9 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
 
   const trimmed = answer.trim();
   // The link leaves this dialog, where a typed answer lives, so it is offered only while there is
-  // no answer to lose and no decision on its way.
+  // no answer to lose and no decision on its way, and the case itself can be read.
   const traceOn = useAvailability("audit") === "live";
-  const traceId = traceOn && !busy && !blocked && trimmed === "" ? shown.traceId : "";
+  const traceId = traceOn && !busy && !blocked && !unreadable && trimmed === "" ? shown.traceId : "";
   const answerBlock =
     trimmed === ""
       ? t("answerRequired")

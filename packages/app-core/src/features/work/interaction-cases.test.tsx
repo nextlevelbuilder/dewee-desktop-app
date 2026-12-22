@@ -5,9 +5,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { caseMessages } from "../../screens/inbox/case-messages";
 import { readMessages } from "../../shared/messages";
+import { scopeOf } from "../conversation/scope";
 import { caseOutcome, parseCase } from "./interactions";
 import { workMessages } from "./messages";
-import { expectBlocked, renderScreen } from "./test-utils";
+import { reviewLinkState } from "./return-path";
+import { expectBlocked, renderScreen, WORK_TEST_USER, WORK_TEST_WORKSPACE } from "./test-utils";
 
 const CASE_A = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 const CASE_Q = "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e";
@@ -576,6 +578,59 @@ describe("the trace behind a case", () => {
     });
     const dialog = await openCase("Send the March invoice to Acme");
     await waitFor(() => expect(link(dialog)).toBeNull(), { timeout: 4000 });
+  });
+
+  it("offers no link when the case comes back in a shape this app cannot read", async () => {
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: WITH_AUDIT,
+      handlers: traced({ "interaction.get": () => ({}) }),
+    });
+    const dialog = await openCase("Send the March invoice to Acme");
+    await waitFor(() => expect(link(dialog)).toBeNull(), { timeout: 4000 });
+  });
+
+  it("opens the request again when its history entry is returned to, and not after it was closed", async () => {
+    const { router } = renderScreen(InboxScreen, {
+      path: "/inbox?tab=needs-me",
+      capabilities: WITH_AUDIT,
+      strict: true,
+      handlers: traced(),
+    });
+    const entry = () => router.state.location;
+    await openCase("Send the March invoice to Acme");
+    expect(entry().search).toBe("?tab=needs-me");
+    const state = entry().state;
+    cleanup();
+
+    const back = renderScreen(InboxScreen, { path: "/inbox", state, capabilities: WITH_AUDIT, strict: true, handlers: traced() });
+    const again = await screen.findByRole("dialog");
+    expect(within(again).getByText("Send the March invoice to Acme")).toBeTruthy();
+    fireEvent.click(within(again).getAllByRole("button", { name: "Close" })[0] as HTMLElement);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(back.router.state.location.state).not.toHaveProperty("openCase");
+  });
+
+  it("opens nothing on arrival for another session, or once the request left the list", async () => {
+    const other = renderScreen(InboxScreen, {
+      path: "/inbox",
+      state: { workScope: "another-session", openCase: CASE_A },
+      capabilities: WITH_AUDIT,
+      handlers: traced(),
+    });
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    other.unmount();
+
+    const state = { ...reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE })), openCase: CASE_A };
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      state,
+      capabilities: WITH_AUDIT,
+      handlers: traced({ "interaction.list": () => ({ cases: [question()], more: false }) }),
+    });
+    await screen.findByText("Which address should the invoice use?");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
