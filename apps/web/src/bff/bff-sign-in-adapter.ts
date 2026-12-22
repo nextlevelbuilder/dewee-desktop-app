@@ -88,6 +88,11 @@ export class BffSignInAdapter implements SignInAdapter {
   /** The other account's name once the client reported a change (kept if start-up had not finished). */
   private changedTo: string | null | undefined = undefined;
   private readonly stopListeners = new Set<() => void>();
+  /**
+   * Whether the server this page is signed in to takes the `workspace_controls` scope, as its own
+   * capability read proved. Set by the host once the capabilities exist; unset asks for nothing.
+   */
+  asksWorkspaceControls?: () => boolean;
   private rechecking: Promise<void> | null = null;
 
   constructor(
@@ -375,7 +380,8 @@ export class BffSignInAdapter implements SignInAdapter {
       opts.signal.addEventListener("abort", abort, { once: true });
       opts.onWaiting(Date.now() + BROWSER_STEP_MS);
       // The page leaves for the Dewee sign-in and comes back signed in; nothing resolves here.
-      this.nav.assign(`/bff/auth/login?return_to=${encodeURIComponent(this.nav.returnPath())}`);
+      const controls = this.asksWorkspaceControls?.() ? "&controls=1" : "";
+      this.nav.assign(`/bff/auth/login?return_to=${encodeURIComponent(this.nav.returnPath())}${controls}`);
     });
   }
 

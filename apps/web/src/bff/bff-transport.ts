@@ -5,7 +5,7 @@
  * screen's document list and detail reads and its search, the Audit log's activity read and the trace
  * detail behind its rows, and the Connectors screen's connector list and installed
  * inventory reads and its reconnect, the workspace search, and the Devices screen's device and
- * grant reads and revokes);
+ * grant reads and revokes, the stop of the person's own task and the review of a team task);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -61,6 +61,7 @@ import {
   mapNativeTaskOne,
   mapRunTimeline,
   mapSessionsPage,
+  mapTeamReview,
   mapTraceDetail,
   mapUsageCaps,
   mapWorkspaceSearch,
@@ -88,6 +89,8 @@ import {
   sourcesCall,
   type Transport,
   takeFrame,
+  taskStopOf,
+  teamReviewOf,
   traceIdOf,
   uploadOfParams,
   usageSummaryQuery,
@@ -444,6 +447,20 @@ export class BffTransport implements Transport {
       case "native_task.get": {
         const path = `${await this.workspacePath(fresh)}/tasks/${workTaskIdOf(raw)}`;
         return mapNativeTaskOne(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // Stopping the person's own task, and reviewing a team task: side effects like a decision,
+      // so no signal, and the key of the person's one confirmation. The stop sends no reason.
+      case "native_task.stop": {
+        const { taskId, idempotencyKey } = taskStopOf(raw);
+        const path = `${await this.workspacePath()}/tasks/${taskId}/stop`;
+        return mapNativeTaskOne(await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      case "teams.tasks.approve":
+      case "teams.tasks.reject": {
+        const kind = method === "teams.tasks.approve" ? "approve" : "reject";
+        const { teamId, taskId, body, idempotencyKey } = teamReviewOf(kind, raw);
+        const path = `${await this.workspacePath()}/teams/${teamId}/tasks/${taskId}/${kind}`;
+        return mapTeamReview(kind, await this.client.json("POST", path, body, undefined, { idempotencyKey }), teamId) as T;
       }
       case "teams.list":
         return mapWorkTeams(await this.client.json("GET", `${await this.workspacePath(fresh)}/teams`, undefined, signal)) as T;

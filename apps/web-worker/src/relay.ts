@@ -30,12 +30,14 @@ import {
   isApprovalId,
   isInteractionCaseId,
   isRunId,
+  isTaskStopBody,
   isWorkUuid,
   type QueryRules,
   TASKS_QUERY,
   TEAM_TASKS_QUERY,
   TEAMS_QUERY,
   TIMELINE_QUERY,
+  teamReviewBody,
   workQuery,
 } from "@dewee/core/work-routes";
 import { SEARCH_BODY_MAX, workspaceSearchBody } from "@dewee/core/workspace-search";
@@ -50,7 +52,7 @@ export type RelayOperation = {
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
-  /** A connector reconnect, a decision or a device revoke only: the page's checked `Idempotency-Key`, sent upstream as that header. */
+  /** A connector reconnect, a decision, a team task review, a task stop or a device revoke only: the page's checked `Idempotency-Key`, sent upstream as that header. */
   idempotencyKey?: string;
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
@@ -817,16 +819,40 @@ function workRead(method: string, search: URLSearchParams, rules: QueryRules, na
 }
 
 /**
+ * One side effect of the work group: a POST with no query, under the person's one UUID key (the
+ * only header passed on), whose body `rebuild` takes or refuses.
+ */
+async function workAction(
+  request: Request,
+  search: URLSearchParams,
+  name: string,
+  upstreamPath: string,
+  rebuild: (raw: unknown) => object | null,
+): Promise<RelayOperation | Response> {
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const key = request.headers.get("idempotency-key");
+  if (key === null || !DECISION_KEY.test(key)) return badRequest();
+  const raw = await readBody(request, DECISION_BODY_MAX);
+  if (raw instanceof Response) return raw;
+  const body = rebuild(raw);
+  if (!body) return badRequest();
+  return { name, method: "POST", upstreamPath, body: { ...body }, idempotencyKey: key, stream: false };
+}
+
+/**
  * The work group's routes (`@dewee/core/work-routes`), or undefined when `parts` names none of
  * them. Every id is decoded once, checked (never trimmed) and encoded again, so it names one
- * resource. A decision is the group's only write: its `Idempotency-Key` must be a UUID and is the
- * only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
+ * resource. The group writes only a decision, a review and a stop. A decision's `Idempotency-Key`
+ * must be a UUID and is the only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
  * for a workflow approval the client named (`approval_type`), which the Gateway serves without a
  * hash; the type is checked and never forwarded (`approvalDecisionBody`). An approval is named by
  * the id the client sends, which is its row id whenever the client has one. An interaction case
- * decision is the group's other write, under the same key rule, its body rebuilt as `{decision,
- * expected_action_hash, response?}` (`interactionResolveBody`). The session, origin and CSRF
- * checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
+ * decision follows the same key rule, its body rebuilt as `{decision, expected_action_hash,
+ * response?}` (`interactionResolveBody`). So do the review of a team task, rebuilt as `{comment?}`
+ * to approve or `{reason?}` to reject (`teamReviewBody`), and the stop of the person's own task,
+ * whose body must be empty (`isTaskStopBody`). The session, origin and CSRF checks of every POST
+ * apply.
  */
 async function workOperation(
   request: Request,
@@ -835,7 +861,7 @@ async function workOperation(
   search: URLSearchParams,
 ): Promise<RelayOperation | Response | undefined> {
   const method = request.method;
-  const [, , group, id, sub, subId] = parts;
+  const [, , group, id, sub, subId, action] = parts;
   if (group === "approvals") {
     if (parts.length === 3) {
       // A decided status is relayed only for the person's own approvals (`approvalsQuery`).
@@ -868,21 +894,27 @@ async function workOperation(
   }
   if (group === "tasks") {
     if (parts.length === 3) return workRead(method, search, TASKS_QUERY, "tasks", `${base}/tasks`);
-    if (parts.length !== 4) return undefined;
+    if (parts.length > 5 || (parts.length === 5 && sub !== "stop")) return undefined;
     const task = segment(id, isWorkUuid);
     if (task === null) return badRequest();
-    return workRead(method, search, {}, "task", `${base}/tasks/${encodeURIComponent(task)}`);
+    const path = `${base}/tasks/${encodeURIComponent(task)}`;
+    if (parts.length === 4) return workRead(method, search, {}, "task", path);
+    // Stopping the person's own task: an exactly empty body, so no reason is ever passed on.
+    return workAction(request, search, "task.stop", `${path}/stop`, (raw) => (isTaskStopBody(raw) ? {} : null));
   }
   if (group === "teams") {
     if (parts.length === 3) return workRead(method, search, TEAMS_QUERY, "teams", `${base}/teams`);
-    if (sub !== "tasks" || parts.length > 6) return undefined;
+    if (sub !== "tasks" || parts.length > 7) return undefined;
+    if (parts.length === 7 && action !== "approve" && action !== "reject") return undefined;
     const team = segment(id, isWorkUuid);
     if (team === null) return badRequest();
     const path = `${base}/teams/${encodeURIComponent(team)}/tasks`;
     if (parts.length === 5) return workRead(method, search, TEAM_TASKS_QUERY, "team.tasks", path);
     const task = segment(subId, isWorkUuid);
     if (task === null) return badRequest();
-    return workRead(method, search, {}, "team.task", `${path}/${encodeURIComponent(task)}`);
+    const taskPath = `${path}/${encodeURIComponent(task)}`;
+    if (action !== "approve" && action !== "reject") return workRead(method, search, {}, "team.task", taskPath);
+    return workAction(request, search, `team.task.${action}`, `${taskPath}/${action}`, (raw) => teamReviewBody(action, raw));
   }
   // Interaction cases: approval and consultation reads only (a takeover is answered in the
   // console), and a decision rebuilt as `{decision, expected_action_hash, response?}` under the

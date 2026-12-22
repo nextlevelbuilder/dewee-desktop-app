@@ -45,7 +45,9 @@ import {
   redirectUriFor,
   SCOPE,
   SCOPE_WITH_DEVICES_AND_SEARCH,
+  SCOPE_WITH_WORKSPACE_CONTROLS,
   type TokenClient,
+  WORKSPACE_CONTROLS_PARAM,
 } from "./oauth";
 import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
@@ -363,7 +365,10 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   // answer leaves both out, so the sign-in works as before and Devices and search read "sign in
   // again" until a later sign-in on a server that knows them.
   const check = await readMeta(config.signIn.issuer, deps.fetch);
-  const scope = serverKnowsSearchScope(check?.meta) ? SCOPE_WITH_DEVICES_AND_SEARCH : SCOPE;
+  // `workspace_controls` is asked for only when this page was signed in and its capability read
+  // proved the server takes it; nothing before sign-in says so.
+  const known = url.searchParams.get(WORKSPACE_CONTROLS_PARAM) === "1" ? SCOPE_WITH_WORKSPACE_CONTROLS : SCOPE_WITH_DEVICES_AND_SEARCH;
+  const scope = serverKnowsSearchScope(check?.meta) ? known : SCOPE;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });

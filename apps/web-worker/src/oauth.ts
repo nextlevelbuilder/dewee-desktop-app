@@ -20,6 +20,15 @@ export const SCOPE = "workspaces chat work usage knowledge activity connectors";
  * learned that scope before it learned `search`, so one that knows `search` knows both.
  */
 export const SCOPE_WITH_DEVICES_AND_SEARCH = `${SCOPE} devices search`;
+/**
+ * `SCOPE_WITH_DEVICES_AND_SEARCH` with `workspace_controls`, which stopping a task also needs. No
+ * public answer of a server says it knows this scope, so it is asked only when the page says its
+ * signed-in capability read proved it (`WORKSPACE_CONTROLS_PARAM`) and the check also says the
+ * server knows workspace search, which every server with this scope does.
+ */
+export const SCOPE_WITH_WORKSPACE_CONTROLS = `${SCOPE_WITH_DEVICES_AND_SEARCH} workspace_controls`;
+/** The login query flag (`1`) a page sends when the server it was signed in to takes `workspace_controls`. */
+export const WORKSPACE_CONTROLS_PARAM = "controls";
 export const CALLBACK_PATH = "/bff/auth/callback";
 export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */
