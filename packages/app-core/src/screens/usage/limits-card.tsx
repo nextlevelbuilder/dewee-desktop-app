@@ -56,6 +56,8 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
     if (c.origin !== undefined) parts.push(originLabel(c.origin));
     return parts.join(" · ");
   };
+  // A $0 workspace or origin cap for the month is explained in its own row above the list.
+  const explainZero = (c: CapPolicy) => c.enabled && c.costLimit === 0 && !(c.window === "month" && c.scope.length === 0);
   const limit = (c: CapPolicy) =>
     [c.costLimit !== undefined && usd(c.costLimit), c.tokenLimit !== undefined && tokens(c.tokenLimit)].filter(Boolean).join(" · ");
   const use = (c: CapPolicy) => {
@@ -88,6 +90,7 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
                 <span className="mono">{limit(c)}</span>
               </div>
               <span className="small muted">{use(c)}</span>
+              {explainZero(c) && <span className="small muted">{t("zeroListedCap")}</span>}
             </li>
           ))}
         </ul>
