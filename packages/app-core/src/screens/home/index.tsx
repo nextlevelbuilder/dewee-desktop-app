@@ -7,16 +7,17 @@ import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { SignInAgain } from "../../features/work/parts";
-import { useGateReason, useLocale, useRuntime, useT } from "../../runtime";
+import { useAvailability, useGateReason, useLocale, useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
 import { dayPart } from "./home-format";
+import { LiveHome, useHomeWork } from "./live-home";
 import { homeMessages } from "./messages";
 
 /**
- * Home summary. No client method serves it yet, so only the demo runtime has data;
- * demo content arrives through the start demo registry, never in stable bundles.
+ * The sample Home summary. No client method serves one, so only the demo runtime reads it, through
+ * the start demo registry (never in stable bundles); a signed-in Home uses `LiveHome` instead.
  */
 const SUMMARY_KEY = ["start", "home-summary"] as const;
 
@@ -31,8 +32,7 @@ function useHomeSummary() {
 
 /**
  * Why approvals and tasks are missing, for each work reason that is not about the app's
- * version. Every other state (on, unsupported, a fixed map) keeps the app-version notice,
- * since no client read serves the live Home summary yet.
+ * version. Any other reason they are not on (unsupported, a fixed map) gets a version notice.
  */
 const WORK_NOTICE = {
   off: ["workOffTitle", "workOffBody"],
@@ -56,10 +56,19 @@ export default function HomeScreen() {
   const user = session.status === "signed-in" ? session.account.user : null;
   const summary = useHomeSummary();
   const summaryShown = useRetryInPlace({ ...summary, queryKey: SUMMARY_KEY });
-  // Approvals and tasks (the work group) decide which notice a live Home shows: a sign-in
-  // that lacks their scope is told to sign in again, never that the app is out of date.
+  // Each live card follows its own capability; one that is not on is not read.
+  const live = {
+    work: useAvailability("approvals") === "live",
+    chat: useAvailability("chat") === "live",
+    usage: useAvailability("usage") === "live",
+  };
+  const work = useHomeWork(!demo && live.work);
+  // While approvals and tasks (the work group) are not on, a notice says why: a sign-in that
+  // lacks their scope is told to sign in again, never that the app is out of date.
   const workReason = useGateReason("approvals");
+  const usageReason = useGateReason("usage");
   const notice = workNotice(workReason);
+  const anyLive = live.work || live.chat || live.usage;
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
   if (session.status === "signed-out") return <Navigate to="/login" replace />;
@@ -81,7 +90,7 @@ export default function HomeScreen() {
     : summary.status === "pending"
       ? { status: "pending" }
       : { status: "success" };
-  const count = summary.data?.needsYou.length;
+  const count = demo ? summary.data?.needsYou.length : work.count;
   const countText = count === undefined ? null : count === 0 ? t("countNone") : count === 1 ? t("countOne") : t("countMany", { n: count });
   const props = { data: summary.data, load };
 
@@ -117,7 +126,7 @@ export default function HomeScreen() {
             <RoomsCard {...props} />
             <SuggestedCard {...props} />
           </div>
-        ) : workReason === "pending" ? (
+        ) : live.work ? null : workReason === "pending" ? (
           // Never the app-version notice before the capability read answers.
           <Skeleton lines={2} />
         ) : workReason === "scope-required" ? (
@@ -140,14 +149,19 @@ export default function HomeScreen() {
           />
         ) : (
           <StateNotice
-            title={t("unavailableTitle")}
-            body={t("unavailableBody")}
+            title={t(anyLive ? "workUnsupportedTitle" : "unavailableTitle")}
+            body={t(anyLive ? "workUnsupportedBody" : "unavailableBody")}
             action={
               <Link className="btn" to="/chat">
                 {t("openChat")}
               </Link>
             }
           />
+        )}
+        {!demo && anyLive && <LiveHome sections={live} work={work} />}
+        {/* Spend has its own sign-in scope. One Sign in again covers both, so it is offered once. */}
+        {!demo && usageReason === "scope-required" && workReason !== "scope-required" && (
+          <StateNotice title={t("spendScopeTitle")} body={t("spendScopeBody")} action={<SignInAgain />} />
         )}
         {/* The connected calendar does not depend on the summary: it shows whenever the person has one. */}
         {!demo && <SourceTodayCard />}

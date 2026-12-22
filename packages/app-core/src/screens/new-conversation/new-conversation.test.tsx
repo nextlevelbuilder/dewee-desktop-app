@@ -9,12 +9,24 @@ import {
   RpcError,
   type Transport,
 } from "@dewee/core";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { draftCount } from "../../features/conversation/drafts";
 import { ChatRoom } from "../../features/conversation/room";
 import { RoomSidebar } from "../../features/conversation/room-sidebar";
+import { announceSignOut } from "../../features/conversation/verified-key";
+import { SessionScoped } from "../../features/start/session-observer";
+import type { SignedInAccount } from "../../features/start/sign-in-flow";
+import {
+  createFakeAdapter,
+  createTestRuntime,
+  renderScreen,
+  stubMatchMedia,
+  TEST_ACCOUNT,
+} from "../../features/start/test-runtime.test-utils";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import NewConversationScreen from ".";
@@ -26,6 +38,12 @@ const AGENTS = {
   ],
 };
 const NEW_KEY = "agent:writer:app:direct:me-1-abc";
+
+/** Hands the query client to a test, to have the lists read again. */
+function ClientProbe({ into }: { into: { client: QueryClient | null } }) {
+  into.client = useQueryClient();
+  return null;
+}
 
 /** The transport, telling the test when a screen starts listening to an event. */
 function watched(transport: Transport, onSubscribe?: (event: string) => void): Transport {
@@ -172,6 +190,268 @@ describe("a new conversation", () => {
   it("sends a demo build to its sample rooms", async () => {
     renderAt("/chat/new", <NewConversationScreen />, {}, true);
     expect(await screen.findByText("sample room form")).toBeTruthy();
+  });
+});
+
+describe("a first message not sent yet", () => {
+  afterEach(() => {
+    cleanup();
+    // Another workspace drops the drafts these tests left.
+    act(() => useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-other", name: "Other" }));
+  });
+
+  const field = async () => (await screen.findByRole("textbox", { name: "Message" })) as HTMLTextAreaElement;
+  const write = async (value: string) => fireEvent.change(await field(), { target: { value } });
+
+  it("counts as unsent work and is there again after leaving for another screen", async () => {
+    const router = renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS });
+    await write("Draft a launch post");
+    expect(draftCount()).toBe(1);
+    await act(() => router.navigate("/chat"));
+    expect(screen.getByText("conversation open")).toBeTruthy();
+    expect(draftCount()).toBe(1);
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Draft a launch post");
+  });
+
+  it("is dropped by Cancel", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS });
+    await write("Never mind");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByText("conversation open");
+    expect(draftCount()).toBe(0);
+  });
+
+  it("still counts while it is being sent, and no longer once the conversation started", async () => {
+    let answer: (v: unknown) => void = () => {};
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => new Promise((resolve) => (answer = resolve)),
+    });
+    await write("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    expect(draftCount()).toBe(1);
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    await screen.findByText("conversation open");
+    expect(draftCount()).toBe(0);
+  });
+
+  it("cannot be sent again after leaving and coming back while it is being sent", async () => {
+    let answer: (v: unknown) => void = () => {};
+    let sends = 0;
+    const router = renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => {
+        sends++;
+        return new Promise((resolve) => (answer = resolve));
+      },
+    });
+    await write("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    await act(() => router.navigate("/chat"));
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Hi");
+    expect((await field()).readOnly).toBe(true);
+    expect((screen.getByRole("button", { name: "Sending…" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByRole("form"));
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    await screen.findByText("conversation open");
+    expect(sends).toBe(1);
+    expect(router.state.location.pathname).toBe(`/chat/${encodeURIComponent(NEW_KEY)}`);
+    expect(draftCount()).toBe(0);
+  });
+
+  it("leaves alone what was written after Cancel when the cancelled send answers", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const router = renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => new Promise((resolve) => (answer = resolve)),
+    });
+    await write("First");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByText("conversation open");
+    await act(() => router.navigate("/chat/new"));
+    await write("Second");
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Second");
+  });
+
+  it("comes back with the agent it was written for, or the first one if that agent is gone", async () => {
+    let agents = AGENTS.agents;
+    const probe: { client: QueryClient | null } = { client: null };
+    const form = (
+      <>
+        <ClientProbe into={probe} />
+        <NewConversationScreen />
+      </>
+    );
+    const router = renderAt("/chat/new", form, { "agents.list": () => ({ agents }) });
+    const relist = (next: typeof agents) => {
+      agents = next;
+      return act(async () => probe.client?.invalidateQueries());
+    };
+    const agent = async () => ((await screen.findByRole("combobox", { name: "Agent" })) as HTMLSelectElement).value;
+    const leaveAndReturn = async () => {
+      await act(() => router.navigate("/chat"));
+      await act(() => router.navigate("/chat/new"));
+    };
+    // The preset agent, never picked by hand: the message is still written for it.
+    await write("For the super agent");
+    await relist([{ id: "new-one", name: "New One" }, ...AGENTS.agents]);
+    await screen.findByRole("option", { name: "New One" });
+    expect(await agent()).toBe("super-agent");
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    await leaveAndReturn();
+    expect(await agent()).toBe("writer");
+    await relist(AGENTS.agents.slice(0, 1));
+    await vi.waitFor(async () => expect(await agent()).toBe("super-agent"));
+  });
+
+  it.each([
+    ["may have started", new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" }), "couldn't confirm"],
+    ["was refused", new RpcError({ code: "PERMISSION_DENIED", message: "no" }), "didn't start"],
+  ])("still says it %s after the person left before the answer and came back", async (_name, error, words) => {
+    let fail: (e: unknown) => void = () => {};
+    const router = renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => new Promise((_resolve, reject) => (fail = reject)),
+    });
+    await write("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    await act(() => router.navigate("/chat"));
+    await act(async () => fail(error));
+    await act(() => router.navigate("/chat/new"));
+    expect((await screen.findByRole("alert")).textContent).toContain(words);
+    expect((await field()).value).toBe("Hi");
+    // It goes with its message: an emptied form comes back clean.
+    await write("");
+    await act(() => router.navigate("/chat"));
+    await act(() => router.navigate("/chat/new"));
+    await field();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("still counts when the send failed or its outcome is unknown", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => {
+        throw new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" });
+      },
+    });
+    await write("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("alert");
+    expect(draftCount()).toBe(1);
+  });
+
+  it("is never shown under another workspace", async () => {
+    renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS });
+    await write("For Live only");
+    act(() => useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-other", name: "Other" }));
+    expect((await field()).value).toBe("");
+  });
+});
+
+describe("a first message under a signed-in account", () => {
+  const OTHER_WORKSPACE: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other Workspace" } };
+  beforeAll(stubMatchMedia);
+  afterEach(async () => {
+    cleanup();
+    await announceSignOut(TEST_ACCOUNT);
+    useSession.getState().setSession(null, null);
+  });
+
+  function setup(signedIn = true, send: FixtureHandler = () => ({})) {
+    const account = { status: "signed-in", account: TEST_ACCOUNT } as const;
+    const fake = createFakeAdapter({}, signedIn ? account : { status: "signed-out" });
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    const { runtime } = createTestRuntime({ demo: false });
+    runtime.transport = createFixtureTransport({ "agents.list": () => AGENTS, "chat.send": send });
+    const { router } = renderScreen(
+      runtime,
+      <SessionScoped>
+        <NewConversationScreen />
+      </SessionScoped>,
+      "/chat/new",
+      { adapter: fake.adapter },
+    );
+    const signIn = (a: SignedInAccount) => act(() => fake.setSession({ status: "signed-in", account: a }));
+    const end = () => act(() => fake.setSession({ status: "signed-out" }));
+    return { router, signIn, end };
+  }
+  const field = async () => (await screen.findByRole("textbox", { name: "Message" })) as HTMLTextAreaElement;
+  const agent = () => (screen.getByRole("combobox", { name: "Agent" }) as HTMLSelectElement).value;
+  const writeForWriter = async (value: string) => {
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(await field(), { target: { value } });
+  };
+
+  it("is hidden in another workspace and comes back with its own", async () => {
+    const { signIn } = setup();
+    await writeForWriter("For this workspace");
+    signIn(OTHER_WORKSPACE);
+    await vi.waitFor(() => expect(useSession.getState().workspace?.id).toBe("ws-other"));
+    expect((await field()).value).toBe("");
+    expect(agent()).toBe("super-agent");
+    signIn(TEST_ACCOUNT);
+    await vi.waitFor(async () => expect((await field()).value).toBe("For this workspace"));
+    expect(agent()).toBe("writer");
+  });
+
+  it("goes from the open form and the store when the account signs out on purpose", async () => {
+    setup();
+    await writeForWriter("Mine");
+    expect(draftCount(TEST_ACCOUNT)).toBe(1);
+    await act(() => announceSignOut(TEST_ACCOUNT));
+    expect((await field()).value).toBe("");
+    expect(agent()).toBe("super-agent");
+    expect(draftCount()).toBe(0);
+  });
+
+  it("is kept through an expired session for the same account", async () => {
+    const { router, signIn, end } = setup();
+    await writeForWriter("Before it expired");
+    end();
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(draftCount(TEST_ACCOUNT)).toBe(1);
+    signIn(TEST_ACCOUNT);
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Before it expired");
+    expect(agent()).toBe("writer");
+  });
+
+  it("is no longer a draft when the identity is verified while it is being sent", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const { router, signIn } = setup(false, () => new Promise((resolve) => (answer = resolve)));
+    await writeForWriter("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    signIn(TEST_ACCOUNT);
+    expect(draftCount(TEST_ACCOUNT)).toBe(1);
+    expect(screen.getByRole("button", { name: "Sending…" })).toBeTruthy();
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/chat/${encodeURIComponent(NEW_KEY)}`));
+    expect(draftCount()).toBe(0);
+  });
+
+  it("does not open its conversation in another workspace opened meanwhile", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const { router, signIn } = setup(true, () => new Promise((resolve) => (answer = resolve)));
+    await writeForWriter("Hi");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("button", { name: "Sending…" });
+    signIn(OTHER_WORKSPACE);
+    await vi.waitFor(() => expect(useSession.getState().workspace?.id).toBe("ws-other"));
+    const here = router.state.location.pathname;
+    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
+    expect(router.state.location.pathname).toBe(here);
+    expect(draftCount()).toBe(0);
   });
 });
 
