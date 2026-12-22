@@ -167,11 +167,14 @@ export const MessageItem = memo(function MessageItem({
   fallbackName,
   position,
   total,
+  found,
 }: {
   m: ChatMessage;
   /** Its place among all rows of the log, given while only some of them are mounted. */
   position?: number;
   total?: number;
+  /** It holds the match find in conversation is at. */
+  found?: boolean;
   /** The name this author goes by elsewhere in the conversation, for rows that carry none. */
   fallbackName?: string;
   /** Same author as the previous message moments ago: hide the avatar and author line. */
@@ -206,7 +209,7 @@ export const MessageItem = memo(function MessageItem({
     : "";
   const footer = [m.seenBy ? t("seenBy", { name: m.seenBy }) : "", m.edited ? t("edited") : ""].filter(Boolean).join(" · ");
   return (
-    <li className="msg" data-row={m.id} aria-posinset={position} aria-setsize={total}>
+    <li className="msg" data-row={m.id} aria-posinset={position} aria-setsize={total} aria-current={found || undefined}>
       {continued ? (
         <span style={{ width: compact ? 24 : 32, flex: "none" }} aria-hidden="true" />
       ) : (

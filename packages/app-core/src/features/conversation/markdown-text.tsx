@@ -872,6 +872,49 @@ export function spokenText(text: string): string {
     .trim();
 }
 
+/** What `Inline` shows for a text, without its marks: a link is its label, a file path its file's name. */
+function shownInline(s: string, depth = 0): string {
+  let out = "";
+  let rest = s;
+  while (rest) {
+    const m = depth < 4 ? INLINE.exec(rest) : null;
+    const plain = (m ? rest.slice(0, m.index) : rest).replace(BARE_FILE_PATH, (url) => {
+      const path = url.replace(TRAILING, "");
+      return isAgentFilePath(path) ? agentFileBaseName(path) + url.slice(path.length) : url;
+    });
+    if (!m) return out + (depth < 4 ? plain : plain.replace(LINK, (_, label: string, to: string) => label || refusedLabel(label, to)));
+    out += plain;
+    if (m[1]) out += m[2] ?? "";
+    else if (m[4] !== undefined) out += shownInline(safeHref(m[4]) ? m[3] || m[4] : refusedLabel(m[3] ?? "", m[4]), depth + 1);
+    else out += m[10] ?? shownInline(m[5] ?? m[6] ?? m[7] ?? m[8] ?? m[9] ?? "", depth + 1);
+    rest = rest.slice(m.index + m[0].length);
+  }
+  return out;
+}
+
+/** The text `MarkdownText` puts on screen, one string for each paragraph, heading, code block or table cell. */
+export function shownText(text: string): string[] {
+  const of = (blocks: Block[]): string[] =>
+    blocks.flatMap((b) => {
+      switch (b.t) {
+        case "p":
+        case "h":
+          return [shownInline(b.text)];
+        case "code":
+          return [b.text];
+        case "quote":
+          return of(b.blocks);
+        case "list":
+          return b.items.flatMap((item) => of(item.blocks));
+        case "table":
+          return [b.head, ...b.rows].flatMap((row) => b.head.map((_, i) => shownInline(row[i] ?? "")));
+        default:
+          return [];
+      }
+    });
+  return of(parseBlocks(withoutFileTokens(text)));
+}
+
 /** What the status line under a message says about its last file open. */
 type FileStatus = {
   kind: "opening" | "revealed" | "revealed-unmarked" | Exclude<FileOpenFailure, "sign-in">;

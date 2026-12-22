@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, NavLink, useParams, useSearchParams } from "react-router";
 import { ConversationView, useLocalConversation } from "../../features/conversation/conversation-view";
 import type { DemoPeer } from "../../features/conversation/demo-store";
+import { FindButton } from "../../features/conversation/find-in-conversation";
 import { LeaveGuard } from "../../features/conversation/leave-guard";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
@@ -182,6 +183,7 @@ export default function ThreadScreen() {
         <h1 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>{peer.name}</h1>
         <div className="small muted">{status}</div>
       </div>
+      <FindButton compact />
       <DemoBadge label={ts("demo")} title={ts("demoTitle")} />
     </div>
   );
