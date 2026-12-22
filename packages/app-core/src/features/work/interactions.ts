@@ -38,6 +38,8 @@ export interface InteractionCase {
   createdAt: Date | null;
   /** The answer given to a question, read from the case detail. */
   response: string;
+  /** The trace of the run that asked, as a bare UUID; empty when the server named none. */
+  traceId: string;
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -69,6 +71,7 @@ export function parseCase(raw: unknown): InteractionCase | null {
     canDecide: raw.canDecide === true,
     createdAt: date(raw.createdAt),
     response: str(raw.response),
+    traceId: str(raw.traceId),
   };
 }
 

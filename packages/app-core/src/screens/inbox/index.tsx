@@ -19,7 +19,7 @@ import { type InteractionCase, isCaseListNotServed } from "../../features/work/i
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, WorkDemoBadge } from "../../features/work/parts";
-import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
+import { openCaseId, reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useRuntime, useT } from "../../runtime";
@@ -99,7 +99,6 @@ export default function InboxScreen() {
   const selected = picked?.scope === scope ? picked.approval : null;
   const [pickedCase, setPickedCase] = useState<{ scope: WorkScope; kase: InteractionCase } | null>(null);
   const selectedCase = pickedCase?.scope === scope ? pickedCase.kase : null;
-  const closeCase = useCallback(() => setPickedCase(null), []);
 
   // A review opens only on a list read that finished after it was asked for. A cached list,
   // such as the one a Tasks board link arrives with, may still hold a request decided in the
@@ -236,6 +235,42 @@ export default function InboxScreen() {
     setPicked(null);
     setParam("review", null);
   }, [setParam]);
+  // An open request is noted on this history entry, not in the address, so following its trace
+  // and going Back returns to it. The entry is replaced: opening a request adds no Back step.
+  const noteCase = (id?: string) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (!owned) next.delete("from");
+        next.delete("review");
+        return next;
+      },
+      { replace: true, state: signedIn ? { ...reviewLinkState(scope), ...(id ? { openCase: id } : {}) } : location.state },
+    );
+  const openCase = (kase: InteractionCase) => {
+    setPickedCase({ scope, kase });
+    noteCase(kase.id);
+  };
+  const closeCase = () => {
+    setPickedCase(null);
+    noteCase();
+  };
+  // Only on arrival, only a request in this session's list, and only while this entry still names
+  // it: once the person moved to another tab or a review, a late list opens nothing over it. A
+  // cached list may still hold a request decided meanwhile; its own read then says so.
+  const arrivedCase = useRef(openCaseId(location.state));
+  useEffect(() => {
+    const id = arrivedCase.current;
+    if (id === undefined) return;
+    if (openCaseId(location.state) !== id) {
+      arrivedCase.current = undefined;
+      return;
+    }
+    if (!signedIn || !cases.isSuccess) return;
+    arrivedCase.current = undefined;
+    const kase = owned ? actionableCases.find((c) => c.id === id) : undefined;
+    if (kase) setPickedCase({ scope, kase });
+  }, [signedIn, owned, scope, location.state, cases.isSuccess, actionableCases]);
   const openReview = (id: string) => {
     // Clicking again while that review waits adds no history entry, so one Back leaves it;
     // after the wait ran out, it tries again.
@@ -378,7 +413,7 @@ export default function InboxScreen() {
               ) : (
                 actionable.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
-              {casesServed && <CaseSection cases={cases} items={actionableCases} onOpen={(kase) => setPickedCase({ scope, kase })} />}
+              {casesServed && <CaseSection cases={cases} items={actionableCases} onOpen={openCase} />}
               {tasksLoading ? (
                 <Skeleton lines={2} />
               ) : tasksFailed ? (
