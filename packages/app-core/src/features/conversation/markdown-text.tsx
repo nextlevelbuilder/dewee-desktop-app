@@ -61,26 +61,26 @@ interface ListItem {
 }
 
 /** Only the prefix: the closing # run comes off in code (`headingText`), so matching stays linear. */
-const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
+export const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
 const BULLET = /^(\s*)([-*+])(\s+)([\s\S]*)$/;
 const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)([\s\S]*)$/;
-const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+export const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 /** One cell of a table's delimiter row, already trimmed: `---`, `:--`, `--:` or `:-:`. */
 const SEP_CELL = /^:?-+:?$/;
-const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
-const QUOTE = /^\s*>/;
+export const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
+export const QUOTE = /^\s*>/;
 /** A language name is only ever shown as a label, and only when it looks like one. */
 const LANG = /^[\w#+.-]{1,24}$/;
 /** Quotes and lists inside quotes and lists: deeper than this is shown as plain text. */
 const MAX_DEPTH = 6;
 
-interface Fence {
+export interface Fence {
   char: string;
   len: number;
   lang: string;
 }
 
-function fenceStart(line: string): Fence | null {
+export function fenceStart(line: string): Fence | null {
   const m = /^\s*(`{3,}|~{3,})([\s\S]*)$/.exec(line);
   if (!m) return null;
   const run = m[1] ?? "";
@@ -92,7 +92,7 @@ function fenceStart(line: string): Fence | null {
 }
 
 /** Only a bare fence of the same character, at least as long, closes a block. */
-function closesFence(line: string, f: Fence): boolean {
+export function closesFence(line: string, f: Fence): boolean {
   const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
   return !!m && (m[1] ?? "")[0] === f.char && (m[1] ?? "").length >= f.len;
 }
@@ -124,7 +124,7 @@ function dedent(line: string, cols: number): string {
   return line.slice(i);
 }
 
-interface Marker {
+export interface Marker {
   ordered: boolean;
   indent: number;
   /** Column where the item's text starts; continuation lines are dedented to it. */
@@ -142,7 +142,7 @@ interface RawItem {
   least: number;
 }
 
-function marker(line: string): Marker | null {
+export function marker(line: string): Marker | null {
   const b = BULLET.exec(line);
   if (b) {
     const indent = indentOf(b[1] ?? "");
@@ -520,8 +520,9 @@ const LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 // backslash stays. A relative path whose only backslashes come before a mark (logs\*.log)
 // still loses them. A link target ends at whitespace, "[" or the ")" that closes it, and may
 // hold one level of balanced parentheses (https://en.wikipedia.org/wiki/Rust_(lang)), so
-// matching stays linear.
-const INLINE =
+// matching stays linear. The composer's format commands (composer-format.ts) read spans with this
+// same pattern, by group number, so what they write is what is shown.
+export const INLINE =
   /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)|\*\*(?![\s*])((?:\\.|[^*\n\\]|\*(?!\*))+)(?<!\s)\*\*|(?<![\p{L}\p{M}\p{N}_])__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<![\p{L}\p{M}\p{N}_])_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/u;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {

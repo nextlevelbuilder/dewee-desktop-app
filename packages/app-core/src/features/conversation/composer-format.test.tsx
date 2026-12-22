@@ -1,0 +1,195 @@
+// @vitest-environment jsdom
+import { cleanup } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { createTestRuntime, renderScreen } from "../start/test-runtime.test-utils";
+import { activeFormats, type Format, formatEdit } from "./composer-format";
+import { MarkdownText } from "./markdown-text";
+
+afterEach(cleanup);
+
+/** Text with its selection written in: `a [[b]] c`, or `a ‸b` for a bare caret. */
+function read(marked: string) {
+  const caret = marked.indexOf("‸");
+  if (caret >= 0) return { value: marked.replace("‸", ""), start: caret, end: caret };
+  const start = marked.indexOf("[[");
+  const end = marked.indexOf("]]") - 2;
+  return { value: marked.replace("[[", "").replace("]]", ""), start, end };
+}
+
+function apply(marked: string, format: Format): string | null {
+  const { value, start, end } = read(marked);
+  const e = formatEdit(value, start, end, format);
+  if (!e) return null;
+  const next = value.slice(0, e.from) + e.text + value.slice(e.to);
+  if (e.start === e.end) return `${next.slice(0, e.start)}‸${next.slice(e.start)}`;
+  return `${next.slice(0, e.start)}[[${next.slice(e.start, e.end)}]]${next.slice(e.end)}`;
+}
+
+function html(text: string) {
+  cleanup();
+  const { container } = renderScreen(createTestRuntime({ demo: false }).runtime, <MarkdownText text={text} names={[]} />, "/");
+  return container;
+}
+
+describe("inline formats", () => {
+  it.each<[string, Format, string]>([
+    ["say [[hello]] now", "bold", "say **[[hello]]** now"],
+    ["say [[hello]] now", "italic", "say *[[hello]]* now"],
+    ["say [[hello]] now", "strike", "say ~~[[hello]]~~ now"],
+    ["say [[hello]] now", "code", "say `[[hello]]` now"],
+    ["chào [[thế giới]] nhé", "bold", "chào **[[thế giới]]** nhé"],
+    // Spaces at the ends stay outside, where the renderer needs them.
+    ["say[[ hello ]]now", "bold", "say **[[hello]]** now"],
+    // Marks that would run together use the other form.
+    ["[[**hello**]]", "italic", "_[[**hello**]]_"],
+    ["[[*hello*]]", "bold", "__[[*hello*]]__"],
+    ["[[2 * 3]]", "italic", "_[[2 * 3]]_"],
+    ["[[a`b]]", "code", "``[[a`b]]``"],
+    // Bold inside the selection is taken in, not doubled.
+    ["[[a **b** c]]", "bold", "**[[a b c]]**"],
+    // Half of another format is never cut.
+    ["a [[b *c]] d* e", "bold", "a __[[b *c d*]]__ e"],
+    ["see [[`x]]y`", "bold", "see **[[`xy`]]**"],
+  ])("%s, %s", (from, format, to) => {
+    expect(apply(from, format)).toBe(to);
+    // And the same command again takes it off.
+    expect(apply(to, format)).not.toBeNull();
+    const { value, start, end } = read(to);
+    expect(activeFormats(value, start, end).has(format)).toBe(true);
+    const back = read(apply(to, format) as string).value;
+    expect(activeFormats(back, 0, back.length).has(format)).toBe(false);
+  });
+
+  it("takes a format off from its text, its marks or a part of it", () => {
+    expect(apply("**[[hello]]**", "bold")).toBe("[[hello]]");
+    expect(apply("[[**hello**]]", "bold")).toBe("[[hello]]");
+    expect(apply("__[[hello]]__", "bold")).toBe("[[hello]]");
+    expect(apply("**one [[two]]**", "bold")).toBe("one [[two]]");
+    expect(apply("**bold *[[both]]* on**", "italic")).toBe("**bold [[both]] on**");
+  });
+
+  it("formats each line by itself, after its list, quote and heading marks, as one edit", () => {
+    const made = apply("[[one\n\n- two\n> three\n- [ ] four\n# five]]", "bold");
+    expect(made).toBe("**[[one**\n\n- **two**\n> **three**\n- [ ] **four**\n# **five]]**");
+    expect(apply(made as string, "bold")).toBe("[[one\n\n- two\n> three\n- [ ] four\n# five]]");
+  });
+
+  it("opens an empty pair at a caret, closes it again, and steps out of finished text", () => {
+    expect(apply("‸", "bold")).toBe("**‸**");
+    expect(apply("**‸**", "bold")).toBe("‸");
+    expect(apply("**‸**", "italic")).toBe("**_‸_**");
+    expect(apply("~~‸~~", "strike")).toBe("‸");
+    expect(apply("hello ‸", "code")).toBe("hello `‸`");
+    expect(apply("**hello‸**", "bold")).toBe("**hello**‸");
+    expect(apply("**hel‸lo**", "bold")).toBe("hel‸lo");
+  });
+
+  it("formats the word a caret is inside, Vietnamese letters included", () => {
+    expect(apply("xin ch‸ào bạn", "bold")).toBe("xin **ch‸ào** bạn");
+    expect(apply("xin đ\u01b0\u01a1\u0323‸c", "italic")).toBe("xin *đ\u01b0\u01a1\u0323‸c*");
+  });
+
+  it("refuses what would show as stray marks", () => {
+    expect(apply("```\n[[code]]\n```", "bold")).toBeNull();
+    expect(apply("```\nco‸de\n```", "bold")).toBeNull();
+    expect(apply("`co‸ de`", "bold")).toBeNull();
+    expect(apply("[[   ]]", "bold")).toBeNull();
+    expect(apply("[[one\ntwo]]", "link")).toBeNull();
+    expect(apply("[[a [b] c]]", "link")).toBeNull();
+  });
+});
+
+describe("links", () => {
+  it("asks for the part that is missing", () => {
+    expect(apply("see [[the docs]] now", "link")).toBe("see [the docs](‸) now");
+    expect(apply("see [[https://dewee.sh/a_(b)]]", "link")).toBe("see [‸](https://dewee.sh/a_(b))");
+    expect(apply("see ‸", "link")).toBe("see [‸]()");
+    // Not an address the renderer opens: it is a label.
+    expect(apply("[[javascript:alert(1)]]", "link")).toBe("[javascript:alert(1)](‸)");
+  });
+
+  it("leaves the label, or the address of a link without one", () => {
+    expect(apply("[the [[docs]]](https://a.b)", "link")).toBe("the [[docs]]");
+    expect(apply("[the docs](‸)", "link")).toBe("the docs‸");
+    expect(apply("[‸](https://a.b)", "link")).toBe("[[https://a.b]]");
+    expect(apply("[[[](https://a.b)]]", "link")).toBe("[[https://a.b]]");
+  });
+});
+
+describe("line formats", () => {
+  it.each<[string, Format, string]>([
+    ["[[one\ntwo]]", "bullets", "[[- one\n- two]]"],
+    ["[[one\n\ntwo]]", "numbers", "[[1. one\n\n2. two]]"],
+    ["[[one\n\ntwo]]", "quote", "[[> one\n>\n> two]]"],
+    ["on‸e", "quote", "> on‸e"],
+    ["‸", "bullets", "- ‸"],
+    ["> on‸e", "bullets", "> - on‸e"],
+    ["on‸e", "codeblock", "```\non‸e\n```"],
+    ["[[one\ntwo]]", "codeblock", "```\n[[one\ntwo]]\n```"],
+    ["[[one\ntwo]]", "code", "```\n[[one\ntwo]]\n```"],
+    ["[[a ``` b]]", "codeblock", "````\n[[a ``` b]]\n````"],
+  ])("%j, %s, and back", (from, format, to) => {
+    expect(apply(from, format)).toBe(to);
+    const { value, start, end } = read(to);
+    expect(activeFormats(value, start, end).has(format === "code" ? "codeblock" : format)).toBe(true);
+    const back = apply(to, format) as string;
+    expect(read(back).value).toBe(read(from).value);
+  });
+
+  it("swaps one list for the other, counting each level", () => {
+    expect(apply("[[- a\n  - b\n  - c\n- d\n  - e]]", "numbers")).toBe("[[1. a\n  1. b\n  2. c\n2. d\n  1. e]]");
+    expect(apply("[[1. a\n2. b]]", "bullets")).toBe("[[- a\n- b]]");
+  });
+
+  it("leaves a line the selection only reaches the start of", () => {
+    expect(apply("[[one\n]]two", "bullets")).toBe("[[- one]]\ntwo");
+  });
+
+  it("refuses to cut a code block, or to mark up its lines", () => {
+    expect(apply("[[a\n```\nb]]\n```", "quote")).toBeNull();
+    expect(apply("[[a\n```\nb]]\n```", "codeblock")).toBeNull();
+    expect(apply("```\n[[b]]\n```", "bullets")).toBeNull();
+  });
+});
+
+describe("what the commands write", () => {
+  it.each<[Format, string]>([
+    ["bold", "strong"],
+    ["italic", "em"],
+    ["strike", "s"],
+    ["code", "code"],
+    ["quote", "blockquote"],
+    ["bullets", "ul > li"],
+    ["numbers", "ol > li"],
+    ["codeblock", "pre > code"],
+  ])("%s shows as %s in a message", (format, selector) => {
+    const { value } = read(apply("[[xin chào]]", format) as string);
+    const shown = html(value).querySelector(selector);
+    expect(shown?.textContent?.trim()).toBe("xin chào");
+  });
+
+  it("a link shows as one once it has its address", () => {
+    const { value, start } = read(apply("[[the docs]]", "link") as string);
+    const link = html(`${value.slice(0, start)}https://dewee.sh${value.slice(start)}`).querySelector("a");
+    expect(link?.textContent).toBe("the docs");
+    expect(link?.getAttribute("href")).toBe("https://dewee.sh/");
+  });
+
+  it("never loses or adds words, whatever is selected", () => {
+    const text = "a **b *c* d** `e` ~~f~~ [g](https://h.i) _j_\n- k **l**\n> m\n\n1. n o";
+    const words = (s: string) => html(s).textContent?.replace(/\s+/g, "");
+    const plain = words(text);
+    for (let a = 0; a < text.length; a++) {
+      for (let b = a; b <= text.length; b += 7) {
+        for (const format of ["bold", "italic", "strike"] as const) {
+          const e = formatEdit(text, a, b, format);
+          if (!e || a === b) continue;
+          const next = text.slice(0, e.from) + e.text + text.slice(e.to);
+          if (next.replace(/[*_~]/g, "") !== text.replace(/[*_~]/g, "")) throw new Error(`${format} ${a}-${b}: ${next}`);
+          // Rendering every case is slow; a sample shows no mark is left standing.
+          if ((a * 31 + b) % 23 === 0) expect(words(next), `${format} ${a}-${b}: ${next}`).toBe(plain);
+        }
+      }
+    }
+  });
+});

@@ -3,10 +3,13 @@ import { formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
 import { carriesFiles } from "../../shell/file-drop-guard";
+import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
+import { applyEdit, type Format, formatEdit } from "./composer-format";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
+import { FormatToolbar } from "./format-toolbar";
 import { PREVIEW_PART } from "./local-image-previews";
 import { convMessages } from "./messages";
 import { useConversationScope } from "./scope";
@@ -194,12 +197,21 @@ function announcements(
 }
 
 /**
+ * True while an input method (Vietnamese Telex or VNI) is still building a word. WebKit ends
+ * the word before the key that ended it arrives, and marks that key only with code 229.
+ */
+const isComposingKey = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229;
+
+/**
  * Message composer. Enter sends, Shift+Enter adds a line, and IME composition (Vietnamese
  * Telex/VNI) is never interrupted. While an agent answers, Send becomes Stop.
  *
  * Where the server offers attachments (`attachments` live), files are added with Attach,
  * by pasting or by dropping them on the composer, and upload at once. A message with files
  * goes only once every file is uploaded and it has words: the server takes no file alone.
+ *
+ * Format commands (`composer-format.ts`) come from their shortcuts, or from a toolbar that
+ * stays closed until asked for, so a narrow composer keeps its room for text.
  */
 export function Composer({
   draftKey: localKey,
@@ -222,7 +234,7 @@ export function Composer({
   agents?: ComposerItem[];
   apps?: ComposerItem[];
   onOpenApp?(id: string): void;
-  /** DM style: text field and send button only. */
+  /** DM style: a one-line text field, formatting and Send; no agents, mini-apps or files. */
   minimal?: boolean;
 }) {
   const t = useT(convMessages);
@@ -242,7 +254,7 @@ export function Composer({
   // Visible hint and tooltip with this platform's key labels; screen readers get key names in words.
   const newLine = t("shiftEnter", { key: formatShortcut("Shift+Enter") });
   const spokenHint = `${t("enterToSend", { key: spokenShortcut("Enter") })}. ${t("shiftEnter", { key: spokenShortcut("Shift+Enter") })}`;
-  const { transport } = useRuntime();
+  const { transport, platform } = useRuntime();
   // Files only where the server offers them; a refused upload has the map read again.
   const attachOn = useAvailability("attachments") === "live" && !minimal;
   const files = useAttachments(transport, scopedKey);
@@ -336,6 +348,26 @@ export function Composer({
       el?.setSelectionRange(caret, caret);
     });
   };
+  const barId = useId();
+  const [formatting, setFormatting] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const composing = useRef(false);
+  /** A format asked for in the middle of a word the input method is building: it goes after it. */
+  const afterWord = useRef<Format | null>(null);
+  const format = (kind: Format) => {
+    const el = area.current;
+    if (!el) return;
+    if (composing.current) {
+      // Leaving the field has the input method finish the word as it stands.
+      afterWord.current = kind;
+      el.blur();
+      return;
+    }
+    const edit = formatEdit(el.value, el.selectionStart, el.selectionEnd, kind);
+    if (edit) applyEdit(el, edit);
+    else el.focus();
+    setRefused(!edit);
+  };
   const closeMenu = () => {
     setMenu(null);
     area.current?.focus();
@@ -375,32 +407,73 @@ export function Composer({
         <div className="small" role="alert" style={{ color: "var(--danger)", display: files.tooMany ? undefined : "none" }}>
           {files.tooMany ? t("tooManyFiles") : ""}
         </div>
-        <label>
-          <span className="sr">{t("messageLabel")}</span>
-          <textarea
-            ref={area}
-            className="grow"
-            rows={minimal ? 1 : 2}
-            value={text}
-            placeholder={placeholder}
-            aria-describedby={hintId}
-            onChange={(e) => setText(e.target.value)}
-            onPaste={(e) => {
-              const pasted = [...e.clipboardData.files];
-              // Text with a picture of itself (a spreadsheet or document copy) pastes as text.
-              if (!attachOn || !pasted.length || [...e.clipboardData.types].includes("text/plain")) return;
-              e.preventDefault();
-              files.add(pasted);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+        <div className="row cv-write">
+          <label className="grow">
+            <span className="sr">{t("messageLabel")}</span>
+            <textarea
+              ref={area}
+              className="grow"
+              rows={minimal ? 1 : 2}
+              value={text}
+              placeholder={placeholder}
+              aria-describedby={hintId}
+              onChange={(e) => {
+                setText(e.target.value);
+                setRefused(false);
+              }}
+              onCompositionStart={() => {
+                composing.current = true;
+              }}
+              onCompositionEnd={() => {
+                composing.current = false;
+                const kind = afterWord.current;
+                afterWord.current = null;
+                // Once the browser has put the finished word in the field.
+                if (kind) setTimeout(() => format(kind));
+              }}
+              onPaste={(e) => {
+                const pasted = [...e.clipboardData.files];
+                // Text with a picture of itself (a spreadsheet or document copy) pastes as text.
+                if (!attachOn || !pasted.length || [...e.clipboardData.types].includes("text/plain")) return;
                 e.preventDefault();
-                submit();
-              }
-            }}
-            style={{ width: "100%", border: 0, outline: 0, background: "transparent", color: "inherit", font: "inherit" }}
-          />
-        </label>
+                files.add(pasted);
+              }}
+              onKeyDown={(e) => {
+                if (isComposingKey(e)) return;
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  submit();
+                  return;
+                }
+                for (const [kind, binding] of Object.entries(COMPOSER_SHORTCUTS)) {
+                  if (!bindingMatches(e.nativeEvent, binding, platform)) continue;
+                  e.preventDefault();
+                  // A held key formats once, not on and off again.
+                  if (!e.repeat) format(kind as keyof typeof COMPOSER_SHORTCUTS);
+                  return;
+                }
+              }}
+              style={{ width: "100%", border: 0, outline: 0, background: "transparent", color: "inherit", font: "inherit" }}
+            />
+          </label>
+          <button
+            type="button"
+            className="chip chip-n cv-format-toggle"
+            aria-label={t("formatBar")}
+            title={t("formatBar")}
+            aria-expanded={formatting}
+            aria-controls={formatting ? barId : undefined}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setFormatting(!formatting)}
+          >
+            Aa
+          </button>
+        </div>
+        {/* Always present, so a screen reader hears the words arrive. */}
+        <div role="status" className="small muted cv-format-note">
+          {refused ? t("formatRefused") : ""}
+        </div>
+        {formatting && <FormatToolbar id={barId} area={area} onFormat={format} />}
         {menu === "agent" && (
           <Menu
             id={menuId}

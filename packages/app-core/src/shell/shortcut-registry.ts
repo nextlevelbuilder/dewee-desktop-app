@@ -26,6 +26,11 @@ export interface ShortcutBinding {
   hosts?: readonly ShortcutHost[];
   /** Not while the user types in a text field (single-key shortcuts such as "?"). */
   skipWhileTyping?: boolean;
+  /**
+   * Not while Shift is held. Shift is otherwise ignored unless the keys name it, so "Mod+B"
+   * would also take the browser's Mod+Shift+B.
+   */
+  exactShift?: true;
   /** Not when an earlier listener already handled the key (`defaultPrevented`). */
   yieldToHandled?: boolean;
 }
@@ -240,10 +245,11 @@ const within = <T>(list: readonly T[] | undefined, all: readonly T[]) => all.fil
  * on its own ("Mod+Shift+R", "Alt+Shift+I"); `RESERVED_SHORTCUTS` does so for every
  * shifted key in the sources it cites. The reverse is still a conflict, because our
  * listener ignores an unnamed Shift and would take the reserved key.
- * A reserved key marked `whileTyping` does not conflict with a `skipWhileTyping` binding.
+ * A reserved key marked `whileTyping` does not conflict with a `skipWhileTyping` binding, nor
+ * a binding with `exactShift` with the same key that names Shift.
  */
 export function findShortcutConflicts(
-  bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner" | "hosts" | "skipWhileTyping">>>,
+  bindings: Readonly<Record<string, Pick<ShortcutBinding, "keys" | "owner" | "hosts" | "skipWhileTyping" | "exactShift">>>,
   reserved: readonly ReservedShortcut[] = RESERVED_SHORTCUTS,
 ): ShortcutConflict[] {
   const shifted = (keys: string) => parseShortcut(keys).modifiers.has("shift");
@@ -252,6 +258,7 @@ export function findShortcutConflicts(
     keys: b.keys,
     reserved: false,
     typing: b.skipWhileTyping === true,
+    unshifted: b.exactShift === true,
     hosts: within(b.hosts, HOSTS),
     platforms: PLATFORMS,
   }));
@@ -260,6 +267,7 @@ export function findShortcutConflicts(
     keys: r.keys,
     reserved: true,
     typing: r.whileTyping === true,
+    unshifted: false,
     hosts: within(r.hosts, HOSTS),
     platforms: within(r.platforms, PLATFORMS),
   }));
@@ -267,6 +275,7 @@ export function findShortcutConflicts(
   named.forEach((x, i) => {
     for (const y of [...named.slice(i + 1), ...fixed]) {
       if (y.reserved && shifted(x.keys) && !shifted(y.keys)) continue;
+      if ((x.unshifted && shifted(y.keys)) || (y.unshifted && shifted(x.keys))) continue;
       // A key taken only inside text fields is free for a binding that stands aside there.
       if (y.reserved && y.typing && x.typing) continue;
       const host = x.hosts.find((h) => y.hosts.includes(h));
@@ -306,9 +315,30 @@ export const GLOBAL_SHORTCUTS = defineShortcuts({
   // keeps every other shortcut off its keys.
   stop: { keys: STOP_SHORTCUT, label: "scStop", owner: "shell/device-control.tsx" },
 });
-/** True when a key event should run this binding on this host, applying its host, typing and handled-key guards. */
+
+/**
+ * The message composer's format keys. They act only while its text field has focus (the
+ * composer listens on the field), yet are checked here, with the global shortcuts, because
+ * those and the browser's own keys still fire there. Inline code is not on Mod+E, which
+ * browsers keep for search, and code blocks have no key: Mod+Alt+C opens developer tools
+ * on macOS and is AltGr+C on Windows.
+ */
+export const COMPOSER_SHORTCUTS = {
+  bold: { keys: "Mod+B", label: "scBold", owner: "features/conversation/composer.tsx", exactShift: true },
+  italic: { keys: "Mod+I", label: "scItalic", owner: "features/conversation/composer.tsx", exactShift: true },
+  strike: { keys: "Mod+Shift+X", label: "scStrike", owner: "features/conversation/composer.tsx" },
+  code: { keys: "Mod+Shift+E", label: "scCode", owner: "features/conversation/composer.tsx" },
+  link: { keys: "Mod+Shift+L", label: "scLink", owner: "features/conversation/composer.tsx" },
+  numbers: { keys: "Mod+Shift+7", label: "scNumbers", owner: "features/conversation/composer.tsx" },
+  bullets: { keys: "Mod+Shift+8", label: "scBullets", owner: "features/conversation/composer.tsx" },
+  quote: { keys: "Mod+Shift+9", label: "scQuote", owner: "features/conversation/composer.tsx" },
+} as const satisfies Record<string, ShortcutBinding>;
+defineShortcuts({ ...GLOBAL_SHORTCUTS, ...COMPOSER_SHORTCUTS });
+
+/** True when a key event should run this binding on this host, applying its host, Shift, typing and handled-key guards. */
 export function bindingMatches(event: KeyboardEvent, binding: ShortcutBinding, host: ShortcutHost): boolean {
   if (binding.hosts && !binding.hosts.includes(host)) return false;
+  if (binding.exactShift && event.shiftKey) return false;
   if (binding.yieldToHandled && event.defaultPrevented) return false;
   if (binding.skipWhileTyping && isTypingTarget(event.target)) return false;
   return matchesShortcut(event, binding.keys);

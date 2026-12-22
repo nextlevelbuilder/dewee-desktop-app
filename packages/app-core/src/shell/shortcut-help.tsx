@@ -2,7 +2,7 @@ import { Button, Dialog, detectShortcutPlatform, formatShortcut, Kbd, type Short
 import { useId } from "react";
 import { type Platform, useAvailability, useRuntime, useT } from "../runtime";
 import { shellMessages } from "./messages";
-import { APP_MENU_SHORTCUTS, GLOBAL_SHORTCUTS } from "./shortcut-registry";
+import { APP_MENU_SHORTCUTS, COMPOSER_SHORTCUTS, GLOBAL_SHORTCUTS } from "./shortcut-registry";
 
 export { isTypingTarget } from "./shortcut-registry";
 
@@ -55,6 +55,7 @@ export function shortcutGroups({ host, platform, search }: ShortcutContext): Sho
       rows: [
         { keys: ["Enter"], label: "scSend" },
         { keys: ["Shift+Enter"], label: "scNewLine" },
+        ...Object.values(COMPOSER_SHORTCUTS).map((b) => ({ keys: [b.keys], label: b.label })),
       ],
     },
   ];

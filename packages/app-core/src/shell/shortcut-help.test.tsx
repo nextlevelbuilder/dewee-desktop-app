@@ -39,6 +39,8 @@ describe("shortcut help", () => {
     expect(keysFor(dialog, "Choose the highlighted item")).toEqual(["Enter"]);
     expect(keysFor(dialog, "Send a message")).toEqual(["Enter"]);
     expect(keysFor(dialog, "Start a new line in a message")).toEqual(["Shift+Enter"]);
+    expect(keysFor(dialog, "Bold")).toEqual(["Ctrl+B"]);
+    expect(keysFor(dialog, "Quote")).toEqual(["Ctrl+Shift+9"]);
     expect(keysFor(dialog, "Open a mini-app result in the side panel")).toEqual(["Ctrl+Enter"]);
     expect(dialog.textContent).not.toMatch(/[⌘⇧⌃⌥]/);
   });
