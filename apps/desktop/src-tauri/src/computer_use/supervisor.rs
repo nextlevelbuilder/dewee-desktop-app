@@ -177,6 +177,7 @@ enum Input {
     },
     Switch {
         epoch: u64,
+        read: u64,
         result: Result<bool, GatewayFailure>,
     },
     Enrolled {
@@ -292,6 +293,10 @@ struct Actor {
     /// `Off`: a read started before that may still say `On`, and must not start the broker
     /// again.
     epoch: u64,
+    /// Switch reads started, and the newest that answered. Reads can overlap, and an older one
+    /// that answers last must not undo a newer answer.
+    reads: u64,
+    newest_read: u64,
     server_on: Option<bool>,
     broker: Option<Broker>,
     runs: u64,
@@ -318,6 +323,8 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         session: None,
         switch_failures: 0,
         epoch: 0,
+        reads: 0,
+        newest_read: 0,
         server_on: None,
         broker: None,
         runs: 0,
@@ -409,8 +416,13 @@ impl Actor {
                     self.restart_pending = false;
                 }
             }
-            Input::Switch { epoch, result } => {
-                if epoch == self.epoch {
+            Input::Switch {
+                epoch,
+                read,
+                result,
+            } => {
+                if epoch == self.epoch && read > self.newest_read {
+                    self.newest_read = read;
                     match result {
                         // A read that answers again starts the broker again if the switch
                         // is on; nobody has to do anything.
@@ -553,10 +565,15 @@ impl Actor {
         else {
             return;
         };
-        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        self.reads += 1;
+        let (tx, epoch, read) = (self.tx.clone(), self.epoch, self.reads);
         tokio::spawn(async move {
             let result = gateway.server_switch(workspace).await;
-            let _ = tx.send(Input::Switch { epoch, result });
+            let _ = tx.send(Input::Switch {
+                epoch,
+                read,
+                result,
+            });
         });
     }
 
