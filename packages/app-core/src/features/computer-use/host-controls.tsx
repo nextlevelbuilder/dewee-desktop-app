@@ -1,6 +1,6 @@
 import { type Catalog, formatTime, type Vars } from "@dewee/core";
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
@@ -104,13 +104,18 @@ const STATE_KEY = { running: "stateRunning", paused: "statePaused", stopped: "st
 const STATE_TONE = { running: "ok", paused: "warn", stopped: "neutral" } as const;
 
 /**
- * The stop bar: shown on every screen while the broker runs, with Stop and its shortcut.
- * Stop is a local call to the host, which tells the broker's stop lane; it never waits on the
- * network. Resume shows once stopped or paused.
+ * The stop bar: shown on every screen while the person has opted in and the broker runs,
+ * with Stop and its shortcut. Stop is a local call to the host, which tells the broker's stop
+ * lane; it never waits on the network. Resume shows once stopped or paused.
+ *
+ * A stopped device keeps its stop across launches, so stopped shows as one compact line with
+ * Resume (nothing can run, so it needs no full bar); the person can open the details. Running
+ * and paused always show the full bar, so Stop is never hidden while something can run.
  */
 export function ComputerUseBar({ host }: { host: ComputerUseHost }) {
   const view = useComputerUseView(host);
-  if (view.status !== "running") return null;
+  // The host only runs after the opt-in; checked here too so the bar can never show without it.
+  if (view.status !== "running" || !view.optIn) return null;
   return <ComputerUseBarBody host={host} view={view} />;
 }
 
@@ -121,6 +126,17 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
   useLaneStopShortcut(stop);
   const bar = useRef<HTMLElement>(null);
   useReservedSpace(bar);
+  const detailsId = useId();
+  // Opened details close again whenever the device leaves the stopped state.
+  const [open, setOpen] = useState(false);
+  const [wasStopped, setWasStopped] = useState(view.stopped);
+  if (wasStopped !== view.stopped) {
+    setWasStopped(view.stopped);
+    setOpen(false);
+  }
+  // Only a stopped device collapses: nothing can run, and Resume stays in the line.
+  const collapsible = view.stopped && !view.grantFailed;
+  const compact = collapsible && !open;
   const global = GLOBAL_STOP_KEYS[view.platform];
   const state = view.stopped ? "stopped" : view.paused ? "paused" : "running";
   const grant = view.activeGrant;
@@ -140,16 +156,17 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
               ? t("relayOffline")
               : t("barReady");
   return (
-    <section ref={bar} className="cu-statusbar cu-host-bar" aria-label={t("barLabel")}>
+    <section ref={bar} className={`cu-statusbar cu-host-bar${compact ? " cu-host-bar-compact" : ""}`} aria-label={t("barLabel")}>
       <span className="col" style={{ gap: 2, flex: "1 1 220px", minWidth: 0 }}>
-        <span className="row" style={{ gap: 6 }}>
-          <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
-          <span className="small">{t("barLabel")}</span>
+        {/* One status region in every layout, holding the state, so each change is announced. */}
+        <span className="col" style={{ gap: 2 }} role="status">
+          <span className="row" style={{ gap: 6 }}>
+            <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
+            <span className="small">{t("barLabel")}</span>
+          </span>
+          <span className={compact ? "sr" : "s13"}>{detail}</span>
         </span>
-        <span className="s13" role="status">
-          {detail}
-        </span>
-        <span className="small">
+        <span id={detailsId} className="small" hidden={compact}>
           <span aria-hidden="true">{t("stopAnywhere", { keys: global.keys })}</span>
           <span className="sr">{t("stopAnywhere", { keys: global.spoken })}</span>
         </span>
@@ -175,6 +192,12 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             </span>
             <span className="sr">{t("stopInApp", { keys: spokenShortcut(STOP_SHORTCUT) })}</span>
           </button>
+        )}
+        {/* One button that stays put and keeps focus; only the details below it toggle. */}
+        {collapsible && (
+          <Button small onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={detailsId}>
+            {t(open ? "barHide" : "barDetails")}
+          </Button>
         )}
       </span>
       {/* Below Stop, so Stop keeps its place. */}

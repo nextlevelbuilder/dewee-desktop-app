@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { useDemoRooms } from "../../features/conversation/demo-store";
+import { useNewConversationLink } from "../../features/conversation/new-conversation-link";
 import { useConversationSamples } from "../../features/conversation/samples";
 import type { Author } from "../../features/conversation/types";
 import { useAgents } from "../../features/conversation/use-directory";
@@ -38,6 +39,7 @@ export interface SearchResult {
 export function useSearchResults(query: string, scope: Scope, server = false): SearchResult[] {
   const t = useT(searchMessages);
   const ts = useT(shellMessages);
+  const newLink = useNewConversationLink();
   const { samples } = useConversationSamples();
   const agents = useAgents().data;
   const apps = useDock((s) => s.apps);
@@ -136,12 +138,16 @@ export function useSearchResults(query: string, scope: Scope, server = false): S
         app,
       });
     }
-    out.push({ id: "c-new-room", group: "commands", text: t("newRoom"), href: "/rooms/new" });
+    out.push(
+      newLink.room
+        ? { id: "c-new-room", group: "commands", text: t("newRoom"), href: newLink.to }
+        : { id: "c-new-conversation", group: "commands", text: t("newConversation"), href: newLink.to },
+    );
     for (const r of [...RAIL, { to: "/settings", label: "settings" as const }]) {
       out.push({ id: `c-go-${r.label}`, group: "commands", text: ts("goTo", { page: ts(r.label) }), href: r.to });
     }
     return out;
-  }, [samples, agents, apps, rooms, t, ts, server]);
+  }, [samples, agents, apps, rooms, t, ts, server, newLink.room, newLink.to]);
 
   return useMemo(() => {
     const q = query.trim();
