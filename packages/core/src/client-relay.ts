@@ -315,7 +315,12 @@ export function toAgentEvent(frame: RelayFrame, ctx: RelayTurn): Record<string, 
       return { ...base, type: "tool.call", payload: { id: str(tool.id), name: str(tool.name) } };
     case "tool.call.completed":
     case "tool.call.error":
-      return { ...base, type: "tool.result", payload: { id: str(tool.id), name: str(tool.name) } };
+      return {
+        ...base,
+        type: "tool.result",
+        // A setup card rides beside the tool call, under the Gateway's own name; the screens check it.
+        payload: { id: str(tool.id), name: str(tool.name), ...(isRec(d.ui_action) ? { ui_action: d.ui_action } : {}) },
+      };
     case "message.completed": {
       const message = isRec(d.message) ? d.message : {};
       // The files the run delivered sit beside the message today; a later server may put them in it.

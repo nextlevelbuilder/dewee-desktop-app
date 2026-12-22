@@ -31,7 +31,12 @@ export interface PendingLogin {
   expiresAt: number;
   /** `state` values of the earlier sign-ins this browser started and this one replaced. */
   superseded?: string[];
+  /** The console origin the server check named when this sign-in started. */
+  consoleOrigin?: string;
 }
+
+/** What a completed sign-in stores. */
+export type NewSession = Omit<StoredSession, "createdAt"> & { consoleOrigin?: string };
 
 interface StoredSession {
   tokens: TokenSet;
@@ -45,6 +50,8 @@ export interface SessionView {
   csrf: string;
   /** Epoch ms when the session ends without a refresh (the refresh token's expiry). */
   expiresAt: number;
+  /** The console origin the server named last, at sign-in or after a token refresh; absent when it named none. */
+  consoleOrigin?: string;
 }
 
 /**
@@ -70,7 +77,7 @@ export interface SessionApi {
    * pending sign-in here; a session is never touched.
    */
   supersedeLogin(): Promise<string[]>;
-  create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
+  create(input: NewSession): Promise<void>;
   view(): Promise<SessionView | null>;
   /**
    * The session as stored (account, CSRF token, end of its refresh lifetime), or null when
@@ -95,6 +102,8 @@ export interface SessionApi {
 const LOGIN_KEY = "login";
 const SESSION_KEY = "session";
 const EMPTY_WORKSPACES_KEY = "empty_workspaces";
+/** Kept apart from the session, so writing it can never put back a token pair that was rotated since. */
+const CONSOLE_KEY = "console_origin";
 /** How long "no open workspace" is reused before the upstream is asked again. */
 export const EMPTY_WORKSPACES_TTL_MS = 45_000;
 /** Refresh this long before the access token expires, so a request never races its expiry. */
@@ -102,11 +111,14 @@ export const REFRESH_SKEW_MS = 60_000;
 
 export class SessionStore implements SessionApi {
   private refreshing: Promise<AccessResult> | null = null;
+  private readingConsole: Promise<void> | null = null;
 
   constructor(
     private readonly storage: SessionStorage,
     private readonly tokens: () => TokenClient,
     private readonly now: () => number = Date.now,
+    /** The console origin the server names now (null: none), or undefined when it gave no usable answer. */
+    private readonly readConsole: () => Promise<string | null | undefined> = async () => undefined,
   ) {}
 
   async startLogin(pending: PendingLogin): Promise<void> {
@@ -139,9 +151,11 @@ export class SessionStore implements SessionApi {
     return [pending.state, ...(pending.superseded ?? [])].slice(0, MAX_SUPERSEDED);
   }
 
-  async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
-    const session: StoredSession = { ...input, createdAt: this.now() };
+  async create(input: NewSession): Promise<void> {
+    const { consoleOrigin, ...rest } = input;
+    const session: StoredSession = { ...rest, createdAt: this.now() };
     await this.storage.delete(EMPTY_WORKSPACES_KEY);
+    await this.keepConsole(consoleOrigin ?? null);
     await this.storage.put(SESSION_KEY, session);
   }
 
@@ -178,12 +192,32 @@ export class SessionStore implements SessionApi {
   async view(): Promise<SessionView | null> {
     const access = await this.accessToken();
     if (!access.ok && access.reason === "ended") return null;
+    // The page reads its session once, at start: it gets the origin read after this refresh.
+    await this.readingConsole;
     return this.identity();
+  }
+
+  private async keepConsole(origin: string | null): Promise<void> {
+    if (origin) await this.storage.put(CONSOLE_KEY, origin);
+    else await this.storage.delete(CONSOLE_KEY);
+  }
+
+  /** Reads the console origin again. No usable answer keeps the last one; a session that ended meanwhile gets none. */
+  private async rereadConsole(): Promise<void> {
+    try {
+      const origin = await this.readConsole();
+      if (origin !== undefined && (await this.load())) await this.keepConsole(origin);
+    } catch {
+      // Links keep the last origin; the next refresh asks again.
+    }
   }
 
   async identity(): Promise<SessionView | null> {
     const s = await this.load();
-    return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
+    if (!s) return null;
+    const { user, csrf, tokens } = s;
+    const consoleOrigin = await this.storage.get<string>(CONSOLE_KEY);
+    return { user, csrf, expiresAt: tokens.refreshExpiresAt, ...(consoleOrigin ? { consoleOrigin } : {}) };
   }
 
   async accessToken(): Promise<AccessResult> {
@@ -235,6 +269,11 @@ export class SessionStore implements SessionApi {
       await this.storage.put(SESSION_KEY, { ...s, tokens: result.tokens });
       // A refresh is a fresh look at the member's access: read the workspace list again next time.
       await this.storage.delete(EMPTY_WORKSPACES_KEY);
+      // Not awaited here: a relayed request never waits for it.
+      const reading = this.rereadConsole().finally(() => {
+        if (this.readingConsole === reading) this.readingConsole = null;
+      });
+      this.readingConsole = reading;
       return { ok: true, token: result.tokens.accessToken };
     }
     if (result.kind === "rejected") {

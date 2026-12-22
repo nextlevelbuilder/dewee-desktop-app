@@ -17,7 +17,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 
 | Route | Purpose |
 | --- | --- |
-| `GET /bff/session` | Whether sign-in is offered, the issuer it signs in to (`issuer`) and who runs it (`issuerKind`: `cloud` for an issuer on `dewee.sh` or a subdomain, else `self-hosted`; both null while sign-in is unavailable), the signed-in display identity, the CSRF token and the mini-app view origin (`appViewOrigin`, null while views are off). Never a token. `issuerKind` only chooses the sign-in copy; the Worker signs in to its configured issuer alone either way. |
+| `GET /bff/session` | Whether sign-in is offered, the issuer it signs in to (`issuer`) and who runs it (`issuerKind`: `cloud` for an issuer on `dewee.sh` or a subdomain, else `self-hosted`; both null while sign-in is unavailable), the signed-in display identity, the console origin the server's check last named, at sign-in or after a token refresh (`session.consoleOrigin`, null when it named none; for links only), the CSRF token and the mini-app view origin (`appViewOrigin`, null while views are off). Never a token. `issuerKind` only chooses the sign-in copy; the Worker signs in to its configured issuer alone either way. |
 | `GET /bff/auth/login?return_to=/path` | Checks that the issuer can take the sign-in (see [Sign-in readiness](#sign-in-readiness)), then starts Authorization Code + PKCE (S256) with a fresh `state`, bound to this browser by a short-lived `__Host-dewee_login` cookie. |
 | `GET /bff/auth/callback` | The exact registered redirect URI. Checks the login cookie and `state`, exchanges the code with the client secret and opens a session. |
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
@@ -387,4 +387,10 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   - a lost refresh answer ends the sign-in (tracked upstream, with a proposed grace window or
     idempotent refresh);
   - run status;
-  - setup-card actions (`ui_action` frames are not shown).
+  - answering a setup card: the client API has no route for it, and history does not list the cards.
+    A card in a streamed turn (`ui_action`) is shown read only, with a link to the conversation in
+    the Dewee console at the `console_origin` the server last named, else at the issuer's address.
+    The Worker reads the server check for it at sign-in and after each token refresh (no usable
+    answer keeps the last one); a page already open uses the new one from its next load. A card that
+    comes while its conversation is open is kept in memory for that account and conversation, until
+    a reload or a sign-out; one that comes while the conversation is not open is not shown.

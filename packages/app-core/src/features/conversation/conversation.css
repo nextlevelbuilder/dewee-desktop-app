@@ -134,6 +134,10 @@ label.cv-off {
   /* Earlier messages are anchored by hand; the browser's own anchoring would move them twice. */
   overflow-anchor: none;
 }
+/* Above the list, on the same edges as its rows. */
+.cv-list-notice {
+  padding: 18px 22px 0;
+}
 .cv-older {
   align-self: center;
   display: flex;
@@ -400,6 +404,9 @@ label.cv-off {
 .cv-frame .cv-list {
   padding: 14px;
 }
+.cv-frame .cv-list-notice {
+  padding: 14px 14px 0;
+}
 .cv-frame .cv-composer {
   padding: 8px 10px 10px;
 }
@@ -451,6 +458,9 @@ label.cv-off {
   }
   .cv-list {
     padding: 14px;
+  }
+  .cv-list-notice {
+    padding: 14px 14px 0;
   }
   .cv-composer {
     padding: 8px 10px 10px;

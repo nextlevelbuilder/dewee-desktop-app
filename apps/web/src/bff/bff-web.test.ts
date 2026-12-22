@@ -187,6 +187,22 @@ describe("capability gating", () => {
 });
 
 describe("sign-in adapter", () => {
+  it("passes on the console origin the server named, and only a well-formed one", async () => {
+    for (const [named, expected] of [
+      ["https://console.example", "https://console.example"],
+      [null, undefined],
+      [undefined, undefined],
+      ["http://console.example", undefined],
+      ["https://console.example/app", undefined],
+    ]) {
+      const session = { ...SESSION.session, consoleOrigin: named };
+      const { parts } = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, session }) });
+      const now = parts.adapter.getSession();
+      expect(now.status === "signed-in" && now.account.consoleOrigin, String(named)).toBe(expected);
+      expect(now.status === "signed-in" && now.account.origin).toBe(ISSUER);
+    }
+  });
+
   it("starts the browser step through the BFF with the page to return to", async () => {
     const { parts, nav: n } = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, session: null, csrfToken: null }) });
     const adapter = parts.adapter;
