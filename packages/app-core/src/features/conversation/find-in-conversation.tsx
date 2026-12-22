@@ -243,6 +243,8 @@ export function useFindInLog({
     const from = find?.from.current;
     const target = current ? scroller.current : from?.isConnected ? from : find?.button.current;
     target?.focus({ preventScroll: true });
+    // What had focus may no longer take it: the screen's frame after a click on the page.
+    if (target && document.activeElement !== target) find?.button.current?.focus({ preventScroll: true });
   };
 
   // A search starts afresh each time.

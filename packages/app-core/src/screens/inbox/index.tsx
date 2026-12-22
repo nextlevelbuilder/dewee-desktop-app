@@ -256,8 +256,9 @@ export default function InboxScreen() {
     noteCase();
   };
   // Only on arrival, only a request in this session's list, and only while this entry still names
-  // it: once the person moved to another tab or a review, a late list opens nothing over it, nor over
-  // another dialog (the command palette) opened meanwhile. A cached list may still hold a request decided meanwhile; its own read then says so.
+  // it: once the person moved to another tab, a review or another dialog (the command palette), a
+  // late list opens nothing over it, then or later. A cached list may still hold a request decided
+  // meanwhile; its own read then says so.
   const arrivedCase = useRef(openCaseId(location.state));
   useEffect(() => {
     const id = arrivedCase.current;

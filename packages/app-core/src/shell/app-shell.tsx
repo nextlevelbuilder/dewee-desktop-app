@@ -260,10 +260,12 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
 
 /**
  * Following a link inside a screen removes the link with its screen, which drops focus to the
- * document, so the next Tab would start over at the top bar. Focus moves to the new screen's
- * frame instead. Focus that is still somewhere (the rail, a field the screen focused, a dialog)
- * stays there. The frame is focusable only while it holds focus, so clicks on the page do not
- * land on it.
+ * document: where Tab goes next is then up to the browser, and a dialog opened there has nothing
+ * to return focus to. After a path change that leaves nothing focused, focus moves to the new
+ * screen's frame. Focus that is still somewhere (the rail, a field the screen focused, a dialog)
+ * stays there. The frame stays focusable until the next press on the page, so a dialog can
+ * return focus to it, then stops: a click must not land on it, or the page keys would no longer
+ * scroll the column that was clicked.
  */
 function useRouteFocus(frame: RefObject<HTMLElement | null>, pathname: string) {
   const shown = useRef(pathname);
@@ -274,7 +276,7 @@ function useRouteFocus(frame: RefObject<HTMLElement | null>, pathname: string) {
     const active = document.activeElement;
     if (!el || (active && active !== document.body)) return;
     el.tabIndex = -1;
-    el.addEventListener("blur", () => el.removeAttribute("tabindex"), { once: true });
+    el.addEventListener("pointerdown", () => el.removeAttribute("tabindex"), { once: true });
     el.focus({ preventScroll: true });
   }, [frame, pathname]);
 }
