@@ -4,7 +4,9 @@ import {
   createCapabilities,
   createFixtureTransport,
   createPreferences,
+  type FeatureId,
   type FixtureHandler,
+  type GateReason,
   type Locale,
   memoryStorage,
 } from "@dewee/core";
@@ -23,6 +25,7 @@ export const WORK_TEST_WORKSPACE = { id: "ws-work", name: "Workspace" };
 /**
  * Test-only: render one screen on a runtime with the given method handlers (not a demo unless `demo`).
  * `state` is the history state of the first entry, such as a review link's stamp.
+ * `reasons` says why a gated feature is off, as a server-read map does.
  * `signedOut` leaves the session without an identity; `adapter` is the host's sign-in
  * adapter, if any; `strict` renders in StrictMode, as both apps do. `demo` marks the runtime as a demo,
  * whose simulated sign-in adapter stays loading in tests. `locale` is the UI language, English unless set.
@@ -34,6 +37,7 @@ export function renderScreen(
     pattern = path.split("?")[0] ?? path,
     handlers = {},
     capabilities = { tasks: "live", "team-tasks": "live", "task-stop": "live", approvals: "live" },
+    reasons,
     state,
     signedOut = false,
     adapter,
@@ -45,6 +49,7 @@ export function renderScreen(
     pattern?: string;
     handlers?: Partial<Record<ClientMethod, FixtureHandler>>;
     capabilities?: CapabilityMap;
+    reasons?: Partial<Record<FeatureId, GateReason>>;
     state?: unknown;
     signedOut?: boolean;
     adapter?: SignInAdapter;
@@ -61,7 +66,7 @@ export function renderScreen(
     platform: "web",
     demo,
     transport,
-    capabilities: createCapabilities(capabilities),
+    capabilities: { ...createCapabilities(capabilities), ...(reasons ? { reason: (id: FeatureId) => reasons[id] } : {}) },
     preferences: createPreferences(memoryStorage(), locale),
     openExternal: () => {},
   };

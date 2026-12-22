@@ -1,7 +1,7 @@
 import { Button, Chip, Dialog } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { nativeCard } from "../../features/work/board";
-import { type StopOutcome, useLastStop, useNativeTask, usePendingStops, useStopTask } from "../../features/work/hooks";
+import { decisionKey, type StopOutcome, useLastStop, useNativeTask, usePendingStops, useStopTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { NativeTask } from "../../features/work/parse";
 import { SignInAgain, StatusChip } from "../../features/work/parts";
@@ -9,12 +9,11 @@ import { Recheck } from "../../features/work/recheck";
 import { useT } from "../../runtime";
 import { mcpTaskMessages } from "./messages";
 
-/** Sent as the stop reason. Fixed, not localized, so audit records read the same in every UI language. */
-export const STOP_REASON = "Cancelled from the Dewee client task view";
-
 /**
  * Named confirmation for stopping a task. Not optimistic: shows pending until the
- * server answers; an unknown outcome is re-checked by refetching, never resent.
+ * server answers; an unknown outcome is re-checked by refetching, never resent by itself.
+ * When the re-check shows the task still running, the person may cancel again, which sends
+ * the same request key, so Dewee takes the cancel once.
  * One opening belongs to one task: the flow is keyed by it, so nothing carries over to
  * another task. `onClose` must be stable so the dialog keeps focus.
  */
@@ -40,13 +39,18 @@ function StopFlow({ task, onClose }: { task: NativeTask; onClose: () => void }) 
   const [openedWith] = useState(() => last?.at);
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
+  // The key of a cancel Dewee never confirmed, sent again by the next confirmed one.
+  const unconfirmedKey = useRef<string | undefined>(undefined);
   const send = () => {
     if (sending.current || stop.isPending || pendingElsewhere) return;
     sending.current = true;
-    stop.mutate({ taskId: task.id, reason: STOP_REASON });
+    stop.mutate({ taskId: task.id, idempotencyKey: unconfirmedKey.current ?? decisionKey() });
   };
   const tryAgain = () => {
-    if (settled) setDismissedAt(settled.at);
+    if (settled) {
+      setDismissedAt(settled.at);
+      if (isUnknown(settled.outcome)) unconfirmedKey.current = settled.variables.idempotencyKey;
+    }
     sending.current = false;
     stop.reset();
   };
@@ -83,6 +87,8 @@ function StopFlow({ task, onClose }: { task: NativeTask; onClose: () => void }) 
   );
 }
 
+const isUnknown = (outcome: StopOutcome) => outcome.kind === "unknown" || outcome.kind === "prior-unknown";
+
 /** Compile-time check that every stop outcome has its own branch; none falls back to another's words. */
 function unhandledOutcome(outcome: never): never {
   throw new Error(`Unhandled stop outcome: ${JSON.stringify(outcome)}`);
@@ -106,7 +112,7 @@ function StopResult({
   const tw = useT(workMessages);
   const check = useNativeTask(task.id, false);
   const current = check.data ?? task;
-  const unknown = outcome.kind === "unknown" || outcome.kind === "prior-unknown";
+  const unknown = isUnknown(outcome);
   // A reopened unknown outcome shows the task as it is now, not as an earlier re-check found
   // it. Trying again waits for this read, like any re-check.
   const { refetch } = check;

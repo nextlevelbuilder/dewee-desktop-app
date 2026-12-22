@@ -1,4 +1,4 @@
-import { type Availability, isApprovalId, RpcError, type Transport } from "@dewee/core";
+import { type Availability, isApprovalId, RpcError, type TeamReviewKind, type Transport } from "@dewee/core";
 import { onlineManager, type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { createStore, type StoreApi, useStore } from "zustand";
@@ -20,7 +20,8 @@ import {
   parseNativeTaskList,
   parseNativeTaskOne,
 } from "./parse";
-import { parseTeamList, parseTeamTaskList, parseTeamTaskOne, parseTimeline, parseTimelineMore } from "./parse-team";
+import { parseTeamList, parseTeamTask, parseTeamTaskList, parseTeamTaskOne, parseTimeline, parseTimelineMore } from "./parse-team";
+import { type ReviewOutcome, reviewOutcome } from "./review-outcome";
 
 /**
  * Whose work-lane data a key holds: the signed-in workspace and principal, in the
@@ -50,11 +51,12 @@ export const workKeys = {
   decide: (s: WorkScope) => [...base(s), "decide"] as const,
   resolve: (s: WorkScope) => [...base(s), "resolve"] as const,
   stop: (s: WorkScope) => [...base(s), "stop"] as const,
+  review: (s: WorkScope) => [...base(s), "review"] as const,
 };
 
 const fromOtherScope = (key: readonly unknown[] | undefined, s: WorkScope) => key?.[0] === WORK && key[1] !== s;
 
-type AttemptKind = "decide" | "stop" | "resolve";
+type AttemptKind = "decide" | "stop" | "resolve" | "review";
 
 /**
  * One decision or stop request, kept per session scope and item. It is written by the
@@ -240,11 +242,15 @@ export type Decision =
   | { id: string; rowId?: string; kind: "deny"; commandHash: string; approvalType?: string; reason: string };
 
 /** A fresh key for one confirmed decision: the server takes the same decision once per key. */
-const decisionKey = (): string => globalThis.crypto.randomUUID();
+export const decisionKey = (): string => globalThis.crypto.randomUUID();
 
+/**
+ * One stop as the person confirmed it. `idempotencyKey` is new for each confirmed stop. After an
+ * unknown outcome, cancelling the same task again sends the same key, so Dewee takes it once.
+ */
 export interface StopRequest {
   taskId: string;
-  reason: string;
+  idempotencyKey: string;
 }
 
 /** A stop answer adds one case: the task had already ended by itself. */
@@ -317,6 +323,8 @@ function useLastSettled<V, O>(kind: AttemptKind, id: string): Settled<V, O> | un
 export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>("decide", id);
 export const usePendingResolves = () => usePendingIds("resolve");
 export const useLastResolve = (caseId: string) => useLastSettled<CaseDecision, CaseOutcome>("resolve", caseId);
+export const usePendingReviews = () => usePendingIds("review");
+export const useLastReview = (taskId: string) => useLastSettled<TeamReview, ReviewOutcome>("review", taskId);
 export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>("stop", taskId);
 
 /**
@@ -520,7 +528,8 @@ export function useStopTask() {
         "stop",
         request.taskId,
         request,
-        async () => stopOutcome(await transport.request("native_task.stop", { taskId: request.taskId, reason: request.reason })),
+        async () =>
+          stopOutcome(await transport.request("native_task.stop", { taskId: request.taskId, idempotencyKey: request.idempotencyKey })),
         () => reconcile(qc, { queryKey: workKeys.nativeOne(scope, request.taskId) }, { queryKey: workKeys.native(scope), exact: true }),
       ),
   });
@@ -566,6 +575,58 @@ export function useTeamTask(teamId: string, taskId: string, enabled: boolean) {
     queryFn: async (ctx) => parseTeamTaskOne(await transport.request("teams.tasks.get", { teamId, taskId }, readRequest(ctx))),
   });
   return { ...query, queryKey };
+}
+
+/** One review of a team task as the person confirmed it. `text` is the comment to approve or the reason to reject. */
+export interface TeamReview {
+  teamId: string;
+  taskId: string;
+  decision: TeamReviewKind;
+  text?: string;
+}
+
+/**
+ * Approve or reject a team task in review. Never optimistic and never retried: the screen shows a
+ * pending state until the server answers. Every outcome re-reads the task and its team's list, so
+ * an unknown outcome is reconciled against the task as the server shows it, and a new decision
+ * needs a new confirmation and a new key.
+ */
+export function useReviewTeamTask() {
+  const { transport } = useRuntime();
+  const qc = useQueryClient();
+  const scope = useWorkScope();
+  return useMutation({
+    mutationKey: workKeys.review(scope),
+    retry: false,
+    // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
+    networkMode: "always",
+    mutationFn: (r: TeamReview): Promise<ReviewOutcome> =>
+      sendAttempt<ReviewOutcome, ReviewOutcome>(
+        qc,
+        transport,
+        scope,
+        "review",
+        r.taskId,
+        r,
+        async (): Promise<ReviewOutcome> => {
+          const sent = { teamId: r.teamId, taskId: r.taskId, idempotencyKey: decisionKey() };
+          const res =
+            r.decision === "approve"
+              ? await transport.request<{ reviewed?: unknown; task?: unknown }>("teams.tasks.approve", {
+                  ...sent,
+                  ...(r.text ? { comment: r.text } : {}),
+                })
+              : await transport.request<{ reviewed?: unknown; task?: unknown }>("teams.tasks.reject", {
+                  ...sent,
+                  ...(r.text ? { reason: r.text } : {}),
+                });
+          return res?.reviewed === true ? { kind: "confirmed", task: parseTeamTask(res.task) } : { kind: "unknown" };
+        },
+        // The list's key begins the task's own key, so both are read again.
+        () => reconcile(qc, { queryKey: workKeys.teamTasks(scope, r.teamId) }),
+        (err, connection) => reviewOutcome(err, connection, r.teamId),
+      ),
+  });
 }
 
 /** How many steps of one run are read: the first ones, in the order the server recorded them. */
