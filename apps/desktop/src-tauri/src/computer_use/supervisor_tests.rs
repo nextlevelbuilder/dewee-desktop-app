@@ -1036,6 +1036,55 @@ async fn a_switch_read_older_than_a_relay_key_refused_as_off_does_not_turn_it_on
     h.stays_off_with_no_new_broker();
 }
 
+/// Two switch reads can overlap. The older one, answering last, must not undo the newer one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_older_than_a_newer_read_that_found_it_off_does_not_turn_it_on() {
+    let mut h = harness(only_asked_switch_reads());
+    let mut broker = h.connected().await;
+    let old_read = h.start_held_switch_read().await;
+    h.server.lock().unwrap().switch_on = false;
+    h.sync(Some(WORKSPACE));
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("off", |v| v.server_switch == ServerSwitch::Off)
+        .await;
+
+    old_read.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    h.stays_off_with_no_new_broker();
+
+    // Turned on again on the server: a read started later still counts.
+    h.server.lock().unwrap().switch_on = true;
+    let _again = h.connected().await;
+    let view = h.wait("running", |v| v.status == Status::Running).await;
+    assert_eq!(view.server_switch, ServerSwitch::On);
+    assert_eq!(h.launches(), 2);
+}
+
+/// A failed read says nothing about the switch, so it must not cancel an older real answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_that_found_it_off_still_counts_after_a_newer_read_failed() {
+    let mut h = harness(only_asked_switch_reads());
+    let mut broker = h.connected().await;
+    h.server.lock().unwrap().switch_on = false;
+    let old_read = h.start_held_switch_read().await;
+    h.server.lock().unwrap().switch_failures = 1;
+    h.sync(Some(WORKSPACE));
+    h.wait("the newer read failed", |_| {
+        h.server.lock().unwrap().switch_failures == 0
+    })
+    .await;
+    assert!(
+        broker.quiet().await,
+        "one failure leaves the broker running"
+    );
+
+    old_read.send(()).unwrap();
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.wait("off", |v| v.server_switch == ServerSwitch::Off)
+        .await;
+    h.stays_off_with_no_new_broker();
+}
+
 // Consent, stop and resume.
 
 #[tokio::test(flavor = "multi_thread")]
