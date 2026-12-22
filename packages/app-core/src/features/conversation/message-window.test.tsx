@@ -757,6 +757,28 @@ describe("find in a long conversation", () => {
       expect(bar()).toBeNull();
     });
 
+    it("goes back to the button when nothing had focus, or what had it is gone", () => {
+      render(page(messages, "desktop"));
+      press({}, window);
+      key("Escape");
+      expect(document.activeElement).toBe(opener());
+      const gone = document.body.appendChild(document.createElement("button"));
+      gone.focus();
+      press();
+      gone.remove();
+      key("Escape");
+      expect(document.activeElement).toBe(opener());
+    });
+
+    it("keeps the key while find is open, even once there is nothing left to search", () => {
+      const { rerender } = render(page(messages, "desktop"));
+      press();
+      rerender(page(messages, "desktop", false));
+      screen.getByRole("textbox", { name: "Message" }).focus();
+      expect(press()).toBe(false);
+      expect(document.activeElement).toBe(box());
+    });
+
     it("names the key on the button there, and not in a browser", () => {
       const { unmount } = render(page(messages, "desktop"));
       expect(opener().title).toBe("Find in this conversation (Ctrl+F)");
