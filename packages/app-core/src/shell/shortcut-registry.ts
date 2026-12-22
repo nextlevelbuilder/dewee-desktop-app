@@ -88,9 +88,10 @@ const typing = (keys: string, owner: string, platforms: readonly ShortcutPlatfor
  *
  * Browser-chrome keys (tabs, history, bookmarks, address bar, menus, F6 and F10 focus
  * cycling, the feedback form) are reserved on the web only, so a desktop-only binding
- * (`hosts: ["desktop"]`) may use them. Reload, find, print, zoom, back, forward and
- * developer tools stay reserved on the desktop too, because the desktop WebView can act
- * on them as a browser does. Caret keys (`whileTyping`) are reserved on both hosts.
+ * (`hosts: ["desktop"]`) may use them. So is Mod+F: on the desktop it opens the app's own
+ * find, which sees the messages of a long conversation that are not drawn. Reload, the other
+ * find keys, print, zoom, back, forward and developer tools stay reserved on the desktop too,
+ * because the desktop WebView can act on them as a browser does. Caret keys (`whileTyping`) are reserved on both hosts.
  */
 export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
   // Tabs and windows.
@@ -169,7 +170,7 @@ export const RESERVED_SHORTCUTS: readonly ReservedShortcut[] = [
   browser("Ctrl+F6", "focus page", OTHER),
   browser("F7", "caret browsing"),
   // Page tools.
-  { keys: "Mod+F", owner: "browser and WebView: find in page" },
+  browser("Mod+F", "find in page"),
   { keys: "F3", owner: "browser and WebView: find in page", platforms: OTHER },
   { keys: "Mod+G", owner: "browser and WebView: next find match" },
   { keys: "Mod+Shift+G", owner: "browser and WebView: previous find match" },
@@ -312,6 +313,15 @@ export function defineShortcuts<const T extends Record<string, ShortcutBinding>>
 export const GLOBAL_SHORTCUTS = defineShortcuts({
   palette: { keys: "Mod+K", label: "scPalette", owner: "shell/app-shell.tsx" },
   help: { keys: "?", label: "scHelp", owner: "shell/app-shell.tsx", skipWhileTyping: true, yieldToHandled: true },
+  // Desktop only: in a browser the key stays with the browser's find in page.
+  find: {
+    keys: "Mod+F",
+    label: "scFind",
+    owner: "features/conversation/find-in-conversation.tsx",
+    hosts: ["desktop"],
+    exactShift: true,
+    yieldToHandled: true,
+  },
   // The emergency stop. Its listeners stay in device-control.tsx and the computer-use
   // lane, whose capture and defaultPrevented ordering is deliberate; registering it here
   // keeps every other shortcut off its keys.

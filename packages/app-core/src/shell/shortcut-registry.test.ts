@@ -74,10 +74,21 @@ describe("the global shortcut registry", () => {
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
     }
-    // Reload, find and back stay taken on the desktop, whose WebView acts on them too.
-    for (const keys of ["Mod+R", "Mod+F", "Alt+Left"]) {
+    // Reload, next match and back stay taken on the desktop, whose WebView acts on them too.
+    for (const keys of ["Mod+R", "Mod+G", "Alt+Left"]) {
       expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/\(desktop\)/);
     }
+  });
+
+  it("opens the app's find on Mod+F on the desktop only, and leaves the key to the browser's on the web", () => {
+    const press = (init = {}) => new KeyboardEvent("keydown", { key: "f", ctrlKey: true, ...init });
+    const { find } = GLOBAL_SHORTCUTS;
+    expect(bindingMatches(press(), find, "desktop")).toBe(true);
+    expect(bindingMatches(press({ shiftKey: true }), find, "desktop")).toBe(false);
+    expect(bindingMatches(press(), find, "web")).toBe(false);
+    expect(() => defineShortcuts({ find: { ...find, hosts: ["web"] } })).toThrow(/find in page\) on \w+ \(web\)/);
+    // Nothing else may take it on the desktop.
+    expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...bind("Mod+F"), hosts: ["desktop"] } })).toThrow(/find \(Mod\+F/);
   });
 
   it("checks two bindings against each other only on hosts they share", () => {
@@ -145,7 +156,7 @@ describe("the global shortcut registry", () => {
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
     }
-    // Developer tools and find stay taken in the desktop WebView.
+    // Developer tools and next match stay taken in the desktop WebView.
     for (const keys of ["F12", "Mod+Shift+I", "Mod+G", "F5"]) {
       expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/\(desktop\)/);
     }
