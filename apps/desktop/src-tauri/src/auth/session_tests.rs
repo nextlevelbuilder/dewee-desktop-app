@@ -1688,6 +1688,59 @@ async fn an_account_keeps_the_console_origin_its_server_named_at_sign_in() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_and_a_switch_read_the_console_origin_again() {
+    let console = |n: &str| Some(json!({ "console_origin": format!("https://{n}.acme.example") }));
+    let shown = |h: &Harness| match h.manager.session() {
+        SessionView::SignedIn { account } => account.console_origin.map(String::from),
+        other => panic!("{other:?}"),
+    };
+    let h = Harness::new(Browser::Approve).await;
+    // Signed in before the server named a console.
+    let lan = h.sign_in().await;
+    assert_eq!(lan.console_origin, None);
+
+    h.server.with(|s| {
+        s.meta = console("one");
+        s.meta_reads.clear();
+    });
+    let next = h.restart();
+    next.manager.restore().await;
+    let before = next.manager.snapshot().generation;
+    next.manager.confirm().await;
+    assert_eq!(shown(&next).as_deref(), Some("https://one.acme.example"));
+    // Running requests go on, and the check carried no token.
+    assert_eq!(next.manager.snapshot().generation, before);
+    assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    assert_eq!(
+        next.manager.accounts().await.unwrap()[0]
+            .console_origin
+            .as_deref(),
+        Some("https://one.acme.example")
+    );
+    // Stored: the next start has it before it asks, and its token still works.
+    let third = h.restart_with(Browser::Approve);
+    third.manager.restore().await;
+    assert_eq!(shown(&third).as_deref(), Some("https://one.acme.example"));
+    assert!(third.manager.workspaces(None).await.is_ok());
+
+    h.server.with(|s| s.user = "minh".into());
+    third.sign_in().await;
+    h.server.with(|s| s.meta = console("two"));
+    let switched = third.manager.switch_to(&lan.id).await.unwrap();
+    assert_eq!(
+        switched.console_origin.as_deref(),
+        Some("https://two.acme.example")
+    );
+    assert_eq!(shown(&third).as_deref(), Some("https://two.acme.example"));
+
+    // A server that names none any more: links go back to the sign-in address.
+    h.server
+        .with(|s| s.meta = Some(json!({ "console_origin": null })));
+    third.manager.confirm().await;
+    assert_eq!(shown(&third), None);
+}
+
 fn activity() -> ActivityRequest {
     ActivityRequest {
         workspace_id: "ws_acme".into(),

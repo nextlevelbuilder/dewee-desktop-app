@@ -222,7 +222,7 @@ export function useServerOrigin(): string | null {
 
 /**
  * The origin of the console of the server the active account signed in to: the one that server
- * named at sign-in, else the sign-in origin itself. Null whenever `useServerOrigin` is.
+ * last named to the host, else the sign-in origin itself. Null whenever `useServerOrigin` is.
  */
 export function useConsoleOrigin(): string | null {
   return useAccountValue((account) => {

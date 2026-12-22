@@ -41,7 +41,6 @@ import {
   createTokenClient,
   loggableCode,
   pkceChallenge,
-  readJson,
   redirectUriFor,
   SCOPE,
   SCOPE_WITH_SEARCH,
@@ -49,6 +48,7 @@ import {
 } from "./oauth";
 import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
 import { safeReturnPath } from "./return-path";
+import { readMeta } from "./server-check";
 import type { SessionApi, SessionView } from "./session-store";
 import { SIGN_IN_QUERY, type SignInFailure } from "./sign-in-reasons";
 import { withoutFileTokensResponse } from "./without-file-tokens";
@@ -651,39 +651,6 @@ async function startsWithContent(res: Response): Promise<boolean> {
 
 /** Largest reconnect answer read; the upstream's is two short fields. */
 const MAX_RECONNECT_BYTES = 16 * 1024;
-
-/** How long the server check read for a reconnect link may take, body included. */
-const META_TIMEOUT_MS = 5_000;
-
-/**
- * The issuer's server check (`GET /api/client/v1/meta`), read with no credential (no token, client
- * secret or cookie) and no redirect followed, within `META_TIMEOUT_MS` and `MAX_TOKEN_BODY`, under
- * the rule the desktop host applies (`Api::meta`). `{meta}`: a 200 JSON answer. `{meta: null}`: a
- * server without the check (a 200 that is not JSON, such as an older server's page, or any other
- * answer below 500 but 408 and 429), so it advertises no console origin. `null`: no usable answer
- * (no answer, a timeout, 408, 429, 5xx, or a JSON body that is empty, too large or cut off), an
- * unknown outcome. It never throws.
- */
-async function readMeta(issuer: string, doFetch: typeof fetch): Promise<{ meta: unknown } | null> {
-  const deadline = AbortSignal.timeout(META_TIMEOUT_MS);
-  try {
-    const res = await doFetch(new URL(`${CLIENT_API}/meta`, issuer).toString(), {
-      method: "GET",
-      headers: { accept: "application/json" },
-      redirect: "manual",
-      signal: deadline,
-    });
-    const json = /^application\/json\b/i.test(res.headers.get("content-type") ?? "");
-    if (res.status !== 200 || !json) {
-      void res.body?.cancel().catch(() => undefined);
-      return res.status >= 500 || res.status === 408 || res.status === 429 ? null : { meta: null };
-    }
-    const meta = await readJson(res);
-    return meta === null ? null : { meta };
-  } catch {
-    return null;
-  }
-}
 
 /**
  * Relays a reconnect answer. A success is read (up to `MAX_RECONNECT_BYTES`) and passed on only

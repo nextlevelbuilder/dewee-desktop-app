@@ -37,7 +37,7 @@ export interface BffSessionInfo {
    * names the server on the sign-in screen; unset (a BFF that does not say) reads as Dewee Cloud.
    */
   issuerKind?: "cloud" | "self-hosted";
-  /** `consoleOrigin`: where the server said its console is, at this sign-in; unset when it named none. */
+  /** `consoleOrigin`: where the server last said its console is; unset when it named none. */
   session: { user: BffUser; expiresAt: string; consoleOrigin?: string } | null;
   csrfToken: string | null;
   /** The origin this deployment serves mini-app views from; null while views are off. The panel validates it again. */

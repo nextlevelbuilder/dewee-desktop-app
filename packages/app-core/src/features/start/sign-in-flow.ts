@@ -82,7 +82,7 @@ export interface SignedInAccount {
    */
   origin?: string;
   /**
-   * The origin of that server's console, when its server check named one at sign-in: it can differ
+   * The origin of that server's console, as its server check last named it: it can differ
    * from `origin` (an alias host, or a console on its own host). For links the person opens only:
    * no token ever goes to it. Unset: the console is taken to be on `origin`.
    */

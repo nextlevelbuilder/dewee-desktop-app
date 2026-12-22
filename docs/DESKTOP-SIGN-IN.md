@@ -193,7 +193,9 @@ WebView input becomes a path segment only after validation.
   small entry, because Windows caps an entry at 2,560 bytes: `accounts` lists short account ids
   (24 hex characters of SHA-256 over issuer and user id) and the active one, `account:<id>`
   holds display identity (text clipped to 128 characters) and the console origin the server's
-  check (`console_origin`) named at that sign-in, for links the person opens, `refresh:<id>` the
+  check (`console_origin`) last named, for links the person opens (read at sign-in, at each app
+  start and when switching to the account; a start's answer shows when the app next loads its
+  session, and no usable answer keeps the last one), `refresh:<id>` the
   refresh token. A device keeps at most 20 accounts.
 - Secure-store calls run on blocking threads, never on the async runtime or the main thread.
   Listing accounts reads a cached list, refreshed after every store write; the start reads only

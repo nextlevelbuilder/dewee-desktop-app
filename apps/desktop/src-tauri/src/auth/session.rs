@@ -1318,9 +1318,15 @@ impl SessionManager {
                     .await
                     .map_err(|_| AuthFailure::SecureStore)?;
                 self.forget_list();
+                // No usable answer keeps the console origin this account had.
+                if let Ok(meta) = self.host.api.meta(&candidate.issuer).await {
+                    self.keep_console(&mut candidate.record, meta.as_ref())
+                        .await;
+                }
+                let view = account_view(&candidate.record);
                 *active = Some(candidate);
                 self.publish(&active, None);
-                Ok(account_view(&record))
+                Ok(view)
             }
             Err(RefreshError::Definitive | RefreshError::LostThenRefused) => {
                 self.remove_stored(&record).await;
@@ -1464,7 +1470,45 @@ impl SessionManager {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
-        let _ = self.bearer(None).await;
+        if let Ok((issuer, _, generation)) = self.bearer(None).await {
+            self.reread_console(&issuer, generation).await;
+        }
+    }
+
+    /// Read the active account's console origin from the server check again, without holding the
+    /// session lock, so no request waits for it. The session's number does not grow and nobody is
+    /// notified: only a link's address changed, and a new number would end the running requests.
+    /// The WebView reads it with the session, at its next load.
+    async fn reread_console(&self, issuer: &Issuer, generation: u64) {
+        let Ok(meta) = self.host.api.meta(issuer).await else {
+            return;
+        };
+        let mut active = self.active.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let Some(account) = active.as_mut() else {
+            return;
+        };
+        if self.keep_console(&mut account.record, meta.as_ref()).await {
+            lock(&self.view).session = SessionView::SignedIn {
+                account: account_view(&account.record),
+            };
+        }
+    }
+
+    /// Keep the console origin `meta` names with a stored account; true when it changed. A store
+    /// that refuses it leaves the earlier one for the next start. Callers hold the session lock.
+    async fn keep_console(&self, record: &mut AccountRecord, meta: Option<&Value>) -> bool {
+        let before = record.console_origin.clone();
+        record.set_console_origin(meta.and_then(console_origin_of));
+        if record.console_origin == before {
+            return false;
+        }
+        let saved = record.clone();
+        let _ = self.store(move |a| a.save_record(&saved)).await;
+        self.forget_list();
+        true
     }
 
     /// A valid access token for the active session, refreshing it when needed.

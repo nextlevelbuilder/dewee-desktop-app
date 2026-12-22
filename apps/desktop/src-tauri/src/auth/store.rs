@@ -100,7 +100,7 @@ pub struct AccountRecord {
     /// the field existed.
     #[serde(default)]
     pub sign_in: String,
-    /// The console origin the server named at this sign-in, for links the person opens. None when
+    /// The console origin the server named last (at sign-in, a start or a switch), for links the person opens. None when
     /// it named none, and in records written before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console_origin: Option<String>,
@@ -238,6 +238,12 @@ impl Accounts {
         self.store.set(&token_key(account_id), token.expose())
     }
 
+    /// Write a stored account's record alone; its token, the list and the active account stay.
+    pub fn save_record(&self, record: &AccountRecord) -> Result<(), StoreError> {
+        let raw = serde_json::to_string(record).map_err(|_| StoreError::Unavailable)?;
+        self.store.set(&record_key(&record.id), &raw)
+    }
+
     /// Store a new or refreshed account and make it the active one.
     pub fn save_active(&self, record: &AccountRecord, token: &Secret) -> Result<(), StoreError> {
         let mut index = self.stored_index()?;
@@ -246,8 +252,7 @@ impl Accounts {
             return Err(StoreError::Full);
         }
         self.set_refresh_token(&record.id, token)?;
-        let raw = serde_json::to_string(record).map_err(|_| StoreError::Unavailable)?;
-        self.store.set(&record_key(&record.id), &raw)?;
+        self.save_record(record)?;
         if !known {
             index.accounts.push(record.id.clone());
         }

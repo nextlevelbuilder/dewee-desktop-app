@@ -29,6 +29,56 @@ function setup(accessTtlMs = 900_000) {
 }
 
 describe("session store refresh", () => {
+  it("answers the session a page starts with only once the console origin was read again", async () => {
+    const t = setup(30_000);
+    let answer: (origin: string) => void = () => {};
+    const store = new SessionStore(
+      t.storage,
+      () =>
+        createTokenClient({
+          issuer: ISSUER,
+          clientSecret: SECRET,
+          redirectUri: redirectUriFor(APP),
+          fetch: t.upstream.fetch,
+          now: () => t.clock.now,
+        }),
+      () => t.clock.now,
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    await t.create();
+    const view = store.view();
+    let answered = false;
+    void view.then(() => (answered = true));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(answered).toBe(false);
+    answer("https://console.example");
+    expect(await view).toMatchObject({ user: USER, consoleOrigin: "https://console.example" });
+  });
+
+  it("hands out the new token without waiting for the console origin, and writes none once signed out", async () => {
+    const t = setup(30_000);
+    let answer: (origin: string) => void = () => {};
+    const store = new SessionStore(
+      t.storage,
+      () =>
+        createTokenClient({
+          issuer: ISSUER,
+          clientSecret: SECRET,
+          redirectUri: redirectUriFor(APP),
+          fetch: t.upstream.fetch,
+          now: () => t.clock.now,
+        }),
+      () => t.clock.now,
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    await t.create();
+    expect(await store.accessToken()).toEqual({ ok: true, token: "dfa_access_1" });
+    await store.signOut();
+    answer("https://console.example");
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(t.storage.data.size).toBe(0);
+  });
+
   it("serves a fresh access token without calling the upstream", async () => {
     const t = setup();
     await t.create();

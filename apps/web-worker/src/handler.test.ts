@@ -331,6 +331,35 @@ describe("session endpoint and capability", () => {
     }
   });
 
+  it("reads the console origin again with a token refresh, and keeps the last one when the check has no usable answer", async () => {
+    const h = createHarness();
+    const meta = (route: () => Response) => h.upstream.routes.set("GET /api/client/v1/meta", route);
+    const named = (origin: string | null) => () => Response.json({ console_origin: origin });
+    meta(named("https://old-console.example"));
+    const c = await signIn(h);
+    const consoleNow = async () => {
+      const res = await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      return ((await res.json()) as { session: { consoleOrigin: unknown } }).session.consoleOrigin;
+    };
+    meta(named("https://new-console.example"));
+    // The access token still holds: nothing is refreshed, so nothing is read.
+    expect(await consoleNow()).toBe("https://old-console.example");
+    for (const [route, expected] of [
+      [named("https://new-console.example"), "https://new-console.example"],
+      [() => new Response("down", { status: 503 }), "https://new-console.example"],
+      [named(null), null],
+    ] as const) {
+      meta(route);
+      h.clock.now += 900_000;
+      expect(await consoleNow()).toBe(expected);
+    }
+    const reads = h.upstream.callsTo("/api/client/v1/meta");
+    expect(reads).toHaveLength(4);
+    // It carries no credential.
+    for (const read of reads)
+      expect([read.headers.get("authorization"), read.headers.get("cookie"), read.body]).toEqual([null, null, undefined]);
+  });
+
   it("says who runs the issuer: Dewee Cloud on Dewee's own domain, else a self-hosted server", async () => {
     for (const [issuer, kind] of [
       ["https://app.dewee.sh", "cloud"],
