@@ -2853,6 +2853,10 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     [`teams/${DOC}/tasks?filter=all`, `${W}/teams/${DOC}/tasks?filter=all`],
     [`teams/${DOC}/tasks/${DOC}`, `${W}/teams/${DOC}/tasks/${DOC}`],
     ["runs/run-1/timeline?limit=200", `${W}/runs/run-1/timeline?limit=200`],
+    ["interactions?kind=approval&state=pending&limit=100", `${W}/interactions?kind=approval&state=pending&limit=100`],
+    ["interactions?kind=consultation&state=pending", `${W}/interactions?kind=consultation&state=pending`],
+    ["interactions?kind=approval&cursor=abc_D-9", `${W}/interactions?kind=approval&cursor=abc_D-9`],
+    [`interactions/${DOC}`, `${W}/interactions/${DOC}`],
   ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
     const h = createHarness();
     h.upstream.routes.set(`GET ${upstream.split("?")[0]}`, () => Response.json({}));
@@ -2889,7 +2893,20 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     [`teams/${DOC}/tasks?filter=open`, 400],
     ["runs/..%2Fx/timeline", 400],
     ["runs/r1/timeline?limit=500", 400],
-    ["interactions", 404],
+    // Every case list names a shown kind: a live chat takeover is never relayed.
+    ["interactions", 400],
+    ["interactions?state=pending", 400],
+    ["interactions?kind=takeover", 400],
+    ["interactions?kind=approval&state=open", 400],
+    ["interactions?kind=approval&limit=101", 400],
+    ["interactions?kind=approval&cursor=a.b", 400],
+    ["interactions?kind=approval&kind=approval", 400],
+    ["interactions?kind=approval&include=facts", 400],
+    ["interactions/not-a-uuid", 400],
+    [`interactions/${DOC}?expand=1`, 400],
+    [`interactions/${DOC}/takeover`, 404],
+    [`interactions/${DOC}/ask_more`, 404],
+    [`interactions/${DOC}/resolve/x`, 404],
   ])("refuses %s with %i before any upstream call", async (path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -2972,6 +2989,76 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     const asked = decide(c, "approvals/exec-abc/deny", raw, headers);
     if (headers["idempotency-key"] === "") asked.headers.delete("idempotency-key");
     expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it.each([
+    ["approve", { decision: "approve", expected_action_hash: "ah-1" }, { decision: "approve", expected_action_hash: "ah-1" }],
+    ["deny", { decision: "deny", expected_action_hash: "ah-1" }, { decision: "deny", expected_action_hash: "ah-1" }],
+    [
+      "respond",
+      { decision: "respond", expected_action_hash: "ah-1", response: "  The Hanoi office.  " },
+      { decision: "respond", expected_action_hash: "ah-1", response: "The Hanoi office." },
+    ],
+  ] as const)("forwards a case %s once under the page's key, with the body rebuilt", async (_d, sent, forwarded) => {
+    const h = createHarness();
+    const up = `${W}/interactions/${DOC}/resolve`;
+    h.upstream.routes.set(`POST ${up}`, () => Response.json({ case: { id: DOC, kind: "approval", state: "approved" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, `interactions/${DOC}/resolve`, JSON.stringify(sent)), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.callsTo(up).map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([
+      ["POST", KEY, forwarded],
+    ]);
+  });
+
+  it("passes a case conflict through with the case the upstream returned", async () => {
+    const h = createHarness();
+    const conflict = {
+      error: { code: "interaction_conflict", message: "Already decided.", details: { reason: "already_resolved" } },
+      case: { id: DOC, kind: "approval", state: "denied" },
+    };
+    h.upstream.routes.set(`POST ${W}/interactions/${DOC}/resolve`, () => Response.json(conflict, { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(
+      decide(c, `interactions/${DOC}/resolve`, JSON.stringify({ decision: "approve", expected_action_hash: "h" })),
+      h.deps,
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject(conflict);
+  });
+
+  it.each([
+    ["no key", { decision: "approve", expected_action_hash: "h" }, { "idempotency-key": "" }],
+    ["a key that is not a UUID", { decision: "approve", expected_action_hash: "h" }, { "idempotency-key": "retry-1" }],
+    ["no action hash", { decision: "approve" }, {}],
+    ["an action hash over 128 characters", { decision: "deny", expected_action_hash: "h".repeat(129) }, {}],
+    ["an ask-more", { decision: "ask_more", expected_action_hash: "h" }, {}],
+    ["a takeover decision", { decision: "takeover", expected_action_hash: "h" }, {}],
+    ["a respond without an answer", { decision: "respond", expected_action_hash: "h", response: "  " }, {}],
+    ["an answer over 4000 characters", { decision: "respond", expected_action_hash: "h", response: "a".repeat(4001) }, {}],
+    ["an answer with an approve", { decision: "approve", expected_action_hash: "h", response: "yes" }, {}],
+    ["an unknown field", { decision: "approve", expected_action_hash: "h", force: true }, {}],
+  ])("refuses a case decision with %s before any upstream call", async (_what, body, headers: Record<string, string>) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const asked = decide(c, `interactions/${DOC}/resolve`, JSON.stringify(body), headers);
+    if (headers["idempotency-key"] === "") asked.headers.delete("idempotency-key");
+    expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("takes a case decision as POST only, never with a query, on a case id only", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const body = JSON.stringify({ decision: "approve", expected_action_hash: "h" });
+    expect((await handle(get(c, `interactions/${DOC}/resolve`), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, `interactions/${DOC}`, body), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, "interactions?kind=approval", body), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, `interactions/${DOC}/resolve?force=1`, body), h.deps)).status).toBe(400);
+    expect((await handle(decide(c, "interactions/x/resolve", body), h.deps)).status).toBe(400);
     expect(h.upstream.calls.length).toBe(before);
   });
 

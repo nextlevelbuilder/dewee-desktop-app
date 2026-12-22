@@ -8,6 +8,7 @@ import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 import { scopeOf } from "../conversation/scope";
 import { holdApprove, useApproveHoldKey } from "./approve-holds";
+import { type CaseOutcome, caseOutcome, type InteractionCase, parseCase, parseCaseList, parseCaseOne } from "./interactions";
 import { type SideEffectOutcome, sideEffectOutcome } from "./outcome";
 import {
   isResolved,
@@ -44,13 +45,16 @@ export const workKeys = {
   teamTasks: (s: WorkScope, teamId: string) => [...base(s), "team-tasks", teamId] as const,
   teamTask: (s: WorkScope, teamId: string, taskId: string) => [...base(s), "team-tasks", teamId, taskId] as const,
   timeline: (s: WorkScope, runId: string) => [...base(s), "timeline", runId] as const,
+  interactions: (s: WorkScope) => [...base(s), "interactions"] as const,
+  interaction: (s: WorkScope, caseId: string) => [...base(s), "interactions", caseId] as const,
   decide: (s: WorkScope) => [...base(s), "decide"] as const,
+  resolve: (s: WorkScope) => [...base(s), "resolve"] as const,
   stop: (s: WorkScope) => [...base(s), "stop"] as const,
 };
 
 const fromOtherScope = (key: readonly unknown[] | undefined, s: WorkScope) => key?.[0] === WORK && key[1] !== s;
 
-type AttemptKind = "decide" | "stop";
+type AttemptKind = "decide" | "stop" | "resolve";
 
 /**
  * One decision or stop request, kept per session scope and item. It is written by the
@@ -134,7 +138,7 @@ function isFinal(outcome: unknown): boolean {
  * A failure is explained as a side effect (`sideEffectOutcome`): it is never sent again
  * from here, and an unknown outcome is reconciled by the re-check.
  */
-async function sendAttempt<O>(
+async function sendAttempt<O, F = SideEffectOutcome>(
   qc: QueryClient,
   transport: Pick<Transport, "state">,
   scope: WorkScope,
@@ -143,13 +147,14 @@ async function sendAttempt<O>(
   variables: unknown,
   send: () => Promise<O>,
   recheck: () => Promise<unknown> | undefined,
-): Promise<O | SideEffectOutcome> {
+  explain: (err: unknown, connection: ReturnType<Transport["state"]>) => F = sideEffectOutcome as never,
+): Promise<O | F> {
   const at = beginAttempt(qc, scope, kind, id, variables);
-  let outcome: O | SideEffectOutcome;
+  let outcome: O | F;
   try {
     outcome = await send();
   } catch (err) {
-    outcome = sideEffectOutcome(err, transport.state());
+    outcome = explain(err, transport.state());
   }
   try {
     await recheck();
@@ -310,6 +315,8 @@ function useLastSettled<V, O>(kind: AttemptKind, id: string): Settled<V, O> | un
 }
 
 export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>("decide", id);
+export const usePendingResolves = () => usePendingIds("resolve");
+export const useLastResolve = (caseId: string) => useLastSettled<CaseDecision, CaseOutcome>("resolve", caseId);
 export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>("stop", taskId);
 
 /**
@@ -584,4 +591,91 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
     },
   });
   return { ...query, queryKey };
+}
+
+/**
+ * The open interaction cases this person may act on: the questions and approvals agents asked,
+ * pending only, a takeover never. Read again while the Inbox is visible, like the approvals list,
+ * so a case decided elsewhere leaves and a new one appears without a reload.
+ */
+export function useInteractionCases(enabled: boolean) {
+  const { transport } = useRuntime();
+  const scope = useWorkScope();
+  const signedIn = useSignedIn();
+  const queryKey = workKeys.interactions(scope);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
+    enabled: enabled && signedIn,
+    refetchInterval: recheckOpenList,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    queryFn: async (ctx) => parseCaseList(await transport.request("interaction.list", {}, readRequest(ctx))),
+  });
+  return withMore(query, queryKey);
+}
+
+/** One case as the server shows it now, read while its detail is open. */
+export function useInteractionCase(caseId: string, enabled: boolean) {
+  const { transport } = useRuntime();
+  const scope = useWorkScope();
+  const signedIn = useSignedIn();
+  const queryKey = workKeys.interaction(scope, caseId);
+  const query = useQuery({
+    queryKey,
+    ...useReadRetry(queryKey),
+    enabled: enabled && signedIn && caseId !== "",
+    queryFn: async (ctx) => parseCaseOne(await transport.request("interaction.get", { caseId }, readRequest(ctx))),
+  });
+  return { ...query, queryKey };
+}
+
+/**
+ * One case decision as the person confirmed it. `actionHash` is the reviewed case's, so the
+ * server refuses the decision when the action changed since. `response` is the answer to a
+ * question, sent only to respond.
+ */
+export type CaseDecision =
+  | { caseId: string; decision: "approve" | "deny"; actionHash: string }
+  | { caseId: string; decision: "respond"; actionHash: string; response: string };
+
+/**
+ * Decide one case. Never optimistic and never retried: the screen shows a pending state until
+ * the server answers. Every outcome re-reads the case and the list, so an unknown outcome (no
+ * answer, a server failure, a reused key) is reconciled against the case as the server shows it,
+ * and a new decision needs a new confirmation and a new key.
+ */
+export function useResolveCase() {
+  const { transport } = useRuntime();
+  const qc = useQueryClient();
+  const scope = useWorkScope();
+  return useMutation({
+    mutationKey: workKeys.resolve(scope),
+    retry: false,
+    // Send now or fail now: a paused mutation would be replayed on reconnect without the person.
+    networkMode: "always",
+    mutationFn: (d: CaseDecision): Promise<CaseOutcome> =>
+      sendAttempt<CaseOutcome, CaseOutcome>(
+        qc,
+        transport,
+        scope,
+        "resolve",
+        d.caseId,
+        d,
+        async (): Promise<CaseOutcome> => {
+          const res = await transport.request<{ resolved?: unknown; case?: unknown }>("interaction.resolve", {
+            caseId: d.caseId,
+            decision: d.decision,
+            expectedActionHash: d.actionHash,
+            ...(d.decision === "respond" ? { response: d.response } : {}),
+            // One key per confirmed decision: never reused for a later decision on the same case.
+            idempotencyKey: decisionKey(),
+          });
+          const now: InteractionCase | null = parseCase(res?.case);
+          return res?.resolved === true ? { kind: "confirmed", case: now } : { kind: "unknown" };
+        },
+        () => reconcile(qc, { queryKey: workKeys.interactions(scope), exact: true }, { queryKey: workKeys.interaction(scope, d.caseId) }),
+        caseOutcome,
+      ),
+  });
 }
