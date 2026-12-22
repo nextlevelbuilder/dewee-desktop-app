@@ -16,6 +16,7 @@ import {
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
+import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import {
@@ -49,7 +50,7 @@ export type RelayOperation = {
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
-  /** A connector reconnect or an approval decision only: the page's checked `Idempotency-Key`, sent upstream as that header. */
+  /** A connector reconnect, a decision or a device revoke only: the page's checked `Idempotency-Key`, sent upstream as that header. */
   idempotencyKey?: string;
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
@@ -570,6 +571,9 @@ export async function resolveOperation(request: Request, path: string, search: U
   // The work group: approvals, the person's own tasks, team tasks and run timelines.
   const work = await workOperation(request, parts, base, search);
   if (work) return work;
+  // The devices group: the person's own devices and the grants on them.
+  const devices = await deviceOperation(request, parts, base, search);
+  if (devices) return devices;
 
   // The installed skills or packages; the upstream also checks the asked kind's own permission.
   if (tail === "installed") {
@@ -756,6 +760,52 @@ function segment(raw: string | undefined, valid: (v: string) => boolean): string
   } catch {
     return null;
   }
+}
+
+/**
+ * The devices group's four routes (`@dewee/core/device-routes`), or undefined when `parts` names
+ * none of them. The reads take no query. A revoke is a side effect under the rule of the connector
+ * reconnect: the id is decoded once, checked as a UUID (never trimmed) and encoded again; the
+ * page's `Idempotency-Key` must be a UUID and is the only header passed on; the body must be `{}`
+ * and `{}` is what is forwarded. `devices/grants` is the grants read, never a device id. The
+ * session, origin and CSRF checks of every POST apply, and a revoke is never sent again on its own.
+ */
+async function deviceOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  if (parts[2] !== "devices") return undefined;
+  const rest = parts.slice(3);
+  const grants = rest[0] === "grants";
+  const read = rest.length === 0 || (grants && rest.length === 1);
+  if (read) {
+    if (request.method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    return grants
+      ? { name: "device.grants", method: "GET", upstreamPath: `${base}/devices/grants`, stream: false }
+      : { name: "devices", method: "GET", upstreamPath: `${base}/devices`, stream: false };
+  }
+  const [raw, action, ...more] = grants ? rest.slice(1) : rest;
+  if (action !== "revoke" || more.length) return undefined;
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const id = segment(raw, isDeviceRouteId);
+  if (id === null) return badRequest();
+  const key = request.headers.get("idempotency-key");
+  if (!isDeviceRevokeKey(key)) return badRequest();
+  const body = await readBody(request, DEVICE_REVOKE_BODY_MAX);
+  if (body instanceof Response) return body;
+  if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).length) return badRequest();
+  return {
+    name: grants ? "device.grant.revoke" : "device.revoke",
+    method: "POST",
+    upstreamPath: `${base}/devices/${grants ? "grants/" : ""}${encodeURIComponent(id)}/revoke`,
+    body: {},
+    idempotencyKey: key,
+    stream: false,
+  };
 }
 
 /** A read of the work group: GET only, its query rebuilt under `rules`. */
