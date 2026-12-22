@@ -858,12 +858,11 @@ mod windows {
 /// Linux asks the app nothing before a logout, so the app tells the desktop instead, over
 /// D-Bus. Like a GTK application's logout inhibit (`gtk_application_inhibit`), it asks
 /// GNOME's session manager, else Xfce's; then the desktop portal's Inhibit. A portal may
-/// grant that and still ignore the logout part, as KDE's does up to Plasma 6.5. GNOME finds the app by its installed desktop file
-/// (`desktop_id`) and lists it with its sentence on its "Log Out" screen, which logs out
-/// anyway when its 60-second countdown runs out or the user goes ahead. A hold ends with
-/// the app's bus
-/// connection, so a crash cannot keep it. The calls are made from a thread of their own,
-/// never the main thread.
+/// grant that and still ignore the logout part, as KDE's does up to Plasma 6.5. GNOME finds
+/// the app by its installed desktop file (`desktop_id`) and lists it with its sentence on its
+/// "Log Out" screen, which logs out anyway when its 60-second countdown runs out or the user
+/// goes ahead. A hold ends with the app's bus connection, so a crash cannot keep it. The
+/// calls are made from a thread of their own, never the main thread.
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{
