@@ -1,4 +1,4 @@
-import { Icon } from "@dewee/ui";
+import { ariaKeyShortcut, formatShortcut, Icon } from "@dewee/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -11,7 +11,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { useT } from "../../runtime";
+import { useRuntime, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
+import { bindingMatches, GLOBAL_SHORTCUTS } from "../../shell/shortcut-registry";
 import { findMessages } from "./find-messages";
 import { excerpt, findHits, findQuery, nthAt, rangesIn, startOf } from "./find-text";
 import { convMessages } from "./messages";
@@ -24,24 +26,53 @@ interface Find {
   /** There are messages to look in. */
   available: boolean;
   button: RefObject<HTMLButtonElement | null>;
+  input: RefObject<HTMLInputElement | null>;
+  /** What had focus when the key opened find; null when the button did. */
+  from: RefObject<HTMLElement | null>;
 }
 const FindContext = createContext<Find | null>(null);
 
-/** Joins the header's Find button and the log it searches. */
+/**
+ * Joins the header's Find button and the log it searches. In the desktop app Ctrl/Cmd+F opens
+ * find too, or goes back to its field. In a browser that key stays the browser's own
+ * (`shell/shortcut-registry.ts`), and the log mounts every row for it.
+ */
 export function FindProvider({ available, children }: { available: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
-  const find = useMemo(() => ({ open, setOpen, available, button }), [open, available]);
+  const input = useRef<HTMLInputElement>(null);
+  const from = useRef<HTMLElement>(null);
+  const { platform } = useRuntime();
+  useEffect(() => {
+    if (!available && !open) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (!bindingMatches(e, GLOBAL_SHORTCUTS.find, platform) || isComposingKey(e)) return;
+      // A dialog above the conversation has the keyboard.
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      if (open) {
+        input.current?.focus({ preventScroll: true });
+        input.current?.select();
+        return;
+      }
+      const focused = document.activeElement;
+      from.current = focused instanceof HTMLElement && focused !== document.body ? focused : null;
+      setOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [available, open, platform]);
+  const find = useMemo(() => ({ open, setOpen, available, button, input, from }), [open, available]);
   return <FindContext.Provider value={find}>{children}</FindContext.Provider>;
 }
 
-/**
- * Opens and closes find. It has no window-level key: Ctrl/Cmd+F belongs to the browser and the
- * WebView (`shell/shortcut-registry.ts`), and the log mounts every row for it.
- */
+/** Opens and closes find. */
 export function FindButton({ compact }: { compact?: boolean }) {
   const t = useT(findMessages);
   const find = useContext(FindContext);
+  const { platform } = useRuntime();
+  const { keys, hosts } = GLOBAL_SHORTCUTS.find;
+  const hasKey = hosts.some((h) => h === platform);
   if (!find || (!find.available && !find.open)) return null;
   return (
     <button
@@ -49,9 +80,13 @@ export function FindButton({ compact }: { compact?: boolean }) {
       type="button"
       className={compact ? "btn-g" : "btn btn-sm"}
       aria-label={t("open")}
-      title={t("open")}
+      title={hasKey ? `${t("open")} (${formatShortcut(keys)})` : t("open")}
+      aria-keyshortcuts={hasKey ? ariaKeyShortcut(keys) : undefined}
       aria-expanded={find.open}
-      onClick={() => find.setOpen(!find.open)}
+      onClick={() => {
+        find.from.current = null;
+        find.setOpen(!find.open);
+      }}
     >
       <Icon name="search" size={compact ? 18 : 14} />
       {!compact && t("find")}
@@ -203,9 +238,10 @@ export function useFindInLog({
   };
   const close = () => {
     find?.setOpen(false);
-    // Back to the control that opened it, or to the log once a match took the reader there: the
-    // arrow keys then read on from it.
-    const target = current ? scroller.current : find?.button.current;
+    // Back to where the key was pressed or the button that opened it, or to the log once a match
+    // took the reader there: the arrow keys then read on from it.
+    const from = find?.from.current;
+    const target = current ? scroller.current : from?.isConnected ? from : find?.button.current;
     target?.focus({ preventScroll: true });
   };
 
@@ -253,6 +289,7 @@ export function useFindInLog({
     current,
     bar: (
       <FindBar
+        input={find?.input}
         typed={typed}
         searching={query !== ""}
         hasOlder={hasOlder}
@@ -269,6 +306,7 @@ export function useFindInLog({
 }
 
 function FindBar({
+  input,
   typed,
   searching,
   hasOlder,
@@ -280,6 +318,7 @@ function FindBar({
   onStep,
   onClose,
 }: {
+  input?: RefObject<HTMLInputElement | null>;
   typed: string;
   searching: boolean;
   hasOlder: boolean;
@@ -295,17 +334,16 @@ function FindBar({
 }) {
   const t = useT(findMessages);
   const tc = useT(convMessages);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => input.current?.focus({ preventScroll: true }), []);
+  useEffect(() => input?.current?.focus({ preventScroll: true }), [input]);
   const name = !message
     ? ""
     : message.author.name || tc(message.author.kind === "me" ? "you" : message.author.kind === "agent" ? "agentFallback" : "unknownMember");
   const said = !searching ? "" : total === 0 ? t("noneLoaded") : message ? t("at", { n, total, name, text }) : t("total", { total });
   const onKeyDown = (e: KeyboardEvent) => {
     // Keys that confirm an input method's composition (Vietnamese Telex, for example) are its own.
-    if (e.nativeEvent.isComposing) return;
+    if (isComposingKey(e.nativeEvent)) return;
     if (e.key === "Escape") onClose();
-    else if (e.target !== input.current) return;
+    else if (e.target !== input?.current) return;
     else if (e.key === "Enter") onStep(e.shiftKey ? 1 : -1);
     else if (e.key === "ArrowUp") onStep(-1);
     else if (e.key === "ArrowDown") onStep(1);

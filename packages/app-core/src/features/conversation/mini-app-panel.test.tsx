@@ -63,6 +63,17 @@ describe("mini-app bottom sheet", () => {
     expect(close.getAttribute("title")).toBe("Close app (Esc)");
   });
 
+  it("closes on Escape, but not on the one that cancels a word in an input method", () => {
+    const { onClose } = renderSheet();
+    const close = within(screen.getByRole("dialog", { name: "Wiki" })).getByRole("button");
+    fireEvent.keyDown(close, { key: "Escape", isComposing: true });
+    // WebKit marks that key only with code 229.
+    fireEvent.keyDown(close, { key: "Escape", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(close, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("returns focus to what opened it when it closes", () => {
     const opener = document.createElement("button");
     document.body.append(opener);

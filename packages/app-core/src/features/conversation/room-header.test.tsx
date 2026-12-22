@@ -157,6 +157,10 @@ describe("room header title", () => {
         // One Escape closes the popover only: nothing behind it (a panel, a dialog) hears it.
         const behind = vi.fn();
         window.addEventListener("keydown", behind);
+        // An Escape that cancels a word in an input method is not for the popover.
+        fireEvent.keyDown(name, { key: "Escape", keyCode: 229 });
+        expect(popover()).not.toBeNull();
+        behind.mockClear();
         fireEvent.keyDown(name, { key: "Escape" });
         expect(popover()).toBeNull();
         expect(behind).not.toHaveBeenCalled();

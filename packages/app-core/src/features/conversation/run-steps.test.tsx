@@ -174,6 +174,9 @@ describe("an agent reply's steps", () => {
     expect(within(panel).getByRole("button", { name: "Copy Run" })).toBeTruthy();
     // Escape from inside closes it and focus goes back to the reply's control.
     expect(document.activeElement).toBe(within(panel).getByRole("button", { name: /Close steps/ }));
+    // Not the Escape that cancels a word in an input method, which WebKit marks only with code 229.
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("complementary", { name: "Steps of this reply" })).toBeTruthy();
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     expect(screen.queryByRole("complementary", { name: "Steps of this reply" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "View steps" }));

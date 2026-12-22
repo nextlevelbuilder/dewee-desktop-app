@@ -69,6 +69,16 @@ describe("relay stream frames", () => {
       { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
     ],
     [
+      "tool.call.completed",
+      { tool_call: { id: "t1", name: "search" }, ui_action: { schema: "dewee.ui-action.v1" } },
+      { ...base, type: "tool.result", payload: { id: "t1", name: "search", ui_action: { schema: "dewee.ui-action.v1" } } },
+    ],
+    [
+      "tool.call.completed",
+      { tool_call: { id: "t1", name: "search" }, ui_action: "not a card" },
+      { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
+    ],
+    [
       "tool.call.error",
       { tool_call: { id: "t1", name: "search" } },
       { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
