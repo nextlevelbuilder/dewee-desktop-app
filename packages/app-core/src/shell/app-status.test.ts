@@ -109,6 +109,7 @@ describe("method classification", () => {
       "exec.approval.approve",
       "native_task.stop",
       "devices.grants.revoke",
+      "devices.revoke",
       // A side effect: held while the workspace is being confirmed.
       "connectors.reconnect",
     ] as ClientMethod[]) {
@@ -121,6 +122,7 @@ describe("method classification", () => {
     expect(areaForMethod("quota.usage")).toBe("usage");
     expect(areaForMethod("devices.grants.list")).toBe("devices");
     expect(areaForMethod("devices.grants.revoke")).toBe("devices");
+    expect(areaForMethod("devices.revoke")).toBe("devices");
     expect(areaForMethod("knowledge.documents.get")).toBe("knowledge");
     expect(areaForMethod("activity.list")).toBe("audit");
     expect(areaForMethod("connectors.list")).toBe("connectors");

@@ -309,18 +309,21 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("desktop-grants", LEGACY_FEATURES).availability).toBe("gated");
   });
 
-  it("keeps desktop grants on the Computer Use switch and device grants dark until the server reports them", () => {
+  it("keeps desktop grants on the Computer Use switch, and devices and their grants on the devices group", () => {
     expect(SERVER_ENTRIES["desktop-grants"]).toEqual(SERVER_ENTRIES["computer-use"]);
     expect(DEMO_CAPABILITIES["desktop-grants"]).toBe("dark");
     expect(DEMO_CAPABILITIES["device-grants"]).toBe("dark");
     const on = parseCapabilityRead({ ...answer({ chat: "on" }), computer_use: { state: "on" } }) ?? {};
-    expect(resolveFeature("device-grants", on).availability).toBe("gated");
-    expect(resolveFeature("device-grants", LEGACY_FEATURES).availability).toBe("gated");
-    const routes = parseCapabilityRead({
-      contract_version: "2026-12-02",
-      features: { devices: { state: "on", children: { grants: { state: "on" } } } },
-    });
-    expect(resolveFeature("device-grants", routes ?? {})).toEqual({ availability: "live" });
+    for (const id of ["devices", "device-grants"] as const) {
+      const group = (state: string) => resolveFeature(id, parseCapabilityRead(answer({ devices: state })) ?? {});
+      expect(group("on"), id).toEqual({ availability: "live" });
+      expect(group("scope_required"), id).toEqual({ availability: "gated", reason: "scope-required" });
+      expect(group("off"), id).toEqual({ availability: "gated", reason: "off" });
+      expect(group("forbidden"), id).toEqual({ availability: "gated", reason: "forbidden" });
+      // Neither the Computer Use switch nor a server without the group turns it on.
+      expect(resolveFeature(id, on).availability, id).toBe("gated");
+      expect(resolveFeature(id, LEGACY_FEATURES).availability, id).toBe("gated");
+    }
   });
 
   it("explains what the person cannot change before what they can", () => {

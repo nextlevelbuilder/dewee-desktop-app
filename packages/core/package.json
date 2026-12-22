@@ -13,6 +13,7 @@
     "./knowledge-search": "./src/knowledge-search.ts",
     "./workspace-search": "./src/workspace-search.ts",
     "./connector-reconnect": "./src/connector-reconnect.ts",
+    "./device-routes": "./src/device-routes.ts",
     "./work-routes": "./src/work-routes.ts"
   },
   "scripts": {

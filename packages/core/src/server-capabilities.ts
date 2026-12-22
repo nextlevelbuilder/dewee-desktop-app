@@ -97,9 +97,10 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "computer-use": ["computer_use"],
   // Desktop (Computer Use) grants on the Devices screen, behind the same top-level switch.
   "desktop-grants": ["computer_use"],
-  // PROPOSAL: the device grants read and revoke (`devices.grants.list/revoke`). No Gateway
-  // route or capability entry exists yet, so this stays unreported and the grants stay dark.
-  "device-grants": ["devices.grants"],
+  // The Devices screen: the devices group (the person's own devices and the grants on them, each
+  // listed and revoked). The server reports one entry for all four routes, with no children.
+  devices: ["devices"],
+  "device-grants": ["devices"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

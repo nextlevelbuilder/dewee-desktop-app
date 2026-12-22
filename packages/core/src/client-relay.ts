@@ -8,6 +8,7 @@
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
+import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
   KNOWLEDGE_SEARCH_QUERY_MAX,
@@ -1142,6 +1143,27 @@ export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
   if (typeof connectorId !== "string" || !CONNECTOR_ID.test(connectorId)) throw invalidRead("A connector is required.");
   if (typeof idempotencyKey !== "string" || !RECONNECT_KEY.test(idempotencyKey)) throw invalidRead("A reconnect key is required.");
   return { connectorId, idempotencyKey };
+}
+
+/** `idempotencyKey` and the one id a device revoke names (`device-routes.ts`), or a refusal before any request. */
+function revokeOf(raw: unknown, field: "deviceId" | "grantId", missing: string): { id: string; idempotencyKey: string } {
+  const id = isRec(raw) ? raw[field] : undefined;
+  const idempotencyKey = isRec(raw) ? raw.idempotencyKey : undefined;
+  if (!isDeviceRouteId(id)) throw invalidRead(missing);
+  if (!isDeviceRevokeKey(idempotencyKey)) throw invalidRead("A revoke key is required.");
+  return { id, idempotencyKey };
+}
+
+/** `devices.revoke` params (`{deviceId, idempotencyKey}`), checked before any request. */
+export function deviceRevokeOf(raw: unknown): { deviceId: string; idempotencyKey: string } {
+  const { id, idempotencyKey } = revokeOf(raw, "deviceId", "A device is required.");
+  return { deviceId: id, idempotencyKey };
+}
+
+/** `devices.grants.revoke` params (`{grantId, idempotencyKey}`), checked before any request. */
+export function deviceGrantRevokeOf(raw: unknown): { grantId: string; idempotencyKey: string } {
+  const { id, idempotencyKey } = revokeOf(raw, "grantId", "A device grant is required.");
+  return { grantId: id, idempotencyKey };
 }
 
 /**
