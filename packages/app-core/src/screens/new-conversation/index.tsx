@@ -1,27 +1,43 @@
-import { clientReasonOf } from "@dewee/core";
 import { Icon } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
+import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { sendFailure } from "../../features/conversation/errors";
 import { REFUSED_COPY } from "../../features/conversation/message-item";
 import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
 import { ListFailure } from "../../features/conversation/room-sidebar";
-import { useConversationScope } from "../../features/conversation/scope";
+import { scopeOf, useConversationScope } from "../../features/conversation/scope";
 import { startedState } from "../../features/conversation/started-conversation";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
+import { useVerifiedKey } from "../../features/conversation/verified-key";
 import { useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
+import { useSession } from "../../shell/session";
+import {
+  adoptFirstMessage,
+  forgetFirstMessage,
+  onFirstMessageChange,
+  patchFirstMessage,
+  peekFirstMessage,
+  settleFirstMessage,
+} from "./first-message";
 import { newConversationMessages } from "./messages";
 
-type Problem = { kind: "refused"; reason: string } | { kind: "unknown" };
+/** The first message's draft key; a composer's names its conversation (`room:…`), never this. */
+const DRAFT_PART = "new-conversation";
 
 /**
  * Starts a conversation with an agent. The Gateway makes a conversation with the first turn
  * sent without a key and names it in the turn's start, so the person picks an agent, writes
  * the first message, and lands in the conversation the server made. Demo builds keep their
  * sample rooms (`/rooms/new`).
+ *
+ * What is written is a draft like a composer's (`drafts.ts`): quitting or signing out warns
+ * about it, and it is there again after leaving for another screen, with its agent, a send
+ * still out and what went wrong (`first-message.ts`). It goes only when the server confirms
+ * the conversation started, on Cancel, or with the account's sign-out.
  */
 export default function NewConversationScreen() {
   const t = useT(newConversationMessages);
@@ -34,15 +50,41 @@ export default function NewConversationScreen() {
   const agentsQ = useAgents();
   const agentsShown = useRetryInPlace(agentsQ);
   const agents = agentsQ.data ?? [];
-  const [picked, setPicked] = useState("");
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<Problem | null>(null);
+  const scopedKey = `${scope}|${DRAFT_PART}`;
+  const verified = useVerifiedKey(DRAFT_PART);
+  const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
+  const setText = (v: string) => {
+    setTextState(v);
+    writeDraft(verified, scopedKey, v);
+    // Written for the agent shown, chosen or preset.
+    patchFirstMessage(verified, scopedKey, { agentId });
+  };
+  const firstNow = useCallback(() => peekFirstMessage(verified, scopedKey), [verified, scopedKey]);
+  const first = useSyncExternalStore(onFirstMessageChange, firstNow, firstNow);
+  const { problem } = first;
+  const busy = first.sending !== null;
   const messageRef = useRef<HTMLTextAreaElement>(null);
   const ids = { title: useId(), agent: useId(), message: useId(), hint: useId(), problem: useId() };
-  // The first agent listed is the preset; the person may pick another.
-  const agentId = picked || agents[0]?.id || "";
-  const close = () => goBack(navigate, "/chat");
+  // The first agent listed is the preset, also when the one chosen is no longer listed.
+  const agentId = (agents.find((a) => a.id === first.agentId) ?? agents[0])?.id ?? "";
+  const close = () => {
+    setText("");
+    forgetFirstMessage(verified, scopedKey);
+    goBack(navigate, "/chat");
+  };
+
+  useEffect(() => {
+    setTextState(adoptDraft(verified, scopedKey));
+    adoptFirstMessage(verified, scopedKey);
+  }, [verified, scopedKey]);
+  // Signed out on purpose (in another window, say) while this is open: its text goes too.
+  useEffect(
+    () =>
+      onDraftsDiscarded((keys) => {
+        if (verified && keys.includes(verified)) setTextState("");
+      }),
+    [verified],
+  );
 
   const ready = agents.length > 0;
   useEffect(() => {
@@ -55,30 +97,35 @@ export default function NewConversationScreen() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || !agentId || busy) return;
-    setBusy(true);
-    setProblem(null);
+    if (!message || !agentId || firstNow().sending) return;
+    const send = Symbol("first message");
+    patchFirstMessage(verified, scopedKey, { agentId, problem: null, sending: send });
     try {
       // No key: the server starts a new conversation and answers its key once the run started.
       const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
       const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
+      settleFirstMessage(send, null);
       // The run has started: open it now; the list catches up on its own.
       void queryClient.invalidateQueries({ queryKey: listKey });
+      // Another account or workspace is open now: the conversation is not one of its own.
+      if (scopeOf(useSession.getState()) !== scope) return;
       if (key) navigate(`/chat/${encodeURIComponent(key)}`, { replace: true, state: startedState({ agentId, sessionKey: key }) });
       else navigate("/chat", { replace: true });
     } catch (err) {
       const f = sendFailure(err, transport.state());
-      if (f.delivery === "failed") {
-        const own = clientReasonOf(err);
-        const reason = own ? tr(own) : f.refused ? tc(REFUSED_COPY[f.refused]) : tc("refusedUnsupported");
-        setProblem({ kind: "refused", reason });
-      } else {
+      if (f.delivery === "failed") settleFirstMessage(send, { kind: "refused", clientReason: f.clientReason, refused: f.refused });
+      else {
         // It may have started: the list is read again and the person checks before resending.
         void queryClient.invalidateQueries({ queryKey: listKey });
-        setProblem({ kind: "unknown" });
+        settleFirstMessage(send, { kind: "unknown" });
       }
-      setBusy(false);
     }
+  };
+
+  const refusedReason = () => {
+    if (problem?.kind !== "refused") return "";
+    if (problem.clientReason) return tr(problem.clientReason);
+    return tc(problem.refused ? REFUSED_COPY[problem.refused] : "refusedUnsupported");
   };
 
   return (
@@ -111,7 +158,13 @@ export default function NewConversationScreen() {
             <>
               <label className="field" htmlFor={ids.agent}>
                 {t("agent")}
-                <select id={ids.agent} className="input" value={agentId} disabled={busy} onChange={(e) => setPicked(e.target.value)}>
+                <select
+                  id={ids.agent}
+                  className="input"
+                  value={agentId}
+                  disabled={busy}
+                  onChange={(e) => patchFirstMessage(verified, scopedKey, { agentId: e.target.value })}
+                >
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -144,7 +197,7 @@ export default function NewConversationScreen() {
               </span>
               {problem && (
                 <div id={ids.problem} className="small" role="alert" style={{ color: "var(--danger)" }}>
-                  {problem.kind === "refused" ? t("refused", { reason: problem.reason }) : t("unknown")}{" "}
+                  {problem.kind === "refused" ? t("refused", { reason: refusedReason() }) : t("unknown")}{" "}
                   {problem.kind === "unknown" && <Link to="/chat">{t("openList")}</Link>}
                 </div>
               )}

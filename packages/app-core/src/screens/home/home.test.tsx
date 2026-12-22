@@ -120,12 +120,22 @@ describe("home screen", () => {
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     });
 
-    it.each([["unsupported"], ["on"]])("keeps the app-version notice and no sign-in action when work is %s", async (state) => {
-      const { answer } = liveHome(state);
+    it("says only that approvals and tasks are missing when the rest of Home is live", async () => {
+      const { answer } = liveHome("unsupported");
       await answer();
-      expect(await screen.findByText(VERSION)).toBeTruthy();
+      expect(await screen.findByText("Approvals and tasks aren't available here yet")).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Recent conversations" })).toBeTruthy();
+      expect(screen.queryByText(VERSION)).toBeNull();
       expect(screen.queryByText(SCOPE)).toBeNull();
       expect(screen.queryByRole("link", { name: "Sign in again" })).toBeNull();
+    });
+
+    it("shows no notice at all when work is on", async () => {
+      const { answer } = liveHome("on");
+      await answer();
+      expect(await screen.findByRole("region", { name: "Needs you" })).toBeTruthy();
+      expect(screen.queryByText(VERSION)).toBeNull();
+      expect(screen.queryByText(SCOPE)).toBeNull();
     });
   });
 

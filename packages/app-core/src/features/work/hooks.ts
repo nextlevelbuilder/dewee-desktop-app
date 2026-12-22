@@ -346,11 +346,11 @@ function withMore<Q extends { data: Listed<unknown> | undefined }, K extends rea
   return { ...query, data: query.data?.items, more: query.data?.more === true, queryKey };
 }
 
-/** How often a list of requests open on screen is read again while the page is visible. */
+/** How often a list of requests or tasks open on screen is read again while the page is visible. */
 export const APPROVALS_LIVE_RECHECK_MS = 30_000;
 
 /**
- * The timed re-read of a list of requests open on screen: only once a list was read, every
+ * The timed re-read of a list open on screen: only once a list was read, every
  * `APPROVALS_LIVE_RECHECK_MS`, or longer when the server asked for a longer wait. A hidden page
  * is not read on a timer (`refetchIntervalInBackground: false`); it is read again when it becomes
  * visible.
@@ -361,9 +361,12 @@ function recheckOpenList(query: { state: { data: unknown; error: unknown } }): n
   return Math.max(APPROVALS_LIVE_RECHECK_MS, wait);
 }
 
+/** The options of a `live` list read: on a timer while the page is visible, and when it is shown again. */
+const LIVE_LIST = { refetchInterval: recheckOpenList, refetchIntervalInBackground: false, refetchOnWindowFocus: true } as const;
+
 /**
  * The pending requests for this session. `live` is for a screen that lists them for a decision
- * (the Inbox): the list is read again while the page is visible and when it becomes visible again,
+ * (the Inbox, Home): the list is read again while the page is visible and when it becomes visible again,
  * so a request the server withdrew (its run cancelled, decided elsewhere) leaves and a new one
  * appears without a reload. Other readers keep the app's defaults.
  */
@@ -376,7 +379,7 @@ export function useApprovals(enabled: boolean, { live = false }: { live?: boolea
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
-    ...(live ? { refetchInterval: recheckOpenList, refetchIntervalInBackground: false, refetchOnWindowFocus: true } : {}),
+    ...(live ? LIVE_LIST : {}),
     queryFn: async (ctx) => listed(parseApprovalList, await transport.request("exec.approval.list", {}, readRequest(ctx))),
   });
   return withMore(query, queryKey);
@@ -452,7 +455,8 @@ export function useDecision() {
   });
 }
 
-export function useNativeTasks(enabled: boolean) {
+/** The person's own tasks. `live` reads the list again the way `useApprovals` does, for a screen that shows it as current (Home). */
+export function useNativeTasks(enabled: boolean, { live = false }: { live?: boolean } = {}) {
   const { transport } = useRuntime();
   const scope = useWorkScope();
   const signedIn = useSignedIn();
@@ -461,6 +465,7 @@ export function useNativeTasks(enabled: boolean) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: enabled && signedIn,
+    ...(live ? LIVE_LIST : {}),
     queryFn: async (ctx) => listed(parseNativeTaskList, await transport.request("native_task.list", { limit: 100 }, readRequest(ctx))),
   });
   return withMore(query, queryKey);
