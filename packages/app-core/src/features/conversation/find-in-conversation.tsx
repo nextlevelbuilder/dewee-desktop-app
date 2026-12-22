@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { findMessages } from "./find-messages";
 import { excerpt, findHits, findQuery, nthAt, rangesIn, startOf } from "./find-text";
 import { convMessages } from "./messages";
@@ -303,7 +304,7 @@ function FindBar({
   const said = !searching ? "" : total === 0 ? t("noneLoaded") : message ? t("at", { n, total, name, text }) : t("total", { total });
   const onKeyDown = (e: KeyboardEvent) => {
     // Keys that confirm an input method's composition (Vietnamese Telex, for example) are its own.
-    if (e.nativeEvent.isComposing) return;
+    if (isComposingKey(e.nativeEvent)) return;
     if (e.key === "Escape") onClose();
     else if (e.target !== input.current) return;
     else if (e.key === "Enter") onStep(e.shiftKey ? 1 : -1);
