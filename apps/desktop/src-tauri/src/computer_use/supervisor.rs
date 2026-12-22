@@ -293,8 +293,8 @@ struct Actor {
     /// `Off`: a read started before that may still say `On`, and must not start the broker
     /// again.
     epoch: u64,
-    /// Switch reads started, and the newest that answered. Reads can overlap, and an older one
-    /// that answers last must not undo a newer answer.
+    /// Switch reads started, and the newest that gave an answer. Reads can overlap, and an
+    /// older one that answers last must not undo a newer answer.
     reads: u64,
     newest_read: u64,
     server_on: Option<bool>,
@@ -422,7 +422,10 @@ impl Actor {
                 result,
             } => {
                 if epoch == self.epoch && read > self.newest_read {
-                    self.newest_read = read;
+                    // A failed read says nothing about the switch: an older answer still counts.
+                    if !matches!(result, Err(GatewayFailure::Unavailable { .. })) {
+                        self.newest_read = read;
+                    }
                     match result {
                         // A read that answers again starts the broker again if the switch
                         // is on; nobody has to do anything.
