@@ -22,11 +22,12 @@ Desktop stable **v0.1.0 is published** and the `dev` freeze is lifted. Do not re
 
 ## P1, in priority order
 
-None of the merged changes below has been checked signed in on staging, on a real device or in an installed PWA. That evidence is what each issue still needs.
+The changes merged on 2026-12-22 (#424, #425, #446, #447, #448) have not been checked signed in on staging, on a real device or in an installed PWA. Each item below says which evidence is still missing.
 
 1. **#336, agent action Inbox and run visibility.**
    - Merged: accurate empty steps copy (#424), and listing, opening and resolving agent interaction cases (#425).
-   - Open: staging evidence for #425 (list, open, resolve, a stale resolve, and the denied and off states). Whisper cards, Catch Me Up and scheduled send have no client route.
+   - Open: staging evidence for #425 (list, open, resolve, a stale resolve, and the denied and off states). Then the trace view in the Right Inspector (after the Inspector itself, #329), and the split between the action Inbox and mentions and reactions. Check the served contract before each slice.
+   - Whisper cards, Catch Me Up and scheduled send have no client route.
    - Questions with set options can only be answered in the conversation: the client case detail does not carry the options.
    - Steps on history replies are blocked on nextlevelbuilder/dewee#4283. When history rows carry `run_id`, open steps by id and delete the matching by words; for an older server, offer no steps instead of guessing.
 2. **#372, everyday mobile-first PWA.**
@@ -35,17 +36,17 @@ None of the merged changes below has been checked signed in on staging, on a rea
    - Pause all, voice input, rooms, members and onboarding have no client route. An offline read cache needs a product and security decision first.
 3. **#98, unsent work at exit and OS shutdown.**
    - Merged, so do not build them again: the quit, logout and shutdown guards on the three systems, and (#446) the first message of a new conversation and the restart after granting Screen Recording. [SECURITY.md](../../docs/SECURITY.md) describes each one and what is not covered.
-   - Done when: a real macOS logout or shutdown, a real Windows sign-out and a real Linux logout (GNOME and KDE) each ask when there is unsent work, and do not ask when there is none. This needs a person at each machine.
+   - Done when: a real macOS logout or shutdown, a real Windows sign-out and a real Linux logout (GNOME, and KDE Plasma 6 on Wayland) each ask when there is unsent work, and do not ask when there is none. On KDE with X11 or Plasma 5 no warning is expected; record what happens. This needs a person at each machine; the steps are in #446.
 4. **#138, global search.**
    - The first client slice (#406) is merged and on staging. The signed-in checks wait for a maintainer to sign in again with the `search` permission. The cross-member checks need a second existing test account.
    - nextlevelbuilder/dewee#4429 decides whether search stays on when the Gateway is promoted.
 5. **#329, long conversations.**
    - Merged: conversations of more than 200 messages mount only the rows near the view (#448). Checked in Chromium only.
-   - Open: Safari, the desktop WebViews, real phones and screen readers, then the Right Inspector as its own PR.
+   - Open: checks in Safari, the desktop WebViews, on real phones and with screen readers; then the Right Inspector as its own PR; then the sidebar quick filter and multi-select copy.
 6. **Verification and CI reliability.**
    - #158 and #404: run the missing checks above and add the result to each issue. Reopen it if the check fails.
-   - #422: fixed in #444 by ignoring a switch read older than a server Off, and by making the test's fake server consistent.
-   - #419: fixed in #445 by waiting until openbox really manages a window. Watch the Linux selftest on `dev` before closing it.
+   - #422: fixed in #444 by ignoring a switch read older than a server Off, and by making the test's fake server consistent. The test passed 1200 of 1200 local runs, so close the issue with that evidence once CI on `dev` is green.
+   - #419: fixed in #445 by waiting until openbox really manages a window. Close it after 20 green Linux selftest runs in a row on `dev`.
 
 ## Blocked or waiting
 
