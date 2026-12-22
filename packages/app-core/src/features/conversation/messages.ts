@@ -560,6 +560,8 @@ export const markdownMessages = defineMessages({
     imageDenied: "You don't have access to this image",
     imageGone: "This image is no longer available",
     imageTooLarge: "Too large to preview",
+    imageOffline: "Can't reach Dewee",
+    imageRateLimited: "Too many requests. Trying again soon",
     imageNoPreview: "No preview",
   },
   vi: {
@@ -591,6 +593,8 @@ export const markdownMessages = defineMessages({
     imageDenied: "Bạn không có quyền xem hình ảnh này",
     imageGone: "Hình ảnh này không còn nữa",
     imageTooLarge: "Quá lớn để xem trước",
+    imageOffline: "Không kết nối được Dewee",
+    imageRateLimited: "Quá nhiều yêu cầu. Sẽ sớm thử lại",
     imageNoPreview: "Không có bản xem trước",
   },
 });

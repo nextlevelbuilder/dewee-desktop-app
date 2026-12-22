@@ -151,6 +151,12 @@ export const PASSIVE_FILE_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg
  */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
+/**
+ * Most pixels of an image a conversation shows by itself, about 160 MB once decoded. A small file
+ * can hold far more, and a thumbnail is decoded without a click.
+ */
+export const MAX_IMAGE_PIXELS = 40_000_000;
+
 /** File extensions of the raster images a conversation shows, for a file that came with no type. */
 const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp)$/i;
 
@@ -178,6 +184,53 @@ export function rasterImageType(bytes: Uint8Array): string | undefined {
   // `RIFF`, a length, `WEBP`.
   if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
   return undefined;
+}
+
+/** The width and height a raster image's header gives, or undefined when it gives none. */
+export function rasterImageSize(bytes: Uint8Array): { width: number; height: number } | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  try {
+    const size = headerSize(view, rasterImageType(bytes));
+    return size && size.width > 0 && size.height > 0 ? size : undefined;
+  } catch {
+    // Cut short before its size: a read past the end throws.
+    return undefined;
+  }
+}
+
+function headerSize(view: DataView, type: string | undefined): { width: number; height: number } | undefined {
+  if (type === "image/png") return { width: view.getUint32(16), height: view.getUint32(20) };
+  if (type === "image/gif") return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  if (type === "image/webp") {
+    const u24 = (at: number) => view.getUint16(at, true) | (view.getUint8(at + 2) << 16);
+    switch (view.getUint32(12)) {
+      case 0x56503820: // "VP8 "
+        return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
+      case 0x5650384c: {
+        // "VP8L": two 14-bit numbers, each one less than the size.
+        const bits = view.getUint32(21, true);
+        return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+      }
+      case 0x56503858: // "VP8X"
+        return { width: u24(24) + 1, height: u24(27) + 1 };
+    }
+    return undefined;
+  }
+  if (type !== "image/jpeg") return undefined;
+  // Walk the segments to the frame header, past any metadata and embedded preview.
+  for (let at = 2; ; ) {
+    if (view.getUint8(at) !== 0xff) return undefined;
+    const marker = view.getUint8(at + 1);
+    if (marker === 0xff) {
+      at += 1; // Padding.
+    } else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { width: view.getUint16(at + 7), height: view.getUint16(at + 5) };
+    } else if (marker === 0xda || marker === 0xd9) {
+      return undefined; // The picture's data, or its end, with no frame header before it.
+    } else {
+      at += 2 + view.getUint16(at + 2);
+    }
+  }
 }
 
 /**

@@ -5,6 +5,7 @@ import {
   createPreferences,
   type HistoryAttachment,
   MAX_IMAGE_BYTES,
+  MAX_IMAGE_PIXELS,
   memoryStorage,
   RpcError,
 } from "@dewee/core";
@@ -36,7 +37,15 @@ const OWNER = verifiedKey(TEST_ACCOUNT, PREVIEW_PART);
 const PATH = "/v1/files/app/u_1/chart.png";
 const SCOPE = { workspaceId: "ws_1", sessionKey: "agent:helper:app:direct:u_1" };
 const IMAGE: HistoryAttachment = { kind: "image", name: "chart.png", mimeType: "image/png", path: PATH };
-const png = () => new Blob(["png"], { type: "image/png" });
+/** The start of a PNG of this size, all that is read of it here. */
+const png = (width = 640, height = 480) => {
+  const bytes = new Uint8Array(24);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return new Blob([bytes], { type: "image/png" });
+};
 
 const agentRow = (attachments: HistoryAttachment[], text = "Here it is.", id = "1"): ChatMessage => ({
   id,
@@ -83,6 +92,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -190,7 +200,8 @@ describe("an image an agent delivered", () => {
     ["NOT_FOUND", "file_not_found", "This image is no longer available"],
     ["REQUEST_TOO_LARGE", "file_too_large", "Too large to preview"],
     ["UNAVAILABLE", "unexpected_answer", "No preview"],
-    ["UNAVAILABLE", undefined, "No preview"],
+    ["UNAVAILABLE", undefined, "Can't reach Dewee"],
+    ["RATE_LIMITED", undefined, "Too many requests. Trying again soon"],
   ])("says why there is no thumbnail for %s %s, in the same box, and keeps the link", async (code, relayCode, words) => {
     const { container, openAgentFile } = setup(item(agentRow([IMAGE])), async () => {
       throw new RpcError({ code, message: "", ...(relayCode ? { details: { relayCode } } : {}) });
@@ -206,6 +217,71 @@ describe("an image an agent delivered", () => {
       fireEvent.click(link() as HTMLElement);
     });
     expect(openAgentFile).toHaveBeenCalledWith(expect.objectContaining({ ...SCOPE, path: PATH }));
+  });
+
+  it("is read again after a lost connection, when it next comes near or the device is back online", async () => {
+    const lost = async () => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "" });
+    };
+    const { asked } = setup(item(agentRow([IMAGE])), lost);
+    await comeNear();
+    expect(asked).toHaveBeenCalledTimes(1);
+    await comeNear(false);
+    await comeNear();
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Can't reach Dewee")).toBeTruthy();
+    asked.mockImplementation(async () => png());
+    await act(async () => void window.dispatchEvent(new Event("online")));
+    expect(asked).toHaveBeenCalledTimes(3);
+    expect(thumbnail()).toBeTruthy();
+    // Shown: nothing asks again.
+    await act(async () => void window.dispatchEvent(new Event("online")));
+    expect(asked).toHaveBeenCalledTimes(3);
+  });
+
+  it("is read again by itself once the hold after too many requests ends", async () => {
+    vi.useFakeTimers();
+    const { asked } = setup(item(agentRow([IMAGE])), async () => {
+      throw new RpcError({ code: "RATE_LIMITED", message: "" });
+    });
+    await comeNear();
+    asked.mockImplementation(async () => png());
+    await act(() => vi.advanceTimersByTimeAsync(59_000));
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Too many requests. Trying again soon")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(asked).toHaveBeenCalledTimes(2);
+    expect(thumbnail()).toBeTruthy();
+  });
+
+  it("is not read again after a failure that lasts", async () => {
+    const { asked } = setup(item(agentRow([IMAGE])), async () => {
+      throw new RpcError({ code: "NOT_FOUND", message: "", details: { relayCode: "file_not_found" } });
+    });
+    await comeNear();
+    await comeNear(false);
+    await comeNear();
+    await act(async () => void window.dispatchEvent(new Event("online")));
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds still in the log and plays only in the preview", async () => {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+    setup(item(agentRow([IMAGE])));
+    await comeNear();
+    const button = thumbnail() as HTMLElement;
+    fireEvent.load(button.querySelector("img") as Element);
+    expect(drawImage).toHaveBeenCalledTimes(1);
+    expect(button.querySelector("img")).toBeNull();
+    expect(button.querySelector("canvas")?.hidden).toBe(false);
+    fireEvent.click(button);
+    expect(screen.getByRole("dialog").querySelector("img")?.getAttribute("src")).toBe("blob:image/1");
+  });
+
+  it("names its file in full on the button, whose label may be cut off", () => {
+    setup(item(agentRow([IMAGE])));
+    expect(link()?.title).toBe("Open chart.png");
   });
 
   it("falls back the same way for an image that doesn't decode", async () => {
@@ -347,6 +423,19 @@ describe("reading delivered images", () => {
     expect(read).toHaveBeenCalledTimes(MAX_IMAGE_READS);
     const big = transportOf(async () => ({ size: MAX_IMAGE_BYTES + 1, type: "image/png" }) as Blob);
     expect(await readDeliveredImage(big, SCOPE, PATH, signal())).toEqual({ failure: "too-large" });
+  });
+
+  it("refuses one with too many pixels to decode, or that gives no size", async () => {
+    const answer = (blob: Blob) =>
+      readDeliveredImage(
+        transportOf(async () => blob),
+        SCOPE,
+        PATH,
+        signal(),
+      );
+    expect(await answer(png(MAX_IMAGE_PIXELS / 1000, 1000))).toMatchObject({ blob: expect.any(Blob) });
+    expect(await answer(png(MAX_IMAGE_PIXELS / 1000 + 1, 1000))).toEqual({ failure: "too-large" });
+    expect(await answer(new Blob(["png"], { type: "image/png" }))).toEqual({ failure: "broken" });
   });
 
   it("keeps a bounded number for the one verified reader, until the account signs out", async () => {

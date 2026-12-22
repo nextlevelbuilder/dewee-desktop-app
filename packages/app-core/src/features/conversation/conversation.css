@@ -682,7 +682,8 @@ label.cv-off {
   outline: 2px solid var(--accent, currentColor);
   outline-offset: 2px;
 }
-.cv-msg-thumb img {
+.cv-msg-thumb img,
+.cv-msg-thumb canvas:not([hidden]) {
   display: block;
   width: 100%;
   height: 100%;

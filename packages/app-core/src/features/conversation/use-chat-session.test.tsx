@@ -20,6 +20,7 @@ import { RuntimeProvider } from "../../runtime";
 import { readFailure } from "../../shared/read-failure";
 import { useSession } from "../../shell/session";
 import { resetAccountState } from "../start/session-observer";
+import { keepImage, keptImage } from "./delivered-image-store";
 import { discardUnsettled } from "./unsettled";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
 
@@ -67,13 +68,32 @@ function harness(handlers: Record<string, FixtureHandler>, initial: ConnectionSt
       {children}
     </RuntimeProvider>
   );
-  const rendered = renderHook(() => useChatSession(chatTarget), { wrapper });
+  const rendered = renderHook((open: ChatTarget) => useChatSession(open), { wrapper, initialProps: chatTarget });
   const client = () => {
     if (!queryClient) throw new Error("no query client");
     return queryClient;
   };
   return { setState, client, ...rendered };
 }
+
+describe("images agents delivered", () => {
+  const scope = { workspaceId: "w1", sessionKey: "s1" };
+  const path = "/v1/files/chart.png";
+
+  it.each<[string, (rerender: (t: ChatTarget) => void) => void]>([
+    ["conversation", (rerender) => rerender({ ...target, sessionKey: "s2" })],
+    ["workspace", () => useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "w2", name: "Other" })],
+    ["account", () => useSession.getState().setSession({ id: "you", name: "Lan" }, null)],
+  ])("are forgotten when the %s changes, and kept until then", async (_, change) => {
+    const { result, rerender } = harness({ "chat.history": () => ({ messages: [] }) });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    keepImage("reader", scope, path, { blob: new Blob(["x"]) });
+    rerender({ ...target });
+    expect(keptImage("reader", scope, path)).toBeDefined();
+    act(() => change(rerender));
+    expect(keptImage("reader", scope, path)).toBeUndefined();
+  });
+});
 
 describe("a run this page started itself", () => {
   it("is not read again as a late-joined run when its start named no run yet", async () => {

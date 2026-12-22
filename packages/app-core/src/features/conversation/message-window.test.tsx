@@ -139,6 +139,27 @@ const inView = () => {
 const streaming = (text: string): RunState => ({ status: "running", text, thinking: false, tools: [] });
 
 describe("a long conversation", () => {
+  it("leaves room for the thumbnails of images an agent sent in rows not mounted yet", () => {
+    // Each log's height with five files in its first message, far above the rows that mount.
+    const height = (kind: "image" | "document") => {
+      const files = Array.from({ length: 5 }, (_, i) => ({
+        kind,
+        name: `f${i}.${kind === "image" ? "png" : "pdf"}`,
+        path: `/v1/files/${i}`,
+      }));
+      const first = msg(1, { author: { kind: "agent", name: "Agent" }, attachments: files });
+      const view = render(list([first, ...range(2, 300)]));
+      expect(row(1)).toBeNull();
+      const tall = log().scrollHeight;
+      view.unmount();
+      return tall;
+    };
+    // Five fit on one line of a wide log, two on a phone's.
+    expect(height("image") - height("document")).toBe(120);
+    width = 390;
+    expect(height("image") - height("document")).toBe(360);
+  });
+
   it("mounts every row up to the threshold, as plain list items", () => {
     render(list(range(1, WINDOW_ABOVE)));
     expect(mounted()).toHaveLength(WINDOW_ABOVE);

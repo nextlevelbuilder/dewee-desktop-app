@@ -2871,8 +2871,8 @@ pub struct InstalledRequest {
 }
 
 /// Opening a file an agent linked in the person's own conversation (`chat.file.open`), or
-/// reading one to show there (`chat.file.image`). A
-/// PROPOSAL until the server route ships.
+/// reading one to show there (`chat.file.image`). The server route is served upstream behind a
+/// flag; the contract is in `contracts/chat-file/README.md`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatFileOpenRequest {

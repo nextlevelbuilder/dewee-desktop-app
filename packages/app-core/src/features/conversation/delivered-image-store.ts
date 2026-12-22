@@ -1,4 +1,4 @@
-import { type FileOpenFailure, fileOpenFailure, MAX_IMAGE_BYTES, type Transport } from "@dewee/core";
+import { type FileOpenFailure, fileOpenFailure, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, rasterImageSize, type Transport } from "@dewee/core";
 import type { AgentFileScope } from "./markdown-text";
 import { keepUntilSignOut } from "./verified-key";
 
@@ -27,6 +27,10 @@ export type DeliveredImageState = { blob: Blob } | { failure: ImageFailure };
 
 /** Failures that asking again would not change while the conversation is open. */
 const LASTING: ReadonlySet<ImageFailure> = new Set<ImageFailure>(["denied", "gone", "too-large", "unexpected", "invalid", "broken"]);
+
+/** Whether an image's state is final while its conversation is open: shown, or failed for good. */
+export const isSettled = (state: DeliveredImageState | undefined): boolean =>
+  state !== undefined && ("blob" in state || LASTING.has(state.failure));
 
 interface Kept {
   /** The verified key (`PREVIEW_PART`) of whoever the image was read for. */
@@ -63,7 +67,7 @@ export function keepImage(owner: string | null, scope: AgentFileScope, path: str
   if (!owner) return;
   const key = keyOf(owner, scope, path);
   drop(key);
-  if ("failure" in state && !LASTING.has(state.failure)) return;
+  if (!isSettled(state)) return;
   kept.set(key, { owner, state });
   keptBytes += bytesOf(state);
   for (const oldest of kept.keys()) {
@@ -151,8 +155,8 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 /**
  * Reads one delivered image when its turn comes. The server refuses a file until the reply that
  * delivered it is saved, a moment after the reply arrives, so a refusal is believed only when a
- * second read says so too. No other failure is tried again, and one for too many requests also
- * holds every waiting read for a minute. Rejects only when `signal` aborts.
+ * second read says so too. No other failure is tried again here, and one for too many requests
+ * also holds every read that has not started for a minute. Rejects only when `signal` aborts.
  */
 export async function readDeliveredImage(
   transport: Transport,
@@ -171,7 +175,11 @@ async function readOnce(transport: Transport, scope: AgentFileScope, path: strin
   try {
     const blob = await transport.request<Blob>("chat.file.image", { ...scope, path }, { signal });
     signal.throwIfAborted();
-    return blob.size > MAX_IMAGE_BYTES ? { failure: "too-large" } : { blob };
+    if (blob.size > MAX_IMAGE_BYTES) return { failure: "too-large" };
+    const size = rasterImageSize(new Uint8Array(await blob.arrayBuffer()));
+    signal.throwIfAborted();
+    if (!size) return { failure: "broken" };
+    return size.width * size.height > MAX_IMAGE_PIXELS ? { failure: "too-large" } : { blob };
   } catch (error) {
     signal.throwIfAborted();
     const failure = fileOpenFailure(error);

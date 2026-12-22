@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
-import { type DeliveredImageState, type ImageFailure, keepImage, keptImage, readDeliveredImage } from "./delivered-image-store";
+import { type DeliveredImageState, type ImageFailure, isSettled, keepImage, keptImage, readDeliveredImage } from "./delivered-image-store";
 import { PREVIEW_PART } from "./local-image-previews";
 import type { AgentFileScope } from "./markdown-text";
 import { markdownMessages } from "./messages";
@@ -10,16 +10,20 @@ import { useVerifiedKey } from "./verified-key";
 /** How far outside the message log an image starts loading. */
 const NEAR = "400px 0px";
 
-const FAILURE_COPY: Partial<Record<ImageFailure, "imageDenied" | "imageGone" | "imageTooLarge">> = {
+const FAILURE_COPY: Partial<Record<ImageFailure, "imageDenied" | "imageGone" | "imageTooLarge" | "imageOffline" | "imageRateLimited">> = {
   denied: "imageDenied",
   gone: "imageGone",
   "too-large": "imageTooLarge",
+  offline: "imageOffline",
+  "rate-limited": "imageRateLimited",
 };
 
 /**
  * An image an agent delivered, as a thumbnail that opens a larger preview. It is read only once
  * its place comes near the view (`chat.file.image`, bounded and checked by the host), and the
- * read is dropped when it leaves again or unmounts. Its box has one size from the start, whether
+ * read is dropped when it leaves again or unmounts. After a failure that may pass, it is read again
+ * when it next comes near or the device is back online, and after too many requests once the hold
+ * on reads ends. Its box has one size from the start, whether
  * it waits, shows the image or says there is none, so nothing under it moves; the file's own link
  * is the caller's and stays usable throughout.
  */
@@ -35,7 +39,10 @@ function Thumbnail({ owner, scope, path, name }: { owner: string | null; scope: 
   const box = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   const [state, setState] = useState<DeliveredImageState | undefined>(() => keptImage(owner, scope, path));
-  const settled = state !== undefined;
+  /** Asks once more, when an earlier read failed in a way that may have passed. */
+  const [attempt, setAttempt] = useState(0);
+  const settled = isSettled(state);
+  const offline = state !== undefined && "failure" in state && state.failure === "offline";
   const { workspaceId, sessionKey } = scope;
 
   useEffect(() => {
@@ -53,6 +60,15 @@ function Thumbnail({ owner, scope, path, name }: { owner: string | null; scope: 
     return () => watch.disconnect();
   }, [settled]);
 
+  // The hosts' connection state only says who is signed in, so the browser says when it is back.
+  useEffect(() => {
+    if (!offline) return;
+    const again = () => setAttempt((n) => n + 1);
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, [offline]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` only starts another read
   useEffect(() => {
     if (settled || !near) return;
     const reading = new AbortController();
@@ -61,13 +77,15 @@ function Thumbnail({ owner, scope, path, name }: { owner: string | null; scope: 
         if (reading.signal.aborted) return;
         keepImage(owner, { workspaceId, sessionKey }, path, done);
         setState(done);
+        // It waits in line again, behind the hold this answer put on every read.
+        if ("failure" in done && done.failure === "rate-limited") setAttempt((n) => n + 1);
       },
       () => {
         // Stopped: it scrolled away or its message is gone.
       },
     );
     return () => reading.abort();
-  }, [settled, near, transport, owner, workspaceId, sessionKey, path]);
+  }, [settled, near, transport, owner, workspaceId, sessionKey, path, attempt]);
 
   const broken = () => {
     keepImage(owner, scope, path, { failure: "broken" });
@@ -76,7 +94,7 @@ function Thumbnail({ owner, scope, path, name }: { owner: string | null; scope: 
   return (
     <div className="md-image" ref={box} data-find="off">
       {state && "blob" in state ? (
-        <SentImagePreview blob={state.blob} name={name} details="" onError={broken} />
+        <SentImagePreview blob={state.blob} name={name} details="" still onError={broken} />
       ) : (
         <div className="md-image-box small muted" aria-busy={!state}>
           {state ? t(FAILURE_COPY[state.failure] ?? "imageNoPreview") : <span className="sr">{t("imageLoading")}</span>}

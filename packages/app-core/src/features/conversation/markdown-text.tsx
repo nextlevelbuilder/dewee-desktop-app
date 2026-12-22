@@ -475,8 +475,11 @@ function fileLabel(text: string | undefined, path: string): string {
   return label && !label.includes("/v1/files") ? label : agentFileBaseName(path);
 }
 
-/** A button that opens an agent's file: its label and an icon, never its path. */
-function FileLink({ path, label }: { path: string; label: string }) {
+/**
+ * A button that opens an agent's file: its label and an icon, never its path. `clipped` is for a
+ * place that may cut a long label off: the button then says it in full on hover.
+ */
+function FileLink({ path, label, clipped }: { path: string; label: string; clipped?: boolean }) {
   const links = useContext(FileLinksContext);
   const t = useT(markdownMessages);
   if (!links) return <>{label}</>;
@@ -487,6 +490,8 @@ function FileLink({ path, label }: { path: string; label: string }) {
       type="button"
       className="md-file"
       aria-label={t("fileOpen", { label })}
+      // The same words as its accessible name, so they are not read twice.
+      title={clipped ? t("fileOpen", { label }) : undefined}
       aria-busy={busy || undefined}
       onClick={open}
       // A middle click opens it the same way, not as the browser's own new tab.
@@ -837,7 +842,7 @@ export function MarkdownText({
                   // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
                   <li key={i} className={f.image ? "md-image-item" : undefined}>
                     {f.image && scope && <DeliveredImage scope={scope} path={f.path} name={label} />}
-                    {!f.linked && <FileLink path={f.path} label={label} />}
+                    {!f.linked && <FileLink path={f.path} label={label} clipped={f.image} />}
                   </li>
                 );
               })}
