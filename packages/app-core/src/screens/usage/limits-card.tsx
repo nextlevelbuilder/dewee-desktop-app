@@ -1,6 +1,6 @@
 import { formatNumber } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
@@ -56,6 +56,8 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
     if (c.origin !== undefined) parts.push(originLabel(c.origin));
     return parts.join(" · ");
   };
+  // A $0 workspace or origin cap for the month is explained in its own row above the list.
+  const explainZero = (c: CapPolicy) => c.enabled && c.costLimit === 0 && !(c.window === "month" && c.scope.length === 0);
   const limit = (c: CapPolicy) =>
     [c.costLimit !== undefined && usd(c.costLimit), c.tokenLimit !== undefined && tokens(c.tokenLimit)].filter(Boolean).join(" · ");
   const use = (c: CapPolicy) => {
@@ -88,6 +90,7 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
                 <span className="mono">{limit(c)}</span>
               </div>
               <span className="small muted">{use(c)}</span>
+              {explainZero(c) && <span className="small muted">{t("zeroListedCap")}</span>}
             </li>
           ))}
         </ul>
@@ -120,7 +123,10 @@ export function LimitsCard() {
     return shown ? t("originOther", { origin: shown }) : t("originUnknown");
   };
   const originRows = (q?.originCaps ?? [])
-    .map((c, i) => ({ key: `${i}:${c.origin ?? ""}`, label: t("originMonthlyCap", { origin: originLabel(c.origin) }), cap: c.monthlyCap }))
+    .map((c, i) => {
+      const origin = originLabel(c.origin);
+      return { key: `${i}:${c.origin ?? ""}`, origin, label: t("originMonthlyCap", { origin }), cap: c.monthlyCap };
+    })
     .sort((a, b) => a.label.localeCompare(b.label, locale));
   return (
     <section className="card pad col" aria-labelledby="ak-limits">
@@ -153,10 +159,13 @@ export function LimitsCard() {
               </div>
               {q?.monthlyCap === 0 && <span className="small muted">{t("zeroMonthlyCap")}</span>}
               {originRows.map((r) => (
-                <div key={r.key} className="row s13">
-                  <span className="grow">{r.label}</span>
-                  <span className="mono">{money(r.cap)}</span>
-                </div>
+                <Fragment key={r.key}>
+                  <div className="row s13">
+                    <span className="grow">{r.label}</span>
+                    <span className="mono">{money(r.cap)}</span>
+                  </div>
+                  {r.cap === 0 && <span className="small muted">{t("zeroOriginCap", { origin: r.origin })}</span>}
+                </Fragment>
               ))}
               <div className="row s13">
                 <span className="grow">{t("perAgentDay")}</span>

@@ -7,6 +7,7 @@
 import { relayCodeOf } from "./server-capabilities";
 import { ClientError } from "./transport";
 import {
+  ACTION_HASH_MAX,
   type ApprovalDecisionInput,
   type ApprovalDecisionKind,
   type ApprovalStatus,
@@ -15,9 +16,16 @@ import {
   DECIDED_APPROVAL_STATUSES,
   DECIDED_APPROVALS_LIMIT,
   DECISION_KEY,
+  INTERACTION_KINDS,
+  INTERACTION_RESPONSE_MAX,
+  INTERACTION_STATES,
+  type InteractionDecision,
+  type InteractionResolveBody,
+  interactionResolveBody,
   isApprovalId,
   isApprovalStatus,
   isDecidedApprovalStatus,
+  isInteractionCaseId,
   isRunId,
   isWorkflowApprovalType,
   isWorkUuid,
@@ -363,4 +371,196 @@ export function mapRunTimeline(raw: unknown): { items: Record<string, unknown>[]
         : [],
     ),
   };
+}
+
+/**
+ * The action kind of an exec approval's case. Such a case mirrors an approval the approvals list
+ * already shows (and decides with its command hash), so the case list leaves it out rather than
+ * offer the same request twice.
+ */
+export const EXEC_CASE_ACTION_KIND = "exec.command";
+
+/**
+ * The action kind of a question with set options (`ui_action.choice`). The server takes only its
+ * option ids as an answer and the client relay does not carry the options, so a typed answer
+ * would always be refused: the screens show the question and send the person to where it was asked.
+ */
+export const CHOICE_CASE_ACTION_KIND = "ui_action.choice";
+
+/** The reads behind the case list: one per kind this client shows, pending cases only, one full page each. */
+export const INTERACTION_LIST_READS: readonly string[] = INTERACTION_KINDS;
+
+/** A case id (`caseId`), checked as a UUID before anything is sent. */
+export function interactionCaseIdOf(raw: unknown): string {
+  const id = isRec(raw) ? raw.caseId : undefined;
+  if (!isInteractionCaseId(id)) throw invalid("A valid case is required.");
+  return id;
+}
+
+/** One case decision as a client hands it to its host: the case, the forwarded body and the person's one key. */
+export interface InteractionResolveRequest {
+  caseId: string;
+  body: InteractionResolveBody;
+  idempotencyKey: string;
+}
+
+/**
+ * A case decision's params (`{caseId, decision, expectedActionHash, response?, idempotencyKey}`),
+ * checked before anything is sent: the hash is the one of the case the person reviewed, and the
+ * key a UUID made when they confirmed.
+ */
+export function interactionResolveOf(raw: unknown): InteractionResolveRequest {
+  const caseId = interactionCaseIdOf(raw);
+  const r = raw as Record<string, unknown>;
+  const key = r.idempotencyKey;
+  if (typeof key !== "string" || !DECISION_KEY.test(key)) throw invalid("A decision key is required.");
+  const body = interactionResolveBody({
+    decision: r.decision,
+    expected_action_hash: r.expectedActionHash,
+    ...(r.response === undefined ? {} : { response: r.response }),
+  });
+  if (!body) throw invalid(r.decision === "respond" ? "An answer is required." : "The case you reviewed is required.");
+  return { caseId, body, idempotencyKey: key };
+}
+
+/** The upstream's bounds on one case's facts: a value past this many UTF-16 units is withheld, never cut. */
+const FACTS_MAX = 16;
+const FACT_VALUE_MAX = 65_536;
+const FACT_LABEL_MAX = 64;
+/** The withheld stand-in for facts past the bound. */
+export const MORE_FACTS_LABEL = "more_facts";
+const CASE_TEXT_MAX = 500;
+const CASE_ID_MAX = 255;
+const CASE_CODE = /^[a-z0-9][a-z0-9_.:-]{0,63}$/;
+
+const bounded = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
+const caseCode = (v: unknown): string => {
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  return CASE_CODE.test(s) ? s : "";
+};
+/** An ISO time as epoch milliseconds; unset or unreadable is 0. */
+const instantMs = (v: unknown): number => {
+  if (typeof v !== "string" || v.length > 64) return 0;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : 0;
+};
+
+/**
+ * One fact of the action, passed on whole or withheld with its size, never cut, so a person never
+ * approves part of an action. A withheld fact makes the case deny-only.
+ */
+function mapFacts(v: unknown): { label: string; value: string; withheld: boolean }[] {
+  const facts = (Array.isArray(v) ? v : []).flatMap((f) => {
+    if (!isRec(f)) return [];
+    const label = bounded(f.label, FACT_LABEL_MAX).trim();
+    const value = typeof f.value === "string" ? f.value : "";
+    if (label === "" || value === "") return [];
+    if (value.length > FACT_VALUE_MAX) return [{ label, value: `${new TextEncoder().encode(value).length} bytes`, withheld: true }];
+    return [{ label, value, withheld: f.withheld === true }];
+  });
+  if (facts.length <= FACTS_MAX) return facts;
+  const kept = facts.slice(0, FACTS_MAX - 1);
+  return [...kept, { label: MORE_FACTS_LABEL, value: `${facts.length - kept.length} facts`, withheld: true }];
+}
+
+/**
+ * One case as the screens read it, rebuilt from named fields of the relay's snake_case, times in
+ * epoch milliseconds, or null when it is not one this client shows: a kind other than
+ * `INTERACTION_KINDS` (a takeover, or a kind this build does not know) or an id that is not a
+ * UUID. Approver lists, notification rows and events are never served to the client; the
+ * requester and run stay out too, since no screen here names them.
+ */
+export function mapInteractionCase(raw: unknown): Record<string, unknown> | null {
+  if (!isRec(raw) || !isInteractionCaseId(raw.id)) return null;
+  const kind = str(raw.kind);
+  if (!INTERACTION_KINDS.includes(kind)) return null;
+  const state = str(raw.state);
+  return {
+    id: raw.id.toLowerCase(),
+    code: bounded(raw.code, 16),
+    kind,
+    state: INTERACTION_STATES.includes(state) ? state : "unknown",
+    agentName: bounded(raw.agent_name, CASE_ID_MAX),
+    agentKey: bounded(raw.agent_key, CASE_ID_MAX),
+    actionKind: bounded(raw.action_kind, 128),
+    actionHash: bounded(raw.action_hash, ACTION_HASH_MAX),
+    actionSummary: bounded(raw.action_summary, CASE_TEXT_MAX),
+    actionFacts: mapFacts(raw.action_facts),
+    risk: ["low", "medium", "high", "critical"].includes(str(raw.risk)) ? str(raw.risk) : "",
+    deadline: instantMs(raw.deadline),
+    decision: caseCode(raw.decision),
+    decidedBy: bounded(raw.decided_by, CASE_ID_MAX),
+    decidedAt: instantMs(raw.decided_at),
+    canDecide: raw.can_decide === true,
+    createdAt: instantMs(raw.created_at),
+    updatedAt: instantMs(raw.updated_at),
+    // Detail only: the answer given to a question, and why a case closed.
+    response: bounded(raw.response, INTERACTION_RESPONSE_MAX * 4),
+    closedReason: caseCode(raw.closed_reason),
+  };
+}
+
+/**
+ * The open cases this person may act on, from one page per kind (`INTERACTION_LIST_READS`,
+ * `state=pending`): pending cases of a shown kind only, never an exec approval's mirror
+ * (`EXEC_CASE_ACTION_KIND`), each once, the soonest deadline first and then the oldest. `more`
+ * says a page was cut off (a next cursor, or the server's own bound on what it scanned).
+ */
+export function mapInteractionPages(pages: readonly unknown[]): { cases: Record<string, unknown>[]; more: boolean } {
+  const seen = new Set<string>();
+  const cases: Record<string, unknown>[] = [];
+  let more = false;
+  for (const page of pages) {
+    if (isRec(page) && ((typeof page.next_cursor === "string" && page.next_cursor !== "") || page.truncated === true)) more = true;
+    for (const item of list(page, "cases")) {
+      const c = mapInteractionCase(item);
+      if (c?.state !== "pending" || c.actionKind === EXEC_CASE_ACTION_KIND || seen.has(c.id as string)) continue;
+      seen.add(c.id as string);
+      cases.push(c);
+    }
+  }
+  const due = (c: Record<string, unknown>) => (c.deadline as number) || Number.MAX_SAFE_INTEGER;
+  cases.sort((a, b) => due(a) - due(b) || (a.createdAt as number) - (b.createdAt as number));
+  return { cases, more };
+}
+
+/**
+ * One case (`{case}`). `{case: null}` is a case of a kind this client does not show; an answer that
+ * is not a case at all (no `case`, no usable id or kind) has no `case` key, so the screens report a
+ * reply they cannot read rather than a request that is gone.
+ */
+export function mapInteractionOne(raw: unknown): { case?: Record<string, unknown> | null } {
+  const given = isRec(raw) ? raw.case : undefined;
+  const mapped = mapInteractionCase(given);
+  if (mapped !== null) return { case: mapped };
+  const otherKind = isRec(given) && isInteractionCaseId(given.id) && str(given.kind) !== "" && !INTERACTION_KINDS.includes(str(given.kind));
+  return otherKind ? { case: null } : {};
+}
+
+/** The states after which a person's decision stands, as the upstream reads them: an approved case goes on to run. */
+const STATES_AFTER: Readonly<Record<InteractionDecision, readonly string[]>> = {
+  approve: ["approved", "executing", "completed", "failed"],
+  deny: ["denied"],
+  respond: ["responded"],
+};
+
+/**
+ * A decision's answer (`{case}`). The upstream answers 200 only once the decision applied, so
+ * `resolved` is the returned case's state matching it; anything else is left to a re-read.
+ */
+export function mapInteractionResolve(
+  decision: InteractionDecision,
+  raw: unknown,
+): { resolved: boolean; case: Record<string, unknown> | null } {
+  const c = mapInteractionCase(isRec(raw) ? raw.case : undefined);
+  return { resolved: c !== null && STATES_AFTER[decision].includes(c.state as string), case: c };
+}
+
+/**
+ * The case a refused decision carried (409 `interaction_conflict` answers it as it stands), as a
+ * host passed it on in `details.case`, rebuilt like any other case; null when there is none.
+ */
+export function interactionConflictCase(err: unknown): Record<string, unknown> | null {
+  const details = isRec(err) ? err.details : undefined;
+  return isRec(details) ? mapInteractionCase(details.case) : null;
 }

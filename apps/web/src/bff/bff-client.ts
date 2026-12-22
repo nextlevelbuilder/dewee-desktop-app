@@ -11,7 +11,16 @@
  * (a refusal, an answer for another account, or a session read), it sends nothing more,
  * never adopts the other account's CSRF token, and discards answers for that account.
  */
-import { APPROVAL_CONFLICT_CODES, APPROVAL_CONFLICT_REASONS, ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import {
+  APPROVAL_CONFLICT_CODES,
+  APPROVAL_CONFLICT_REASONS,
+  ClientError,
+  INTERACTION_CONFLICT,
+  interactionReasonsFor,
+  isAbortError,
+  NoAnswerError,
+  RpcError,
+} from "@dewee/core";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
@@ -106,6 +115,10 @@ const CODE_MAP: Record<string, string> = {
   // An approval no longer takes the decision as asked (`details.reason` says why, as a code).
   approval_conflict: "FAILED_PRECONDITION",
   approval_expired: "FAILED_PRECONDITION",
+  // An interaction case no longer takes the decision as asked (`details.reason` says why, and the
+  // answer carries the case as it stands), or this person may not see or decide it.
+  interaction_conflict: "FAILED_PRECONDITION",
+  interaction_forbidden: "PERMISSION_DENIED",
   // The desktop host's code for the same outcome: the request was not made for this account.
   [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
   [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
@@ -161,18 +174,21 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const e = isRec(body) && isRec(body.error) ? body.error : {};
   const relayCode = str(e.code) ?? "";
   const message = str(e.message) ?? "";
-  // Only a known refusal code is passed on, never the server's text: why a file was refused, or
-  // why an approval no longer takes the decision as asked.
+  // Only a known refusal code is passed on, never the server's text: why a file was refused, why
+  // an approval or an interaction case no longer takes the decision as asked, or why a case was refused.
   const given = isRec(e.details) ? str(e.details.reason) : undefined;
   const notConnected = relayCode === "source_not_connected";
   const known = notConnected
     ? NOT_CONNECTED_REASONS
     : APPROVAL_CONFLICT_CODES.has(relayCode)
       ? APPROVAL_CONFLICT_REASONS
-      : MEDIA_REFUSAL_REASONS;
+      : (interactionReasonsFor(relayCode) ?? MEDIA_REFUSAL_REASONS);
   const reason = given !== undefined && known.has(given) ? given : undefined;
   // A source with no usable connection also says whether this person can reconnect it.
   const owner = notConnected && isRec(e.details) ? { owner_can_reconnect: e.details.owner_can_reconnect === true } : {};
+  // A case conflict answers the case as it stands beside the error; it is passed on for the
+  // screen, which rebuilds it from named fields (`interactionConflictCase`) like any other case.
+  const conflictCase = relayCode === INTERACTION_CONFLICT && isRec(body) && isRec(body.case) ? body.case : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)
@@ -192,7 +208,14 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   return new RpcError({
     code,
     message,
-    details: relayCode ? { relayCode, ...(reason === undefined ? {} : { reason }), ...owner } : undefined,
+    details: relayCode
+      ? {
+          relayCode,
+          ...(reason === undefined ? {} : { reason }),
+          ...owner,
+          ...(conflictCase === undefined ? {} : { case: conflictCase }),
+        }
+      : undefined,
     retryAfterMs: retryAfter,
     // The relay never sends a retryable flag; only a switched-off feature is known not to recover by retrying.
     ...(PERMANENTLY_OFF.has(relayCode) ? { retryable: false } : {}),

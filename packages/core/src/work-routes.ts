@@ -20,8 +20,16 @@
  * - `GET teams`, `GET teams/{uuid}/tasks?filter&limit&offset`, `GET teams/{uuid}/tasks/{uuid}`:
  *   team task reads, which need team management (`work.teams`).
  * - `GET runs/{run_id}/timeline?limit&offset`: one run's archived steps.
+ * - `GET interactions?kind&state&limit&cursor`, `GET interactions/{uuid}` and
+ *   `POST interactions/{uuid}/resolve` `{decision, expected_action_hash, response?}` with an
+ *   `Idempotency-Key`: the questions and approvals an agent asked a person (interaction cases).
+ *   The Gateway decides which cases each person sees and may decide. This client reads only
+ *   `kind=approval` and `kind=consultation` (`interactionsQuery`): a live chat takeover needs
+ *   `live.handle` and is answered in the console. It sends `approve`, `deny` and `respond`
+ *   (`interactionResolveBody`), never `ask_more`.
  * Not wired: the task stop (served as 404 `client_unavailable` until it goes through the approval
- * policy), task creation (no route), team task review and interaction cases (no screen reads them).
+ * policy), task creation (no route), team task review, and a case's takeover, ask-more, cancel or
+ * release.
  */
 
 /**
@@ -277,3 +285,119 @@ export const APPROVAL_CONFLICT_REASONS: ReadonlySet<string> = new Set([
   "expired",
   "approval_run_not_waiting",
 ]);
+
+/**
+ * The interaction case kinds this client reads. A live chat takeover is left out: answering one
+ * needs `live.handle` and the live transcript, which only the console offers.
+ */
+export const INTERACTION_KINDS: readonly string[] = ["approval", "consultation"];
+/** A case's states as the upstream serves and filters them. */
+export const INTERACTION_STATES: readonly string[] = [
+  "pending",
+  "approved",
+  "denied",
+  "responded",
+  "expired",
+  "cancelled",
+  "revoked",
+  "executing",
+  "completed",
+  "failed",
+];
+/** The upstream's opaque page cursor. */
+const INTERACTION_CURSOR = /^[A-Za-z0-9_-]{1,16}$/;
+/** The upstream's largest page of cases. */
+export const INTERACTIONS_LIMIT = 100;
+
+export const INTERACTIONS_QUERY: QueryRules = {
+  kind: (v) => INTERACTION_KINDS.includes(v),
+  state: (v) => INTERACTION_STATES.includes(v),
+  limit: whole(1, INTERACTIONS_LIMIT),
+  cursor: (v) => INTERACTION_CURSOR.test(v),
+};
+
+/**
+ * A cases list query, rebuilt under `INTERACTIONS_QUERY`, or null when it is out of shape. It
+ * must name `kind`: without it the upstream lists live chat takeovers too.
+ */
+export function interactionsQuery(entries: Iterable<[string, string]>): string | null {
+  const pairs = [...entries];
+  const q = workQuery(pairs, INTERACTIONS_QUERY);
+  if (q === null || !new URLSearchParams(pairs).has("kind")) return null;
+  return q;
+}
+
+/** A case id: a UUID in any case, as the upstream takes it. */
+export const isInteractionCaseId = isWorkUuid;
+
+/** The decisions this client sends on a case. `ask_more` is not sent: no screen offers it. */
+export type InteractionDecision = "approve" | "deny" | "respond";
+export const INTERACTION_DECISIONS: readonly InteractionDecision[] = ["approve", "deny", "respond"];
+/** The upstream's longest `expected_action_hash`. */
+export const ACTION_HASH_MAX = 128;
+/** The upstream's longest answer to a question, in code points once trimmed. */
+export const INTERACTION_RESPONSE_MAX = 4000;
+
+/** A resolve body as it is forwarded. */
+export interface InteractionResolveBody {
+  decision: InteractionDecision;
+  expected_action_hash: string;
+  response?: string;
+}
+
+/**
+ * The resolve body to forward upstream, or null when `input` is not one: exactly `{decision,
+ * expected_action_hash, response?}`. `decision` is one of `INTERACTION_DECISIONS`; the hash is
+ * the case's action hash as served, printable ASCII of at most `ACTION_HASH_MAX` characters;
+ * `response` is required to respond and refused otherwise, at most `INTERACTION_RESPONSE_MAX`
+ * code points once trimmed, with no control character other than a line break or tab and no lone
+ * surrogate.
+ */
+export function interactionResolveBody(input: unknown): InteractionResolveBody | null {
+  if (!isRec(input)) return null;
+  for (const key of Object.keys(input)) if (key !== "decision" && key !== "expected_action_hash" && key !== "response") return null;
+  const decision = input.decision;
+  if (typeof decision !== "string" || !(INTERACTION_DECISIONS as readonly string[]).includes(decision)) return null;
+  const hash = input.expected_action_hash;
+  if (typeof hash !== "string" || hash.length > ACTION_HASH_MAX || !COMMAND_HASH.test(hash)) return null;
+  const raw = input.response;
+  if (decision !== "respond") {
+    return raw === undefined ? { decision: decision as InteractionDecision, expected_action_hash: hash } : null;
+  }
+  if (typeof raw !== "string") return null;
+  const response = raw.trim();
+  if (response === "" || REASON_CONTROL.test(response) || LONE_SURROGATE.test(response)) return null;
+  if ([...response].length > INTERACTION_RESPONSE_MAX) return null;
+  return { decision: "respond", expected_action_hash: hash, response };
+}
+
+/** The relay code of a decision a case no longer takes as asked (409); the answer carries the case as it stands. */
+export const INTERACTION_CONFLICT = "interaction_conflict";
+/** The relay code of a case this person may not see or decide (403). */
+export const INTERACTION_FORBIDDEN = "interaction_forbidden";
+
+/**
+ * The `details.reason` codes an interaction conflict carries, the only ones a host passes on:
+ * the case's action is not the one reviewed, it expired, it was already decided, the key was used
+ * for an earlier decision, or the Gateway would not move it to the decided state.
+ */
+export const INTERACTION_CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  "action_mismatch",
+  "case_expired",
+  "already_resolved",
+  "idempotency_key_reused",
+  "invalid_transition",
+]);
+
+/**
+ * The `details.reason` codes a refused case carries: this person is not one the case asked, or
+ * answering it needs the live chat permission.
+ */
+export const INTERACTION_FORBIDDEN_REASONS: ReadonlySet<string> = new Set(["approver_not_authorized", "live_handle_required", "forbidden"]);
+
+/** The reasons a host passes on for `code`, or undefined when that code carries none it keeps. */
+export function interactionReasonsFor(code: string): ReadonlySet<string> | undefined {
+  if (code === INTERACTION_CONFLICT) return INTERACTION_CONFLICT_REASONS;
+  if (code === INTERACTION_FORBIDDEN) return INTERACTION_FORBIDDEN_REASONS;
+  return undefined;
+}
