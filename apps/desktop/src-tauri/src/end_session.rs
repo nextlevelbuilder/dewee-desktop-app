@@ -29,7 +29,9 @@
 //! work, the app asks the desktop to inhibit logouts with the report's sentence
 //! (`mod linux`), and releases the inhibit when the report clears. The desktop shows its
 //! own screen, not the WebView's prompt: GNOME lists the app and the sentence and counts
-//! down 60 seconds, then logs out anyway unless the user cancels.
+//! down 60 seconds, then logs out anyway unless the user cancels. KDE's portal ignores the
+//! logout part of the request in Plasma 6.5 and earlier; there, from Plasma 6.0, a Wayland
+//! logout asks each window to close, so the WebView's prompt shows (docs/SECURITY.md).
 
 use crate::{request_close, Started, MAIN_WINDOW};
 use std::sync::{Mutex, OnceLock};
@@ -42,6 +44,10 @@ const MAX_REASON: usize = 255;
 /// The reason kept when the WebView's own sentence is refused: work was reported, so it
 /// still counts.
 const FALLBACK_REASON: &str = "Dewee has unsent work that would be lost.";
+
+/// The refusal of a restart the person asked for while unsent work would be lost
+/// (`UNSENT_WORK` in `apps/desktop/src/window-close.ts`).
+pub(crate) const UNSENT_WORK: &str = "unsent-work";
 
 /// The WebView's last report of unsent work.
 #[derive(Default)]
@@ -106,9 +112,14 @@ impl Unsent {
         refused.map_or(Ok(()), Err)
     }
 
-    /// Whether the open page last reported unsent work that ending the app would lose.
-    pub(crate) fn has_unsent(&self) -> bool {
-        self.report().reason.is_some()
+    /// Refuses a restart from inside the app while the open page reports unsent work: it
+    /// ends the app without the close prompt. The WebView then asks the person to send or
+    /// discard the work first.
+    pub(crate) fn allow_restart(&self) -> Result<(), String> {
+        if self.report().reason.is_some() {
+            return Err(UNSENT_WORK.into());
+        }
+        Ok(())
     }
 
     /// A page starts loading: the last page's unsent work is gone with it, and its reports
@@ -846,8 +857,8 @@ mod windows {
 
 /// Linux asks the app nothing before a logout, so the app tells the desktop instead, over
 /// D-Bus. Like a GTK application's logout inhibit (`gtk_application_inhibit`), it asks
-/// GNOME's session manager, else Xfce's; then the desktop portal's Inhibit, which KDE and
-/// other portal desktops answer. GNOME finds the app by its installed desktop file
+/// GNOME's session manager, else Xfce's; then the desktop portal's Inhibit. A portal may
+/// grant that and still ignore the logout part, as KDE's does up to Plasma 6.5. GNOME finds the app by its installed desktop file
 /// (`desktop_id`) and lists it with its sentence on its "Log Out" screen, which logs out
 /// anyway when its 60-second countdown runs out or the user goes ahead. A hold ends with
 /// the app's bus

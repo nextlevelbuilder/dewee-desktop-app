@@ -27,7 +27,7 @@ const allGranted = (p: ComputerUsePermissions) => p.accessibility === "granted" 
 export function PermissionSteps({ host, view }: { host: ComputerUseHost; view: ComputerUseView }) {
   const t = useT(computerUseMessages);
   const [perms, setPerms] = useState<ComputerUsePermissions | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<"failed" | "unsent" | null>(null);
   const read = host.permissions;
   const active = Boolean(read) && view.platform === "macos" && view.optIn;
   const done = perms !== null && allGranted(perms);
@@ -87,12 +87,22 @@ export function PermissionSteps({ host, view }: { host: ComputerUseHost; view: C
   if (!active || perms === null) return null;
 
   const press = (permission: ComputerUsePermission) => {
-    setFailed(false);
+    setProblem(null);
     const request = host.requestPermission?.bind(host);
     if (!request) return;
     request(permission).then(
       () => refresh.current(),
-      () => setFailed(true),
+      () => setProblem("failed"),
+    );
+  };
+
+  const restart = () => {
+    setProblem(null);
+    host.restartApp?.().then(
+      (outcome) => {
+        if (outcome === "unsent-work") setProblem("unsent");
+      },
+      () => setProblem("failed"),
     );
   };
 
@@ -122,12 +132,12 @@ export function PermissionSteps({ host, view }: { host: ComputerUseHost; view: C
           step={perms[field]}
           primary={permission === first}
           onPress={() => press(permission)}
-          onRestart={() => host.restartApp?.()}
+          onRestart={restart}
         />
       ))}
-      {failed && (
+      {problem && (
         <div className="small" role="alert">
-          {t("perm.failed")}
+          {t(problem === "unsent" ? "perm.restartUnsent" : "perm.failed")}
         </div>
       )}
     </fieldset>
