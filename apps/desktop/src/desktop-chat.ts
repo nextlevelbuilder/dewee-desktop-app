@@ -50,6 +50,7 @@ import {
   mapNativeTaskOne,
   mapRunTimeline,
   mapSessionsPage,
+  mapTeamReview,
   mapTraceDetail,
   mapUsageCaps,
   mapWorkspaceSearch,
@@ -72,6 +73,8 @@ import {
   SESSIONS_PAGE,
   sessionKeySegment,
   takeFrame,
+  taskStopOf,
+  teamReviewOf,
   traceIdOf,
   translate,
   uploadOfParams,
@@ -109,9 +112,12 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "exec.approval.deny",
   "native_task.list",
   "native_task.get",
+  "native_task.stop",
   "teams.list",
   "teams.tasks.list",
   "teams.tasks.get",
+  "teams.tasks.approve",
+  "teams.tasks.reject",
   "run.timeline.get",
 ]);
 
@@ -508,6 +514,27 @@ export function createDesktopChat(
         case "native_task.get": {
           const taskId = workTaskIdOf(raw);
           return mapNativeTaskOne(await relay.workTask({ workspaceId: await workspace(signal), taskId }, { signal })) as T;
+        }
+        // Stopping the person's own task, and reviewing a team task: like a decision, each goes
+        // once under the key of the person's one confirmation. The stop sends no reason.
+        case "native_task.stop": {
+          const { taskId, idempotencyKey } = taskStopOf(raw);
+          return mapNativeTaskOne(await relay.workTaskStop({ workspaceId: await sideEffectWorkspace(), taskId, idempotencyKey })) as T;
+        }
+        case "teams.tasks.approve":
+        case "teams.tasks.reject": {
+          const decision = method === "teams.tasks.approve" ? "approve" : "reject";
+          const { teamId, taskId, body, idempotencyKey } = teamReviewOf(decision, raw);
+          const text = body.comment ?? body.reason;
+          const answer = await relay.teamTaskReview({
+            workspaceId: await sideEffectWorkspace(),
+            teamId,
+            taskId,
+            decision,
+            ...(text ? { text } : {}),
+            idempotencyKey,
+          });
+          return mapTeamReview(decision, answer, teamId) as T;
         }
         case "teams.list":
           return mapWorkTeams(await relay.teams(await workspace(signal), { signal })) as T;

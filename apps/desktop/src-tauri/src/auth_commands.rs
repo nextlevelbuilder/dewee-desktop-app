@@ -28,8 +28,8 @@ use crate::auth::session::{
     KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
     KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest, ServerView,
     SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
-    TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest, WorkTaskRequest,
-    CALLBACK_TIMEOUT,
+    TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
+    WorkTaskRequest, WorkTaskStopRequest, CALLBACK_TIMEOUT,
 };
 use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
@@ -268,13 +268,15 @@ pub async fn auth_discover(
 /// Sign in through the system browser; `on_waiting` receives when the browser step
 /// expires, `on_hint` what the person should know while it is pending
 /// (`"other-account"`, then `"cleared"` if it no longer applies), and `locale` picks the
-/// language of the page the browser shows at the end.
+/// language of the page the browser shows at the end. `workspace_controls` asks for that scope
+/// too, for a server whose signed-in capability read proved it takes it.
 #[tauri::command]
 pub async fn auth_begin(
     session: State<'_, Session>,
     origin: String,
     kind: String,
     locale: Option<String>,
+    workspace_controls: Option<bool>,
     on_waiting: Channel<u64>,
     on_hint: Channel<&'static str>,
 ) -> Result<AccountView, AuthError> {
@@ -290,7 +292,14 @@ pub async fn auth_begin(
     let locale = PageLocale::parse(locale.as_deref());
     Ok(session
         .auth()?
-        .begin(&origin, &kind, locale, notify, hint)
+        .begin(
+            &origin,
+            &kind,
+            locale,
+            workspace_controls == Some(true),
+            notify,
+            hint,
+        )
         .await?)
 }
 
@@ -780,6 +789,25 @@ pub async fn client_interaction_resolve(
     request: InteractionResolveRequest,
 ) -> Result<Value, ClientError> {
     session.relay()?.interaction_resolve(&request).await
+}
+
+/// Stop this person's own running task: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_work_task_stop(
+    session: State<'_, Session>,
+    request: WorkTaskStopRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.work_task_stop(&request).await
+}
+
+/// Approve or reject a team task in review: a side effect, like the stop above.
+#[tauri::command]
+pub async fn client_team_task_review(
+    session: State<'_, Session>,
+    request: TeamTaskReviewRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.team_task_review(&request).await
 }
 
 /// The signed-in person's own devices.

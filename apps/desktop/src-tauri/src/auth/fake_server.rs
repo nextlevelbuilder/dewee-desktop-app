@@ -129,6 +129,10 @@ pub struct State {
     /// A case decision answers 409 `interaction_conflict` with this `details.reason`, and the
     /// case as it stands, when set.
     pub interaction_conflict: Option<String>,
+    /// A stop answers 503: the task has not stopped yet.
+    pub stop_pending: bool,
+    /// Every team task review is refused as `action_closed` with this reason.
+    pub review_closed: Option<String>,
     /// A case read answers 403 `interaction_forbidden` when set.
     pub interaction_read_refused: bool,
     /// Bytes of padding added to the case a case conflict answers with, and to the message of a
@@ -316,6 +320,8 @@ impl FakeServer {
                 approval_conflict: None,
                 decisions: Vec::new(),
                 interaction_conflict: None,
+                stop_pending: false,
+                review_closed: None,
                 interaction_read_refused: false,
                 interaction_padding: 0,
                 meta: None,
@@ -395,6 +401,7 @@ impl FakeServer {
             && q.get("scope").is_some_and(|scope| {
                 scope == "workspaces chat computer work usage knowledge activity connectors"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
+                    || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls"
             });
         if let Some(scope) = q.get("scope") {
             self.with(|s| s.authorize_scopes.push(scope.clone()));
@@ -957,6 +964,45 @@ impl FakeServer {
                     &json!({ "approval": { "id": "apv-1", "status": status } }),
                 )
                 .await
+            }
+            // A task stop, or a team task review, shaped as the server answers: an `Idempotency-Key`
+            // and the task after it; or the set refusal, a closed review with the task inside its
+            // details and a stop that has not taken effect yet as a 503.
+            ("POST", Some(t))
+                if t.starts_with("tasks/") && t.ends_with("/stop")
+                    || t.starts_with("teams/")
+                        && (t.ends_with("/approve") || t.ends_with("/reject")) =>
+            {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                if key.is_none() {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                if t.ends_with("/stop") {
+                    if self.with(|s| s.stop_pending) {
+                        let wait = "The task has not stopped yet.";
+                        return respond(stream, 503, &error("runtime_unavailable", wait)).await;
+                    }
+                    let task = json!({ "task_id": FAKE_DOCUMENT, "status": "cancelled" });
+                    return respond(stream, 200, &json!({ "task": task })).await;
+                }
+                if let Some(reason) = self.with(|s| s.review_closed.clone()) {
+                    let task = json!({ "id": FAKE_DOCUMENT, "status": "completed" });
+                    let closed = json!({ "error": { "code": "action_closed", "message": "This task is no longer in review.", "details": { "reason": reason, "task": task } } });
+                    return respond(stream, 409, &closed).await;
+                }
+                let status = if t.ends_with("/approve") {
+                    "completed"
+                } else {
+                    "cancelled"
+                };
+                let task = json!({ "id": FAKE_DOCUMENT, "status": status });
+                respond(stream, 200, &json!({ "task": task })).await
             }
             // An interaction case decision, shaped as the server answers: an `Idempotency-Key`,
             // a decision and the reviewed action hash; the decided case, or the set conflict with

@@ -189,6 +189,24 @@ describe("desktop session", () => {
     expect(host.calls.find((c) => c.command === "auth_begin")?.args).toMatchObject({ locale: "vi" });
   });
 
+  it("asks for workspace controls only when the server it is signed in to proved it, and only for that server", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1, { ...LAN, workspace: { id: "ws_acme", name: "Acme" } }),
+      auth_begin: () => LAN,
+      client_capabilities: () => ({
+        features: { chat: { state: "on" }, work: { state: "on", children: { task_stop: { state: "scope_required" } } } },
+      }),
+    });
+    const { adapter, capabilities } = await createDesktopSession(host.bridge);
+    const begin = async (origin: string) => {
+      await adapter.begin({ ...SERVER, origin }, { signal: new AbortController().signal, onWaiting: () => {} });
+      return host.calls.filter((c) => c.command === "auth_begin").at(-1)?.args?.workspaceControls;
+    };
+    await vi.waitFor(() => expect(capabilities.reason("task-stop")).toBe("scope-required"));
+    expect(await begin(LAN.origin)).toBe(true);
+    expect(await begin("https://other.example")).toBe(false);
+  });
+
   it("never signs out an account when a sign-in finishes just as it is cancelled", async () => {
     let finish: (value: unknown) => void = () => {};
     const host = fakeHost({
@@ -1361,8 +1379,49 @@ describe("desktop chat over the relay", () => {
       await expect(transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     }
     expect(host.calls.length).toBe(before);
-    // Stopping a task is not relayed.
-    await expect(transport.request("native_task.stop", { taskId: DOC })).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
+  });
+
+  it("stops the person's own task and reviews a team task, each as one keyed host side effect", async () => {
+    const closed = { id: DOC, subject: "Report", status: "failed" };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_work_task_stop: () => ({ task: { id: DOC, subject: "Mine", status: "cancelled" } }),
+      client_team_task_review: (args) => {
+        if ((args?.request as { decision?: string } | undefined)?.decision === "approve")
+          return { task: { ...closed, status: "completed" } };
+        throw {
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relay_code: "action_closed", status: 409, reason: "state_changed", task: closed },
+        };
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const key = { idempotencyKey: RECONNECT_KEY };
+    const ids = { teamId: DOC, taskId: DOC, ...key };
+    expect(await transport.request("native_task.stop", { taskId: DOC, ...key })).toMatchObject({ status: "cancelled" });
+    expect(await transport.request("teams.tasks.approve", { ...ids, comment: " ok " })).toMatchObject({
+      reviewed: true,
+      task: { status: "completed", team_id: DOC },
+    });
+    await expect(transport.request("teams.tasks.reject", ids)).rejects.toMatchObject({
+      code: "FAILED_PRECONDITION",
+      details: { relay_code: "action_closed", reason: "state_changed", task: { status: "failed" } },
+    });
+    const sent = () => host.calls.filter((c) => c.command === "client_work_task_stop" || c.command === "client_team_task_review");
+    expect(sent().map((c) => c.args)).toEqual([
+      { request: { workspaceId: "ws_acme", taskId: DOC, ...key } },
+      { request: { workspaceId: "ws_acme", ...ids, decision: "approve", text: "ok" } },
+      { request: { workspaceId: "ws_acme", ...ids, decision: "reject" } },
+    ]);
+    for (const [method, params] of [
+      ["native_task.stop", { taskId: DOC }],
+      ["teams.tasks.approve", { ...ids, reason: "x" }],
+      ["teams.tasks.reject", { ...ids, reason: "a".repeat(2001) }],
+    ] as const) {
+      await expect(transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(sent()).toHaveLength(3);
   });
 
   describe("interaction cases", () => {

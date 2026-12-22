@@ -50,8 +50,9 @@ pub enum ApiError {
         /// never kept.
         reason: Option<String>,
         /// The case a refused interaction decision answers as it stands (409
-        /// `interaction_conflict`, the body's `case` beside `error`), passed on for the app to
-        /// rebuild from named fields; None for any other answer. Boxed to keep the error small.
+        /// `interaction_conflict`, the body's `case` beside `error`), or the team task a closed
+        /// review answers (409 `action_closed`, `details.task`), passed on for the app to rebuild
+        /// from named fields; None for any other answer. Boxed to keep the error small.
         conflict_case: Option<Box<Value>>,
         /// `details.owner_can_reconnect` of a connected source with no usable connection
         /// (`source_not_connected`): whether this person may reconnect it themselves.
@@ -848,6 +849,14 @@ pub const INTERACTION_CONFLICT: &str = "interaction_conflict";
 /// `INTERACTION_FORBIDDEN` in packages/core/src/work-routes.ts.
 pub const INTERACTION_FORBIDDEN: &str = "interaction_forbidden";
 
+/// The relay code of a review a team task no longer takes (409); `details.task` is the task as it
+/// stands. Keep in step with `TEAM_REVIEW_CLOSED` in packages/core/src/work-routes.ts.
+pub const TEAM_REVIEW_CLOSED: &str = "action_closed";
+
+/// The codes a closed review gives as `details.reason`. Keep in step with
+/// `TEAM_REVIEW_CLOSED_REASONS` in packages/core/src/work-routes.ts.
+const TEAM_REVIEW_CLOSED_REASONS: [&str; 2] = ["state_changed", "retry_budget_exhausted"];
+
 /// The codes an interaction conflict gives as `details.reason`. Keep in step with
 /// `INTERACTION_CONFLICT_REASONS` in packages/core/src/work-routes.ts.
 const INTERACTION_CONFLICT_REASONS: [&str; 5] = [
@@ -890,6 +899,8 @@ fn known_reason(code: &str, reason: &str) -> bool {
         APPROVAL_CONFLICT_REASONS.contains(&reason)
     } else if code == INTERACTION_CONFLICT {
         INTERACTION_CONFLICT_REASONS.contains(&reason)
+    } else if code == TEAM_REVIEW_CLOSED {
+        TEAM_REVIEW_CLOSED_REASONS.contains(&reason)
     } else if code == INTERACTION_FORBIDDEN {
         INTERACTION_FORBIDDEN_REASONS.contains(&reason)
     } else {
@@ -920,9 +931,13 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
     match parsed {
         Some(Envelope { error, case }) => ApiError::Status {
             status,
-            conflict_case: case
-                .filter(|c| error.code == INTERACTION_CONFLICT && c.is_object())
-                .map(Box::new),
+            conflict_case: match error.code.as_str() {
+                INTERACTION_CONFLICT => case,
+                TEAM_REVIEW_CLOSED => error.details.as_ref().and_then(|d| d.get("task")).cloned(),
+                _ => None,
+            }
+            .filter(Value::is_object)
+            .map(Box::new),
             reason: error
                 .details
                 .as_ref()

@@ -53,6 +53,8 @@
     "allow-client-interactions",
     "allow-client-interaction",
     "allow-client-interaction-resolve",
+    "allow-client-work-task-stop",
+    "allow-client-team-task-review",
     "allow-client-devices",
     "allow-client-device-revoke",
     "allow-client-device-grants",
