@@ -4,8 +4,13 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
+import { signOutAccount, verifiedKey } from "../../features/conversation/verified-key";
+import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
+import type { SignedInAccount } from "../../features/start/sign-in-flow";
+import { createFakeAdapter, TEST_ACCOUNT } from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import SearchScreen from ".";
+import { clearRecentSearches, MAX_RECENT_SEARCHES, RECENT_SEARCHES_PART, recentSearches, rememberSearch } from "./recent-searches";
 import { SEARCH_DEBOUNCE_MS } from "./use-workspace-search";
 
 /** Where the app went: the route renders the screen and this probe at every path. */
@@ -308,5 +313,150 @@ describe("Search screen with the workspace search", () => {
     show({ "search.query": () => answer() }, "/search?q=r&scope=commands");
     await flush(SEARCH_DEBOUNCE_MS * 2);
     expect(screen.queryByText("Type at least 2 characters")).toBeNull();
+  });
+
+  it("does not open an older search's result with Enter while the new text is still to be sent", async () => {
+    show({ "search.query": () => answer(section("agents", "ok", [agent])) }, "/search?q=sales");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    type("zzqx");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).toBe("/search?q=zzqx");
+  });
+
+  it("leaves the Enter that confirms a composition in WebKit alone", async () => {
+    show({ "search.query": () => answer(section("agents", "ok", [agent])) }, "/search?q=sales");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
+    expect(at()).toBe("/search?q=sales");
+  });
+
+  it("clears the search with Escape from a chip too", async () => {
+    show({ "search.query": () => answer() }, "/search?q=sales");
+    const chip = screen.getByRole("button", { name: "Tasks" });
+    chip.focus();
+    fireEvent.keyDown(chip, { key: "Escape" });
+    expect(at()).toBe("/search");
+    expect(document.activeElement).toBe(box());
+  });
+});
+
+describe("Recent searches", () => {
+  const flush = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const keyOf = (account: SignedInAccount) => verifiedKey(account, RECENT_SEARCHES_PART);
+  const OTHER_WS: SignedInAccount = { ...TEST_ACCOUNT, workspace: { id: "ws-other", name: "Other" } };
+  const OTHER_PERSON: SignedInAccount = { ...TEST_ACCOUNT, id: "acc-2", user: { id: "u-2", name: "Minh" } };
+  const HOME = keyOf(TEST_ACCOUNT);
+
+  function open(path = "/search", locale: "en" | "vi" = "en") {
+    const fake = createFakeAdapter({}, { status: "signed-in", account: TEST_ACCOUNT });
+    useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace);
+    const shown = renderScreen(
+      <SignInAdapterProvider adapter={fake.adapter}>
+        <SearchScreen />
+        <Probe />
+      </SignInAdapterProvider>,
+      { handlers: { "search.query": () => answer(section("agents", "ok", [agent])) }, path, route: "*", capabilities: LIVE, locale },
+    );
+    const switchTo = (account: SignedInAccount) =>
+      act(() => {
+        fake.setSession({ status: "signed-in", account });
+        useSession.getState().setSession(account.user, account.workspace);
+      });
+    return { ...shown, fake, switchTo };
+  }
+  const list = (name = "Recent searches") => screen.queryByRole("region", { name });
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    for (const a of [TEST_ACCOUNT, OTHER_WS, OTHER_PERSON]) clearRecentSearches(keyOf(a));
+  });
+
+  it("remembers a search once one of its results is opened, and searches it again from the keyboard", async () => {
+    const { request } = open("/search?q=sales");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    // Text only typed is not kept: it would fill the list with half-typed words.
+    expect(recentSearches(HOME)).toEqual([]);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).toBe("/agents/sales-bot");
+    expect(recentSearches(HOME)).toEqual(["sales"]);
+    cleanup();
+    open();
+    expect(within(list() as HTMLElement).getByRole("button", { name: /^sales/ })).toBeTruthy();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).toBe("/search?q=sales");
+    expect(document.activeElement).toBe(box());
+    expect(list()).toBeNull();
+    expect(searches(request)).toHaveLength(1);
+  });
+
+  it("remembers a search whose result was clicked, and not one that only led to a command", async () => {
+    open("/search?q=sales");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    fireEvent.click(screen.getByRole("link", { name: /Sales/ }));
+    expect(recentSearches(HOME)).toEqual(["sales"]);
+    cleanup();
+    open("/search?q=settings&scope=commands");
+    fireEvent.click(screen.getByRole("link", { name: /Settings/ }));
+    expect(recentSearches(HOME)).toEqual(["sales"]);
+  });
+
+  it("never shows one workspace's or person's searches in another", () => {
+    rememberSearch(HOME, "báo giá");
+    const { switchTo } = open();
+    expect(list()).toBeTruthy();
+    switchTo(OTHER_WS);
+    expect(list()).toBeNull();
+    switchTo(OTHER_PERSON);
+    expect(list()).toBeNull();
+    switchTo(TEST_ACCOUNT);
+    expect(list()).toBeTruthy();
+  });
+
+  it("drops an account's searches in every workspace when it signs out, and no other account's", async () => {
+    for (const a of [TEST_ACCOUNT, OTHER_WS, OTHER_PERSON]) rememberSearch(keyOf(a), "báo giá");
+    const { fake } = open();
+    await act(async () => {
+      await signOutAccount(fake.adapter, TEST_ACCOUNT);
+    });
+    expect(list()).toBeNull();
+    expect(recentSearches(HOME)).toEqual([]);
+    expect(recentSearches(keyOf(OTHER_WS))).toEqual([]);
+    expect(recentSearches(keyOf(OTHER_PERSON))).toEqual(["báo giá"]);
+  });
+
+  it("clears the list with its button and says so, in Vietnamese", () => {
+    rememberSearch(HOME, "báo giá");
+    open("/search", "vi");
+    fireEvent.click(within(list("Tìm gần đây") as HTMLElement).getByRole("button", { name: "Xoá tìm kiếm gần đây" }));
+    expect(list("Tìm gần đây")).toBeNull();
+    expect(recentSearches(HOME)).toEqual([]);
+    expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain("Đã xoá tìm kiếm gần đây");
+    expect(document.activeElement).toBe(box());
+  });
+
+  it("keeps a short list, newest first, without repeats, too-short text or keys and tokens", () => {
+    for (let i = 0; i < MAX_RECENT_SEARCHES + 3; i++) rememberSearch(HOME, `query ${i}`);
+    rememberSearch(HOME, "  QUERY 5 ");
+    rememberSearch(HOME, "x");
+    // Assembled here so no secret-shaped literal is committed.
+    rememberSearch(HOME, `token ${"ghp"}_${"a1".repeat(18)}`);
+    rememberSearch(HOME, "a1b2".repeat(6));
+    rememberSearch(null, "nobody");
+    expect(recentSearches(HOME)).toHaveLength(MAX_RECENT_SEARCHES);
+    expect(recentSearches(HOME).slice(0, 3)).toEqual(["QUERY 5", "query 8", "query 7"]);
+  });
+
+  it("writes no search text to storage", async () => {
+    open("/search?q=sales");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(recentSearches(HOME)).toEqual(["sales"]);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }])).not.toContain("sales");
   });
 });
