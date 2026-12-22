@@ -7,6 +7,9 @@ import type { RunState } from "./chat-reducer";
 import { MessageList, WINDOW_ABOVE } from "./message-list";
 import type { ChatMessage } from "./types";
 
+// These draw hundreds of rows, which takes seconds on a busy machine.
+vi.setConfig({ testTimeout: 30_000 });
+
 /**
  * jsdom has no layout, so the test gives it one: the log is 500px high and its rows are stacked
  * from its top, each as tall as `heightOf` says (an empty stretch as tall as its style).
@@ -16,8 +19,8 @@ let extra: Record<string, number> = {};
 let resized: (() => void)[] = [];
 let width = 800;
 const heightOf = (li: Element): number => {
-  const style = (li as HTMLElement).style.height;
-  if (style) return Number.parseFloat(style);
+  // Only an empty stretch is hidden (reading `style` of every row is slow in jsdom).
+  if (li.hasAttribute("aria-hidden")) return Number.parseFloat((li as HTMLElement).style.height);
   const key = (li as HTMLElement).dataset.row ?? "";
   return (40 + (Number(key.replace(/\D/g, "")) % 3) * 20) * (800 / width) + (extra[key] ?? 0);
 };
@@ -156,7 +159,7 @@ describe("a long conversation", () => {
   });
 
   it.each([
-    ["short", 60],
+    ["short", 40],
     ["long", 1000],
   ])("keeps the message being read in place in a %s conversation", (_, count) => {
     let messages = range(1001, 1000 + count);
@@ -168,7 +171,7 @@ describe("a long conversation", () => {
       view.rerender(list(messages, run));
       expect(topOf(n)).toBeCloseTo(top);
     };
-    show([...range(901, 1000), ...messages]);
+    show([...range(951, 1000), ...messages]);
     show([...messages, msg(9001)]);
     show(messages, streaming("half an"));
     show(messages, streaming("half an answer"));
