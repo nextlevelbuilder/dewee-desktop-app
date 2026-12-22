@@ -1,6 +1,6 @@
 import type { FeatureId, GateReason } from "@dewee/core";
 import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, StateNotice } from "@dewee/ui";
-import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { type ReactNode, type RefObject, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import { useHostSignIn } from "../features/start/sign-in-adapter";
 import type { ScreenId } from "../routes";
@@ -258,12 +258,35 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
   );
 }
 
+/**
+ * Following a link inside a screen removes the link with its screen, which drops focus to the
+ * document, so the next Tab would start over at the top bar. Focus moves to the new screen's
+ * frame instead. Focus that is still somewhere (the rail, a field the screen focused, a dialog)
+ * stays there. The frame is focusable only while it holds focus, so clicks on the page do not
+ * land on it.
+ */
+function useRouteFocus(frame: RefObject<HTMLElement | null>, pathname: string) {
+  const shown = useRef(pathname);
+  useEffect(() => {
+    if (shown.current === pathname) return;
+    shown.current = pathname;
+    const el = frame.current;
+    const active = document.activeElement;
+    if (!el || (active && active !== document.body)) return;
+    el.tabIndex = -1;
+    el.addEventListener("blur", () => el.removeAttribute("tabindex"), { once: true });
+    el.focus({ preventScroll: true });
+  }, [frame, pathname]);
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const t = useT(shellMessages);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [iosHelpOpen, setIosHelpOpen] = useState(false);
   const location = useLocation();
+  const routeFrame = useRef<HTMLDivElement>(null);
+  useRouteFocus(routeFrame, location.pathname);
   const switchingTo = useSession((s) => s.switchingTo);
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const screen = useCurrentScreen();
@@ -305,7 +328,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <StopBarSlot />
           <SystemBanners />
           {/* Row frame: screens that render a side column next to their <main> sit side by side. */}
-          <div className="shell-route">
+          <div className="shell-route" ref={routeFrame}>
             <Suspense key={workspaceId ?? "none"} fallback={<PageFallback />}>
               {children}
             </Suspense>
