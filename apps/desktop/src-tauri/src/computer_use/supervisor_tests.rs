@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
 use super::gateway::{Gateway, GatewayFailure, Pending};
@@ -112,7 +112,10 @@ struct ServerState {
     session: Option<String>,
     /// Bumped by each sign-in or refresh.
     sign_in_mark: u64,
+    /// Off, the server also refuses enrolments and relay keys, as the Gateway does.
     switch_on: bool,
+    /// Holds the next switch read's answer, as it is when the read starts, until released.
+    hold_switch_read: Option<oneshot::Receiver<()>>,
     /// Switch reads that fail before one answers.
     switch_failures: u32,
     ticket_failure: Option<GatewayFailure>,
@@ -144,7 +147,13 @@ impl Gateway for FakeGateway {
         } else {
             Ok(s.switch_on)
         };
-        Box::pin(async move { result })
+        let held = s.hold_switch_read.take();
+        Box::pin(async move {
+            if let Some(released) = held {
+                let _ = released.await;
+            }
+            result
+        })
     }
 
     fn enroll(
@@ -160,7 +169,11 @@ impl Gateway for FakeGateway {
         );
         let mut s = self.0.lock().unwrap();
         s.enrolled_keys.push(public_key);
-        let result = s.enrol.map(|()| DEVICE.to_string());
+        let result = if s.switch_on {
+            s.enrol.map(|()| DEVICE.to_string())
+        } else {
+            Err(GatewayFailure::Off)
+        };
         Box::pin(async move { result })
     }
 
@@ -175,6 +188,9 @@ impl Gateway for FakeGateway {
         );
         let mut s = self.0.lock().unwrap();
         s.tickets += 1;
+        if !s.switch_on {
+            return Box::pin(async move { Err(GatewayFailure::Off) });
+        }
         if let Some(failure) = s.ticket_failure {
             return Box::pin(async move { Err(failure) });
         }
@@ -271,6 +287,8 @@ struct Setup {
     launcher: Option<Arc<dyn Launcher>>,
     ready_timeout: Duration,
     consent_timeout: Duration,
+    /// How often the host reads the switch on its own.
+    switch_poll: Duration,
 }
 
 impl Default for Setup {
@@ -281,7 +299,17 @@ impl Default for Setup {
             launcher: None,
             ready_timeout: Duration::from_secs(30),
             consent_timeout: Duration::from_secs(30),
+            switch_poll: Duration::from_millis(60),
         }
+    }
+}
+
+/// The host reads the switch only when the test syncs, never on its own, so the test decides
+/// which reads start before the server switch goes off.
+fn only_asked_switch_reads() -> Setup {
+    Setup {
+        switch_poll: Duration::from_secs(3600),
+        ..Setup::default()
     }
 }
 
@@ -300,6 +328,7 @@ fn harness(setup: Setup) -> Harness {
         session: Some("acct_lan".into()),
         sign_in_mark: 1,
         switch_on: true,
+        hold_switch_read: None,
         switch_failures: 0,
         ticket_failure: None,
         ws_url: Some("wss://gateway.example/ws"),
@@ -327,7 +356,7 @@ fn harness(setup: Setup) -> Harness {
     };
     cfg.ticket_gap = Duration::from_millis(20);
     cfg.session_poll = Duration::from_millis(30);
-    cfg.switch_poll = Duration::from_millis(60);
+    cfg.switch_poll = setup.switch_poll;
     let deps = Deps {
         launcher,
         gateway: setup
@@ -409,6 +438,39 @@ impl Harness {
         let connect = broker.recv().await;
         assert_eq!(connect["type"], "connect");
         broker
+    }
+
+    /// Starts a switch read that keeps the server's answer of this moment until released.
+    async fn start_held_switch_read(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        self.server.lock().unwrap().hold_switch_read = Some(held);
+        self.sync(Some(WORKSPACE));
+        self.wait("the read started", |_| {
+            self.server.lock().unwrap().hold_switch_read.is_none()
+        })
+        .await;
+        release
+    }
+
+    /// The broker's key is enrolled while the server switch is off: the broker is stopped.
+    async fn enrolment_finds_the_switch_off(&self, broker: &mut FakeBroker) {
+        broker
+            .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
+            .await;
+        assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+        self.wait("off", |v| v.server_switch == ServerSwitch::Off)
+            .await;
+        assert_eq!(self.server.lock().unwrap().enrolled_keys.len(), 1);
+    }
+
+    /// The switch still shows as off and no broker was started after the first.
+    fn stays_off_with_no_new_broker(&self) {
+        let view = self.handle.view();
+        assert_eq!(
+            (view.server_switch, view.status),
+            (ServerSwitch::Off, Status::Off)
+        );
+        assert_eq!(self.launches(), 1, "no new broker");
     }
 
     /// The rest of the app is unaffected: the host still answers and nothing is left running.
@@ -923,16 +985,55 @@ async fn an_enrolment_the_server_refuses_is_shown_and_not_retried() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_switched_off_at_enrolment_stops_the_broker() {
-    let mut h = harness(Setup::default());
-    h.server.lock().unwrap().enrol = Err(GatewayFailure::Off);
+    let mut h = harness(only_asked_switch_reads());
     let mut broker = h.switch_on().await;
     broker.start().await;
-    broker
-        .send(json!({"type": "public_key", "key": "ed25519:KEY="}))
-        .await;
+    h.server.lock().unwrap().switch_on = false;
+    h.enrolment_finds_the_switch_off(&mut broker).await;
+    // The next read agrees with the enrolment: the broker stays stopped.
+    h.sync(Some(WORKSPACE));
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    h.stays_off_with_no_new_broker();
+}
+
+/// A switch read started while the switch was on can answer after an enrolment found it off.
+/// That old answer must not start a broker; a read started later must.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_older_than_an_enrolment_refused_as_off_does_not_turn_it_on() {
+    let mut h = harness(only_asked_switch_reads());
+    let mut broker = h.switch_on().await;
+    broker.start().await;
+    let old_read = h.start_held_switch_read().await;
+    h.server.lock().unwrap().switch_on = false;
+    h.enrolment_finds_the_switch_off(&mut broker).await;
+
+    old_read.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    h.stays_off_with_no_new_broker();
+
+    // Turned on again on the server: the next read starts a broker, which connects.
+    h.server.lock().unwrap().switch_on = true;
+    let _again = h.connected().await;
+    let view = h.wait("running", |v| v.status == Status::Running).await;
+    assert_eq!(view.server_switch, ServerSwitch::On);
+    assert_eq!(h.launches(), 2);
+}
+
+/// A relay key refused as off is the same news as an enrolment refused as off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_read_older_than_a_relay_key_refused_as_off_does_not_turn_it_on() {
+    let mut h = harness(only_asked_switch_reads());
+    let mut broker = h.connected().await;
+    let old_read = h.start_held_switch_read().await;
+    h.server.lock().unwrap().switch_on = false;
+    broker.send(json!({"type": "need_ticket"})).await;
     assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
     h.wait("off", |v| v.server_switch == ServerSwitch::Off)
         .await;
+
+    old_read.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    h.stays_off_with_no_new_broker();
 }
 
 // Consent, stop and resume.
