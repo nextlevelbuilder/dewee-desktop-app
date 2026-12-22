@@ -1,7 +1,8 @@
-import { NoAnswerError, RpcError, translate } from "@dewee/core";
+import { NoAnswerError, RpcError, translate, type Vars } from "@dewee/core";
 import { describe, expect, it } from "vitest";
-import { actionsLine, agentsLabel, revokeFailure, scopeLine } from "../../screens/devices/grant-list";
+import { actionsLine, agentsLabel, scopeLine } from "../../screens/devices/grant-list";
 import { grantMessages } from "../../screens/devices/grant-messages";
+import { revokeFailure } from "../../screens/devices/revoke-flow";
 import { readFailure } from "../../shared/read-failure";
 import { createGrantHandlers, demoGrantRows } from "./demo";
 import { canRevoke, type Grant, GrantListError, groupGrants, MAX_GRANT_AGENTS, revokeAnswer, toGrant, toGrantList } from "./grants";
@@ -38,6 +39,11 @@ const desktop = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("grant rows", () => {
+  it("keeps a site on an IPv6 address, and nothing else in brackets", () => {
+    expect(toGrant(browser({ sites: ["[::1]:8080", "[2001:DB8::1]"] }))).toMatchObject({ sites: ["[::1]:8080", "[2001:db8::1]"] });
+    for (const site of ["::1", "[::1", "[shop.example]", "[]", "[::1]/x"]) expect(toGrant(browser({ sites: [site] })), site).toBeNull();
+  });
+
   it("maps a browser row, normalising hosts and leaving ids out of what it names", () => {
     expect(toGrant(browser())).toEqual({
       kind: "browser",
@@ -72,7 +78,7 @@ describe("grant rows", () => {
     ["an unknown state", browser({ state: "paused" })],
     ["no expiry", browser({ expires_at: "soon" })],
     ["an unknown access", browser({ access: "write" })],
-    ["no agent", browser({ agents: [] })],
+    ["agents that are not a list", browser({ agents: null })],
     ["an agent without a name", browser({ agents: [{ id: "a1" }] })],
     ["too many agents", browser({ agents: Array.from({ length: MAX_GRANT_AGENTS + 1 }, (_, i) => ({ id: `a${i}`, name: `A${i}` })) })],
     ["a site that is a URL", browser({ sites: ["https://shop.example/x"] })],
@@ -124,6 +130,26 @@ describe("grant list envelope", () => {
     expect(list.grants.map((g) => g.kind)).toEqual(["browser", "desktop", "browser", "desktop", "other"]);
     expect(list.skipped).toBe(2);
     expect(list.skippedDesktop).toBe(0);
+  });
+});
+
+describe("rows only the served contract has", () => {
+  const t = (locale: "en" | "vi") => (key: keyof typeof grantMessages.en, vars?: Vars) => translate(grantMessages, locale, key, vars);
+
+  it("keeps a grant whose agents no longer exist, so it can still be revoked", () => {
+    const gone = toGrant(browser({ agents: [{ id: "a1", name: "" }] })) as Grant;
+    expect(canRevoke(gone)).toBe(true);
+    expect(agentsLabel(gone, t("en"))).toBe("An agent that no longer exists");
+    expect(toGrant(browser({ agents: [] }))).not.toBeNull();
+  });
+
+  it("describes a folder grant by files, never by mouse and keyboard, and shows no folder id", () => {
+    const folder = toGrant(
+      desktop({ resource: "folder:fld-abc", mode: { access: "control", presence: "foreground" }, actions: ["files.list", "files.write"] }),
+    ) as Grant;
+    expect(scopeLine(folder, t("en"), "en")).toBe("Read and change files in one folder you picked");
+    expect(scopeLine(folder, t("vi"), "vi")).toBe("Đọc và thay đổi tệp trong một thư mục bạn đã chọn");
+    expect(folder.kind === "desktop" && actionsLine(folder.actions, t("en"))).toBe("Allowed: list files, change files");
   });
 });
 
@@ -189,6 +215,59 @@ describe("localised scope", () => {
     );
     expect(actionsLine(["telepathy.read"], t("vi"))).toBe("Được phép: 1 thao tác mà ứng dụng này chưa nhận ra");
     expect(actionsLine([], t("en"))).toBeNull();
+  });
+
+  it("describes a clipboard grant by what it may do with the clipboard", () => {
+    const scope = (access: string, actions: string[], locale: "en" | "vi") =>
+      scopeLine(
+        toGrant(desktop({ mode: { access, presence: "foreground" }, resource: "desktop:d1", actions })) as Grant,
+        t(locale),
+        locale,
+      );
+    expect(scope("observe", ["clipboard.read"], "en")).toBe("Read the clipboard");
+    expect(scope("observe", ["clipboard.read"], "vi")).toBe("Đọc bảng nhớ tạm");
+    expect(scope("control", ["clipboard.write"], "en")).toBe("Change the clipboard");
+    expect(scope("control", ["clipboard.write"], "vi")).toBe("Thay đổi bảng nhớ tạm");
+    expect(scope("control", ["clipboard.read", "clipboard.write"], "en")).toBe("Read and change the clipboard");
+    expect(scope("control", ["clipboard.read", "clipboard.write"], "vi")).toBe("Đọc và thay đổi bảng nhớ tạm");
+    // Anything beside the clipboard keeps the wider words.
+    expect(scope("control", ["clipboard.read", "pointer.click"], "en")).toBe(
+      "Use the mouse and keyboard in the whole desktop, in the foreground",
+    );
+  });
+
+  it("names every action of the server's version 1 table in both languages", () => {
+    const served = [
+      "displays.list",
+      "screen.capture",
+      "apps.list",
+      "windows.list",
+      "observe.wait",
+      "clipboard.read",
+      "pointer.move",
+      "pointer.click",
+      "pointer.drag",
+      "pointer.scroll",
+      "keyboard.type",
+      "keyboard.key",
+      "apps.open",
+      "apps.focus",
+      "windows.focus",
+      "clipboard.write",
+      "files.list",
+      "files.read",
+      "files.write",
+    ];
+    for (const action of served) {
+      expect(actionsLine([action], t("en")), action).not.toMatch(/can’t name/);
+      expect(actionsLine([action], t("vi")), action).not.toMatch(/chưa nhận ra/);
+    }
+    expect(actionsLine(["apps.open", "windows.focus", "pointer.drag"], t("en"))).toBe("Allowed: open apps, switch windows, drag");
+  });
+
+  it("counts one unnamed action in the singular", () => {
+    expect(actionsLine(["telepathy.read"], t("en"))).toBe("Allowed: 1 action this app can’t name");
+    expect(actionsLine(["telepathy.read", "teleport"], t("en"))).toBe("Allowed: 2 actions this app can’t name");
   });
 
   it("never shows the English scope_summary outside English", () => {

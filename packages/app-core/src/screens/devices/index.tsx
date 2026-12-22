@@ -3,9 +3,10 @@ import { useId } from "react";
 import { Link } from "react-router";
 import { LocalDemoBadge, OFF_STYLE, OffNotice, ReasonButton, TrustedPreview } from "../../features/sharing/parts";
 import { StopBar } from "../../features/sharing/stop-bar";
-import { useRuntime, useT } from "../../runtime";
+import { useAvailability, useRuntime, useT } from "../../runtime";
 import { STOP_SHORTCUT } from "../../shell/device-control";
 import { DeviceList } from "./device-list";
+import { DEVICES_HEADING_ID } from "./grant-list";
 import { devicesMessages } from "./messages";
 
 function ModeCards() {
@@ -80,6 +81,8 @@ function ConsentPreview() {
 export default function DevicesScreen() {
   const t = useT(devicesMessages);
   const { demo } = useRuntime();
+  // With the devices group served, this screen can revoke, so "read-only" would be untrue.
+  const served = useAvailability("device-grants") === "live";
   const reasonId = useId();
   return (
     <main className="main">
@@ -102,9 +105,9 @@ export default function DevicesScreen() {
             </ReasonButton>
           </div>
           <div className="tile-band thin" aria-hidden="true" />
-          <OffNotice id={reasonId} />
+          <OffNotice id={reasonId} {...(served ? { title: t("offTitle"), body: t("offBody") } : {})} />
           <ModeCards />
-          <h2 className="divider eyebrow" style={{ margin: 0 }}>
+          <h2 id={DEVICES_HEADING_ID} className="divider eyebrow" tabIndex={-1} style={{ margin: 0 }}>
             {t("devices")}
           </h2>
           <DeviceList reasonId={reasonId} />

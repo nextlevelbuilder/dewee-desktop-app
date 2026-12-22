@@ -398,7 +398,7 @@ impl FakeServer {
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").is_some_and(|scope| {
                 scope == "workspaces chat computer work usage knowledge activity connectors"
-                    || scope == "workspaces chat computer work usage knowledge activity connectors search"
+                    || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
             });
         if let Some(scope) = q.get("scope") {
             self.with(|s| s.authorize_scopes.push(scope.clone()));
@@ -796,6 +796,41 @@ impl FakeServer {
                     ticket["ws_url"] = json!(url);
                 }
                 respond(stream, 200, &ticket).await
+            }
+            // The devices group, shaped as the server answers: the person's own devices, their
+            // active grants, and a revoke that needs an `Idempotency-Key` and an empty body.
+            ("GET", Some("devices")) if query.is_empty() => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                let device = json!({ "kind": "desktop", "id": FAKE_DEVICE, "name": "Studio Mac", "platform": "macos", "broker_version": null, "last_seen_at": null, "state": "offline" });
+                respond(stream, 200, &json!({ "devices": [device] })).await
+            }
+            ("GET", Some("devices/grants")) if query.is_empty() => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                respond(stream, 200, &json!({ "grants": [] })).await
+            }
+            ("POST", Some(t)) if t.starts_with("devices/") && t.ends_with("/revoke") => {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                if key.is_none() || body != "{}" {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                let kind = if t.starts_with("devices/grants/") {
+                    "grant"
+                } else {
+                    "device"
+                };
+                let id = t.rsplit('/').nth(1).unwrap_or_default();
+                respond(
+                    stream,
+                    200,
+                    &json!({ kind: { "id": id, "state": "revoked" } }),
+                )
+                .await
             }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
             // The usage group, shaped as the server answers; caps only for an owner or admin.

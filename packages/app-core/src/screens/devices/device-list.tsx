@@ -1,33 +1,40 @@
 import type { Locale, Vars } from "@dewee/core";
-import { Chip, Skeleton, StateNotice } from "@dewee/ui";
+import { Button, Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { type DeviceView, deviceStatus, knownPermissions } from "../../features/sharing/devices";
 import { formatRelative } from "../../features/sharing/format";
 import { groupGrants } from "../../features/sharing/grants";
 import { ReasonButton } from "../../features/sharing/parts";
-import { useDevices } from "../../features/sharing/use-devices";
+import { useDevices, useRevokeDevice } from "../../features/sharing/use-devices";
 import { useDeviceGrants } from "../../features/sharing/use-grants";
 import { safeReturnPath } from "../../features/work/return-path";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
-import { GrantList, grantGroupId } from "./grant-list";
+import { DEVICES_HEADING_ID, GrantList, grantGroupId } from "./grant-list";
+import { grantMessages } from "./grant-messages";
 import { devicesMessages } from "./messages";
+import { RevokeFlow, type RevokeWords } from "./revoke-flow";
 
 type T = (key: keyof typeof devicesMessages.en, vars?: Vars) => string;
 
 const PERM_KEYS = { screen: "permScreen", accessibility: "permAccessibility" } as const;
 
+const KIND_KEYS = { browser: "kindBrowser", desktop: "kindDesktop" } as const;
+const OS_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux", other: "" } as const;
+
 /** States only what the payload reports; unknown facts are left out of the line. */
 function detailLine(d: DeviceView, t: T, locale: Locale): string {
   if (d.desktopControl === false) return t("limitedDetail");
+  const enrolled = t(d.kind ? KIND_KEYS[d.kind] : "enrolled");
   if (d.online === false) {
-    const parts = [t("enrolled"), d.activeGrants === 0 ? t("noGrants") : null];
+    const parts = [enrolled, d.activeGrants === 0 ? t("noGrants") : null];
     if (d.lastSeenAt) parts.push(t("lastSeen", { when: formatRelative(d.lastSeenAt, new Date(), locale) }));
     return parts.filter(Boolean).join(" · ");
   }
   const perms = knownPermissions(d.permissions).map((p) => t(PERM_KEYS[p]));
-  const parts = [perms.length ? t("allowed", { perms: perms.join(" + ") }) : t("enrolled")];
+  const parts = [perms.length ? t("allowed", { perms: perms.join(" + ") }) : enrolled];
   if (d.brokerVersion) parts.push(t("broker", { version: d.brokerVersion }));
   return parts.join(" · ");
 }
@@ -41,10 +48,26 @@ function statusLabel(status: NonNullable<ReturnType<typeof deviceStatus>>, t: T)
  * The device's Grants button moves focus to its group in the grants section below, once
  * that section lists grants for it; until then it stays off with the screen's reason.
  */
-function DeviceRow({ device, reasonId, hasGrants }: { device: DeviceView; reasonId: string; hasGrants: boolean }) {
+function DeviceRow({
+  device,
+  reasonId,
+  hasGrants,
+  noGrants,
+  onRemove,
+}: {
+  device: DeviceView;
+  reasonId: string;
+  hasGrants: boolean;
+  /** The grants were read and none is on this device. */
+  noGrants: boolean;
+  /** undefined: the server does not offer a device's revoke here. */
+  onRemove?: () => void;
+}) {
   const t = useT(devicesMessages);
   const locale = useLocale();
   const status = deviceStatus(device);
+  const noGrantsId = useId();
+  const os = device.osLabel ?? OS_NAMES[device.os];
   const showGrants = () => {
     const heading = document.getElementById(grantGroupId(device.id));
     heading?.scrollIntoView?.({ block: "start" });
@@ -55,22 +78,127 @@ function DeviceRow({ device, reasonId, hasGrants }: { device: DeviceView; reason
       <div className="grow" style={{ minWidth: 220 }}>
         <b>
           {device.name}
-          {device.osLabel ? ` · ${device.osLabel}` : ""}
+          {os ? ` · ${os}` : ""}
         </b>
         <div className="small muted">{detailLine(device, t, locale)}</div>
+        {noGrants && (
+          <div id={noGrantsId} className="small muted">
+            {t("noGrantsHere")}
+          </div>
+        )}
       </div>
       {status && <Chip tone={status.tone}>{statusLabel(status, t)}</Chip>}
-      <ReasonButton small off={!hasGrants} reasonId={reasonId} aria-label={t("grantsFor", { name: device.name })} onClick={showGrants}>
+      <ReasonButton
+        small
+        off={!hasGrants}
+        reasonId={noGrants ? noGrantsId : reasonId}
+        aria-label={t("grantsFor", { name: device.name })}
+        onClick={showGrants}
+      >
         {t("grants")}
       </ReasonButton>
+      {onRemove && (
+        <Button small variant="danger" aria-label={t("removeFor", { name: device.name })} onClick={onRemove}>
+          {t("remove")}
+        </Button>
+      )}
     </li>
   );
 }
 
+/** One device's revoke: names the device, then sends it once. */
+function DeviceRemove({
+  device,
+  check,
+  onClose,
+}: {
+  device: DeviceView;
+  /** The device list, read again after the answer: Try again waits for it, as any re-check does. */
+  check: ReturnType<typeof useDevices>;
+  onClose: () => void;
+}) {
+  const t = useT(devicesMessages);
+  const tg = useT(grantMessages);
+  const revoke = useRevokeDevice();
+  const words: RevokeWords = {
+    title: t("removeTitle"),
+    body: t("removeBody", { name: device.name }),
+    note: t("removeNote"),
+    keep: t("removeKeep"),
+    confirm: t("removeConfirm"),
+    pending: t("removing"),
+    close: tg("close"),
+    tryAgain: tg("tryAgain"),
+    signIn: t("signInAgain"),
+    results: {
+      done: [t("removedTitle"), t("removedBody")],
+      unknown: [tg("unknownTitle"), t("removeUnknownBody")],
+      "signed-out": [t("expiredTitle"), t("removeSignedOutBody")],
+      denied: [t("notRemoved"), t("removeDeniedBody")],
+      gone: [t("notRemoved"), t("removeGoneBody")],
+      busy: [t("notRemoved"), t("removeBusyBody")],
+      final: [t("notRemoved"), t("removeFinalBody")],
+    },
+  };
+  return (
+    <RevokeFlow
+      words={words}
+      pending={revoke.isPending}
+      stillActive={check.fetchStatus === "idle" && !check.isError && check.data?.devices.some((d) => d.id === device.id) === true}
+      onRevoke={(idempotencyKey, callbacks) => revoke.mutate({ deviceId: device.id, idempotencyKey }, callbacks)}
+      onClose={onClose}
+    />
+  );
+}
+
+/**
+ * The device list and, below it, the grants on those devices. Both revoke dialogs sit outside
+ * the list's states, so a re-read that fails or comes back empty while one is open never
+ * closes it or loses its answer.
+ */
 export function DeviceList({ reasonId }: { reasonId: string }) {
   const t = useT(devicesMessages);
-  const { allowed, enabled, data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = useDevices();
-  const grants = useDeviceGrants(data !== undefined);
+  const list = useDevices();
+  const grants = useDeviceGrants(list.data !== undefined);
+  const [removing, setRemoving] = useState<DeviceView | null>(null);
+  // Stable, so the dialog keeps focus while it is open.
+  const close = useRef(() => setRemoving(null)).current;
+  const wasOpen = useRef(false);
+  const open = removing !== null;
+  // The dialog returns focus to its opener; a removed device's button is gone, so the heading takes it.
+  useEffect(() => {
+    if (wasOpen.current && !open && document.activeElement === document.body) document.getElementById(DEVICES_HEADING_ID)?.focus();
+    wasOpen.current = open;
+  }, [open]);
+  const devices = (list.data?.devices ?? []).map((d) => (d.name ? d : { ...d, name: t("unnamed") }));
+  return (
+    <>
+      <DeviceListBody list={list} grants={grants} devices={devices} reasonId={reasonId} onRemove={setRemoving} />
+      {/* No grants section at all while the devices group is not reported. */}
+      {grants.enabled && <GrantList devices={devices} hidden={list.isError || devices.length === 0} />}
+      <Dialog open={open} onClose={close} title={t("removeTitle")}>
+        {removing && <DeviceRemove key={removing.id} device={removing} check={list} onClose={close} />}
+      </Dialog>
+    </>
+  );
+}
+
+function DeviceListBody({
+  list,
+  grants,
+  devices,
+  reasonId,
+  onRemove,
+}: {
+  list: ReturnType<typeof useDevices>;
+  grants: ReturnType<typeof useDeviceGrants>;
+  /** The list's devices, each with a name to show. */
+  devices: readonly DeviceView[];
+  reasonId: string;
+  onRemove: (device: DeviceView) => void;
+}) {
+  const t = useT(devicesMessages);
+  const { allowed, enabled, data, queryKey, error, isError, isFetching, errorUpdateCount, refetch } = list;
   const withGrants = new Set(groupGrants(grants.data?.grants ?? [], [], grants.desktop).map((g) => g.deviceId));
   const location = useLocation();
   // A person's Try again keeps this notice (and the focused button) in place while it runs.
@@ -122,7 +250,7 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
         <Skeleton lines={3} />
       </div>
     );
-  if (data.devices.length === 0)
+  if (devices.length === 0)
     return (
       <StateNotice
         title={t("emptyTitle")}
@@ -137,23 +265,21 @@ export function DeviceList({ reasonId }: { reasonId: string }) {
   return (
     <>
       <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0 }}>
-        {data.devices.map((d) => (
-          <DeviceRow key={d.id} device={d} reasonId={reasonId} hasGrants={withGrants.has(d.id)} />
+        {devices.map((d) => (
+          <DeviceRow
+            key={d.id}
+            device={d}
+            reasonId={reasonId}
+            hasGrants={withGrants.has(d.id)}
+            noGrants={grants.enabled && grants.data !== undefined && !withGrants.has(d.id)}
+            onRemove={grants.enabled ? () => onRemove(d) : undefined}
+          />
         ))}
       </ul>
       {data.skipped > 0 && (
         <div className="small sub" role="note">
           {t(data.skipped === 1 ? "skippedOne" : "skippedMany", { count: data.skipped })}
         </div>
-      )}
-      {/* No grants section at all while the grants routes are not reported. */}
-      {grants.enabled && (
-        <>
-          <h2 className="divider eyebrow" style={{ margin: 0 }}>
-            {t("grants")}
-          </h2>
-          <GrantList devices={data.devices} />
-        </>
       )}
     </>
   );

@@ -8,6 +8,7 @@ import {
   createPreferences,
   DEMO_CAPABILITIES,
   type FixtureHandler,
+  type GateReason,
   type Locale,
   memoryStorage,
   type Transport,
@@ -40,6 +41,8 @@ export interface SetupOptions {
   stopLane?: boolean;
   /** Further capability overrides, such as `desktop-grants`. */
   capabilities?: CapabilityMap;
+  /** Why the server gates what is gated, for screens rendered behind the shell's gate. */
+  gateReason?: GateReason;
 }
 
 export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
@@ -49,11 +52,13 @@ export function setup(Screen: ComponentType, opts: SetupOptions = {}) {
   const { connection } = opts;
   const transport: Transport = connection ? { ...fixture, state: () => connection } : fixture;
   const request = vi.spyOn(transport, "request");
+  const capabilities = createCapabilities({ ...DEMO_CAPABILITIES, devices, ...opts.capabilities });
+  const { gateReason } = opts;
   const runtime: Runtime = {
     platform,
     demo,
     transport,
-    capabilities: createCapabilities({ ...DEMO_CAPABILITIES, devices, ...opts.capabilities }),
+    capabilities: gateReason ? { ...capabilities, reason: () => gateReason } : capabilities,
     preferences: createPreferences(memoryStorage(), locale),
     openExternal: () => {},
   };

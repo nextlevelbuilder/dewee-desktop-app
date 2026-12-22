@@ -4,7 +4,8 @@
  * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
  * screen's document list and detail reads and its search, the Audit log's activity read and the trace
  * detail behind its rows, and the Connectors screen's connector list and installed
- * inventory reads and its reconnect, and the workspace search);
+ * inventory reads and its reconnect, the workspace search, and the Devices screen's device and
+ * grant reads and revokes);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -24,6 +25,8 @@ import {
   chatFileOpenOf,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
+  deviceGrantRevokeOf,
+  deviceRevokeOf,
   dispositionFileName,
   Emitter,
   FILE_OTHER_WORKSPACE,
@@ -459,6 +462,23 @@ export class BffTransport implements Transport {
         const query = limit ? `?limit=${limit}` : "";
         const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
         return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // The person's own devices and the grants on them: two reads, and two revokes. A revoke is a
+      // side effect: no signal, the CSRF header of every POST and the key of the person's one
+      // confirmation. An unknown outcome is re-read by the screen, never sent again here.
+      case "browser.device.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devices`, undefined, signal)) as T;
+      case "devices.grants.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devices/grants`, undefined, signal)) as T;
+      case "devices.revoke": {
+        const { deviceId, idempotencyKey } = deviceRevokeOf(raw);
+        const path = `${await this.workspacePath()}/devices/${deviceId}/revoke`;
+        return (await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      case "devices.grants.revoke": {
+        const { grantId, idempotencyKey } = deviceGrantRevokeOf(raw);
+        const path = `${await this.workspacePath()}/devices/grants/${grantId}/revoke`;
+        return (await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
       }
       // Interaction cases: the pending questions and approvals an agent asked this person, one
       // read per kind shown (a takeover is answered in the console), and one decision.

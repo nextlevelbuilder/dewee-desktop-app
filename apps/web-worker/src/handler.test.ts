@@ -412,7 +412,7 @@ describe("sign-in", () => {
     ["an older server without it", () => Response.json({ contract_version: "2026-12-15", supports: { chat_files: true } }), false],
     ["no server check (404)", () => new Response("Not Found", { status: 404 }), false],
     ["a failing server check", () => new Response("down", { status: 503 }), false],
-  ])("asks for the search scope only from a server whose check knows it: %s", async (_label, meta, asked) => {
+  ])("asks for the devices and search scopes only from a server whose check knows workspace search: %s", async (_label, meta, asked) => {
     const h = createHarness();
     h.upstream.routes.set("GET /api/client/v1/meta", meta);
     const res = await handle(req("/bff/auth/login"), h.deps);
@@ -420,7 +420,7 @@ describe("sign-in", () => {
     const scope = new URL(res.headers.get("location")!).searchParams.get("scope");
     expect(scope).toBe(
       asked
-        ? "workspaces chat work usage knowledge activity connectors search"
+        ? "workspaces chat work usage knowledge activity connectors devices search"
         : "workspaces chat work usage knowledge activity connectors",
     );
     const check = h.upstream.callsTo("/api/client/v1/meta");
@@ -3070,6 +3070,89 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect((await handle(decide(c, "approvals", "{}"), h.deps)).status).toBe(405);
     const forged = decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" }), { [CSRF_HEADER]: "wrong" });
     expect((await handle(forged, h.deps)).status).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("devices group relay (the person's own devices and the grants on them)", () => {
+  const W = "/api/client/v1/workspaces/ws_1/devices";
+  const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const ID = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+  const get = (c: { session: string }, path: string) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const post = (c: { session: string; csrf: string }, path: string, raw = "{}", headers: Record<string, string> = {}) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: APP,
+        [CSRF_HEADER]: c.csrf,
+        [ACCOUNT_HEADER]: ACCOUNT,
+        "idempotency-key": KEY,
+        ...headers,
+      },
+      body: raw,
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it.each([
+    ["devices", W],
+    ["devices/grants", `${W}/grants`],
+  ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ ok: true }));
+    const c = await signIn(h);
+    const res = await handle(get(c, path), h.deps);
+    expect([res.status, await res.json()]).toEqual([200, { ok: true }]);
+    expect(h.upstream.calls.at(-1)?.path).toBe(upstream);
+  });
+
+  it.each([
+    [`devices/${ID}/revoke`, `${W}/${ID}/revoke`],
+    [`devices/grants/${ID}/revoke`, `${W}/grants/${ID}/revoke`],
+  ])("relays %s once with the page's key and an empty body", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstream}`, () => new Response("down", { status: 502 }));
+    const c = await signIn(h);
+    expect((await handle(post(c, path), h.deps)).status).toBeGreaterThanOrEqual(500);
+    const sent = h.upstream.callsTo(upstream);
+    // A failure is an unknown outcome: the relay never sends the revoke again.
+    expect(sent).toHaveLength(1);
+    expect([sent[0]?.method, sent[0]?.headers.get("idempotency-key"), sent[0]?.body]).toEqual(["POST", KEY, {}]);
+  });
+
+  it("refuses anything outside the four routes before the upstream is asked", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const status = async (request: Request) => (await handle(request, h.deps)).status;
+    for (const [path, expected] of [
+      ["devices?limit=5", 400],
+      ["devices/grants?device_id=x", 400],
+      [`devices/${ID}`, 404],
+      [`devices/${ID}/revoke`, 405],
+      [`devices/grants/${ID}`, 404],
+      [`devices/grants/${ID}/revoke`, 405],
+    ] as const)
+      expect(await status(get(c, path)), `GET ${path}`).toBe(expected);
+    for (const [path, expected] of [
+      ["devices", 405],
+      ["devices/grants", 405],
+      ["devices/grants/revoke", 404],
+      ["devices/not-a-uuid/revoke", 400],
+      ["devices/..%2Fx/revoke", 400],
+      [`devices/%20${ID}/revoke`, 400],
+      ["devices/grants/x/revoke", 400],
+      [`devices/${ID}/revoke?force=1`, 400],
+      [`devices/${ID}/revoke/again`, 404],
+    ] as const)
+      expect(await status(post(c, path)), `POST ${path}`).toBe(expected);
+    for (const path of [`devices/${ID}/revoke`, `devices/grants/${ID}/revoke`]) {
+      for (const raw of ["[]", "null", '{"force":true}', "not json"]) expect(await status(post(c, path, raw)), raw).toBe(400);
+      expect(await status(post(c, path, "{}", { "idempotency-key": "revoke-1" }))).toBe(400);
+      expect(await status(post(c, path, "{}", { [CSRF_HEADER]: "wrong" }))).toBe(403);
+      expect(await status(post(c, path, `{}${" ".repeat(1100)}`))).toBe(413);
+    }
     expect(h.upstream.calls.length).toBe(before);
   });
 });

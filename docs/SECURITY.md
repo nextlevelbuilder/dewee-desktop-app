@@ -19,7 +19,7 @@ Trusted: Dewee identity and authorization, authoritative storage, verified nativ
 | DevBox host escape | Dedicated gVisor workers, no host socket/keys/paths, no fallback, resource quotas, network egress guard, generation fence |
 | Credential mixing | One personal or org-service trust domain per box, safe auth flows, no raw shared transcript |
 | Terminal escape sequences | xterm renderer isolation; block unapproved clipboard/links/control sequences; no raw output in logs |
-| Device abuse | Explicit mode/resource/time grant, local consent, independent emergency stop, adaptive resource locks with exclusive global input, fail closed |
+| Device abuse | Explicit mode/resource/time grant, local consent, independent emergency stop, adaptive resource locks with exclusive global input, fail closed. The Devices screen can only take access away: a signed-in client lists and revokes the person's own devices and grants, each revoke confirmed by name and sent under one idempotency key, and has no route to enrol a device, create a grant or widen one |
 | Device concurrency / driver abuse | Verified isolation, queue reauthorization, stale target/generation fences, trusted private IPC, human priority; serialize or deny unknown isolation |
 | Isolated desktop | Separate workload identity, guest/host isolation, quotas and stop; no personal/host fallback |
 | Supply chain | Pin dependencies, reviewed artifacts, SBOM, signed installers/updater/extension manifests, rollback and revoke |

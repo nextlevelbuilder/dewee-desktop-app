@@ -43,7 +43,7 @@ import {
   pkceChallenge,
   redirectUriFor,
   SCOPE,
-  SCOPE_WITH_SEARCH,
+  SCOPE_WITH_DEVICES_AND_SEARCH,
   type TokenClient,
 } from "./oauth";
 import { type CountedUpload, countedUpload, type RelayOperation, resolveOperation } from "./relay";
@@ -362,11 +362,11 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
     ...(superseded.length > 0 ? { superseded } : {}),
     ...(consoleOrigin ? { consoleOrigin } : {}),
   });
-  // `search` is asked for only when the server's check says it knows it: a server without workspace
-  // search refuses a sign-in naming a scope it does not know. A check without a usable answer
-  // leaves it out, so the sign-in works as before and search reads "sign in again" until a later
-  // sign-in on a server that knows it.
-  const scope = serverKnowsSearchScope(check?.meta) ? SCOPE_WITH_SEARCH : SCOPE;
+  // `devices` and `search` are asked for only when the server's check says it knows workspace
+  // search: a server refuses a sign-in naming a scope it does not know. A check without a usable
+  // answer leaves both out, so the sign-in works as before and Devices and search read "sign in
+  // again" until a later sign-in on a server that knows them.
+  const scope = serverKnowsSearchScope(check?.meta) ? SCOPE_WITH_DEVICES_AND_SEARCH : SCOPE;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });

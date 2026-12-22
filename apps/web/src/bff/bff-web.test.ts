@@ -1571,6 +1571,38 @@ describe("transport", () => {
     expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });
 
+  it("reads devices and their grants, and revokes each as one keyed POST that is never sent again", async () => {
+    const devices = { devices: [{ kind: "browser", id: DOC, name: "Chrome", state: "online" }] };
+    const { parts, bff } = await boot({
+      [`GET ${WS}/devices`]: () => Response.json(devices),
+      [`GET ${WS}/devices/grants`]: () => Response.json({ grants: [] }),
+      [`POST ${WS}/devices/${DOC}/revoke`]: () => Response.json({ device: { id: DOC, state: "revoked" } }),
+      [`POST ${WS}/devices/grants/${DOC}/revoke`]: () => new Response("bad gateway", { status: 502 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("browser.device.list", {})).toEqual(devices);
+    expect(await t.request("devices.grants.list", {})).toEqual({ grants: [] });
+    expect(await t.request("devices.revoke", { deviceId: DOC, idempotencyKey: RECONNECT_KEY })).toEqual({
+      device: { id: DOC, state: "revoked" },
+    });
+    // An unknown outcome is handed on, never sent again.
+    await expect(t.request("devices.grants.revoke", { grantId: DOC, idempotencyKey: RECONNECT_KEY })).rejects.toBeTruthy();
+    const sent = bff.calls.filter((c) => c.path.endsWith("/revoke"));
+    expect(sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+      ["POST", `${WS}/devices/${DOC}/revoke`, {}, CSRF, RECONNECT_KEY],
+      ["POST", `${WS}/devices/grants/${DOC}/revoke`, {}, CSRF, RECONNECT_KEY],
+    ]);
+    const before = bff.calls.length;
+    for (const [method, params] of [
+      ["devices.revoke", { deviceId: "grants", idempotencyKey: RECONNECT_KEY }],
+      ["devices.revoke", { deviceId: DOC }],
+      ["devices.grants.revoke", { grantId: "../x", idempotencyKey: RECONNECT_KEY }],
+      ["devices.grants.revoke", { grantId: DOC, idempotencyKey: "revoke-1" }],
+    ] as const)
+      await expect(t.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
   describe("interaction cases", () => {
     const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
     const wire = (over: Record<string, unknown> = {}) => ({

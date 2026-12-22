@@ -242,6 +242,15 @@ export interface ClientRelay {
     idempotencyKey: string;
   }): Promise<unknown>;
   /**
+   * The person's own devices and the active grants on them, and revoking one of either (a side
+   * effect under the person's one key; ids and keys are UUIDs, checked again by the host). The
+   * server's JSON is returned unchanged.
+   */
+  devices(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  deviceRevoke(request: { workspaceId: string; deviceId: string; idempotencyKey: string }): Promise<unknown>;
+  deviceGrants(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  deviceGrantRevoke(request: { workspaceId: string; grantId: string; idempotencyKey: string }): Promise<unknown>;
+  /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
    */
@@ -640,6 +649,10 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     interactions: (request, options) => read("client_interactions", { request }, options?.signal),
     interaction: (request, options) => read("client_interaction", { request }, options?.signal),
     interactionResolve: (request) => relay("client_interaction_resolve", { request }),
+    devices: (workspaceId, options) => read("client_devices", { workspaceId }, options?.signal),
+    deviceRevoke: (request) => relay("client_device_revoke", { request }),
+    deviceGrants: (workspaceId, options) => read("client_device_grants", { workspaceId }, options?.signal),
+    deviceGrantRevoke: (request) => relay("client_device_grant_revoke", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,

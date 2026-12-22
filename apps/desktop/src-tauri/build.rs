@@ -1,5 +1,5 @@
 /// Every app command. Each is denied to a webview unless a file in `capabilities/` grants it.
-const COMMANDS: [&str; 69] = [
+const COMMANDS: [&str; 73] = [
     "open_external",
     "app_view_origin",
     "app_view_open",
@@ -49,6 +49,10 @@ const COMMANDS: [&str; 69] = [
     "client_interactions",
     "client_interaction",
     "client_interaction_resolve",
+    "client_devices",
+    "client_device_revoke",
+    "client_device_grants",
+    "client_device_grant_revoke",
     "client_trace",
     "client_cancel",
     "client_abort",

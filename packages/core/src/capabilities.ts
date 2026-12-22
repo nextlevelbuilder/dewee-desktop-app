@@ -208,7 +208,7 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   // Desktop (Computer Use) grants on the Devices screen: shown only when the server's
   // top-level `computer_use` switch reads `on`, never from a demo or fixed map.
   "desktop-grants": "dark",
-  // Device grants read and revoke: proposed Gateway routes, so dark until the server
-  // reports the `devices.grants` route group on.
+  // Device grants read and revoke: live only where the server reports its `devices` route
+  // group on, never from a demo or fixed map.
   "device-grants": "dark",
 };

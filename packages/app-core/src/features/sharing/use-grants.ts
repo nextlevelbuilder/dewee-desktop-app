@@ -14,9 +14,10 @@ function grantsKey(kind: string, workspaceId: string | null, principalId: string
  * Device grants for the current principal and workspace. Read under the same gate as the
  * device list (live, or labelled fixtures in a demo runtime), and only once the device
  * list itself was read, so a screen that cannot list devices asks for no grants. Nothing is
- * read unless the server reports the `device-grants` route group live: the routes are a
- * proposal, so a server without them is never called. Retries
- * follow the shared read rule. `desktop` says whether desktop (Computer Use) grants may be
+ * read unless the server reports the devices group live (`device-grants` resolves from the same
+ * `devices` entry and scope as the list), so a server without the routes is never called.
+ * Retries follow the shared read rule, and an offline read fails with a retry instead of
+ * waiting without a word. `desktop` says whether desktop (Computer Use) grants may be
  * shown: only when the server's capability read reports `computer_use` on.
  */
 export function useDeviceGrants(devicesLoaded: boolean) {
@@ -34,6 +35,8 @@ export function useDeviceGrants(devicesLoaded: boolean) {
     queryKey,
     queryFn: async (ctx) => toGrantList(await transport.request("devices.grants.list", undefined, readRequest(ctx))),
     enabled,
+    networkMode: "always",
+    refetchOnReconnect: true,
     ...useReadRetry(queryKey),
   });
   return { ...query, queryKey, enabled, desktop };
@@ -65,7 +68,7 @@ export function useRevokeGrant() {
     mutationFn: async ({ grantId, idempotencyKey }: RevokeRequest) =>
       revokeAnswer(await transport.request("devices.grants.revoke", { grantId, idempotencyKey }), grantId),
     // Online, the answer waits for the re-read so both arrive together; offline the re-read
-    // pauses until the connection returns, and the answer shows at once.
+    // cannot help, and the answer shows at once.
     onSettled: () => {
       const done = Promise.all([
         qc.invalidateQueries({ queryKey: grantsKey(transport.kind, workspaceId, principalId) }),

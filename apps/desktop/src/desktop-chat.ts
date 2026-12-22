@@ -17,6 +17,8 @@ import {
   chatFileOpenOf,
   connectorReconnectOf,
   defineMessages,
+  deviceGrantRevokeOf,
+  deviceRevokeOf,
   Emitter,
   FILE_OTHER_WORKSPACE,
   type HistoryPage,
@@ -521,6 +523,21 @@ export function createDesktopChat(
         case "run.timeline.get": {
           const query = runTimelineOf(raw);
           return mapRunTimeline(await relay.runTimeline({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        // The person's own devices and the grants on them: two reads, and two revokes, each a side
+        // effect sent once under the person's one key. An unknown outcome is re-read by the
+        // screen, never resent.
+        case "browser.device.list":
+          return (await relay.devices(await workspace(signal), { signal })) as T;
+        case "devices.grants.list":
+          return (await relay.deviceGrants(await workspace(signal), { signal })) as T;
+        case "devices.revoke": {
+          const params = deviceRevokeOf(raw);
+          return (await relay.deviceRevoke({ workspaceId: await sideEffectWorkspace(), ...params })) as T;
+        }
+        case "devices.grants.revoke": {
+          const params = deviceGrantRevokeOf(raw);
+          return (await relay.deviceGrantRevoke({ workspaceId: await sideEffectWorkspace(), ...params })) as T;
         }
         // Interaction cases: the pending questions and approvals an agent asked this person, one
         // read per kind shown (a takeover is answered in the console). Params are checked here
