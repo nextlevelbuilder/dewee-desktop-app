@@ -33,7 +33,7 @@ Desktop stable **v0.1.0 is published** and the `dev` freeze is lifted. Do not re
    - One-button sign-in (#376) and live approvals, tasks and Inbox (#377) are merged. The other everyday screens, iOS voice input and the offline cache are open. Web Push is #256.
    - Done when, per slice: checked at 390 and 768 px on a real mobile browser and as an installed PWA, with denied and offline states.
 4. **#98, unsent work at exit and OS shutdown.**
-   - The quit guard, the Dock path and the Linux logout hold are merged.
+   - Merged, so do not build them again: the quit guard, the macOS Dock's Quit, macOS logout, restart and shutdown, Windows log-off and shutdown, and the Linux logout hold. [SECURITY.md](../../docs/SECURITY.md) describes each one; the macOS and Windows code is in `end_session.rs`.
    - Done when: a real macOS logout or shutdown, a real Windows sign-out and a real Linux logout each ask when there is unsent work, and do not ask when there is none.
 5. **#138, global search.**
    - The first client slice (#406) is merged and on staging. The signed-in checks wait for a maintainer to sign in again with the `search` permission. The cross-member checks need a second existing test account.
@@ -43,7 +43,7 @@ Desktop stable **v0.1.0 is published** and the `dev` freeze is lifted. Do not re
    - Done when: a trace of a long conversation shows smooth scrolling, no jump on prepend or append, and focus and reduced motion still work.
 7. **Verification and CI reliability.**
    - #158 and #404: run the missing checks above and add the result to each issue. Reopen it if the check fails.
-   - #422: make a stale switch poll unable to overwrite a newer enrolment `Off`, with a test for that order. Done after 200 passing local runs in a row.
+   - #422: the cause is the test's fake server. It answers `Off` at enrolment while its switch read still says `On`, so the next poll starts a second broker and the test misses the short `Off` state. First make the fake consistent: turn its switch read off together with the enrolment `Off`, then assert that the view reaches `Off` and no second broker launches. Optional hardening after that: ignore a switch read sent before the enrolment answered `Off`, with a test for that order. Ignoring those reads alone does not fix the flake. Done after 200 passing local runs in a row.
    - #419: replace the fixed sleep with a bounded readiness check that proves openbox manages a window. An earlier wait on the window manager property failed and was reverted (#421). Done after 20 green Linux selftest runs in a row.
 
 ## Blocked or waiting
