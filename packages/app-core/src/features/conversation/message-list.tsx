@@ -241,7 +241,7 @@ export function MessageList({
   const messages = useSameItems(given);
   const names = useSameItems(givenNames);
   const rows = useMemo(() => toRows(messages), [messages]);
-  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, inView } = useMessageWindow({
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, reading, goBack } = useMessageWindow({
     rows,
     windowed: messages.length > WINDOW_ABOVE,
     estimate: (i, width) => rowHeight(rows[i] as Row, width),
@@ -254,12 +254,16 @@ export function MessageList({
     list,
     scroller,
     mounted,
-    inView,
+    reading,
     hasOlder: !!older,
     reveal: (key, spotIn) => {
       reveal(key, spotIn);
       // A match away from the end leaves the way back to the latest message on screen.
       setUnseen(!following.current);
+    },
+    goBack: (place) => {
+      goBack(place);
+      if (following.current) setUnseen(false);
     },
   });
   const first = messages[0];

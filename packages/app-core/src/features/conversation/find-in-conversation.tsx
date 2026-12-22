@@ -12,12 +12,11 @@ import {
   useState,
 } from "react";
 import { useT } from "../../runtime";
-import { snippet } from "../../screens/search/match";
 import { findMessages } from "./find-messages";
-import { findHits, findQuery, rangesIn } from "./find-text";
-import { spokenText } from "./markdown-text";
+import { excerpt, findHits, findQuery, rangesIn } from "./find-text";
 import { convMessages } from "./messages";
 import type { ChatMessage } from "./types";
+import type { ReadingPlace } from "./use-message-window";
 
 interface Find {
   open: boolean;
@@ -66,6 +65,17 @@ interface At {
   nth: number;
 }
 
+/** Where searches start from, and where one that finds nothing brings the reader back to. */
+interface Start {
+  place: ReadingPlace;
+  /** The match they went to there, if any. */
+  id?: string;
+}
+
+/** The log was not scrolled between the two: its first message in view is where it was. */
+const samePlace = (a: ReadingPlace, b: ReadingPlace) =>
+  a.rows[0]?.key === b.rows[0]?.key && Math.abs((a.rows[0]?.y ?? 0) - (b.rows[0]?.y ?? 0)) <= 1;
+
 const ALL = "cv-find";
 const CURRENT = "cv-find-current";
 /** Marks matches without touching the rows' elements; an engine without it still tints the found message. */
@@ -92,7 +102,8 @@ function spotOf(range: Range | undefined): DOMRect | null {
 /**
  * Find in the loaded messages of a log. It searches the messages themselves, so a match in a row
  * that is not mounted counts too, and `reveal` mounts it when the reader goes there. Moving to a
- * match never animates. Closing leaves the reader at the message they are reading.
+ * match never animates. Typing only looks ahead: each new query is searched from where the reader
+ * was, and brings them back there when it finds nothing. Closing leaves them where they are.
  */
 export function useFindInLog({
   messages,
@@ -100,9 +111,10 @@ export function useFindInLog({
   list,
   scroller,
   mounted,
-  inView,
+  reading,
   hasOlder,
   reveal,
+  goBack,
 }: {
   messages: ChatMessage[];
   names: string[];
@@ -112,9 +124,9 @@ export function useFindInLog({
   mounted: readonly number[] | null;
   /** Earlier messages are not loaded yet. */
   hasOlder: boolean;
-  /** Ids of the messages in view. */
-  inView(): string[];
+  reading(): ReadingPlace;
   reveal(id: string, spotIn: (row: HTMLElement) => DOMRect | null): void;
+  goBack(place: ReadingPlace): void;
 }): { bar: ReactNode; current?: string } {
   const find = useContext(FindContext);
   const open = !!find?.open;
@@ -133,10 +145,12 @@ export function useFindInLog({
     setAt(next);
     if (next) reveal(next.id, (row) => spotOf(rangeAt(row, wanted, next.nth)));
   };
-  /** Where the reader is: the match they are at, or the last message in view. */
-  const from = () => {
-    const id = at?.id ?? inView().at(-1);
-    const index = messages.findIndex((m) => m.id === id);
+  const start = useRef<Start | null>(null);
+  /** Where the last query typed left the log. */
+  const left = useRef<ReadingPlace | null>(null);
+  /** The place of a match, or of the last message in view. */
+  const indexAt = ({ id, place }: Start) => {
+    const index = messages.findIndex((m) => m.id === (id ?? place.rows.at(-1)?.key));
     return index < 0 ? messages.length : index;
   };
   /** Starts at the reader's place and looks back, where a conversation's past is. */
@@ -145,9 +159,14 @@ export function useFindInLog({
     const wanted = findQuery(text);
     if (wanted === query) return;
     const found = findHits(messages, wanted);
-    const here = from();
+    const now = reading();
+    // The reader scrolled since: they are reading there now.
+    if (!start.current || !left.current || !samePlace(now, left.current)) start.current = { place: now };
+    const here = indexAt(start.current);
     const nearest = found.findLast((h) => h.index <= here) ?? found[0];
     goTo(nearest ? { id: nearest.id, nth: nearest.index <= here ? nearest.count - 1 : 0 } : null, wanted);
+    if (!nearest) goBack(start.current.place);
+    left.current = reading();
   };
   const step = (by: 1 | -1) => {
     if (!total) return;
@@ -155,12 +174,16 @@ export function useFindInLog({
     if (hit) n = (hit.before + nth + by + total) % total;
     else {
       // The match they were at is gone: go on from where they are.
-      const here = from();
+      const here = indexAt({ id: at?.id, place: reading() });
       const next = by < 0 ? hits.findLast((h) => h.index <= here) : hits.find((h) => h.index >= here);
       n = next ? next.before + (by < 0 ? next.count - 1 : 0) : by < 0 ? total - 1 : 0;
     }
     const to = hits.findLast((h) => h.before <= n);
-    if (to) goTo({ id: to.id, nth: n - to.before }, query);
+    if (!to) return;
+    goTo({ id: to.id, nth: n - to.before }, query);
+    // They chose to go there, so that is their place now.
+    left.current = reading();
+    start.current = { id: to.id, place: left.current };
   };
   const close = () => {
     find?.setOpen(false);
@@ -175,6 +198,8 @@ export function useFindInLog({
     if (open) return;
     setTyped("");
     setAt(null);
+    start.current = null;
+    left.current = null;
   }, [open]);
 
   // Marks what is mounted. Text nodes stay the same across renders unless a message or a name
@@ -204,6 +229,9 @@ export function useFindInLog({
     };
   }, [hits, query, current, nth, shown, names, list]);
 
+  const message = hit && messages[hit.index];
+  const text = useMemo(() => (message ? excerpt(message, query, nth) : ""), [message, query, nth]);
+
   if (!open) return { bar: null };
   return {
     current,
@@ -214,7 +242,8 @@ export function useFindInLog({
         hasOlder={hasOlder}
         n={hit ? hit.before + nth + 1 : 0}
         total={total}
-        message={hit && messages[hit.index]}
+        message={message}
+        text={text}
         onType={type}
         onStep={step}
         onClose={close}
@@ -230,6 +259,7 @@ function FindBar({
   n,
   total,
   message,
+  text,
   onType,
   onStep,
   onClose,
@@ -241,6 +271,8 @@ function FindBar({
   n: number;
   total: number;
   message?: ChatMessage;
+  /** The words around the match. */
+  text: string;
   onType(text: string): void;
   onStep(by: 1 | -1): void;
   onClose(): void;
@@ -252,13 +284,7 @@ function FindBar({
   const name = !message
     ? ""
     : message.author.name || tc(message.author.kind === "me" ? "you" : message.author.kind === "agent" ? "agentFallback" : "unknownMember");
-  const said = !searching
-    ? ""
-    : total === 0
-      ? t("noneLoaded")
-      : message
-        ? t("at", { n, total, name, text: snippet(spokenText(message.text), typed).slice(0, 160) })
-        : t("total", { total });
+  const said = !searching ? "" : total === 0 ? t("noneLoaded") : message ? t("at", { n, total, name, text }) : t("total", { total });
   const onKeyDown = (e: KeyboardEvent) => {
     // Keys that confirm an input method's composition (Vietnamese Telex, for example) are its own.
     if (e.nativeEvent.isComposing) return;

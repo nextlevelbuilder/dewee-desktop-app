@@ -6,11 +6,13 @@ import type { ChatMessage, WidgetData } from "./types";
 /** Separates the texts of one message, so that no match runs from one into the next. */
 const BREAK = "\n";
 
-/** Folded for matching: case and Vietnamese marks forgiven, a line break the same as a space. */
-const folded = (text: string) => fold(text.replace(/\s/g, " "));
+/** Any run of white space, a line break and its indentation too, is the same as one space. */
+const spaced = (text: string) => text.replace(/\s+/g, " ");
+/** Folded for matching: case and Vietnamese marks forgiven. */
+const folded = (text: string) => fold(spaced(text));
 
 /** What a person typed, ready to look for; empty when there is nothing to find. */
-export const findQuery = (typed: string) => folded(typed.trim().replace(/\s+/g, " "));
+export const findQuery = (typed: string) => folded(typed.trim());
 
 /**
  * The words of a card that came with the message, in the order it shows them. What a card reads
@@ -43,14 +45,19 @@ function widgetText(w: WidgetData): string[] {
   }
 }
 
+/** The texts a message shows: its own, its files' names and its card's words. */
+function partsOf(m: ChatMessage): string[] {
+  // A delivered file its text links is shown once, by the link.
+  const files = m.author.kind === "agent" ? (m.attachments ?? []).filter((a) => !a.path || !m.text.includes(a.path)) : sentFiles(m);
+  return [...shownText(m.text), ...files.map((f) => f.name), ...(m.widget ? widgetText(m.widget) : [])];
+}
+
 /** Messages are never changed in place, so each is read once however often the query changes. */
 const texts = new WeakMap<ChatMessage, string>();
 function textOf(m: ChatMessage): string {
   let text = texts.get(m);
   if (text === undefined) {
-    // A delivered file its text links is shown once, by the link.
-    const files = m.author.kind === "agent" ? (m.attachments ?? []).filter((a) => !a.path || !m.text.includes(a.path)) : sentFiles(m);
-    text = [...shownText(m.text), ...files.map((f) => f.name), ...(m.widget ? widgetText(m.widget) : [])].map(folded).join(BREAK);
+    text = partsOf(m).map(folded).join(BREAK);
     texts.set(m, text);
   }
   return text;
@@ -84,6 +91,25 @@ export function findHits(messages: readonly ChatMessage[], query: string): Hit[]
       before += count;
     });
   return hits;
+}
+
+/** The words around a message's `nth` match of the query (`findQuery`), as written; empty without one. */
+export function excerpt(m: ChatMessage, query: string, nth: number, radius = 40): string {
+  let left = nth;
+  for (const part of partsOf(m)) {
+    const found = starts(folded(part), query);
+    const at = found[left];
+    if (at === undefined) {
+      left -= found.length;
+      continue;
+    }
+    // Folding keeps one character for each character of the NFC text.
+    const chars = [...spaced(part).normalize("NFC")];
+    const from = Math.max(0, at - radius);
+    const to = at + query.length + radius;
+    return `${from > 0 ? "…" : ""}${chars.slice(from, to).join("").trim()}${to < chars.length ? "…" : ""}`;
+  }
+  return "";
 }
 
 /** The parts of a message row whose text `textOf` reads, and what in them it does not. */
@@ -121,6 +147,7 @@ export function rangesIn(row: Element, query: string): Range[] {
     // A letter and its marks may be written as several characters; they fold together.
     for (const letter of node.data.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {
       const chars = folded(letter[0]);
+      if (chars === " " && text.endsWith(" ")) continue;
       text += chars;
       for (let i = 0; i < chars.length; i++) from.push({ node, start: letter.index, end: letter.index + letter[0].length });
     }

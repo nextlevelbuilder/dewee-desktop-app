@@ -509,6 +509,83 @@ describe("find in a long conversation", () => {
     expect(document.activeElement).toBe(opener());
   });
 
+  /** Types letter by letter, as a person does. */
+  const typeOut = (text: string) => {
+    const from = box().value;
+    for (let i = 1; i <= text.length; i++) type(from + text.slice(0, i));
+  };
+
+  it.each([
+    ["whose first letters are found elsewhere", () => typeOut("bao z")],
+    [
+      "that is cleared",
+      () => {
+        typeOut("bao");
+        type("");
+      },
+    ],
+  ])("brings the reader back after a search %s", (_, search) => {
+    render(page());
+    scrollTo(28_000);
+    const before = inView();
+    open();
+    type("b");
+    // It did go somewhere far, so there is a place to lose.
+    expect(row(before.n)).toBeNull();
+    search();
+    key("Escape");
+    layoutChanged();
+    expect(topOf(before.n)).toBeCloseTo(before.top);
+  });
+
+  it("brings a reader at the end back to it, with what arrived meanwhile", () => {
+    const { rerender } = render(page());
+    open();
+    type("bao");
+    rerender(page([...messages, msg(1001), msg(1002), msg(1003)]));
+    expect(row(1003)).toBeNull();
+    typeOut(" z");
+    expect(fromEnd()).toBe(0);
+    expect(row(1003)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Jump to latest/ })).toBeNull();
+  });
+
+  it("brings a reader just above the end back to the pixel", () => {
+    render(page());
+    scrollTo(log().scrollHeight - VIEW - 60);
+    expect(fromEnd()).toBe(60);
+    open();
+    typeOut("bao z");
+    expect(fromEnd()).toBe(60);
+  });
+
+  it("searches each longer query from the reader's place, not from a shorter one's match", () => {
+    const given = messages.map((m, i) => (i + 1 === 300 ? { ...m, text: "Báo cáo" } : m));
+    render(page(given));
+    open();
+    scrollTo(20_000);
+    typeOut("bao g");
+    expect(at()).toBe("m100");
+    type("bao");
+    expect(at()).toBe("m300");
+  });
+
+  it("takes a step or a scroll as the reader's new place", () => {
+    render(page());
+    open();
+    typeOut("bao");
+    key("Enter");
+    const top = topOf(500);
+    typeOut(" z");
+    expect(topOf(500)).toBeCloseTo(top as number);
+    type("bao");
+    expect(at()).toBe("m500");
+    scrollTo(20_000);
+    const before = inView();
+    typeOut(" z");
+    expect(topOf(before.n)).toBeCloseTo(before.top);
+  });
+
   it("stays at its match while messages arrive before and after it", () => {
     const { rerender } = render(page());
     open();

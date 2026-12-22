@@ -330,6 +330,21 @@ try {
       };
     });
   if (target > 100_000) {
+    // Typed letter by letter, the first letters are found far away and the whole is found nowhere.
+    const place = await first();
+    await page.getByRole("button", { name: "Find in this conversation" }).click();
+    const letters = `No. ${target}zz`;
+    let away = 0;
+    for (const letter of letters) {
+      await page.keyboard.type(letter);
+      away = Math.max(away, place.n - (await first()).n);
+    }
+    check("find that ends with no match: most messages away while typing", away, away > 100);
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => t.settle(8));
+    const back = await first();
+    const off = Math.abs(back.y - place.y);
+    check("find that ends with no match, closed: message and px off", `${back.n - place.n}, ${off}`, back.n === place.n && off <= 1);
     await page.getByRole("button", { name: "Find in this conversation" }).click();
     await findBox.fill(`No. ${target}:`);
     const far = await found();

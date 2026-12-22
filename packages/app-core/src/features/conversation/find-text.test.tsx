@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { catalogSamples } from "../../screens/widgets/demo-samples";
-import { findHits, findQuery, rangesIn } from "./find-text";
+import { excerpt, findHits, findQuery, rangesIn } from "./find-text";
 import { MessageItem } from "./message-item";
 import type { ChatMessage, WidgetData } from "./types";
 
@@ -89,6 +89,18 @@ describe("the text find looks in", () => {
     expect(onScreen(row(m), "last line")).toHaveLength(1);
   });
 
+  it.each([
+    ["two spaces", "xin  chao", "xin  chao"],
+    ["a no-break space and a space", "xin\u00a0 chao", "xin chao"],
+    ["spaces that inline code ends and begins", "xin `bold ` chao", "bold chao"],
+    ["an indented line of code", "```\nif ok:\n    run()\n```", "if ok:\n    run()"],
+  ])("finds text over %s", (_, text, typed) => {
+    const m = msg(text);
+    expect(inData(m, typed)).toBe(1);
+    const shown = onScreen(row(m), typed);
+    expect(shown.map((s) => s.replace(/\s+/g, " "))).toEqual([typed.replace(/\s+/g, " ")]);
+  });
+
   it("does not take one emoji for another", () => {
     const m = msg("done 🎉");
     expect(inData(m, "🎉")).toBe(1);
@@ -130,6 +142,16 @@ describe("the text find looks in", () => {
     const found = strings.filter((s) => inData(m, s) > 0);
     expect(found).not.toHaveLength(0);
     for (const s of found) expect([s, onScreen(el, s).length]).toEqual([s, inData(m, s)]);
+  });
+
+  it("quotes the words around each match, not only the first", () => {
+    const filler = "word ".repeat(30);
+    const m = msg(`Báo giá một ${filler}🎉 báo  giá hai ${filler}`, { attachments: [{ kind: "document", name: "bao gia.pdf" }] });
+    const quote = (nth: number) => excerpt(m, findQuery("bao gia"), nth, 12);
+    expect(quote(0)).toBe("Báo giá một word wo…");
+    expect(quote(1)).toBe("…word word 🎉 báo giá hai word wo…");
+    expect(quote(2)).toBe("bao gia.pdf");
+    expect(quote(3)).toBe("");
   });
 
   it("numbers matches across messages", () => {

@@ -40,6 +40,12 @@ interface Place {
   rows: { key: string; y: number }[];
 }
 
+/** A reader's place: the messages in view with their distance from its top, and whether they follow the end. */
+export interface ReadingPlace {
+  rows: { key: string; y: number }[];
+  following: boolean;
+}
+
 /** The rows a text selection covers, by key so that it outlives one of them being removed or getting another id. */
 interface Selected {
   keys: string[];
@@ -346,11 +352,11 @@ export function useMessageWindow({
   }, []);
 
   /**
-   * Brings a part of a row into view (`spotIn` says where it is; the row itself without one),
-   * mounting the row first if needed, and leaves the view alone when the part is already in it.
-   * The place it goes to is then the reading place. For event handlers only: it may render at once.
+   * Scrolls until `by` says a row needs no more pixels, mounting it first if needed; `y` is where
+   * in the view its top belongs until then. That place is then the reading place. `held` keeps
+   * the row there while the log settles.
    */
-  const reveal = useCallback((key: string, spotIn: (row: HTMLElement) => DOMRect | null) => {
+  const travel = useCallback((key: string, y: number, by: (row: HTMLElement, view: DOMRect) => number, held: boolean) => {
     const el = scroller.current;
     const ol = list.current;
     if (!el || !ol) return;
@@ -361,20 +367,47 @@ export function useMessageWindow({
       if (index === undefined) return;
       const view = el.getBoundingClientRect();
       const row = [...ol.children].find((li) => (li as HTMLElement).dataset.row === key) as HTMLElement | undefined;
-      const spot = row && (spotIn(row) ?? row.getBoundingClientRect());
-      const top = spot ? spot.top - view.top : ol.getBoundingClientRect().top - view.top + (offsetsNow()[index] as number);
-      const margin = Math.min(40, el.clientHeight / 8);
-      if (spot && top >= margin && top + Math.min(spot.height, el.clientHeight / 2) <= el.clientHeight - margin) return;
-      const to = Math.max(0, Math.min(el.scrollTop + top - el.clientHeight / 3, el.scrollHeight - el.clientHeight));
-      if (spot && Math.abs(to - el.scrollTop) < 1) return;
+      const px = row ? by(row, view) : ol.getBoundingClientRect().top - view.top + (offsetsNow()[index] as number) - y;
+      const to = Math.max(0, Math.min(el.scrollTop + px, el.scrollHeight - el.clientHeight));
+      if (row && Math.abs(to - el.scrollTop) < 1) return;
       // Forget the old place first, or `settle` would hold it.
-      place.current = { ...place.current, rows: [] };
+      place.current = { ...place.current, rows: held ? [{ key, y: y + to }] : [] };
       el.scrollTop = to;
       latest.current.settle(true);
     }
   }, []);
-  /** The messages in view, from top to bottom. */
-  const inView = useCallback(() => place.current.rows.map((r) => r.key), []);
+  /**
+   * Brings a part of a row into view (`spotIn` says where it is; the row itself without one), and
+   * leaves the view alone when it is already there. For event handlers only: it may render at once.
+   */
+  const reveal = useCallback(
+    (key: string, spotIn: (row: HTMLElement) => DOMRect | null) => {
+      const height = scroller.current?.clientHeight ?? 0;
+      const margin = Math.min(40, height / 8);
+      const by = (row: HTMLElement, view: DOMRect) => {
+        const spot = spotIn(row) ?? row.getBoundingClientRect();
+        const top = spot.top - view.top;
+        const shown = top >= margin && top + Math.min(spot.height, height / 2) <= height - margin;
+        return shown ? 0 : top - height / 3;
+      };
+      travel(key, height / 3, by, false);
+    },
+    [travel],
+  );
+  /** Where the reader is, to come back to with `goBack`. */
+  const reading = useCallback((): ReadingPlace => {
+    const { top, rows } = place.current;
+    return { rows: rows.map((r) => ({ key: r.key, y: r.y - top })), following: following.current };
+  }, []);
+  /** Takes the reader back to a place, and to the end if they followed it and it moved on. For event handlers only. */
+  const goBack = useCallback(
+    (to: ReadingPlace) => {
+      const at = to.rows.find((r) => latest.current.indexOf.has(r.key));
+      if (at) travel(at.key, at.y, (row, view) => row.getBoundingClientRect().top - view.top - at.y, true);
+      if (to.following && !following.current) toEnd();
+    },
+    [travel, toEnd],
+  );
 
-  return { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, inView };
+  return { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, reading, goBack };
 }
