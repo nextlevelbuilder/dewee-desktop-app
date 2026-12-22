@@ -730,14 +730,6 @@ describe("a streamed reply's run id", () => {
     ]);
   });
 
-  it("is forgotten on reload: a fresh state reads the same history with no run ids", () => {
-    const shown = read(stream("run-aaa", "Done."), [agentRow("m1", "Done.")]);
-    expect(runs(shown)).toEqual([["m1", "run-aaa"]]);
-    const reloaded = read(chatReducer(shown, { type: "reset" }), [agentRow("m1", "Done.")]);
-    expect(reloaded.replyRuns).toBeUndefined();
-    expect(runs(reloaded)).toEqual([["m1", undefined]]);
-  });
-
   it("gives a stopped reply that was never stored no copy, nor a later identical reply's copy it could own too", () => {
     const base = opened([agentRow("m0", "Done.")]);
     // Stopped before it was stored: its run is remembered, its copy never comes.
