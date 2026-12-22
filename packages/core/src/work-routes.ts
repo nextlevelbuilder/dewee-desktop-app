@@ -19,6 +19,13 @@
  * - `GET tasks?mine=true&status&limit&offset` and `GET tasks/{uuid}`: the person's own tasks.
  * - `GET teams`, `GET teams/{uuid}/tasks?filter&limit&offset`, `GET teams/{uuid}/tasks/{uuid}`:
  *   team task reads, which need team management (`work.teams`).
+ * - `POST tasks/{uuid}/stop` with an `Idempotency-Key`: stop one of the person's own running
+ *   tasks. It needs the `workspace_controls` scope as well, and a workspace owner or admin
+ *   (`work.task_stop`). The body takes no fields (`isTaskStopBody`), so no reason is sent. A task
+ *   still running is a 503 that is safe to send again under the same key.
+ * - `POST teams/{uuid}/tasks/{uuid}/approve` `{comment?}` and `/reject` `{reason?}`, each with an
+ *   `Idempotency-Key`: decide a team task in review, which needs team management. A task no longer
+ *   in review is a 409 `action_closed` that carries the task as it stands (`TEAM_REVIEW_CLOSED`).
  * - `GET runs/{run_id}/timeline?limit&offset`: one run's archived steps.
  * - `GET interactions?kind&state&limit&cursor`, `GET interactions/{uuid}` and
  *   `POST interactions/{uuid}/resolve` `{decision, expected_action_hash, response?}` with an
@@ -27,9 +34,7 @@
  *   `kind=approval` and `kind=consultation` (`interactionsQuery`): a live chat takeover needs
  *   `live.handle` and is answered in the console. It sends `approve`, `deny` and `respond`
  *   (`interactionResolveBody`), never `ask_more`.
- * Not wired: the task stop (served as 404 `client_unavailable` until it goes through the approval
- * policy), task creation (no route), team task review, and a case's takeover, ask-more, cancel or
- * release.
+ * Not wired: task creation (no route), and a case's takeover, ask-more, cancel or release.
  */
 
 /**
@@ -395,8 +400,56 @@ export const INTERACTION_CONFLICT_REASONS: ReadonlySet<string> = new Set([
  */
 export const INTERACTION_FORBIDDEN_REASONS: ReadonlySet<string> = new Set(["approver_not_authorized", "live_handle_required", "forbidden"]);
 
+/**
+ * True when `input` is a task stop's body as the upstream takes it: an empty object. The upstream
+ * refuses any field, so a reason is never sent.
+ */
+export function isTaskStopBody(input: unknown): boolean {
+  return isRec(input) && Object.keys(input).length === 0;
+}
+
+/** The two decisions on a team task in review. */
+export type TeamReviewKind = "approve" | "reject";
+export const TEAM_REVIEW_KINDS: readonly TeamReviewKind[] = ["approve", "reject"];
+/** The upstream's longest review comment or reason, in code points once trimmed. */
+export const TEAM_REVIEW_TEXT_MAX = 2000;
+
+/** A review body as it is forwarded: a comment to approve or a reason to reject, each optional. */
+export interface TeamReviewBody {
+  comment?: string;
+  reason?: string;
+}
+
+/**
+ * The review body to forward upstream, or null when `input` is not one: exactly `{comment?}` to
+ * approve or `{reason?}` to reject. The text is trimmed and left out when empty, holds at most
+ * `TEAM_REVIEW_TEXT_MAX` code points, no control character other than a line break or tab, and no
+ * lone surrogate.
+ */
+export function teamReviewBody(kind: TeamReviewKind, input: unknown): TeamReviewBody | null {
+  if (!isRec(input)) return null;
+  const field = kind === "approve" ? "comment" : "reason";
+  for (const key of Object.keys(input)) if (key !== field) return null;
+  const raw = input[field];
+  if (raw === undefined) return {};
+  if (typeof raw !== "string") return null;
+  const text = raw.trim();
+  if (REASON_CONTROL.test(text) || LONE_SURROGATE.test(text) || [...text].length > TEAM_REVIEW_TEXT_MAX) return null;
+  return text ? { [field]: text } : {};
+}
+
+/** The relay code of a review the team task no longer takes (409); `details.task` is the task as it stands. */
+export const TEAM_REVIEW_CLOSED = "action_closed";
+
+/**
+ * The `details.reason` codes a closed review carries, the only ones a host passes on: the task
+ * left review first, or it has no retries left.
+ */
+export const TEAM_REVIEW_CLOSED_REASONS: ReadonlySet<string> = new Set(["state_changed", "retry_budget_exhausted"]);
+
 /** The reasons a host passes on for `code`, or undefined when that code carries none it keeps. */
 export function interactionReasonsFor(code: string): ReadonlySet<string> | undefined {
+  if (code === TEAM_REVIEW_CLOSED) return TEAM_REVIEW_CLOSED_REASONS;
   if (code === INTERACTION_CONFLICT) return INTERACTION_CONFLICT_REASONS;
   if (code === INTERACTION_FORBIDDEN) return INTERACTION_FORBIDDEN_REASONS;
   return undefined;

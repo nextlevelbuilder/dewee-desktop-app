@@ -82,8 +82,13 @@ export const CLIENT_METHODS = [
   "teams.get",
   "teams.tasks.list",
   "teams.tasks.get",
+  // Deciding a team task in review: `{teamId, taskId, comment?, idempotencyKey}` to approve and
+  // `reason?` in place of `comment?` to reject (see `teamReviewOf`). Both answer `{reviewed, task}`.
+  "teams.tasks.approve",
+  "teams.tasks.reject",
   "native_task.list",
   "native_task.get",
+  // Stops the person's own running task: `{taskId, idempotencyKey}`, never a reason (see `taskStopOf`).
   "native_task.stop",
   "skills.list",
   "usage.summary",
