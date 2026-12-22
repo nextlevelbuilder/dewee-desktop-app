@@ -82,6 +82,48 @@ label.cv-off {
   display: flex;
   flex-direction: column;
 }
+/* Find in conversation: a bar above the log, never over it. */
+.cv-find {
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+.cv-find .input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.cv-find-count {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cv-find .btn-g {
+  flex: none;
+}
+.cv-find-up {
+  transform: rotate(-90deg);
+}
+.cv-find-down {
+  transform: rotate(90deg);
+}
+/* The message found, for engines without ::highlight too. Drawn outside the row, so nothing moves. */
+.cv-list li.msg[aria-current="true"] {
+  border-radius: 6px;
+  background: var(--paper-2);
+  box-shadow: 0 0 0 6px var(--paper-2);
+}
+/* The same marks as .hl; the match the reader is at is stronger and underlined. */
+::highlight(cv-find) {
+  background-color: oklch(0.93 0.09 95 / 0.75);
+}
+[data-theme="dark"] ::highlight(cv-find) {
+  background-color: oklch(0.78 0.12 95 / 0.28);
+}
+::highlight(cv-find-current) {
+  background-color: oklch(0.84 0.16 85);
+  color: oklch(0.2 0.02 85);
+  text-decoration: underline;
+}
 .cv-list {
   flex: 1;
   overflow: auto;
@@ -232,6 +274,49 @@ label.cv-off {
 [data-motion="reduce"] .cv-dots i {
   animation: none;
   opacity: 0.55;
+}
+/* The docked steps panel and its left edge, which resizes it (steps-panel-resize.tsx). The handle
+   lies mostly inside the panel, clear of the conversation's scrollbar. */
+.cv-steps {
+  position: relative;
+}
+.cv-steps-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 12px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cv-steps-resize::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 3px;
+}
+.cv-steps-resize:hover::before,
+.cv-steps-resize:active::before,
+.cv-steps-resize:focus-visible::before {
+  background: var(--accent);
+}
+/* The full-height accent line above is the focus mark; high-contrast themes draw the outline. */
+.cv-steps-resize:focus-visible {
+  outline-color: transparent;
+}
+@media (pointer: coarse) {
+  .cv-steps-resize {
+    left: -12px;
+    width: 24px;
+  }
+  .cv-steps-resize::before {
+    left: 10px;
+  }
 }
 .cv-sheet {
   position: fixed;
@@ -611,5 +696,21 @@ label.cv-off {
 @media (pointer: coarse) {
   .btn-g.cv-msg-act {
     min-height: 44px;
+  }
+}
+/* A phone zooms into a field with smaller text when it takes focus. */
+@media (pointer: coarse) {
+  .cv-find .input {
+    font-size: 16px;
+  }
+  .cv-find .btn-g {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+@media (max-width: 767px) {
+  .cv-find {
+    padding: 8px 12px;
   }
 }

@@ -10,13 +10,13 @@ function Probe() {
   return <output data-testid="at">{`${pathname}${search}`}</output>;
 }
 
-const show = (search: "live" | "gated") =>
+const show = (search: "live" | "gated", locale: "en" | "vi" = "en") =>
   renderScreen(
     <>
       <CommandPalette open onClose={() => {}} onShowShortcuts={() => {}} />
       <Probe />
     </>,
-    { path: "/", route: "*", capabilities: { search } },
+    { path: "/", route: "*", capabilities: { search }, locale },
   );
 const box = () => screen.getByRole("combobox");
 const at = () => screen.getByTestId("at").textContent;
@@ -49,10 +49,19 @@ describe("command palette", () => {
     expect(at()).toBe("/settings");
   });
 
+  it("finds a Vietnamese command typed without accents", () => {
+    show("gated", "vi");
+    fireEvent.change(box(), { target: { value: "cai dat" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).toBe("/settings");
+  });
+
   it("does not pick an option with the Enter that confirms an input method's composition", () => {
     show("live");
     fireEvent.change(box(), { target: { value: "settings" } });
     fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+    // WebKit ends the composition first and marks the confirming key with code 229 only.
+    fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
     expect(at()).toBe("/");
     fireEvent.keyDown(box(), { key: "Enter" });
     expect(at()).toBe("/settings");

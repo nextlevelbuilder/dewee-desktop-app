@@ -3,6 +3,7 @@ import { Avatar, Chip } from "@dewee/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
+import { useFindInLog } from "./find-in-conversation";
 import { MarkdownText, spokenText } from "./markdown-text";
 import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
@@ -240,13 +241,40 @@ export function MessageList({
   const messages = useSameItems(given);
   const names = useSameItems(givenNames);
   const rows = useMemo(() => toRows(messages), [messages]);
-  const { scroller, list, following, mounted, skipped, scrolled, toEnd } = useMessageWindow({
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, reading, goBack } = useMessageWindow({
     rows,
     windowed: messages.length > WINDOW_ABOVE,
     estimate: (i, width) => rowHeight(rows[i] as Row, width),
   });
   const [unseen, setUnseen] = useState(false);
+  /** Find took the reader away from the end; the ref is for reading it back in the same event. */
+  const [away, setAway] = useState(false);
+  const awayNow = useRef(false);
+  const noteAway = (is: boolean) => {
+    awayNow.current = is;
+    setAway(is);
+    if (following.current) setUnseen(false);
+  };
   const [announce, setAnnounce] = useState("");
+  const find = useFindInLog({
+    messages,
+    names,
+    list,
+    scroller,
+    mounted,
+    reading: () => ({ ...reading(), away: awayNow.current }),
+    hasOlder: !!older,
+    reveal: (key, spotIn) => {
+      reveal(key, spotIn);
+      // A match away from the end leaves the way back to the latest message on screen.
+      noteAway(!following.current);
+    },
+    goBack: (place) => {
+      goBack(place);
+      // The way back is offered there only if it was before; news that came since still offers it.
+      noteAway(place.away && !following.current);
+    },
+  });
   const first = messages[0];
   const last = messages.at(-1);
   const active = isRunActive(run);
@@ -311,7 +339,7 @@ export function MessageList({
 
   const jump = () => {
     toEnd();
-    setUnseen(false);
+    noteAway(false);
   };
 
   // While only some rows are mounted each says its place among all of them, and an empty
@@ -354,6 +382,7 @@ export function MessageList({
           fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
           position={position}
           total={total}
+          found={find.current === key}
         />
       ),
     );
@@ -362,6 +391,7 @@ export function MessageList({
 
   return (
     <div className="cv-list-wrap">
+      {find.bar}
       <section
         ref={scroller}
         className="cv-list"
@@ -369,7 +399,7 @@ export function MessageList({
         tabIndex={0}
         aria-label={label}
         onScroll={() => {
-          if (scrolled()) setUnseen(false);
+          if (scrolled()) noteAway(false);
         }}
       >
         {older && (
@@ -399,7 +429,7 @@ export function MessageList({
           {run && !active && <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />}
         </ol>
       </section>
-      {unseen && (
+      {(unseen || away) && (
         <button type="button" className="btn btn-sm lift cv-jump" onClick={jump}>
           {t("jumpLatest")} ↓
         </button>

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cloneElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, RuntimeProvider } from "../../runtime";
 import type { RunState } from "./chat-reducer";
-import { MessageList, WINDOW_ABOVE } from "./message-list";
+import { FindButton, FindProvider } from "./find-in-conversation";
+import { MessageList, type OlderMessages, WINDOW_ABOVE } from "./message-list";
 import type { ChatMessage } from "./types";
 
 // These draw hundreds of rows, which takes seconds on a busy machine.
@@ -83,7 +85,12 @@ const msg = (n: number, over: Partial<ChatMessage> = {}): ChatMessage => ({
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
 const handlers = {};
 
-function list(messages: ChatMessage[], run: RunState | null = null, platform: Platform = "web") {
+function list(
+  messages: ChatMessage[],
+  run: RunState | null = null,
+  platform: Platform = "web",
+  around: (log: ReactNode) => ReactNode = (log) => log,
+) {
   return (
     <RuntimeProvider
       runtime={{
@@ -95,16 +102,18 @@ function list(messages: ChatMessage[], run: RunState | null = null, platform: Pl
         openExternal: () => {},
       }}
     >
-      <MessageList
-        label="Messages"
-        messages={messages}
-        run={run}
-        agentName="Agent"
-        names={[]}
-        handlers={handlers}
-        onRetryRun={() => {}}
-        onDismissRun={() => {}}
-      />
+      {around(
+        <MessageList
+          label="Messages"
+          messages={messages}
+          run={run}
+          agentName="Agent"
+          names={[]}
+          handlers={handlers}
+          onRetryRun={() => {}}
+          onDismissRun={() => {}}
+        />,
+      )}
     </RuntimeProvider>
   );
 }
@@ -412,5 +421,295 @@ describe("rows that stay mounted", () => {
     render(list(range(1, 300), null, "desktop"));
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     expect(mounted().length).toBeLessThan(120);
+  });
+});
+
+describe("find in a long conversation", () => {
+  /** Matches far apart, nearly all in rows that are not mounted; m500 holds two. */
+  const messages = range(1, 1000).map((m, i) =>
+    [100, 900].includes(i + 1) ? { ...m, text: "Gửi báo giá" } : i + 1 === 500 ? { ...m, text: "Báo giá cũ, báo giá mới" } : m,
+  );
+  const page = (given = messages) =>
+    list(given, null, "web", (shown) => (
+      <FindProvider available>
+        <FindButton />
+        {shown}
+      </FindProvider>
+    ));
+  const bar = () => document.querySelector("search");
+  const opener = () => screen.getByRole("button", { name: "Find in this conversation" });
+  const box = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Find in this conversation" });
+  const open = () => fireEvent.click(opener());
+  const type = (value: string) => fireEvent.change(box(), { target: { value } });
+  const key = (name: string, init = {}) => fireEvent.keyDown(box(), { key: name, ...init });
+  const said = () => bar()?.querySelector('[role="status"]')?.textContent;
+  /** The message the reader was taken to, which must be mounted and in view. */
+  const at = () => {
+    const li = log().querySelector<HTMLElement>('li[aria-current="true"]');
+    if (!li) return null;
+    const { top, bottom } = li.getBoundingClientRect();
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(bottom).toBeLessThanOrEqual(VIEW);
+    return li.dataset.row;
+  };
+
+  it("counts every loaded match and reaches the ones that are not mounted, both ways and around", () => {
+    render(page());
+    expect(row(900)).toBeNull();
+    open();
+    expect(document.activeElement).toBe(box());
+    type("bao gia");
+    // The newest first: a conversation is searched back from where the reader is.
+    expect(at()).toBe("m900");
+    expect(said()).toBe("Match 4 of 4. Mai: Gửi báo giá");
+    const seen = [];
+    for (let i = 0; i < 4; i++) {
+      key("Enter");
+      seen.push(`${at()} ${/Match \d/.exec(said() ?? "")?.[0]}`);
+    }
+    expect(seen).toEqual(["m500 Match 3", "m500 Match 2", "m100 Match 1", "m900 Match 4"]);
+    key("Enter", { shiftKey: true });
+    expect(at()).toBe("m100");
+    fireEvent.click(screen.getByRole("button", { name: /^Later match/ }));
+    expect(at()).toBe("m500");
+    fireEvent.click(screen.getByRole("button", { name: /^Earlier match/ }));
+    expect(at()).toBe("m100");
+    // Still a windowed list, however far find went.
+    expect(mounted().length).toBeLessThan(80);
+  });
+
+  it("keeps the reader at the match when it closes, with the keyboard in the log", () => {
+    render(page());
+    open();
+    type("bao gia");
+    key("Enter");
+    const top = topOf(500);
+    expect(fireEvent.keyDown(box(), { key: "Escape" })).toBe(false);
+    expect(bar()).toBeNull();
+    layoutChanged();
+    expect(topOf(500)).toBeCloseTo(top as number);
+    expect(document.activeElement).toBe(log());
+    expect(log().querySelector("[aria-current]")).toBeNull();
+    // And the way back to the newest message is offered.
+    fireEvent.click(screen.getByRole("button", { name: /Jump to latest/ }));
+    expect(fromEnd()).toBe(0);
+  });
+
+  it("leaves the reader where they were when nothing was found", () => {
+    render(page());
+    scrollTo(20_000);
+    const before = inView();
+    open();
+    type("zzz");
+    expect(said()).toBe("No matches in the loaded messages");
+    key("Enter");
+    key("Escape");
+    layoutChanged();
+    expect(topOf(before.n)).toBeCloseTo(before.top);
+    expect(document.activeElement).toBe(opener());
+  });
+
+  /** Types letter by letter, as a person does. */
+  const typeOut = (text: string) => {
+    const from = box().value;
+    for (let i = 1; i <= text.length; i++) type(from + text.slice(0, i));
+  };
+
+  it.each([
+    ["whose first letters are found elsewhere", () => typeOut("bao z")],
+    [
+      "that is cleared",
+      () => {
+        typeOut("bao");
+        type("");
+      },
+    ],
+  ])("brings the reader back after a search %s", (_, search) => {
+    render(page());
+    scrollTo(28_000);
+    const before = inView();
+    open();
+    type("b");
+    // It did go somewhere far, so there is a place to lose.
+    expect(row(before.n)).toBeNull();
+    search();
+    key("Escape");
+    layoutChanged();
+    expect(topOf(before.n)).toBeCloseTo(before.top);
+  });
+
+  it("brings a reader at the end back to it, with what arrived meanwhile", () => {
+    const { rerender } = render(page());
+    open();
+    type("bao");
+    rerender(page([...messages, msg(1001), msg(1002), msg(1003)]));
+    expect(row(1003)).toBeNull();
+    typeOut(" z");
+    expect(fromEnd()).toBe(0);
+    expect(row(1003)).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Jump to latest/ })).toBeNull();
+  });
+
+  it("brings a reader just above the end back to the pixel", () => {
+    render(page());
+    scrollTo(log().scrollHeight - VIEW - 60);
+    expect(fromEnd()).toBe(60);
+    open();
+    typeOut("bao z");
+    expect(fromEnd()).toBe(60);
+  });
+
+  it("searches each longer query from the reader's place, not from a shorter one's match", () => {
+    const given = messages.map((m, i) => (i + 1 === 300 ? { ...m, text: "Báo cáo" } : m));
+    render(page(given));
+    open();
+    scrollTo(20_000);
+    typeOut("bao g");
+    expect(at()).toBe("m100");
+    type("bao");
+    expect(at()).toBe("m300");
+  });
+
+  it("takes a step or a scroll as the reader's new place", () => {
+    render(page());
+    open();
+    typeOut("bao");
+    key("Enter");
+    const top = topOf(500);
+    typeOut(" z");
+    expect(topOf(500)).toBeCloseTo(top as number);
+    type("bao");
+    expect(at()).toBe("m500");
+    scrollTo(20_000);
+    const before = inView();
+    typeOut(" z");
+    expect(topOf(before.n)).toBeCloseTo(before.top);
+  });
+
+  it("announces the words around the match itself, not the message's first one", () => {
+    const text = `Báo giá cũ ${"word ".repeat(30)}báo giá mới`;
+    render(page(messages.map((m) => (m.id === "m500" ? { ...m, text } : m))));
+    open();
+    type("bao gia");
+    key("Enter");
+    expect(said()).toMatch(/^Match 3 of 4\. Mai: ….*báo giá mới$/);
+    key("Enter");
+    expect(said()).toMatch(/^Match 2 of 4\. Mai: Báo giá cũ .*…$/);
+  });
+
+  it("stays at the match the reader stepped to while its query grows, shrinks or changes", () => {
+    const text = `Báo cáo, báo giá một, báo giá hai, ${"word ".repeat(30)}báo giá ba`;
+    render(page(messages.map((m) => (m.id === "m500" ? { ...m, text } : m))));
+    open();
+    type("bao gia");
+    for (let i = 0; i < 3; i++) key("Enter");
+    expect(at()).toBe("m500");
+    expect(said()).toMatch(/^Match 2 of 5\./);
+    type("bao gia m");
+    expect(said()).toMatch(/^Match 1 of 1\./);
+    type("bao");
+    expect(said()).toMatch(/^Match 3 of 6\./);
+    // Nothing at that match any more: the nearest before it in the message, or else after it.
+    type("bao c");
+    expect(said()).toMatch(/^Match 1 of 1\./);
+    type("bao gia h");
+    expect(said()).toMatch(/^Match 1 of 1\./);
+    expect(at()).toBe("m500");
+    type("bao gia");
+    expect(said()).toMatch(/^Match 2 of 5\./);
+  });
+
+  const jump = () => screen.queryByRole("button", { name: /Jump to latest/ });
+
+  it("offers the way to the latest message after a failed search only if it was offered before", () => {
+    render(page());
+    scrollTo(20_000);
+    expect(jump()).toBeNull();
+    open();
+    type("bao");
+    expect(jump()).not.toBeNull();
+    type("bao z");
+    expect(jump()).toBeNull();
+    // A match they stepped to is a place away from the end, and offers it again there.
+    type("bao");
+    key("Enter");
+    type("bao z");
+    expect(jump()).not.toBeNull();
+  });
+
+  it("still offers it after a failed search when a message arrived meanwhile", () => {
+    const { rerender } = render(page());
+    scrollTo(20_000);
+    open();
+    type("bao");
+    rerender(page([...messages, msg(1001)]));
+    type("bao z");
+    expect(jump()).not.toBeNull();
+  });
+
+  it("stays at its match while messages arrive before and after it", () => {
+    const { rerender } = render(page());
+    open();
+    type("bao gia");
+    key("Enter");
+    const top = topOf(500);
+    rerender(page([msg(0, { text: "báo giá đầu" }), ...messages, msg(1001, { text: "báo giá cuối" })]));
+    expect(at()).toBe("m500");
+    expect(topOf(500)).toBeCloseTo(top as number);
+    expect(said()).toMatch(/^Match 4 of 6\./);
+  });
+
+  it("searches back from the reader's place, not from the end", () => {
+    render(page());
+    scrollTo(20_000);
+    expect(inView().n).toBeLessThan(500);
+    open();
+    type("bao gia");
+    expect(at()).toBe("m100");
+  });
+
+  it("leaves keys that confirm a composition alone", () => {
+    render(page());
+    open();
+    type("bao gia");
+    fireEvent.keyDown(box(), { key: "Enter", isComposing: true });
+    fireEvent.keyDown(box(), { key: "Escape", isComposing: true });
+    expect(at()).toBe("m900");
+  });
+
+  it("says that only loaded messages are searched", () => {
+    render(page());
+    open();
+    expect(bar()?.textContent).toContain("Only messages loaded here are searched.");
+  });
+
+  it("points to earlier messages that are not loaded", () => {
+    const older: OlderMessages = { loading: false, failed: false, load: () => {} };
+    render(
+      list(messages, null, "web", (shown) => (
+        <FindProvider available>
+          <FindButton />
+          {cloneElement(shown as ReactElement<{ older: OlderMessages }>, { older })}
+        </FindProvider>
+      )),
+    );
+    open();
+    expect(bar()?.textContent).toContain("load earlier messages at the top");
+  });
+
+  it("does not take the browser's own find key", () => {
+    render(page());
+    expect(fireEvent.keyDown(window, { key: "f", ctrlKey: true })).toBe(true);
+    expect(bar()).toBeNull();
+  });
+
+  it("starts afresh the next time", () => {
+    render(page());
+    open();
+    type("bao gia");
+    key("Escape");
+    open();
+    expect(box().value).toBe("");
+    expect(said()).toBe("");
   });
 });
