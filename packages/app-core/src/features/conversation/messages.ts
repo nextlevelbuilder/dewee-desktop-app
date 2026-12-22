@@ -556,6 +556,11 @@ export const markdownMessages = defineMessages({
     fileInvalid: "Dewee can't open this link.",
     fileTryAgain: "Try again",
     deliveredFiles: "Files from the agent",
+    imageLoading: "Loading image…",
+    imageDenied: "You don't have access to this image",
+    imageGone: "This image is no longer available",
+    imageTooLarge: "Too large to preview",
+    imageNoPreview: "No preview",
   },
   vi: {
     code: "Mã",
@@ -582,5 +587,10 @@ export const markdownMessages = defineMessages({
     fileInvalid: "Dewee không mở được liên kết này.",
     fileTryAgain: "Thử lại",
     deliveredFiles: "Tệp từ agent",
+    imageLoading: "Đang tải hình ảnh…",
+    imageDenied: "Bạn không có quyền xem hình ảnh này",
+    imageGone: "Hình ảnh này không còn nữa",
+    imageTooLarge: "Quá lớn để xem trước",
+    imageNoPreview: "Không có bản xem trước",
   },
 });

@@ -41,6 +41,7 @@
     "allow-client-connector",
     "allow-client-connector-reconnect",
     "allow-client-chat-file-open",
+    "allow-client-chat-file-image",
     "allow-client-installed",
     "allow-client-approvals",
     "allow-client-approval-decide",

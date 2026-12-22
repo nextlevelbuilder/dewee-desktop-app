@@ -1,10 +1,11 @@
 /**
  * Opening a file an agent linked in a chat message, through the client relay's chat file route
- * (`POST /api/client/v1/workspaces/{id}/chat/files/open`, a PROPOSAL until the upstream route
- * ships). The client sends the conversation and the file's path exactly as the agent wrote it;
+ * (`POST /api/client/v1/workspaces/{id}/chat/files/open`, off until
+ * the server reports it on). The client sends the conversation and the file's path exactly as the agent wrote it;
  * the server checks that an agent's message in this person's own conversation delivered that
  * path and that the workspace may read the file, then answers the file's bytes. No signed link
- * or token ever reaches the page: every click asks the server again, and nothing is cached.
+ * or token ever reaches the page: every click asks the server again, and nothing is cached. An image
+ * shown in the conversation is read over the same route, under its own smaller limit.
  *
  * This module has no imports but `chat-media`, so the web Worker checks a path and an answer
  * under the same rules as the clients without bundling the rest of the core package. The desktop
@@ -144,6 +145,51 @@ export const PASSIVE_FILE_TYPES: ReadonlySet<string> = new Set([
 /** Extensions the desktop host opens with the system's viewer, matching `PASSIVE_FILE_TYPES`. */
 export const PASSIVE_FILE_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv"]);
 
+/**
+ * Largest image a conversation shows by itself: 10 MiB, as for an image a person attaches. Every
+ * host stops reading past it. A larger image stays a file link, which opens up to `MAX_FILE_BYTES`.
+ */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+/** File extensions of the raster images a conversation shows, for a file that came with no type. */
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp)$/i;
+
+/**
+ * Whether a file an agent delivered is worth asking for as an image: its type is a passive raster
+ * type (never SVG), or it came with no type and its name ends as one does. Only a hint for what
+ * to ask for: the answer itself decides (`chatImageType`).
+ */
+export function mayBeChatImage(file: { name: string; mimeType?: string }): boolean {
+  if (file.mimeType) return isRasterType(file.mimeType);
+  return IMAGE_EXTENSION.test(file.name);
+}
+
+function isRasterType(type: string): boolean {
+  return type.trim().toLowerCase().startsWith("image/") && isPassiveFileType(type);
+}
+
+/** The raster image type `bytes` begin as (PNG, JPEG, GIF or WebP, by signature), or undefined. */
+export function rasterImageType(bytes: Uint8Array): string | undefined {
+  const at = (from: number, ...sign: number[]) => sign.every((b, i) => bytes[from + i] === b);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  // `GIF87a` or `GIF89a`.
+  if (at(0, 0x47, 0x49, 0x46, 0x38) && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) return "image/gif";
+  // `RIFF`, a length, `WEBP`.
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+  return undefined;
+}
+
+/**
+ * The type a host shows an answer's bytes as: the raster type the answer named, only when the
+ * bytes begin as that same type; undefined for anything else (SVG, HTML, a mislabelled file),
+ * which is never shown in the conversation.
+ */
+export function chatImageType(contentType: string | null | undefined, bytes: Uint8Array): string | undefined {
+  const served = servedFileType(contentType);
+  return isRasterType(served) && rasterImageType(bytes) === served ? served : undefined;
+}
+
 /** What any type outside the passive list is served as: bytes to save. */
 export const DOWNLOAD_TYPE = "application/octet-stream";
 
@@ -278,7 +324,7 @@ export function fileOpenFailure(error: unknown): FileOpenFailure {
   }
 }
 
-/** `chat.file.open` params, checked: the open workspace, the conversation and the path as the agent wrote it. */
+/** `chat.file.open` and `chat.file.image` params, checked: the open workspace, the conversation and the path as the agent wrote it. */
 export interface FileOpenParams {
   workspaceId: string;
   sessionKey: string;

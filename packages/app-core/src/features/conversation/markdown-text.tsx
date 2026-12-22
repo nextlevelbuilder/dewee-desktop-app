@@ -12,6 +12,7 @@ import { createContext, Fragment, type ReactNode, useCallback, useContext, useEf
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { useServerOrigin } from "../start/sign-in-adapter";
+import { DeliveredImage } from "./delivered-image";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
 
@@ -781,13 +782,24 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
   }
 }
 
+/** A file an agent's message delivered, as `MarkdownText` lists it under the text. */
+export interface DeliveredFile {
+  path: string;
+  name: string;
+  /** Shown as a thumbnail too: its type or name says it is a raster image (`mayBeChatImage`). */
+  image?: boolean;
+  /** The text already links it, so it gets no button of its own. */
+  linked?: boolean;
+}
+
 /**
  * A message's text, from an agent or a person, as formatted text. `fromAgent` is true only for
  * text an agent's run delivered (an agent's message, a run's streaming text), as the server's
  * history or stream says who wrote it; never for a person's own or anyone else's message.
  * `files` are the files the agent's message delivered (`useAgentFilesOn` says whether they can
  * be opened here), each a button named after the file under the text, opened as a file link in
- * the text is: by its path, which is never shown, and with the same status line.
+ * the text is: by its path, which is never shown, and with the same status line. An image among
+ * them also shows as a thumbnail (`DeliveredImage`) above its button.
  */
 export function MarkdownText({
   text,
@@ -800,8 +812,9 @@ export function MarkdownText({
   names: string[];
   small?: boolean;
   fromAgent?: boolean;
-  files?: { path: string; name: string }[];
+  files?: DeliveredFile[];
 }) {
+  const scope = useContext(AgentFileOpening);
   const server = useServerOrigin();
   const t = useT(markdownMessages);
   const files = useAgentFiles(fromAgent, server);
@@ -818,12 +831,16 @@ export function MarkdownText({
           <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
           {files.links && delivered && delivered.length > 0 && (
             <ul className="md-files row wrap" aria-label={t("deliveredFiles")}>
-              {delivered.map((f, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
-                <li key={i}>
-                  <FileLink path={f.path} label={f.name || agentFileBaseName(f.path)} />
-                </li>
-              ))}
+              {delivered.map((f, i) => {
+                const label = f.name || agentFileBaseName(f.path);
+                return (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+                  <li key={i} className={f.image ? "md-image-item" : undefined}>
+                    {f.image && scope && <DeliveredImage scope={scope} path={f.path} name={label} />}
+                    {!f.linked && <FileLink path={f.path} label={label} />}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </FileLinksContext.Provider>

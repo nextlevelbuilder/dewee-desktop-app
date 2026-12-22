@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
 use super::api::{
-    Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, SOURCE_NOT_CONNECTED,
-    TEAM_REVIEW_CLOSED,
+    Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID,
+    SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
 };
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
@@ -1848,36 +1848,12 @@ impl SessionManager {
         request: &ChatFileOpenRequest,
         cache_root: &std::path::Path,
     ) -> Result<SavedFile, ClientError> {
-        check_session_key(&request.session_key)?;
-        if !files::is_agent_file_path(&request.path) {
-            return Err(ClientError::invalid(
-                "This link doesn't name a file Dewee can open.",
-            ));
-        }
-        let path = workspace_path(&request.workspace_id, "chat/files/open")?;
-        let before = self.snapshot();
-        let SessionView::SignedIn { account } = &before.session else {
-            return Err(ClientError::signed_out());
-        };
-        let body = json!({ "session_key": request.session_key, "path": request.path });
-        let api = &self.host.api;
-        let download = self
-            .call(Call::Read(None), |issuer, token| {
-                let (path, body) = (path.clone(), &body);
-                async move {
-                    api.download(&issuer, &path, body, &token, files::MAX_FILE_BYTES)
-                        .await
-                }
-            })
+        let (download, account_id) = self
+            .chat_file_download(request, files::MAX_FILE_BYTES, None)
             .await?;
-        // Saved only for the account it was opened as.
-        let same = matches!(&self.snapshot().session, SessionView::SignedIn { account: now } if now.id == account.id);
-        if !same {
-            return Err(ClientError::account_changed());
-        }
         let fallback = files::path_base_name(&request.path);
         let name = files::disposition_file_name(download.disposition.as_deref(), &fallback);
-        let dir = files::account_folder(cache_root, &account.id);
+        let dir = files::account_folder(cache_root, &account_id);
         let saved =
             files::save(&dir, &name, &download.bytes).map_err(|_| ClientError::file_not_saved())?;
         if let Some(error) = &saved.unmarked {
@@ -1900,6 +1876,63 @@ impl SessionManager {
             passive_type: files::is_passive_type(download.content_type.as_deref()),
             unmarked,
         })
+    }
+
+    /// An image an agent delivered in the person's own conversation, to show there: the same
+    /// request as `chat_file_open`, but at most `files::MAX_IMAGE_BYTES` are read, nothing is
+    /// saved, and the bytes go back only when they are the raster type the server served them as
+    /// (`files::is_shown_image`). `id` lets the app cancel it.
+    pub async fn chat_file_image(
+        &self,
+        request: &ChatFileOpenRequest,
+        id: Option<&str>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let (download, _) = self
+            .chat_file_download(request, files::MAX_IMAGE_BYTES, id)
+            .await?;
+        if !files::is_shown_image(download.content_type.as_deref(), &download.bytes) {
+            return Err(
+                ClientError::new("UNAVAILABLE", "This file is not an image Dewee shows.")
+                    .with_relay_code(UNEXPECTED_ANSWER),
+            );
+        }
+        Ok(download.bytes)
+    }
+
+    /// Reads at most `max` bytes of a file an agent delivered, after checking the conversation and
+    /// the path, and names the account it was read as: an answer that arrives once another
+    /// account is signed in is dropped.
+    async fn chat_file_download(
+        &self,
+        request: &ChatFileOpenRequest,
+        max: usize,
+        id: Option<&str>,
+    ) -> Result<(Download, String), ClientError> {
+        check_session_key(&request.session_key)?;
+        if !files::is_agent_file_path(&request.path) {
+            return Err(ClientError::invalid(
+                "This link doesn't name a file Dewee can open.",
+            ));
+        }
+        let path = workspace_path(&request.workspace_id, "chat/files/open")?;
+        let read = self.start_read(id)?;
+        let before = self.snapshot();
+        let SessionView::SignedIn { account } = &before.session else {
+            return Err(ClientError::signed_out());
+        };
+        let body = json!({ "session_key": request.session_key, "path": request.path });
+        let api = &self.host.api;
+        let download = self
+            .call(Call::Read(read.as_ref()), |issuer, token| {
+                let (path, body) = (path.clone(), &body);
+                async move { api.download(&issuer, &path, body, &token, max).await }
+            })
+            .await?;
+        let same = matches!(&self.snapshot().session, SessionView::SignedIn { account: now } if now.id == account.id);
+        if !same {
+            return Err(ClientError::account_changed());
+        }
+        Ok((download, account.id.clone()))
     }
 
     /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
@@ -2837,7 +2870,8 @@ pub struct InstalledRequest {
     pub kind: String,
 }
 
-/// Opening a file an agent linked in the person's own conversation (`chat.file.open`). A
+/// Opening a file an agent linked in the person's own conversation (`chat.file.open`), or
+/// reading one to show there (`chat.file.image`). A
 /// PROPOSAL until the server route ships.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

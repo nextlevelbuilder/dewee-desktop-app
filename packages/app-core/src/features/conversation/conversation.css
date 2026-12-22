@@ -580,6 +580,42 @@ label.cv-off {
 .md .md-files li {
   margin: 0;
 }
+/*
+ * An image an agent delivered: a thumbnail above its button. The box keeps the thumbnail's size
+ * while it loads and when there is no image to show, so the messages under it never move.
+ */
+.md .md-files .md-image-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 120px;
+}
+.md-image,
+.md-image-box {
+  width: 120px;
+  height: 90px;
+}
+.md-image-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper-2);
+  text-align: center;
+  line-height: 1.3;
+  overflow: hidden;
+}
+.md .md-image-item .md-file {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .md-file-status {
   display: flex;
   flex-wrap: wrap;

@@ -1,4 +1,4 @@
-import { formatDate } from "@dewee/core";
+import { formatDate, mayBeChatImage } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
@@ -56,7 +56,11 @@ function rowHeight({ m, divider, continued }: Row, width: number): number {
   if (divider) return 20;
   // About 7.2px a character, in lines of at most 64ch.
   const lines = Math.ceil(m.text.length / Math.min(74, Math.max(20, (width - 90) / 7.2)));
-  const extras = (m.widget ? 180 : 0) + (m.attachments?.length || m.media?.length || m.fileNames?.length ? 40 : 0) + (m.thread ? 30 : 0);
+  // Thumbnails of images an agent sent, 120px wide with their file's button under them.
+  const images = m.author.kind === "agent" ? (m.attachments ?? []).filter((a) => a.path && mayBeChatImage(a)).length : 0;
+  const thumbnails = Math.ceil(images / Math.max(1, Math.floor((width - 60) / 132))) * 120;
+  const extras =
+    thumbnails + (m.widget ? 180 : 0) + (m.attachments?.length || m.media?.length || m.fileNames?.length ? 40 : 0) + (m.thread ? 30 : 0);
   return Math.max(continued ? 22 : 32, (continued ? 0 : 20) + lines * 22 + extras);
 }
 

@@ -4,6 +4,7 @@ import { DEMO_CAPABILITIES } from "./capabilities";
 import {
   agentFileBaseName,
   attachmentDisposition,
+  chatImageType,
   DOWNLOAD_TYPE,
   deliveredFilePath,
   dispositionFileName,
@@ -12,6 +13,8 @@ import {
   isAgentFilePath,
   isPassiveFileType,
   MAX_FILE_PATH,
+  mayBeChatImage,
+  rasterImageType,
   servedFileType,
   withoutFileTokens,
 } from "./chat-file";
@@ -21,6 +24,41 @@ import { ClientError, NoAnswerError, RpcError } from "./transport";
 
 const rpc = (code: string, relayCode?: string, snake = false) =>
   new RpcError({ code, message: "", ...(relayCode ? { details: snake ? { relay_code: relayCode } : { relayCode } } : {}) });
+
+describe("images shown in the conversation", () => {
+  const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+  const PNG = bytes("\x89PNG\r\n\x1a\nIHDR");
+  const WEBP = bytes("RIFF\x04\0\0\0WEBPVP8 ");
+
+  it("names a raster image by how its bytes begin, and nothing else", () => {
+    expect(rasterImageType(PNG)).toBe("image/png");
+    expect(rasterImageType(bytes("\xff\xd8\xff\xe0"))).toBe("image/jpeg");
+    expect(rasterImageType(bytes("GIF87a"))).toBe("image/gif");
+    expect(rasterImageType(bytes("GIF89a"))).toBe("image/gif");
+    expect(rasterImageType(WEBP)).toBe("image/webp");
+    for (const other of ["", "\x89PN", "GIF88a", "RIFF\x04\0\0\0WAVE", "<svg xmlns=''/>", "<!doctype html>", "%PDF-1.7"])
+      expect(rasterImageType(bytes(other)), other).toBeUndefined();
+  });
+
+  it("shows bytes only as the raster type they were served as", () => {
+    expect(chatImageType("image/png", PNG)).toBe("image/png");
+    expect(chatImageType("IMAGE/WebP; q=1", WEBP)).toBe("image/webp");
+    expect(chatImageType("image/png", bytes("<svg onload=alert(1)>"))).toBeUndefined();
+    expect(chatImageType("image/png", WEBP)).toBeUndefined();
+    for (const served of ["image/svg+xml", "text/html", "application/pdf", "application/octet-stream", "", null])
+      expect(chatImageType(served, PNG), String(served)).toBeUndefined();
+  });
+
+  it("asks only for files whose type, or name when no type came, is a raster image", () => {
+    expect(mayBeChatImage({ name: "chart", mimeType: "image/png" })).toBe(true);
+    expect(mayBeChatImage({ name: "Chart.JPG" })).toBe(true);
+    expect(mayBeChatImage({ name: "chart.svg" })).toBe(false);
+    // A given type wins over the name.
+    expect(mayBeChatImage({ name: "chart.png", mimeType: "image/svg+xml" })).toBe(false);
+    expect(mayBeChatImage({ name: "chart.png", mimeType: "text/html" })).toBe(false);
+    expect(mayBeChatImage({ name: "a.pdf", mimeType: "application/pdf" })).toBe(false);
+  });
+});
 
 describe("delivered file paths", () => {
   const TOKEN = "a_B-9.1767225600.0b7c1f0e-7f4a";
