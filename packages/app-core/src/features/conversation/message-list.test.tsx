@@ -326,6 +326,13 @@ describe("density", () => {
     expect(rule).toContain("gap: var(--space-message);");
     expect(rule).not.toMatch(/gap:\s*\d/);
   });
+
+  it("holds the progress dots still and visible for people who asked for less motion", () => {
+    const still = /\.cv-dots i \{\s*animation: none;\s*opacity: 0\.55;\s*\}/.source;
+    // As the system says, and as the app's own setting says.
+    expect(conversationCss).toMatch(new RegExp(`@media \\(prefers-reduced-motion: reduce\\) \\{\\s*${still}`));
+    expect(conversationCss).toMatch(new RegExp(`\\n\\[data-motion="reduce"\\] ${still}`));
+  });
 });
 
 describe("a run this page did not start", () => {

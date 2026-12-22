@@ -1,15 +1,72 @@
 import { formatDate } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
 import { MarkdownText, spokenText } from "./markdown-text";
 import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
 import type { ChatMessage } from "./types";
+import { type LogRow, useMessageWindow } from "./use-message-window";
 
 const GROUP_MS = 3 * 60_000;
 const dayKey = (at: number) => new Date(at).toDateString();
+
+/** Up to this many messages every row is mounted; a longer log mounts only those near the viewport. */
+export const WINDOW_ABOVE = 200;
+/** Rows of the log that are not messages: the running answer and how a run ended. */
+const RUN_ROW = "run:";
+const DAY_ROW = "day:";
+
+/** One row: a message, or the divider above the first message of a day. */
+interface Row extends LogRow {
+  m: ChatMessage;
+  continued: boolean;
+}
+
+function toRows(messages: readonly ChatMessage[]): Row[] {
+  const rows: Row[] = [];
+  let prev: ChatMessage | undefined;
+  let prevDay: string | undefined;
+  for (const m of messages) {
+    // Messages without a usable time get no day divider and are never grouped by time.
+    const day = m.at === undefined ? undefined : dayKey(m.at);
+    const newDay = day !== undefined && day !== prevDay;
+    const continued =
+      !newDay &&
+      !!prev &&
+      prev.author.kind === m.author.kind &&
+      prev.author.name === m.author.name &&
+      m.at !== undefined &&
+      prev.at !== undefined &&
+      m.at - prev.at < GROUP_MS &&
+      !prev.delivery;
+    if (newDay) rows.push({ key: `${DAY_ROW}${m.id}`, divider: true, m, continued: false });
+    // These two show an alert (see Delivery in message-item.tsx).
+    rows.push({ key: m.id, m, continued, keep: m.delivery === "failed" || m.delivery === "unknown" });
+    prev = m;
+    prevDay = day;
+  }
+  return rows;
+}
+
+/** A guess at the height of a row not laid out yet; being wrong only costs a correction later. */
+function rowHeight({ m, divider, continued }: Row, width: number): number {
+  if (divider) return 20;
+  // About 7.2px a character, in lines of at most 64ch.
+  const lines = Math.ceil(m.text.length / Math.min(74, Math.max(20, (width - 90) / 7.2)));
+  const extras = (m.widget ? 180 : 0) + (m.attachments?.length || m.media?.length || m.fileNames?.length ? 40 : 0) + (m.thread ? 30 : 0);
+  return Math.max(continued ? 22 : 32, (continued ? 0 : 20) + lines * 22 + extras);
+}
+
+/** The previous array while its items are the same, so rows are not rebuilt or drawn again for nothing. */
+function useSameItems<T>(items: T[]): T[] {
+  const [kept, setKept] = useState(items);
+  if (kept === items) return kept;
+  if (kept.length === items.length && kept.every((x, i) => x === items[i])) return kept;
+  setKept(items);
+  return items;
+}
 
 function useDayLabel() {
   const t = useT(convMessages);
@@ -26,7 +83,20 @@ function useDayLabel() {
 }
 
 /** The streaming agent answer: progress line plus text so far. */
-function StreamingItem({ run, agentName, names, compact }: { run: RunState; agentName: string; names: string[]; compact?: boolean }) {
+function StreamingItem({
+  run,
+  agentName,
+  names,
+  compact,
+  position,
+}: {
+  run: RunState;
+  agentName: string;
+  names: string[];
+  compact?: boolean;
+  /** Its place (the last) among all rows, given while only some of them are mounted. */
+  position?: number;
+}) {
   const t = useT(convMessages);
   // Tool identifiers are internal; only a neutral "using a tool" status is shown.
   const tool = [...run.tools].reverse().find((x) => !x.done) ?? run.tools.at(-1);
@@ -43,7 +113,7 @@ function StreamingItem({ run, agentName, names, compact }: { run: RunState; agen
               ? t("thinking", { agent: agentName })
               : "";
   return (
-    <li className="msg" aria-busy="true">
+    <li className="msg" aria-busy="true" data-row={RUN_ROW} aria-posinset={position} aria-setsize={position}>
       <Avatar name={agentName} kind="agent" small={compact} />
       <div className="grow" style={{ minWidth: 0 }}>
         <div className="who">
@@ -70,7 +140,7 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
   const t = useT(convMessages);
   if (run.status === "failed") {
     return (
-      <li className="card pad col" role="alert" style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
+      <li className="card pad col" role="alert" data-row={RUN_ROW} style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
         <div className="row">
           <Chip tone="bad">{t("runFailed", { agent: agentName })}</Chip>
         </div>
@@ -87,7 +157,7 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
     );
   }
   return (
-    <li className="row small muted" role="status">
+    <li className="row small muted" role="status" data-row={RUN_ROW}>
       {t("runCancelled", { agent: agentName })}
       <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
         {t("dismiss")}
@@ -140,10 +210,10 @@ function OlderControl({ older, onFocusChange }: { older: OlderMessages; onFocusC
  * a separate polite live region announces when an answer starts and when it lands.
  */
 export function MessageList({
-  messages,
+  messages: given,
   run,
   agentName,
-  names,
+  names: givenNames,
   compact,
   handlers,
   onRetryRun,
@@ -166,8 +236,15 @@ export function MessageList({
 }) {
   const t = useT(convMessages);
   const dayLabel = useDayLabel();
-  const scroller = useRef<HTMLElement>(null);
-  const atBottom = useRef(true);
+  // A streamed chunk hands over new arrays with the same messages and names in them.
+  const messages = useSameItems(given);
+  const names = useSameItems(givenNames);
+  const rows = useMemo(() => toRows(messages), [messages]);
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd } = useMessageWindow({
+    rows,
+    windowed: messages.length > WINDOW_ABOVE,
+    estimate: (i, width) => rowHeight(rows[i] as Row, width),
+  });
   const [unseen, setUnseen] = useState(false);
   const [announce, setAnnounce] = useState("");
   const first = messages[0];
@@ -175,9 +252,9 @@ export function MessageList({
   const active = isRunActive(run);
   // History rows may come without an author name: show the same person or agent the rest of
   // the conversation names, so an avatar never falls back to "?".
-  const meName = messages.find((x) => x.author.kind === "me" && x.author.name)?.author.name;
-  /** Where the log stood after the last render or scroll, to keep it in place when earlier messages arrive. */
-  const anchor = useRef<{ first?: string; height: number; top: number }>({ height: 0, top: 0 });
+  const meName = useMemo(() => messages.find((x) => x.author.kind === "me" && x.author.name)?.author.name, [messages]);
+  /** The first message as of the last render, to say how many arrived above it. */
+  const firstShown = useRef<string>(undefined);
   /** Focus is in the earlier-messages control, so it moves to the log when the control goes away. */
   const olderFocused = useRef(false);
   /** An earlier page was being read as of the last render. */
@@ -185,25 +262,19 @@ export function MessageList({
   const olderSaid = useRef(0);
   const hasOlder = !!older;
 
-  // Earlier messages added above keep the ones on screen where they were. Runs after every
-  // render, comparing with the one before.
+  // Earlier messages arriving above leave the log where it was, so say what arrived, but only
+  // for a read the person asked for (history landing above a message sent early is not news).
+  // Runs after every render, comparing with the one before.
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const prev = anchor.current;
-    const kept = prev.first === undefined || first?.id === prev.first ? -1 : messages.findIndex((m) => m.id === prev.first);
-    if (kept > 0) {
-      el.scrollTop = prev.top + (el.scrollHeight - prev.height);
-      // The log stays where it was, so say what arrived above it, but only for a read the
-      // person asked for (history landing above a message sent early is not news).
-      if (olderLoading.current) {
-        const key = hasOlder ? (kept === 1 ? "olderLoadedOne" : "olderLoaded") : kept === 1 ? "olderStartOne" : "olderStart";
-        // Alternate a trailing no-break space so the same words are read again on a second load.
-        olderSaid.current += 1;
-        setAnnounce(`${t(key, { n: kept })}${olderSaid.current % 2 ? "" : "\u00a0"}`);
-      }
+    const before = firstShown.current;
+    const added = before === undefined || first?.id === before ? 0 : messages.findIndex((m) => m.id === before);
+    if (added > 0 && olderLoading.current) {
+      const key = hasOlder ? (added === 1 ? "olderLoadedOne" : "olderLoaded") : added === 1 ? "olderStartOne" : "olderStart";
+      // Alternate a trailing no-break space so the same words are read again on a second load.
+      olderSaid.current += 1;
+      setAnnounce(`${t(key, { n: added })}${olderSaid.current % 2 ? "" : "\u00a0"}`);
     }
-    anchor.current = { first: first?.id, height: el.scrollHeight, top: el.scrollTop };
+    firstShown.current = first?.id;
     // Seen loading in this render or the one before: a page arriving with the end of its read counts.
     olderLoading.current = !!older?.loading;
   });
@@ -213,15 +284,12 @@ export function MessageList({
     if (hasOlder || !olderFocused.current) return;
     olderFocused.current = false;
     scroller.current?.focus();
-  }, [hasOlder]);
+  }, [hasOlder, scroller]);
 
-  // Keep the newest message in view unless the reader scrolled up; then offer a jump.
+  // The log follows its end unless the reader scrolled up; then offer a jump to what is new.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    if (atBottom.current) el.scrollTop = el.scrollHeight;
-    else setUnseen(true);
+    if (!following.current) setUnseen(true);
   }, [last?.id, last?.delivery, run?.text, run?.status, run?.tools.length]);
 
   const lastAnnounced = useRef(last?.id);
@@ -242,11 +310,55 @@ export function MessageList({
   }, [active, run?.agentName, agentName, t]);
 
   const jump = () => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-    atBottom.current = true;
+    toEnd();
     setUnseen(false);
   };
+
+  // While only some rows are mounted each says its place among all of them, and an empty
+  // stretch as tall as the rows it stands for keeps the scrollbar honest.
+  const total = mounted ? rows.length + (run && active ? 1 : 0) : undefined;
+  const body: ReactNode[] = [];
+  const skip = (from: number, to: number) => {
+    if (to > from)
+      body.push(
+        <li key={`skip:${from ? rows[from - 1]?.key : ""}`} aria-hidden="true" style={{ height: skipped(from, to), flex: "none" }} />,
+      );
+  };
+  let next = 0;
+  for (const i of mounted ?? rows.keys()) {
+    const { key, m, divider, continued } = rows[i] as Row;
+    if (mounted) skip(next, i);
+    next = i + 1;
+    const position = mounted ? next : undefined;
+    body.push(
+      divider && m.at !== undefined ? (
+        <li
+          key={key}
+          className="divider mono small muted"
+          style={{ textTransform: "uppercase" }}
+          data-row={key}
+          data-divider=""
+          aria-posinset={position}
+          aria-setsize={total}
+        >
+          {dayLabel(m.at)}
+        </li>
+      ) : (
+        <MessageItem
+          key={key}
+          m={m}
+          continued={continued}
+          names={names}
+          compact={compact}
+          handlers={handlers}
+          fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
+          position={position}
+          total={total}
+        />
+      ),
+    );
+  }
+  if (mounted) skip(next, rows.length);
 
   return (
     <div className="cv-list-wrap">
@@ -256,11 +368,8 @@ export function MessageList({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable log must be keyboard-scrollable
         tabIndex={0}
         aria-label={label}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-          anchor.current = { ...anchor.current, height: el.scrollHeight, top: el.scrollTop };
-          if (atBottom.current) setUnseen(false);
+        onScroll={() => {
+          if (scrolled()) setUnseen(false);
         }}
       >
         {older && (
@@ -273,41 +382,20 @@ export function MessageList({
         )}
         {messages.length === 0 && !run && empty}
         <ol
+          ref={list}
           className="col"
           style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? "var(--space-message-tight)" : "var(--space-message)" }}
         >
-          {messages.map((m, i) => {
-            const prev = messages[i - 1];
-            // Messages without a usable time get no day divider and are never grouped by time.
-            const newDay = m.at !== undefined && (prev?.at === undefined || dayKey(prev.at) !== dayKey(m.at));
-            const continued =
-              !newDay &&
-              !!prev &&
-              prev.author.kind === m.author.kind &&
-              prev.author.name === m.author.name &&
-              m.at !== undefined &&
-              prev.at !== undefined &&
-              m.at - prev.at < GROUP_MS &&
-              !prev.delivery;
-            return (
-              <Fragment key={m.id}>
-                {newDay && m.at !== undefined && (
-                  <li className="divider mono small muted" style={{ textTransform: "uppercase" }}>
-                    {dayLabel(m.at)}
-                  </li>
-                )}
-                <MessageItem
-                  m={m}
-                  continued={continued}
-                  names={names}
-                  compact={compact}
-                  handlers={handlers}
-                  fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
-                />
-              </Fragment>
-            );
-          })}
-          {run && active && <StreamingItem run={run} agentName={run.agentName || agentName} names={names} compact={compact} />}
+          {body}
+          {run && active && (
+            <StreamingItem
+              run={run}
+              agentName={run.agentName || agentName}
+              names={names}
+              compact={compact}
+              position={mounted ? rows.length + 1 : undefined}
+            />
+          )}
           {run && !active && <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />}
         </ol>
       </section>

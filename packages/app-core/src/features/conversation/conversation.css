@@ -222,6 +222,17 @@ label.cv-off {
     opacity: 1;
   }
 }
+/* Without motion the dots hold still, dimmed as at rest; the words beside them say what is going on. */
+@media (prefers-reduced-motion: reduce) {
+  .cv-dots i {
+    animation: none;
+    opacity: 0.55;
+  }
+}
+[data-motion="reduce"] .cv-dots i {
+  animation: none;
+  opacity: 0.55;
+}
 .cv-sheet {
   position: fixed;
   left: 0;

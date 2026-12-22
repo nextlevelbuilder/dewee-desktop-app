@@ -913,14 +913,20 @@ body {
   overflow: auto;
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     animation: none !important;
     transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 /* User preferences mirrored on <html> by the runtime: data-motion and data-ornaments.
    data-density switches the density tokens at the top of this file. */
-[data-motion="reduce"] * {
+[data-motion="reduce"],
+[data-motion="reduce"] *,
+[data-motion="reduce"] *::before,
+[data-motion="reduce"] *::after {
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
