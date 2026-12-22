@@ -2,7 +2,7 @@ import { TEAM_REVIEW_TEXT_MAX, type TeamReviewKind } from "@dewee/core";
 import { Button, Chip, Dialog } from "@dewee/ui";
 import { useEffect, useId, useRef, useState } from "react";
 import { teamCard } from "../../features/work/board";
-import { useLastReview, usePendingReviews, useReviewTeamTask, useTeamTask } from "../../features/work/hooks";
+import { useLastReview, usePendingReview, useReviewTeamTask, useTeamTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { TeamTask } from "../../features/work/parse-team";
 import { GuardedButton, SignInAgain, StatusChip } from "../../features/work/parts";
@@ -28,25 +28,28 @@ export function ReviewDialog({
   /** Where focus goes once closed, when the button that opened it is gone; null for that button. */
   returnFocus?: () => HTMLElement | null;
 }) {
-  const t = useT(mcpTaskMessages);
   return (
-    <Dialog
-      open={decision !== null}
-      onClose={onClose}
-      returnFocus={returnFocus}
-      title={t(decision === "reject" ? "rejectTitle" : "approveTitle")}
-    >
-      {decision && <ReviewFlow key={`${task.id}:${decision}`} task={task} decision={decision} onClose={onClose} />}
-    </Dialog>
+    decision && <ReviewFlow key={`${task.id}:${decision}`} task={task} decision={decision} onClose={onClose} returnFocus={returnFocus} />
   );
 }
 
-function ReviewFlow({ task, decision, onClose }: { task: TeamTask; decision: TeamReviewKind; onClose: () => void }) {
+function ReviewFlow({
+  task,
+  decision,
+  onClose,
+  returnFocus,
+}: {
+  task: TeamTask;
+  decision: TeamReviewKind;
+  onClose: () => void;
+  returnFocus?: () => HTMLElement | null;
+}) {
   const t = useT(mcpTaskMessages);
   const tw = useT(workMessages);
   const review = useReviewTeamTask();
   // A decision sent from an earlier, closed dialog may still be in flight for this task.
-  const busy = usePendingReviews().has(task.id) || review.isPending;
+  const pending = usePendingReview(task.id);
+  const busy = pending !== undefined || review.isPending;
   const last = useLastReview(task.id);
   const [dismissedAt, setDismissedAt] = useState(-1);
   const settled = last && last.at > dismissedAt ? last : undefined;
@@ -67,76 +70,85 @@ function ReviewFlow({ task, decision, onClose }: { task: TeamTask; decision: Tea
     review.mutate({ teamId: task.teamId, taskId: task.id, decision, ...(trimmed ? { text: trimmed } : {}) });
   };
   const decideAgain = () => {
-    if (settled) setDismissedAt(settled.at);
+    if (settled) {
+      setDismissedAt(settled.at);
+      // The text of an answer from an earlier opening is brought back, so it can be changed.
+      if (!text && settled.variables.decision === decision) setText(settled.variables.text ?? "");
+    }
     sending.current = false;
     review.reset();
   };
-  const approve = decision === "approve";
+  // A decision sent from the other dialog is shown under its own name, not under this one's.
+  const shown = busy ? (pending?.decision ?? decision) : (settled?.variables.decision ?? decision);
+  const approve = shown === "approve";
+  const title = t(approve ? "approveTitle" : "rejectTitle");
 
   return (
-    <div className="col" style={{ gap: 14, padding: 20 }}>
-      <h2 className="h2" style={{ margin: 0 }}>
-        {t(approve ? "approveTitle" : "rejectTitle")}
-      </h2>
-      <p className="s13 sub" style={{ margin: 0, overflowWrap: "anywhere" }}>
-        {t(approve ? "approveBody" : "rejectBody", { task: task.subject })}
-      </p>
-      {busy ? (
-        <div role="status" aria-busy="true" className="col" style={{ gap: 10 }}>
-          <span>
-            <Chip tone="warn">{t("stopPending")}</Chip>
-          </span>
-          <div className="row">
-            <Button onClick={onClose}>{t("close")}</Button>
-          </div>
-        </div>
-      ) : settled ? (
-        <ReviewResult
-          task={task}
-          sent={settled.variables.decision}
-          outcome={settled.outcome}
-          recheckNow={settled.at === openedWith}
-          onClose={onClose}
-          onDecideAgain={decideAgain}
-        />
-      ) : !inReview ? (
-        // It left review while this confirmation was open, so there is nothing to decide.
-        <div role="status" className="col" style={{ gap: 10 }}>
-          <p className="s13" style={{ margin: 0 }}>
-            <StatusChip status={teamCard(task).status} /> {t("review.closed")}
-          </p>
-          <div className="row">
-            <Button onClick={onClose}>{t("close")}</Button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <label className="field" htmlFor={textId}>
-            {t(approve ? "approveComment" : "rejectReason")}
-            <textarea
-              id={textId}
-              className="input"
-              rows={3}
-              value={text}
-              aria-invalid={tooLong || undefined}
-              aria-describedby={tooLong ? hintId : undefined}
-              onChange={(e) => setText(e.target.value)}
-            />
-          </label>
-          {tooLong && (
-            <span id={hintId} className="small muted" role="status">
-              {tw("reasonTooLong", { max: TEAM_REVIEW_TEXT_MAX })}
+    <Dialog open onClose={onClose} returnFocus={returnFocus} title={title}>
+      <div className="col" style={{ gap: 14, padding: 20 }}>
+        <h2 className="h2" style={{ margin: 0 }}>
+          {title}
+        </h2>
+        <p className="s13 sub" style={{ margin: 0, overflowWrap: "anywhere" }}>
+          {t(approve ? "approveBody" : "rejectBody", { task: task.subject })}
+        </p>
+        {busy ? (
+          <div role="status" aria-busy="true" className="col" style={{ gap: 10 }}>
+            <span>
+              <Chip tone="warn">{t("stopPending")}</Chip>
             </span>
-          )}
-          <div className="row wrap">
-            <Button onClick={onClose}>{t("keepInReview")}</Button>
-            <GuardedButton variant={approve ? "primary" : "danger"} blocked={tooLong} describedBy={hintId} onClick={send}>
-              {t(approve ? "approveTask" : "rejectTask")}
-            </GuardedButton>
+            <div className="row">
+              <Button onClick={onClose}>{t("close")}</Button>
+            </div>
           </div>
-        </>
-      )}
-    </div>
+        ) : settled ? (
+          <ReviewResult
+            task={task}
+            sent={settled.variables.decision}
+            outcome={settled.outcome}
+            recheckNow={settled.at === openedWith}
+            onClose={onClose}
+            onDecideAgain={decideAgain}
+          />
+        ) : !inReview ? (
+          // It left review while this confirmation was open, so there is nothing to decide.
+          <div role="status" className="col" style={{ gap: 10 }}>
+            <p className="s13" style={{ margin: 0 }}>
+              <StatusChip status={teamCard(task).status} /> {t("review.closed")}
+            </p>
+            <div className="row">
+              <Button onClick={onClose}>{t("close")}</Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <label className="field" htmlFor={textId}>
+              {t(approve ? "approveComment" : "rejectReason")}
+              <textarea
+                id={textId}
+                className="input"
+                rows={3}
+                value={text}
+                aria-invalid={tooLong || undefined}
+                aria-describedby={tooLong ? hintId : undefined}
+                onChange={(e) => setText(e.target.value)}
+              />
+            </label>
+            {tooLong && (
+              <span id={hintId} className="small muted" role="status">
+                {tw("reasonTooLong", { max: TEAM_REVIEW_TEXT_MAX })}
+              </span>
+            )}
+            <div className="row wrap">
+              <Button onClick={onClose}>{t("keepInReview")}</Button>
+              <GuardedButton variant={approve ? "primary" : "danger"} blocked={tooLong} describedBy={hintId} onClick={send}>
+                {t(approve ? "approveTask" : "rejectTask")}
+              </GuardedButton>
+            </div>
+          </>
+        )}
+      </div>
+    </Dialog>
   );
 }
 
@@ -171,9 +183,11 @@ function ReviewResult({
     if (recheckNow && unknown) void refetch({ cancelRefetch: false });
   }, [recheckNow, unknown, refetch]);
   // A paused decision was never sent. An unknown one may be decided again only once a re-check
-  // shows the task still in review.
+  // shows the task still in review. Refused text can be changed and sent as a new decision.
   const canDecideAgain =
-    outcome.kind === "paused" || (unknown && check.fetchStatus === "idle" && !check.isError && current.status === "in_review");
+    outcome.kind === "paused" ||
+    (outcome.kind === "refused" && outcome.reason === "invalid" && current.status === "in_review") ||
+    (unknown && check.fetchStatus === "idle" && !check.isError && current.status === "in_review");
   const statusOf = (now: TeamTask) => tw(`status.${teamCard(now).status}`);
   return (
     <div role="status" className="col" style={{ gap: 10 }}>

@@ -244,13 +244,29 @@ export type Decision =
 /** A fresh key for one confirmed decision: the server takes the same decision once per key. */
 export const decisionKey = (): string => globalThis.crypto.randomUUID();
 
-/**
- * One stop as the person confirmed it. `idempotencyKey` is new for each confirmed stop. After an
- * unknown outcome, cancelling the same task again sends the same key, so Dewee takes it once.
- */
+/** One stop as the person confirmed it. Its request key is chosen when it is sent (`useStopTask`). */
 export interface StopRequest {
   taskId: string;
-  idempotencyKey: string;
+}
+
+/**
+ * The keys of stops Dewee never confirmed, per runtime query client, by session scope and task.
+ * They outlive the dialog and the answers it forgets, so a later stop of the same task is still
+ * the same request.
+ */
+const unconfirmedStops = new WeakMap<QueryClient, Map<string, string>>();
+
+/**
+ * Keep or drop a stop's key once its outcome is known. An unknown outcome keeps it. A repeat Dewee
+ * never took (paused, not sent, signed out) keeps the key it repeated, since the first request is
+ * still unconfirmed. Any other answer settles the request.
+ */
+function settleStopKey(qc: QueryClient, id: string, key: string, repeated: boolean, kind: StopOutcome["kind"]) {
+  const keys = unconfirmedStops.get(qc) ?? new Map<string, string>();
+  unconfirmedStops.set(qc, keys);
+  const notTaken = kind === "paused" || kind === "not-sent" || kind === "signed-out";
+  if (kind === "unknown" || kind === "prior-unknown" || (repeated && notTaken)) keys.set(id, key);
+  else keys.delete(id);
 }
 
 /** A stop answer adds one case: the task had already ended by itself. */
@@ -323,7 +339,12 @@ function useLastSettled<V, O>(kind: AttemptKind, id: string): Settled<V, O> | un
 export const useLastDecision = (id: string) => useLastSettled<Decision, SideEffectOutcome>("decide", id);
 export const usePendingResolves = () => usePendingIds("resolve");
 export const useLastResolve = (caseId: string) => useLastSettled<CaseDecision, CaseOutcome>("resolve", caseId);
-export const usePendingReviews = () => usePendingIds("review");
+/** The review of one team task still waiting for the server in this session, if any. */
+export function usePendingReview(taskId: string): TeamReview | undefined {
+  const scope = useWorkScope();
+  const attempt = useStore(attemptsOf(useQueryClient()), (all: Attempts) => all[attemptKey(scope, "review", taskId)]);
+  return attempt && !attempt.settled ? (attempt.variables as TeamReview) : undefined;
+}
 export const useLastReview = (taskId: string) => useLastSettled<TeamReview, ReviewOutcome>("review", taskId);
 export const useLastStop = (taskId: string) => useLastSettled<StopRequest, StopOutcome>("stop", taskId);
 
@@ -520,18 +541,23 @@ export function useStopTask() {
     mutationKey: workKeys.stop(scope),
     retry: false,
     networkMode: "always",
-    mutationFn: (request: StopRequest): Promise<StopOutcome> =>
-      sendAttempt(
+    mutationFn: async (request: StopRequest): Promise<StopOutcome> => {
+      const id = attemptKey(scope, "stop", request.taskId);
+      const kept = unconfirmedStops.get(qc)?.get(id);
+      const idempotencyKey = kept ?? decisionKey();
+      const outcome = await sendAttempt<StopOutcome>(
         qc,
         transport,
         scope,
         "stop",
         request.taskId,
         request,
-        async () =>
-          stopOutcome(await transport.request("native_task.stop", { taskId: request.taskId, idempotencyKey: request.idempotencyKey })),
+        async () => stopOutcome(await transport.request("native_task.stop", { taskId: request.taskId, idempotencyKey })),
         () => reconcile(qc, { queryKey: workKeys.nativeOne(scope, request.taskId) }, { queryKey: workKeys.native(scope), exact: true }),
-      ),
+      );
+      settleStopKey(qc, id, idempotencyKey, kept !== undefined, outcome.kind);
+      return outcome;
+    },
   });
 }
 

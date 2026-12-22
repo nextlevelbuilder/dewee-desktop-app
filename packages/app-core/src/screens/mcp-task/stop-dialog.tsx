@@ -1,7 +1,7 @@
 import { Button, Chip, Dialog } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { nativeCard } from "../../features/work/board";
-import { decisionKey, type StopOutcome, useLastStop, useNativeTask, usePendingStops, useStopTask } from "../../features/work/hooks";
+import { type StopOutcome, useLastStop, useNativeTask, usePendingStops, useStopTask } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
 import type { NativeTask } from "../../features/work/parse";
 import { SignInAgain, StatusChip } from "../../features/work/parts";
@@ -39,18 +39,13 @@ function StopFlow({ task, onClose }: { task: NativeTask; onClose: () => void }) 
   const [openedWith] = useState(() => last?.at);
   // Guards a second click landing before the pending state renders.
   const sending = useRef(false);
-  // The key of a cancel Dewee never confirmed, sent again by the next confirmed one.
-  const unconfirmedKey = useRef<string | undefined>(undefined);
   const send = () => {
     if (sending.current || stop.isPending || pendingElsewhere) return;
     sending.current = true;
-    stop.mutate({ taskId: task.id, idempotencyKey: unconfirmedKey.current ?? decisionKey() });
+    stop.mutate({ taskId: task.id });
   };
   const tryAgain = () => {
-    if (settled) {
-      setDismissedAt(settled.at);
-      if (isUnknown(settled.outcome)) unconfirmedKey.current = settled.variables.idempotencyKey;
-    }
+    if (settled) setDismissedAt(settled.at);
     sending.current = false;
     stop.reset();
   };

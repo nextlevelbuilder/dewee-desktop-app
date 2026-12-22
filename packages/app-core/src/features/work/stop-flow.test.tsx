@@ -159,6 +159,32 @@ describe("task stop flow", () => {
     expect(keys[2]).not.toBe(keys[0]);
   });
 
+  it("keeps the unconfirmed key when the repeat is paused and the dialog is closed and reopened", async () => {
+    const keys: string[] = [];
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new Error("socket closed");
+      },
+      () => {
+        throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "", retryable: true });
+      },
+      () => ({ ...TASK, status: "cancelled" }),
+    ];
+    const stop = vi.fn((params: unknown) => {
+      keys.push((params as { idempotencyKey: string }).idempotencyKey);
+      return answers[keys.length - 1]?.();
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Cancel again…" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+    expect(await within(dialog).findByText(/Changes are paused/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    const reopened = await confirmStop();
+    expect(await within(reopened).findByText("The task is stopped.")).toBeTruthy();
+    expect(keys).toEqual([KEY, keys[0], keys[0]]);
+  });
+
   it("says so when the re-check fails and re-checks only on request", async () => {
     let getFails = false;
     const get = vi.fn(() => {

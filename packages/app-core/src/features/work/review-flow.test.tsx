@@ -175,6 +175,67 @@ describe("team task review", () => {
     expect(await within(dialog).findByText(/needs team management/)).toBeTruthy();
   });
 
+  it("lets refused text be changed and sent as a new decision", async () => {
+    const sent: { reason?: string; idempotencyKey: string }[] = [];
+    renderTeamTask({
+      "teams.tasks.get": () => ({ task: task() }),
+      "teams.tasks.reject": (params) => {
+        sent.push(params as (typeof sent)[number]);
+        if (sent.length === 1) throw new RpcError({ code: "INVALID_REQUEST", message: "bad" });
+        return { reviewed: true, task: task("cancelled") };
+      },
+    });
+    const dialog = await open("Reject");
+    fireEvent.change(within(dialog).getByLabelText("Reason (optional)"), { target: { value: "Wrong figures" } });
+    confirm(dialog, "Reject");
+    expect(await within(dialog).findByText(/Shorten or remove the text/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Decide again…" }));
+    const field = within(dialog).getByLabelText<HTMLTextAreaElement>("Reason (optional)");
+    expect(field.value).toBe("Wrong figures");
+    fireEvent.change(field, { target: { value: "Wrong" } });
+    confirm(dialog, "Reject");
+    expect(await within(dialog).findByText("You rejected this task.")).toBeTruthy();
+    expect(sent.map((s) => s.reason)).toEqual(["Wrong figures", "Wrong"]);
+    expect(sent[1]?.idempotencyKey).not.toBe(sent[0]?.idempotencyKey);
+  });
+
+  it("brings back refused text when its answer is first seen on reopening", async () => {
+    let refuse!: (e: unknown) => void;
+    renderTeamTask({
+      "teams.tasks.get": () => ({ task: task() }),
+      "teams.tasks.reject": () => new Promise((_, reject) => (refuse = reject)),
+    });
+    const dialog = await open("Reject");
+    fireEvent.change(within(dialog).getByLabelText("Reason (optional)"), { target: { value: "Wrong figures" } });
+    confirm(dialog, "Reject");
+    await within(dialog).findByText("Waiting for Dewee to confirm…");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await act(async () => refuse(new RpcError({ code: "INVALID_REQUEST", message: "bad" })));
+    const reopened = await open("Reject");
+    fireEvent.click(await within(reopened).findByRole("button", { name: "Decide again…" }));
+    expect(within(reopened).getByLabelText<HTMLTextAreaElement>("Reason (optional)").value).toBe("Wrong figures");
+  });
+
+  it("names an earlier approval as one, waiting and answered, when Reject is opened after it", async () => {
+    let answer!: (v: unknown) => void;
+    renderTeamTask({
+      "teams.tasks.get": () => ({ task: task() }),
+      "teams.tasks.approve": () => new Promise((r) => (answer = r)),
+    });
+    const dialog = await open("Approve");
+    confirm(dialog, "Approve");
+    await within(dialog).findByText("Waiting for Dewee to confirm…");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject task" }));
+    const other = await screen.findByRole("dialog", { name: "Approve this task?" });
+    expect(within(other).getByText("Waiting for Dewee to confirm…")).toBeTruthy();
+    await act(async () => answer({ reviewed: true, task: task("completed") }));
+    expect(await within(other).findByText("You approved this task.")).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Approve this task?" })).toBe(other);
+    expect(within(other).getByRole("heading", { name: "Approve this task?" })).toBeTruthy();
+    expect(screen.queryByText("Reject this task?")).toBeNull();
+  });
+
   it.each(["pending", "in_progress", "completed", "blocked", "cancelled"])("offers no review of a %s task", async (status) => {
     renderTeamTask({ "teams.tasks.get": () => ({ task: task(status) }) });
     expect(await screen.findByRole("heading", { name: "Weekly report" })).toBeTruthy();
