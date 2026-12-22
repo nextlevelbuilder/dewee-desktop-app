@@ -96,6 +96,15 @@ export const CLIENT_METHODS = [
   "devices.grants.list",
   "devices.grants.revoke",
   "run.timeline.get",
+  // PROPOSAL (client method names): the interaction cases of the open workspace, the questions
+  // and approvals an agent asked a person (`…/interactions`). `interaction.list` takes nothing and
+  // answers `{cases, more}` (see `mapInteractionPages`); `interaction.get` takes `{caseId}` and
+  // answers `{case}`; `interaction.resolve` takes `{caseId, decision, expectedActionHash,
+  // response?, idempotencyKey}` (see `interactionResolveOf`) and answers `{resolved, case}`. A host
+  // sends `idempotencyKey` as the `Idempotency-Key` header.
+  "interaction.list",
+  "interaction.get",
+  "interaction.resolve",
   // Connected sources (Google sign-in handoff and the source-agnostic typed reads): see `sources.ts`.
   "sources.bindings.list",
   "sources.events.list",
