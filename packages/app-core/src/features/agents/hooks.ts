@@ -75,9 +75,10 @@ export function usagePeriodParams(period: UsagePeriod, demo: boolean, now: Date 
 
 /**
  * The period's usage. The key names the period, never the moment it was read, so "this month"
- * stays one entry while its end moves with the clock.
+ * stays one entry while its end moves with the clock. `rereadOnShow` reads it again when the page
+ * becomes visible again, for a screen left open for hours (Home).
  */
-export function useUsageSummary(period: UsagePeriod) {
+export function useUsageSummary(period: UsagePeriod, { rereadOnShow = false }: { rereadOnShow?: boolean } = {}) {
   const { transport, demo } = useRuntime();
   const ws = useScope();
   const queryKey = [ws, "usage.summary", period.kind === "custom" ? `custom:${period.first}..${period.last}` : period.kind];
@@ -85,6 +86,7 @@ export function useUsageSummary(period: UsagePeriod) {
     queryKey,
     ...useReadRetry(queryKey),
     enabled: usagePeriodParams(period, demo) !== null,
+    ...(rereadOnShow ? { refetchOnWindowFocus: true } : {}),
     queryFn: async (ctx) =>
       parseUsageSummary(await transport.request("usage.summary", usagePeriodParams(period, demo) ?? undefined, readRequest(ctx))),
   });
