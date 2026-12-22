@@ -144,6 +144,10 @@ pub struct AccountView {
     /// file token the server signs into an agent's file link. None when it cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The origin of that server's console, when its server check named one at this sign-in. For
+    /// links the person opens only: no token ever goes to it. A `Box<str>` keeps `SessionView` small.
+    #[serde(rename = "consoleOrigin", skip_serializing_if = "Option::is_none")]
+    pub console_origin: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1030,10 +1034,10 @@ impl SessionManager {
         // workspace search refuses a sign-in naming a scope it does not know. A check without a
         // usable answer leaves it out, so the sign-in works as before and search reads "sign in
         // again" until a later sign-in on a server that knows it.
-        let knows_search = matches!(
-            self.host.api.meta(&issuer).await,
-            Ok(Some(ref meta)) if server_knows_search_scope(meta)
-        );
+        let meta = self.host.api.meta(&issuer).await.ok().flatten();
+        let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
+        // The same check says where the console is, kept with the account for links to it.
+        let console = meta.as_ref().and_then(console_origin_of);
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let mut loopback = Loopback::bind(same_user)
@@ -1090,8 +1094,15 @@ impl SessionManager {
                     CallbackError::Unchecked => AuthFailure::LocalCheck,
                     CallbackError::Refused(_) => AuthFailure::Failed,
                 })?;
-            self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
-                .await
+            self.complete(
+                &issuer,
+                &code,
+                &pkce.verifier,
+                &redirect_uri,
+                attempt,
+                console,
+            )
+            .await
         }
         .await;
         let mut pending = lock(&self.pending);
@@ -1118,6 +1129,7 @@ impl SessionManager {
         verifier: &Secret,
         redirect_uri: &str,
         attempt: u64,
+        console_origin: Option<String>,
     ) -> Result<AccountView, AuthFailure> {
         let sign_in = new_sign_in_id().ok_or(AuthFailure::Failed)?;
         let tokens = self
@@ -1149,6 +1161,7 @@ impl SessionManager {
         // A new sign-in id: no mark from an earlier sign-out can name this sign-in.
         let mut record = record;
         record.sign_in = sign_in;
+        record.set_console_origin(console_origin);
         lock(&self.stored_this_run).insert(record.sign_in.clone());
         let (id, saved, token) = (record.id.clone(), record.clone(), tokens.refresh.clone());
         let saved = self
@@ -3145,6 +3158,7 @@ fn account_view(record: &AccountRecord) -> AccountView {
             .map(|u| u.origin())
             .filter(url::Origin::is_tuple)
             .map(|o| o.ascii_serialization()),
+        console_origin: record.console_origin.as_deref().map(Into::into),
     }
 }
 

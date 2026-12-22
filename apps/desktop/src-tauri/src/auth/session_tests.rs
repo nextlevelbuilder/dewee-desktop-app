@@ -1657,6 +1657,37 @@ async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_keeps_the_console_origin_its_server_named_at_sign_in() {
+    let console = "https://console.acme.example";
+    for (meta, kept) in [
+        (Some(json!({ "console_origin": console })), Some(console)),
+        (Some(json!({ "console_origin": null })), None),
+        (
+            Some(json!({ "console_origin": format!("{console}/app") })),
+            None,
+        ),
+        (None, None),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server.with(|s| s.meta = meta.clone());
+        let account = h.sign_in().await;
+        assert_eq!(account.console_origin.as_deref(), kept, "{meta:?}");
+        let view = serde_json::to_value(&account).unwrap();
+        assert_eq!(
+            view.get("consoleOrigin").and_then(Value::as_str),
+            kept,
+            "{meta:?}"
+        );
+        // The sign-in origin, the only one that may receive a file token, stays as it was.
+        assert_eq!(account.origin.as_deref(), Some(h.origin().as_str()));
+        // It is stored with the account, so the next start knows it without asking again.
+        let next = h.restart();
+        next.manager.restore().await;
+        assert_eq!(next.manager.session(), SessionView::SignedIn { account });
+    }
+}
+
 fn activity() -> ActivityRequest {
     ActivityRequest {
         workspace_id: "ws_acme".into(),

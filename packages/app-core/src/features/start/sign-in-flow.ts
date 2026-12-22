@@ -81,6 +81,12 @@ export interface SignedInAccount {
    * signs into an agent's file link (`MarkdownText`). Unset: no link gets a token.
    */
   origin?: string;
+  /**
+   * The origin of that server's console, when its server check named one at sign-in: it can differ
+   * from `origin` (an alias host, or a console on its own host). For links the person opens only:
+   * no token ever goes to it. Unset: the console is taken to be on `origin`.
+   */
+  consoleOrigin?: string;
 }
 
 /**

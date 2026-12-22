@@ -11,7 +11,15 @@
  * (a refusal, an answer for another account, or a session read), it sends nothing more,
  * never adopts the other account's CSRF token, and discards answers for that account.
  */
-import { APPROVAL_CONFLICT_CODES, APPROVAL_CONFLICT_REASONS, ClientError, isAbortError, NoAnswerError, RpcError } from "@dewee/core";
+import {
+  APPROVAL_CONFLICT_CODES,
+  APPROVAL_CONFLICT_REASONS,
+  ClientError,
+  consoleOriginOf,
+  isAbortError,
+  NoAnswerError,
+  RpcError,
+} from "@dewee/core";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
 export interface BffUser {
@@ -29,7 +37,8 @@ export interface BffSessionInfo {
    * names the server on the sign-in screen; unset (a BFF that does not say) reads as Dewee Cloud.
    */
   issuerKind?: "cloud" | "self-hosted";
-  session: { user: BffUser; expiresAt: string } | null;
+  /** `consoleOrigin`: where the server said its console is, at this sign-in; unset when it named none. */
+  session: { user: BffUser; expiresAt: string; consoleOrigin?: string } | null;
   csrfToken: string | null;
   /** The origin this deployment serves mini-app views from; null while views are off. The panel validates it again. */
   appViewOrigin: string | null;
@@ -49,9 +58,14 @@ export function parseSessionInfo(v: unknown): BffSessionInfo {
   const u = s && isRec(s.user) ? s.user : null;
   const id = u ? str(u.id) : undefined;
   const csrf = str(v.csrfToken);
+  const consoleOrigin = consoleOriginOf({ console_origin: s?.consoleOrigin });
   const session =
     u && id && csrf
-      ? { user: { id, email: str(u.email) ?? "", displayName: str(u.displayName) ?? "" }, expiresAt: str(s?.expiresAt) ?? "" }
+      ? {
+          user: { id, email: str(u.email) ?? "", displayName: str(u.displayName) ?? "" },
+          expiresAt: str(s?.expiresAt) ?? "",
+          ...(consoleOrigin ? { consoleOrigin } : {}),
+        }
       : null;
   const issuerKind = v.issuerKind === "self-hosted" ? "self-hosted" : "cloud";
   return { signIn: "available", issuer, issuerKind, session, csrfToken: session ? (csrf ?? null) : null, appViewOrigin };

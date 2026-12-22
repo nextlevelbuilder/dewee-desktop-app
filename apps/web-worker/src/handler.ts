@@ -10,7 +10,7 @@
  */
 
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
-import { needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
+import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
@@ -293,8 +293,8 @@ function tokenClient(config: BffConfig, deps: Deps): TokenClient | null {
 
 /**
  * What the page may know: whether sign-in is offered, the issuer it signs in to and who runs
- * it, the signed-in display identity, and the origin mini-app views are framed from (null
- * while views are off). Never a token.
+ * it, the signed-in display identity and that server's console origin (null: none named), and
+ * the origin mini-app views are framed from (null while views are off). Never a token.
  */
 async function getSession(request: Request, config: BffConfig, deps: Deps): Promise<Response> {
   if (fromAnotherSite(request, false)) return errorResponse(403, "origin_not_allowed", "Not allowed from another site.");
@@ -311,7 +311,7 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
     // Who runs that issuer, for the sign-in copy only: "cloud" or "self-hosted".
     issuerKind: signIn.available ? issuerKind(signIn.issuer) : null,
     appViewOrigin: config.appViewOrigin,
-    session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string },
+    session: null as null | { user: { id: string; email: string; displayName: string }; expiresAt: string; consoleOrigin: string | null },
     csrfToken: null as string | null,
   };
   const id = sessionId(request);
@@ -323,7 +323,7 @@ async function getSession(request: Request, config: BffConfig, deps: Deps): Prom
   const stored = namedAccount(request) === null ? null : await session.identity();
   const view = stored && namesAnotherAccount(request, stored.user.id) ? stored : await session.view();
   if (!view) return withCookies(jsonResponse(body), clearSessionCookies());
-  body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString() };
+  body.session = { user: view.user, expiresAt: new Date(view.expiresAt).toISOString(), consoleOrigin: view.consoleOrigin ?? null };
   body.csrfToken = view.csrf;
   const maxAge = (view.expiresAt - deps.now()) / 1000;
   return withCookies(jsonResponse(body), [sessionCookie(id, maxAge), csrfCookie(view.csrf, maxAge)]);
@@ -351,18 +351,21 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const loginId = randomToken();
   const state = randomToken();
   const codeVerifier = randomToken(48);
+  // The server check, read once per sign-in: which scope to ask for, and where the console is.
+  const check = await readMeta(config.signIn.issuer, deps.fetch);
+  const consoleOrigin = consoleOriginOf(check?.meta);
   await deps.session(loginId).startLogin({
     state,
     codeVerifier,
     returnTo: safeReturnPath(url.searchParams.get("return_to")),
     expiresAt: deps.now() + LOGIN_TTL_MS,
     ...(superseded.length > 0 ? { superseded } : {}),
+    ...(consoleOrigin ? { consoleOrigin } : {}),
   });
   // `search` is asked for only when the server's check says it knows it: a server without workspace
   // search refuses a sign-in naming a scope it does not know. A check without a usable answer
   // leaves it out, so the sign-in works as before and search reads "sign in again" until a later
   // sign-in on a server that knows it.
-  const check = await readMeta(config.signIn.issuer, deps.fetch);
   const scope = serverKnowsSearchScope(check?.meta) ? SCOPE_WITH_SEARCH : SCOPE;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
@@ -429,7 +432,12 @@ async function callback(request: Request, url: URL, config: BffConfig, deps: Dep
   // A fresh id at sign-in: an id that existed before authentication is never promoted.
   const id = randomToken();
   const csrf = randomToken();
-  await deps.session(id).create({ tokens: exchanged.tokens, user, csrf });
+  await deps.session(id).create({
+    tokens: exchanged.tokens,
+    user,
+    csrf,
+    ...(pending.consoleOrigin ? { consoleOrigin: pending.consoleOrigin } : {}),
+  });
   const maxAge = (exchanged.tokens.refreshExpiresAt - deps.now()) / 1000;
   return withCookies(redirect(pending.returnTo, 303), [clearLogin, sessionCookie(id, maxAge), csrfCookie(csrf, maxAge)]);
 }

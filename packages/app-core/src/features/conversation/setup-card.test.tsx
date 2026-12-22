@@ -155,6 +155,14 @@ describe("a setup card in a streamed turn", () => {
     expect(rows(s)).toEqual(["go", "go", "card", "a1", "go", "a2"]);
   });
 
+  it("stays with its own question when history takes that over mid-run, beside an older message of unknown outcome", () => {
+    let s = reduce(initialChatState, history(mine("h1", "hi")), send("u1", "stuck"), { type: "delivery", id: "u1", delivery: "unknown" });
+    s = reduce(s, send("u2", "q1"), ev({ type: "run.started" }), { type: "delivery", id: "u2", delivery: "sent" });
+    s = reduce(s, history(mine("h1", "hi"), mine("h2", "q1", 2), reply("h3", "a1", 3)));
+    expect(s.local.map((m) => m.text)).toEqual(["stuck"]);
+    expect(rows(reduce(s, shown(CARD)))).toEqual(["hi", "q1", "card", "a1", "stuck"]);
+  });
+
   it("updates in place when shown again, and is forgotten with the conversation", () => {
     let s = reduce(
       initialChatState,
@@ -174,13 +182,13 @@ describe("a setup card in a streamed turn", () => {
   });
 });
 
-/** A sign-in on `issuer`, as both hosts report the exact server. */
-const signedInOn = (issuer: string | null) => {
-  const session = issuer ? { status: "signed-in", account: { origin: issuer } } : { status: "signed-out" };
+/** A sign-in on `issuer`, as both hosts report the exact server and the console it names. */
+const signedInOn = (issuer: string | null, consoleOrigin?: string) => {
+  const session = issuer ? { status: "signed-in", account: { origin: issuer, consoleOrigin } } : { status: "signed-out" };
   return { getSession: () => session, subscribe: () => () => {} } as unknown as SignInAdapter;
 };
 
-async function show(node: ReactNode, issuer: string | null = CLOUD, locale: Locale = "en") {
+async function show(node: ReactNode, issuer: string | null = CLOUD, locale: Locale = "en", consoleOrigin?: string) {
   const openExternal = vi.fn();
   const runtime = {
     platform: "web" as const,
@@ -192,7 +200,7 @@ async function show(node: ReactNode, issuer: string | null = CLOUD, locale: Loca
   };
   const wrap = (child: ReactNode) => (
     <RuntimeProvider runtime={runtime as never}>
-      <SignInAdapterProvider adapter={signedInOn(issuer)}>{child}</SignInAdapterProvider>
+      <SignInAdapterProvider adapter={signedInOn(issuer, consoleOrigin)}>{child}</SignInAdapterProvider>
     </RuntimeProvider>
   );
   const view = render(wrap(node));
@@ -237,6 +245,21 @@ describe("the setup card on screen", () => {
     expect(screen.getByRole("link").getAttribute("href")).toMatch(
       /^https:\/\/dewee\.acme\.example:8443\/workspaces\/ws%201\/chat\?session=/,
     );
+  });
+
+  it("links to the console the server names when it is on another host, and only to a well-formed one", async () => {
+    const server = "https://alias.acme.example";
+    for (const [named, used] of [
+      ["https://console.acme.example", "https://console.acme.example"],
+      [undefined, server],
+      ["http://console.acme.example", server],
+      ["https://console.acme.example/app", server],
+    ] as const) {
+      await show(item(cardRow()), server, "en", named);
+      const href = screen.getByRole("link").getAttribute("href") ?? "";
+      expect(href, String(named)).toBe(`${used}/workspaces/ws%201/chat?session=${encodeURIComponent(KEY)}`);
+      cleanup();
+    }
   });
 
   it("has no link while the server is unknown", async () => {

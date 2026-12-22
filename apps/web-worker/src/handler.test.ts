@@ -311,6 +311,26 @@ describe("session endpoint and capability", () => {
     await expectNoSecrets(res);
   });
 
+  it("says where the server's console is, as its server check named it at sign-in, and only a well-formed origin", async () => {
+    const CONSOLE = "https://console.example";
+    for (const [meta, expected] of [
+      [() => Response.json({ console_origin: CONSOLE }), CONSOLE],
+      [() => Response.json({ console_origin: null }), null],
+      [() => Response.json({ console_origin: `${CONSOLE}/app` }), null],
+      [() => Response.json({ console_origin: "http://console.example" }), null],
+      [() => new Response("Not Found", { status: 404 }), null],
+      [() => new Response("down", { status: 503 }), null],
+    ] as const) {
+      const h = createHarness();
+      h.upstream.routes.set("GET /api/client/v1/meta", meta);
+      const c = await signIn(h);
+      const res = await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(((await res.json()) as { session: { consoleOrigin: unknown } }).session.consoleOrigin).toBe(expected);
+      // Read once, when the sign-in started: a session read never asks for it.
+      expect(h.upstream.callsTo("/api/client/v1/meta")).toHaveLength(1);
+    }
+  });
+
   it("says who runs the issuer: Dewee Cloud on Dewee's own domain, else a self-hosted server", async () => {
     for (const [issuer, kind] of [
       ["https://app.dewee.sh", "cloud"],

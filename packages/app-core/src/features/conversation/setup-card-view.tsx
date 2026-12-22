@@ -2,7 +2,7 @@ import { Chip } from "@dewee/ui";
 import { useEffect, useId, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
-import { useServerOrigin } from "../start/sign-in-adapter";
+import { useConsoleOrigin } from "../start/sign-in-adapter";
 import { consoleChatUrl, INFO_KINDS, type SetupCard, type SetupCardStatus } from "./setup-card";
 import { setupCardMessages } from "./setup-card-messages";
 
@@ -36,7 +36,7 @@ export function SetupCardView({ card }: { card: SetupCard }) {
   const { openExternal } = useRuntime();
   const titleId = useId();
   const href = consoleChatUrl(
-    useServerOrigin(),
+    useConsoleOrigin(),
     useSession((s) => s.workspace?.id),
     card.sessionKey,
   );

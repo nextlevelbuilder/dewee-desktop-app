@@ -1,3 +1,4 @@
+import { consoleOriginOf } from "@dewee/core";
 import { createContext, createElement, type ReactNode, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
@@ -216,11 +217,27 @@ export function exactServerOrigin(raw: unknown): string | null {
  * judged against a previous account's server.
  */
 export function useServerOrigin(): string | null {
+  return useAccountValue((account) => exactServerOrigin(account.origin));
+}
+
+/**
+ * The origin of the console of the server the active account signed in to: the one that server
+ * named at sign-in, else the sign-in origin itself. Null whenever `useServerOrigin` is.
+ */
+export function useConsoleOrigin(): string | null {
+  return useAccountValue((account) => {
+    const server = exactServerOrigin(account.origin);
+    return server && (consoleOriginOf({ console_origin: account.consoleOrigin }) ?? server);
+  });
+}
+
+/** `read` of the active account, following account switches; null while signed out or with no host adapter. */
+function useAccountValue(read: (account: SignedInAccount) => string | null): string | null {
   const adapter = useContext(SignInAdapterContext);
   const subscribe = useCallback((listener: () => void) => (adapter ? adapter.subscribe(listener) : noSubscription()), [adapter]);
-  const snapshot = useCallback(() => {
+  const snapshot = () => {
     const session = adapter?.getSession();
-    return session?.status === "signed-in" ? exactServerOrigin(session.account.origin) : null;
-  }, [adapter]);
+    return session?.status === "signed-in" ? read(session.account) : null;
+  };
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

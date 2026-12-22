@@ -65,16 +65,11 @@ export function parseSetupCard(payload: Record<string, unknown> | undefined, ses
 export const INFO_KINDS: ReadonlySet<SetupCardKind> = new Set<SetupCardKind>(["setup_progress", "handoff"]);
 
 /**
- * The console page of this conversation at the address the person signed in to: Dewee Cloud's, or a
- * self-hosted server's own. Built only from the signed-in session (`server`, `workspaceId`) and the
- * open conversation. Null while either is missing, as in a demo.
- *
- * A server may publish another address for its console (`console_origin` in its server check,
- * `consoleOriginOf`): one signed in to through an alias host, or with its console on a host of its
- * own. Both hosts read that check only for a connector reconnect and pass none of it on to the
- * screens, so it is not known here, and this link stays on the sign-in address.
+ * This conversation's page in the console at `origin` (`useConsoleOrigin`). Built only from the
+ * signed-in session (`origin`, `workspaceId`) and the open conversation. Null while either is
+ * missing, as in a demo.
  */
-export function consoleChatUrl(server: string | null, workspaceId: string | undefined, sessionKey: string): string | null {
-  if (!server || !workspaceId) return null;
-  return `${server}/workspaces/${encodeURIComponent(workspaceId)}/chat?${new URLSearchParams({ session: sessionKey })}`;
+export function consoleChatUrl(origin: string | null, workspaceId: string | undefined, sessionKey: string): string | null {
+  if (!origin || !workspaceId) return null;
+  return `${origin}/workspaces/${encodeURIComponent(workspaceId)}/chat?${new URLSearchParams({ session: sessionKey })}`;
 }

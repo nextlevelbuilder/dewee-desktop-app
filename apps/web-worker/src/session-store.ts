@@ -31,13 +31,19 @@ export interface PendingLogin {
   expiresAt: number;
   /** `state` values of the earlier sign-ins this browser started and this one replaced. */
   superseded?: string[];
+  /** The console origin the server check named when this sign-in started. */
+  consoleOrigin?: string;
 }
+
+/** What a completed sign-in stores. */
+export type NewSession = Omit<StoredSession, "createdAt">;
 
 interface StoredSession {
   tokens: TokenSet;
   user: UserIdentity;
   csrf: string;
   createdAt: number;
+  consoleOrigin?: string;
 }
 
 export interface SessionView {
@@ -45,6 +51,8 @@ export interface SessionView {
   csrf: string;
   /** Epoch ms when the session ends without a refresh (the refresh token's expiry). */
   expiresAt: number;
+  /** The console origin the server named at this sign-in; absent when it named none. */
+  consoleOrigin?: string;
 }
 
 /**
@@ -70,7 +78,7 @@ export interface SessionApi {
    * pending sign-in here; a session is never touched.
    */
   supersedeLogin(): Promise<string[]>;
-  create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void>;
+  create(input: NewSession): Promise<void>;
   view(): Promise<SessionView | null>;
   /**
    * The session as stored (account, CSRF token, end of its refresh lifetime), or null when
@@ -139,7 +147,7 @@ export class SessionStore implements SessionApi {
     return [pending.state, ...(pending.superseded ?? [])].slice(0, MAX_SUPERSEDED);
   }
 
-  async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
+  async create(input: NewSession): Promise<void> {
     const session: StoredSession = { ...input, createdAt: this.now() };
     await this.storage.delete(EMPTY_WORKSPACES_KEY);
     await this.storage.put(SESSION_KEY, session);
@@ -183,7 +191,9 @@ export class SessionStore implements SessionApi {
 
   async identity(): Promise<SessionView | null> {
     const s = await this.load();
-    return s ? { user: s.user, csrf: s.csrf, expiresAt: s.tokens.refreshExpiresAt } : null;
+    if (!s) return null;
+    const { user, csrf, consoleOrigin, tokens } = s;
+    return { user, csrf, expiresAt: tokens.refreshExpiresAt, ...(consoleOrigin ? { consoleOrigin } : {}) };
   }
 
   async accessToken(): Promise<AccessResult> {

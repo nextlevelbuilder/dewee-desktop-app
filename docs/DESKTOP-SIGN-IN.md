@@ -192,8 +192,9 @@ WebView input becomes a path segment only after validation.
   app identifier: `sh.dewee.desktop`, or `sh.dewee.desktop.beta` for beta. Each value is its own
   small entry, because Windows caps an entry at 2,560 bytes: `accounts` lists short account ids
   (24 hex characters of SHA-256 over issuer and user id) and the active one, `account:<id>`
-  holds display identity (text clipped to 128 characters), `refresh:<id>` the refresh token. A
-  device keeps at most 20 accounts.
+  holds display identity (text clipped to 128 characters) and the console origin the server's
+  check (`console_origin`) named at that sign-in, for links the person opens, `refresh:<id>` the
+  refresh token. A device keeps at most 20 accounts.
 - Secure-store calls run on blocking threads, never on the async runtime or the main thread.
   Listing accounts reads a cached list, refreshed after every store write; the start reads only
   the list, the active account's entry and its token.
