@@ -59,8 +59,17 @@ export function useDockedWidth(panel: RefObject<HTMLElement | null>, docked: boo
 export function StepsResizeHandle({ panelId, width, max }: { panelId: string; width: number; max: number }) {
   const t = useT(runStepsMessages);
   const drag = useRef<{ pointer: number; x: number; width: number } | null>(null);
-  if (max <= STEPS_MIN_WIDTH) return null;
-  const resize = (next: number) => useStepsWidth.setState({ width: clamp(next, max) });
+  const movable = max > STEPS_MIN_WIDTH;
+  useLayoutEffect(() => {
+    // An edge that goes away mid-drag takes its pointer events with it: end the drag here.
+    if (!movable) drag.current = null;
+  }, [movable]);
+  if (!movable) return null;
+  const resize = (next: number) => {
+    const to = clamp(next, max);
+    // Pushing against a small window's limit moves nothing, so the wider choice is kept.
+    if (to !== width) useStepsWidth.setState({ width: to });
+  };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || drag.current) return;

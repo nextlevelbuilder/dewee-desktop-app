@@ -493,12 +493,22 @@ describe("an agent reply's steps", () => {
       resizeTo(780);
       expect(edge().getAttribute("aria-valuemax")).toBe("420");
       expect(widthNow()).toBe(420);
+      // Pushing against the smaller limit moves nothing, and does not replace the wider choice.
+      fireEvent.keyDown(edge(), { key: "ArrowLeft" });
+      fireEvent.keyDown(edge(), { key: "End" });
+      expect(widthNow()).toBe(420);
+      const at = (clientX: number, pointerId: number) => ({ clientX, pointerId, button: 0 });
+      fireEvent.pointerDown(edge(), at(600, 1));
       // No room to choose: the panel keeps its minimum and offers no edge to move.
       resizeTo(650);
       expect(screen.queryByRole("separator", { name: "Resize steps panel" })).toBeNull();
       expect(stepsPanel()?.style.width).toBe("340px");
       resizeTo(1200);
       expect(widthNow()).toBe(480);
+      // The drag ended with the edge, so another pointer can take it.
+      fireEvent.pointerDown(edge(), at(600, 2));
+      fireEvent.pointerMove(edge(), at(650, 2));
+      expect(widthNow()).toBe(430);
     } finally {
       size.mockRestore();
     }
