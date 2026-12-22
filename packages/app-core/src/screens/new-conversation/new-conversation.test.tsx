@@ -121,6 +121,20 @@ describe("a new conversation", () => {
     expect(router.state.location.pathname).toBe(`/chat/${encodeURIComponent(NEW_KEY)}`);
   });
 
+  it("sends with Enter, but not with the one that confirms a composition in WebKit", async () => {
+    const send = vi.fn(() => ({ runId: "r1", sessionKey: NEW_KEY }));
+    renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => AGENTS, "chat.send": send });
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    const box = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.change(box, { target: { value: "xin chào" } });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: "Enter" });
+    await screen.findByText("conversation open");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the message and says why when the server refuses it", async () => {
     renderAt("/chat/new", <NewConversationScreen />, {
       "agents.list": () => AGENTS,

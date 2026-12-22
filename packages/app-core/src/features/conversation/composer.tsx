@@ -2,6 +2,7 @@ import type { MediaRef } from "@dewee/core";
 import { formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { carriesFiles } from "../../shell/file-drop-guard";
 import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
@@ -393,7 +394,7 @@ export function Composer({
               files.add(pasted);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && !e.shiftKey && !isComposingKey(e.nativeEvent)) {
                 e.preventDefault();
                 submit();
               }

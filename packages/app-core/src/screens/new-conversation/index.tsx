@@ -12,6 +12,7 @@ import { startedState } from "../../features/conversation/started-conversation";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
 import { useRuntime, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { newConversationMessages } from "./messages";
 
@@ -132,7 +133,7 @@ export default function NewConversationScreen() {
                   aria-describedby={problem ? `${ids.hint} ${ids.problem}` : ids.hint}
                   onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    if (e.key === "Enter" && !e.shiftKey && !isComposingKey(e.nativeEvent)) {
                       e.preventDefault();
                       e.currentTarget.form?.requestSubmit();
                     }
