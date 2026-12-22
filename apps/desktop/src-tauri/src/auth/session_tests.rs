@@ -1742,6 +1742,42 @@ async fn a_start_and_a_switch_read_the_console_origin_again() {
     assert_eq!(shown(&third), None);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_console_read_that_a_switch_overtook_is_not_kept_for_the_new_account() {
+    let console = |n: &str| Some(json!({ "console_origin": format!("https://{n}.acme.example") }));
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    h.sign_in().await;
+
+    h.server.with(|s| {
+        s.meta = console("late");
+        s.hold_meta = true;
+    });
+    let manager = h.manager.clone();
+    let read = tokio::spawn(async move { manager.confirm().await });
+    h.server.arrived.notified().await;
+    h.server.with(|s| s.meta = console("lan"));
+    h.manager.switch_to(&lan.id).await.unwrap();
+    h.server.proceed.notify_one();
+    let ended = tokio::time::timeout(SETTLE, read).await;
+    ended.expect("the read ended").unwrap();
+
+    let SessionView::SignedIn { account } = h.manager.session() else {
+        panic!("signed out");
+    };
+    assert_eq!(
+        account.console_origin.as_deref(),
+        Some("https://lan.acme.example")
+    );
+    for stored in h.manager.accounts().await.unwrap() {
+        assert_ne!(
+            stored.console_origin.as_deref(),
+            Some("https://late.acme.example")
+        );
+    }
+}
+
 fn activity() -> ActivityRequest {
     ActivityRequest {
         workspace_id: "ws_acme".into(),
