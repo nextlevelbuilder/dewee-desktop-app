@@ -5,8 +5,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
-import { useActionableApprovals } from "../../features/work/clock";
-import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
+import { useActionableApprovals, useActionableCases } from "../../features/work/clock";
+import {
+  canQuery,
+  useApprovals,
+  useInteractionCases,
+  useNativeTasks,
+  useWorkScope,
+  type WorkScope,
+  workKeys,
+} from "../../features/work/hooks";
+import { type InteractionCase, isCaseListNotServed } from "../../features/work/interactions";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, WorkDemoBadge } from "../../features/work/parts";
@@ -19,6 +28,7 @@ import { useRetryInPlace } from "../../shared/retry-action";
 import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
+import { CaseDialog, CaseSection } from "./interaction-cases";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
 import { RecentlyDecided } from "./recently-decided";
@@ -49,6 +59,13 @@ export default function InboxScreen() {
   // the full list, to say it expired.
   const actionable = useActionableApprovals(approvals.data);
   const tasks = useNativeTasks(tasksOn);
+  // What agents asked this person (interaction cases), read only from a server that serves the
+  // Inbox's work routes: never from demo fixtures.
+  const casesOn = useAvailability("inbox") === "live";
+  const cases = useInteractionCases(casesOn);
+  // A server without the case routes leaves the section out; it never hides what the others answered.
+  const casesServed = casesOn && !(cases.isError && isCaseListNotServed(cases.error));
+  const actionableCases = useActionableCases(cases.data);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
   const location = useLocation();
@@ -80,6 +97,9 @@ export default function InboxScreen() {
   const [picked, setPicked] = useState<{ scope: WorkScope; approval: Approval } | null>(null);
   // The snapshot belongs to the session it was taken in; a workspace or account switch drops it.
   const selected = picked?.scope === scope ? picked.approval : null;
+  const [pickedCase, setPickedCase] = useState<{ scope: WorkScope; kase: InteractionCase } | null>(null);
+  const selectedCase = pickedCase?.scope === scope ? pickedCase.kase : null;
+  const closeCase = useCallback(() => setPickedCase(null), []);
 
   // A review opens only on a list read that finished after it was asked for. A cached list,
   // such as the one a Tasks board link arrives with, may still hold a request decided in the
@@ -232,20 +252,22 @@ export default function InboxScreen() {
   // Nothing is read without a signed-in identity: where the screen would wait for data,
   // say so instead of loading forever.
   const signedOut = useWorkSignedOut();
-  if (signedOut && (approvalsOn || tasksOn)) return <WorkSignedOut />;
+  if (signedOut && (approvalsOn || tasksOn || casesOn)) return <WorkSignedOut />;
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
-  const needsCount = actionable.length + split.needsMe.length + extra;
+  const openCases = casesServed && cases.isSuccess ? actionableCases.length : 0;
+  const needsCount = actionable.length + split.needsMe.length + openCases + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   // A source whose failure is held on screen during a retry is failed, not loading.
   const approvalsLoading = approvalsOn && approvals.isPending && !approvalsShown.failed;
   const listFailed = approvalsOn && approvalsShown.failed;
   const tasksLoading = tasksOn && tasks.isPending && !tasksShown.failed;
   const tasksFailed = tasksOn && tasksShown.failed;
-  const anyOn = approvalsOn || tasksOn;
+  const casesUnknown = casesServed && !cases.isSuccess;
+  const anyOn = approvalsOn || tasksOn || casesOn;
   // The count is a claim about every enabled source; make it only when all of them answered.
-  const known = anyOn && !approvalsLoading && !tasksLoading && !listFailed && !tasksFailed;
+  const known = anyOn && !approvalsLoading && !tasksLoading && !listFailed && !tasksFailed && !casesUnknown;
   // The wait notice explains a review whose list read ran out of time, a new read asked for
   // from it, and that read's failure. Otherwise one notice per failure: on the Needs me tab
   // the list's own notice explains a failed read.
@@ -356,6 +378,7 @@ export default function InboxScreen() {
               ) : (
                 actionable.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
+              {casesServed && <CaseSection cases={cases} items={actionableCases} onOpen={(kase) => setPickedCase({ scope, kase })} />}
               {tasksLoading ? (
                 <Skeleton lines={2} />
               ) : tasksFailed ? (
@@ -395,6 +418,7 @@ export default function InboxScreen() {
       </section>
       <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />
       <ApprovalDialog approval={selected} onClose={closeReview} returnAction={backLink} />
+      <CaseDialog opened={selectedCase} onClose={closeCase} />
       <Dialog open={missing} onClose={closeReview} title={t("reviewMissingTitle")}>
         <div className="col" style={{ gap: 12, padding: 20 }}>
           <StateNotice title={t("reviewMissingTitle")} body={t("reviewMissingBody")} />

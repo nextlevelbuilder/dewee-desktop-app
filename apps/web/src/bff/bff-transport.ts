@@ -28,7 +28,11 @@ import {
   Emitter,
   FILE_OTHER_WORKSPACE,
   type HistoryPage,
+  INTERACTION_LIST_READS,
+  INTERACTIONS_LIMIT,
   installedKindOf,
+  interactionCaseIdOf,
+  interactionResolveOf,
   isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
@@ -44,6 +48,9 @@ import {
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
+  mapInteractionOne,
+  mapInteractionPages,
+  mapInteractionResolve,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapKnowledgeSearch,
@@ -452,6 +459,29 @@ export class BffTransport implements Transport {
         const query = limit ? `?limit=${limit}` : "";
         const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
         return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // Interaction cases: the pending questions and approvals an agent asked this person, one
+      // read per kind shown (a takeover is answered in the console), and one decision.
+      case "interaction.list": {
+        const ws = await this.workspacePath(fresh);
+        const pages = await Promise.all(
+          INTERACTION_LIST_READS.map((kind) =>
+            this.client.json("GET", `${ws}/interactions?kind=${kind}&state=pending&limit=${INTERACTIONS_LIMIT}`, undefined, signal),
+          ),
+        );
+        return mapInteractionPages(pages) as T;
+      }
+      case "interaction.get": {
+        const path = `${await this.workspacePath(fresh)}/interactions/${interactionCaseIdOf(raw)}`;
+        return mapInteractionOne(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
+      // POST, under the key of the person's one confirmed decision. A refusal carries the case as
+      // it stands (`interactionConflictCase`); an unknown outcome is re-read, never sent again.
+      case "interaction.resolve": {
+        const { caseId, body, idempotencyKey } = interactionResolveOf(raw);
+        const path = `${await this.workspacePath()}/interactions/${caseId}/resolve`;
+        return mapInteractionResolve(body.decision, await this.client.json("POST", path, body, undefined, { idempotencyKey })) as T;
       }
       case "chat.file.open":
         return (await this.openFile(raw, signal)) as T;
