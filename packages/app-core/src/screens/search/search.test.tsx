@@ -10,7 +10,14 @@ import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import { createFakeAdapter, TEST_ACCOUNT } from "../../features/start/test-runtime.test-utils";
 import { useSession } from "../../shell/session";
 import SearchScreen from ".";
-import { clearRecentSearches, MAX_RECENT_SEARCHES, RECENT_SEARCHES_PART, recentSearches, rememberSearch } from "./recent-searches";
+import {
+  clearRecentSearches,
+  MAX_RECENT_LISTS,
+  MAX_RECENT_SEARCHES,
+  RECENT_SEARCHES_PART,
+  recentSearches,
+  rememberSearch,
+} from "./recent-searches";
 import { SEARCH_DEBOUNCE_MS } from "./use-workspace-search";
 
 /** Where the app went: the route renders the screen and this probe at every path. */
@@ -450,6 +457,113 @@ describe("Recent searches", () => {
     rememberSearch(null, "nobody");
     expect(recentSearches(HOME)).toHaveLength(MAX_RECENT_SEARCHES);
     expect(recentSearches(HOME).slice(0, 3)).toEqual(["QUERY 5", "query 8", "query 7"]);
+  });
+
+  it("searches a recent search again when it is clicked", async () => {
+    rememberSearch(HOME, "sales");
+    const { request } = open();
+    fireEvent.click(within(list() as HTMLElement).getByRole("button", { name: /^sales/ }));
+    expect(at()).toBe("/search?q=sales");
+    expect(document.activeElement).toBe(box());
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    expect(searches(request)).toHaveLength(1);
+  });
+
+  it("reaches an older recent search with the arrow keys", () => {
+    rememberSearch(HOME, "older");
+    rememberSearch(HOME, "newer");
+    open();
+    fireEvent.keyDown(box(), { key: "ArrowDown" });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).toBe("/search?q=older");
+  });
+
+  it("remembers the text Enter is pressed on when nothing can be opened", async () => {
+    open("/search?q=zzqx&scope=people");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    type("zzqy");
+    // Older results are still listed: Enter keeps what is typed and opens none of them.
+    expect(screen.getByRole("link", { name: /Sales/ })).toBeTruthy();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(recentSearches(HOME)).toEqual(["zzqy"]);
+    expect(at()).toBe("/search?q=zzqy&scope=people");
+    cleanup();
+    // The same key press with no rows on screen yet does the same.
+    open("/search?q=zzqz&scope=people");
+    expect(screen.queryByRole("link", { name: /Sales/ })).toBeNull();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(recentSearches(HOME)).toEqual(["zzqz", "zzqy"]);
+  });
+
+  it("does not remember the text that led to a command run with Enter", () => {
+    open("/search?q=settings&scope=commands");
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(at()).not.toContain("/search");
+    expect(recentSearches(HOME)).toEqual([]);
+  });
+
+  it("remembers the search a clicked result answers, not newer text still to be sent", async () => {
+    open("/search?q=sales");
+    await flush(SEARCH_DEBOUNCE_MS + 50);
+    type("sales re");
+    fireEvent.click(screen.getByRole("link", { name: /Sales/ }));
+    expect(recentSearches(HOME)).toEqual(["sales"]);
+  });
+
+  it("lists none under the Messages and Files chips, which cannot be searched yet", () => {
+    rememberSearch(HOME, "sales");
+    for (const scope of ["messages", "files"]) {
+      open(`/search?scope=${scope}`);
+      expect(list()).toBeNull();
+      // Nor can Enter reach one that is not shown.
+      fireEvent.keyDown(box(), { key: "Enter" });
+      expect(at()).toBe(`/search?scope=${scope}`);
+      cleanup();
+    }
+  });
+
+  it("keeps lists for a limited number of identities and drops the one written longest ago", () => {
+    const owners = Array.from({ length: MAX_RECENT_LISTS + 1 }, (_, i) => `owner-${i}`);
+    for (const o of owners.slice(0, MAX_RECENT_LISTS)) rememberSearch(o, "one");
+    rememberSearch(owners[0] as string, "two");
+    rememberSearch(owners[MAX_RECENT_LISTS] as string, "one");
+    const kept = owners.filter((o) => recentSearches(o).length > 0);
+    for (const o of owners) clearRecentSearches(o);
+    expect(kept).toEqual(owners.filter((_, i) => i !== 1));
+  });
+
+  it.each([
+    "skincare-products",
+    "skateboard-accessories",
+    "skills-marketplace",
+    "sketch-designs-q4",
+    "ghostwriter-contracts",
+    "pkg-config-settings",
+    "sk-hynix-memory-prices",
+    "task-internationalization",
+    "bao-cao-doanh-thu-quy-4-2026",
+    "https://x.vn/bao-cao-2026-quy4",
+    "sales@congty-abc2026.com.vn",
+  ])("remembers the ordinary search %s", (text) => {
+    rememberSearch(HOME, text);
+    expect(recentSearches(HOME)).toEqual([text]);
+  });
+
+  // Assembled here so no secret-shaped literal is committed.
+  const LETTERS = "abcdefghijklmnop";
+  it.each([
+    ["in brackets", `(${"sk"}-${LETTERS})`],
+    ["in a link", `https://u.vn/${"sk"}-${LETTERS}qrs`],
+    ["with a named project", `${"sk"}-proj-${LETTERS}`],
+    ["with an environment", `key=${"rk"}_live_${LETTERS}`],
+    ["of a code host", `${"ghp"}_${LETTERS}`],
+    ["of a chat app", `${"xoxb"}-1234567890-${LETTERS}`],
+    ["of a cloud account", `${"AKIA"}${LETTERS.toUpperCase()}`],
+    ["of a signed session", `Bearer ${"eyJ"}${LETTERS}.${LETTERS}`],
+    ["with no known shape", `[${"a1b2".repeat(6)}]`],
+  ])("leaves out a key %s", (_, text) => {
+    rememberSearch(HOME, text);
+    expect(recentSearches(HOME)).toEqual([]);
   });
 
   it("writes no search text to storage", async () => {

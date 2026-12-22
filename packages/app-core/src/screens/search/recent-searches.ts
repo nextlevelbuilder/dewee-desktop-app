@@ -37,15 +37,22 @@ keepUntilSignOut({
   },
 });
 
-const KNOWN_SECRET = /^(?:sk|pk|rk|gh[a-z]|github_pat|glpat|xox[a-z]|AKIA|AIza|eyJ)[-_A-Za-z0-9]{12,}/;
+/**
+ * Known key shapes, wherever they start in the text. The separator is required, so "skincare" is
+ * no key, and `sk-`, `pk-` and `rk-` need a long unbroken run too, so "sk-hynix-prices" is none.
+ */
+const KNOWN_SECRET =
+  /(?:^|[^A-Za-z0-9])(?:(?:sk|pk|rk)[-_][-_A-Za-z0-9]*[A-Za-z0-9]{16}|(?:gh[a-z]_|github_pat_|glpat-|xox[a-z]-|AKIA|AIza|eyJ)[-_A-Za-z0-9]{12})/;
+/** Unbroken runs only: the words of a slug, an email address or a link are not one long key. */
+const LONG_RUN = /[A-Za-z0-9]{20,}/g;
 
 /**
- * Whether `text` holds a word shaped like a key or token (a known prefix, or a long run mixing
- * letters and digits), pasted into the search box by mistake. A best effort that keeps it off the
- * screen later, not a guarantee: a short password looks like any other word.
+ * Whether `text` holds something shaped like a key or token (a known shape, or a long unbroken run
+ * mixing letters and digits), pasted into the search box by mistake. A best effort that keeps it
+ * off the screen later, not a guarantee: a short password looks like any other word.
  */
 function holdsSecret(text: string): boolean {
-  return text.split(/[\s"'=:,;]+/).some((w) => KNOWN_SECRET.test(w) || (w.length >= 20 && /[A-Za-z]/.test(w) && /\d/.test(w)));
+  return KNOWN_SECRET.test(text) || (text.match(LONG_RUN) ?? []).some((run) => /[A-Za-z]/.test(run) && /\d/.test(run));
 }
 
 /** The searches kept under `owner` (a verified key), newest first. */

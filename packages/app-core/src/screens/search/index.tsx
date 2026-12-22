@@ -363,15 +363,15 @@ export default function SearchScreen() {
     update({ q });
     input.current?.focus();
   };
-  // Server results answer `text`, the search that was sent; the client's own answer what is typed.
+  // A clicked server result answers `text`, the search that was sent, which may be older than what is typed.
   const rememberServer = () => remember(text ?? query);
   // A result that cannot be opened here is never opened: no target is guessed.
   const open = (r: Row | undefined, panel = false) => {
     if (r?.recent !== undefined) return setSearch(r.recent);
+    // Pressing Enter means the text as typed, whether or not its results have arrived yet.
+    if (!r?.command) remember(query);
     // The results on screen still answer the text before the last edit: Enter does not open one of them.
     if (r?.server && waiting) return;
-    if (r?.server) rememberServer();
-    else if (!r?.command) remember(query);
     const href = panel && r?.panelHref ? r.panelHref : r?.href;
     if (href) navigate(href);
   };
