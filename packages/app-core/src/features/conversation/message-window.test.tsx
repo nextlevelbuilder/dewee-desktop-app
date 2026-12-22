@@ -531,6 +531,20 @@ describe("find in a long conversation", () => {
     expect(document.activeElement).toBe(opener());
   });
 
+  it("closes to its button when only the screen's frame had the keyboard", () => {
+    render(page(messages, "desktop"));
+    // The shell focuses the frame after a navigation.
+    const frame = document.body.appendChild(document.createElement("div"));
+    frame.className = "shell-route";
+    frame.tabIndex = -1;
+    frame.focus();
+    fireEvent.keyDown(frame, { key: "f", ctrlKey: true });
+    expect(document.activeElement).toBe(box());
+    key("Escape");
+    expect(document.activeElement).toBe(opener());
+    frame.remove();
+  });
+
   /** Types letter by letter, as a person does. */
   const typeOut = (text: string) => {
     const from = box().value;

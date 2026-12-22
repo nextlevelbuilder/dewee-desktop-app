@@ -4,6 +4,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, us
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { focusedControl } from "../../shared/focused-control";
 import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { MiniAppPanelBody } from "../apps/panel/panel-body";
 import { useDemoPins } from "./demo-store";
@@ -202,10 +203,7 @@ function takeClaimedOpener(appId: string): HTMLElement | null {
 
 /** The control that opened the panel: the claimed press, else the focused element. */
 function currentOpener(appId: string): HTMLElement | null {
-  const control = takeClaimedOpener(appId);
-  if (control) return control;
-  const active = document.activeElement;
-  return active instanceof HTMLElement && active !== document.body ? active : null;
+  return takeClaimedOpener(appId) ?? focusedControl();
 }
 
 /**

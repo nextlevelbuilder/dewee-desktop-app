@@ -11,9 +11,9 @@ import {
   RpcError,
   type Transport,
 } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { type ComponentType, lazy, type ReactNode, Suspense } from "react";
-import { createMemoryRouter, Outlet, RouterProvider } from "react-router";
+import { createMemoryRouter, Link, Outlet, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import tokensCss from "../../../ui/src/tokens.css?raw";
 import { App, buildRoutes, Gate } from "../app";
@@ -457,6 +457,76 @@ function app(rt: Runtime, path = "/") {
 }
 
 describe("routed screen frame", () => {
+  it("moves focus to the new screen when following a link removed the link, and leaves focus held elsewhere", async () => {
+    const router = createMemoryRouter(
+      [
+        {
+          element: (
+            <AppShell>
+              <Outlet />
+            </AppShell>
+          ),
+          children: [
+            { path: "/inbox", element: <Link to="/audit/t1">View trace</Link> },
+            {
+              path: "/audit/:id",
+              element: (
+                <main>
+                  <Link to="/settings">Settings from trace</Link>
+                </main>
+              ),
+            },
+            { path: "/settings", element: <input aria-label="Name" ref={(el) => el?.focus()} /> },
+          ],
+        },
+      ],
+      { initialEntries: ["/inbox"] },
+    );
+    render(<App runtime={runtime({})} router={router} />);
+    const follow = (name: string) => {
+      const link = screen.getByRole("link", { name });
+      link.focus();
+      fireEvent.click(link);
+    };
+    const start = await screen.findByRole("link", { name: "View trace" });
+    const frame = start.closest<HTMLElement>(".shell-route");
+    // Opening the app moves nothing.
+    expect(document.activeElement).toBe(document.body);
+
+    follow("View trace");
+    await screen.findByRole("link", { name: "Settings from trace" });
+    expect(document.activeElement).toBe(frame);
+
+    // Another window takes the keyboard and gives it back: the frame is still there to hold it.
+    fireEvent.blur(frame as HTMLElement);
+    expect(frame?.tabIndex).toBe(-1);
+    expect(frame?.hasAttribute("tabindex")).toBe(true);
+
+    // The command palette returns focus to the frame it was opened from.
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const palette = await screen.findByRole("dialog");
+    expect(palette.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(frame);
+
+    // Once the page is pressed the frame takes no more focus, so the click lands as it always did.
+    fireEvent.pointerDown(screen.getByRole("link", { name: "Settings from trace" }));
+    expect(frame?.hasAttribute("tabindex")).toBe(false);
+
+    // A screen that focuses its own field keeps it.
+    follow("Settings from trace");
+    const field = await screen.findByLabelText("Name");
+    expect(document.activeElement).toBe(field);
+
+    // A link that outlives the navigation keeps focus.
+    const home = screen.getByRole("link", { name: "dewee home" });
+    home.focus();
+    await act(() => router.navigate("/inbox"));
+    await screen.findByRole("link", { name: "View trace" });
+    expect(document.activeElement).toBe(home);
+  });
+
   it("puts a screen's side column and its main in one row frame", () => {
     const router = createMemoryRouter(
       [

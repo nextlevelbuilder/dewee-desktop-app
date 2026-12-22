@@ -1,6 +1,6 @@
 import type { FeatureId, GateReason } from "@dewee/core";
 import { ariaKeyShortcut, DemoBadge, formatShortcut, Icon, Kbd, logoUrl, StateNotice } from "@dewee/ui";
-import { type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
+import { type ReactNode, type RefObject, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useMatches } from "react-router";
 import { useHostSignIn } from "../features/start/sign-in-adapter";
 import type { ScreenId } from "../routes";
@@ -258,12 +258,37 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
   );
 }
 
+/**
+ * Following a link inside a screen removes the link with its screen, which drops focus to the
+ * document: where Tab goes next is then up to the browser, and a dialog opened there has nothing
+ * to return focus to. After a path change that leaves nothing focused, focus moves to the new
+ * screen's frame. Focus that is still somewhere (the rail, a field the screen focused, a dialog)
+ * stays there. The frame stays focusable until the next press on the page, so a dialog can
+ * return focus to it, then stops: a click must not land on it, or the page keys would no longer
+ * scroll the column that was clicked.
+ */
+function useRouteFocus(frame: RefObject<HTMLElement | null>, pathname: string) {
+  const shown = useRef(pathname);
+  useEffect(() => {
+    if (shown.current === pathname) return;
+    shown.current = pathname;
+    const el = frame.current;
+    const active = document.activeElement;
+    if (!el || (active && active !== document.body)) return;
+    el.tabIndex = -1;
+    el.addEventListener("pointerdown", () => el.removeAttribute("tabindex"), { once: true });
+    el.focus({ preventScroll: true });
+  }, [frame, pathname]);
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const t = useT(shellMessages);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [iosHelpOpen, setIosHelpOpen] = useState(false);
   const location = useLocation();
+  const routeFrame = useRef<HTMLDivElement>(null);
+  useRouteFocus(routeFrame, location.pathname);
   const switchingTo = useSession((s) => s.switchingTo);
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const screen = useCurrentScreen();
@@ -305,7 +330,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <StopBarSlot />
           <SystemBanners />
           {/* Row frame: screens that render a side column next to their <main> sit side by side. */}
-          <div className="shell-route">
+          <div className="shell-route" ref={routeFrame}>
             <Suspense key={workspaceId ?? "none"} fallback={<PageFallback />}>
               {children}
             </Suspense>

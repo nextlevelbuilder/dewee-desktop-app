@@ -256,8 +256,9 @@ export default function InboxScreen() {
     noteCase();
   };
   // Only on arrival, only a request in this session's list, and only while this entry still names
-  // it: once the person moved to another tab or a review, a late list opens nothing over it. A
-  // cached list may still hold a request decided meanwhile; its own read then says so.
+  // it: once the person moved to another tab, a review or another dialog (the command palette), a
+  // late list opens nothing over it, then or later. A cached list may still hold a request decided
+  // meanwhile; its own read then says so.
   const arrivedCase = useRef(openCaseId(location.state));
   useEffect(() => {
     const id = arrivedCase.current;
@@ -269,7 +270,7 @@ export default function InboxScreen() {
     if (!signedIn || !cases.isSuccess) return;
     arrivedCase.current = undefined;
     const kase = owned ? actionableCases.find((c) => c.id === id) : undefined;
-    if (kase) setPickedCase({ scope, kase });
+    if (kase && !document.querySelector('[role="dialog"][aria-modal="true"]')) setPickedCase({ scope, kase });
   }, [signedIn, owned, scope, location.state, cases.isSuccess, actionableCases]);
   const openReview = (id: string) => {
     // Clicking again while that review waits adds no history entry, so one Back leaves it;

@@ -1176,6 +1176,10 @@ body {
   min-height: 0;
   display: flex;
 }
+/* Focused by script after a navigation, as a place to Tab on from, not as a control. */
+.shell-route:focus-visible {
+  outline: none;
+}
 .shell-route > :only-child {
   flex: 1;
   min-width: 0;

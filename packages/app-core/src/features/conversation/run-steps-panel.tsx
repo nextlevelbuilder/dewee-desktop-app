@@ -4,6 +4,7 @@ import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObjec
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
 import { isComposingKey } from "../../shared/composing-key";
+import { focusedControl } from "../../shared/focused-control";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
 import { canQuery, useRunTimeline } from "../work/hooks";
@@ -163,8 +164,7 @@ export function RunStepsPanel({
   // its run.
   useLayoutEffect(() => {
     if (variant !== "panel") return;
-    const active = document.activeElement;
-    const back = openerRef.current?.current ?? (active instanceof HTMLElement && active !== document.body ? active : null);
+    const back = openerRef.current?.current ?? focusedControl();
     closeRef.current?.focus();
     const panel = ref.current;
     return () => {

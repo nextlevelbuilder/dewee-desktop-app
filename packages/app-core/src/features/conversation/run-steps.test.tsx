@@ -21,6 +21,7 @@ import { type Runtime, RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { type ChatAction, type ChatState, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
 import { ChatRoom } from "./room";
+import { RunStepsPanel } from "./run-steps-panel";
 import { useStepsWidth } from "./steps-panel-resize";
 import type { ChatMessage } from "./types";
 import { discardUnsettled } from "./unsettled";
@@ -630,6 +631,33 @@ describe("an agent reply's steps", () => {
     fireEvent.keyDown(within(stepsPanel() as HTMLElement).getByRole("button", { name: /Close steps/ }), { key: "Escape" });
     expect(stepsPanel()).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
+  });
+
+  it("returns focus to the composer when only the screen's frame had it on opening", () => {
+    // The shell focuses the frame after a navigation: no control opened the panel.
+    const frame = document.body.appendChild(document.createElement("div"));
+    frame.className = "shell-route";
+    frame.tabIndex = -1;
+    frame.innerHTML = '<div class="cv-room"><div class="cv-main"><textarea></textarea></div></div>';
+    frame.focus();
+    const runtime: Runtime = {
+      platform: "web",
+      demo: false,
+      transport: createFixtureTransport({ "run.timeline.get": () => TIMELINE }),
+      capabilities: WORK_ON,
+      preferences: createPreferences(memoryStorage(), "en"),
+      openExternal: () => {},
+    };
+    const panel = <RunStepsPanel runId={RUN} onClose={() => {}} />;
+    const { unmount } = render(
+      <RuntimeProvider runtime={runtime}>
+        <RouterProvider router={createMemoryRouter([{ path: "/", element: panel }])} />
+      </RuntimeProvider>,
+    );
+    expect(stepsPanel()?.contains(document.activeElement)).toBe(true);
+    unmount();
+    expect(document.activeElement).toBe(frame.querySelector("textarea"));
+    frame.remove();
   });
 
   it("says when the run has more steps than were read", async () => {

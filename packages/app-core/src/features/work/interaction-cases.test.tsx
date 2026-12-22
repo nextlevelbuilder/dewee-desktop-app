@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { DECISION_KEY, RpcError } from "@dewee/core";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Dialog } from "@dewee/ui";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import InboxScreen from "../../screens/inbox";
 import { caseMessages } from "../../screens/inbox/case-messages";
@@ -654,6 +655,20 @@ describe("the trace behind a case", () => {
     await screen.findByText("Send the March invoice to Acme");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     expect(screen.getByRole("dialog", { name: "Dewee approval" })).toBeTruthy();
+    review.view.unmount();
+
+    // The command palette and shortcut help sit outside the screen.
+    const overlay = render(
+      <Dialog open onClose={() => {}} title="Shortcuts">
+        <p>Shortcut list</p>
+      </Dialog>,
+    );
+    const palette = arrive();
+    await screen.findByRole("button", { name: /^Review/, hidden: true });
+    await palette.answer();
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
+    overlay.unmount();
   });
 
   it("opens nothing on arrival for another session, or once the request left the list", async () => {
