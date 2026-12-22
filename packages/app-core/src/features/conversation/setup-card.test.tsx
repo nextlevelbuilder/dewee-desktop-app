@@ -122,6 +122,39 @@ describe("a setup card in a streamed turn", () => {
     expect(rows(s)).toEqual(["set up", "card", "done"]);
   });
 
+  it("finds a question typed elsewhere once history shows it", () => {
+    let s = reduce(initialChatState, history(mine("h1", "hi"), reply("h2", "hello")), ev({ type: "run.started" }), shown(CARD));
+    s = reduce(s, history(mine("h1", "hi"), reply("h2", "hello")));
+    expect(rows(s)).toEqual(["hi", "hello", "card"]);
+    s = reduce(s, history(mine("h1", "hi"), reply("h2", "hello"), mine("h3", "set up"), reply("h4", "done")));
+    expect(rows(s)).toEqual(["hi", "hello", "set up", "card", "done"]);
+  });
+
+  it("stays with its own question when someone else's message is stored before it", () => {
+    let s = reduce(
+      initialChatState,
+      history(mine("h1", "hi"), reply("h2", "yo")),
+      send("u1", "q1"),
+      ev({ type: "run.started" }),
+      shown(CARD),
+    );
+    s = reduce(s, ev({ type: "run.completed", payload: { content: "a1" } }), { type: "delivery", id: "u1", delivery: "sent" });
+    const other: ChatMessage = { id: "h3", author: { kind: "person", name: "Lan" }, text: "other", at: 3 };
+    s = reduce(s, history(mine("h1", "hi"), reply("h2", "yo"), other, mine("h4", "q1", 4), reply("h5", "a1", 5)));
+    expect(rows(s)).toEqual(["hi", "yo", "other", "q1", "card", "a1"]);
+  });
+
+  it("stays with its own question when that send fails, and among questions with the same words", () => {
+    let s = reduce(initialChatState, history(mine("h1", "go")), send("u1", "go"), shown(CARD));
+    s = reduce(s, { type: "delivery", id: "u1", delivery: "failed" }, send("u2", "q2"));
+    expect(rows(s)).toEqual(["go", "go", "card", "q2"]);
+
+    s = reduce(initialChatState, history(mine("h1", "go")), send("u1", "go"), shown(CARD), send("u2", "go"));
+    s = reduce(s, { type: "delivery", id: "u1", delivery: "sent" }, { type: "delivery", id: "u2", delivery: "sent" });
+    s = reduce(s, history(mine("h1", "go"), mine("h2", "go", 2), reply("h3", "a1", 3), mine("h4", "go", 4), reply("h5", "a2", 5)));
+    expect(rows(s)).toEqual(["go", "go", "card", "a1", "go", "a2"]);
+  });
+
   it("updates in place when shown again, and is forgotten with the conversation", () => {
     let s = reduce(
       initialChatState,
@@ -224,6 +257,17 @@ describe("the setup card on screen", () => {
     const { container } = await show(item(cardRow(card({ body: `[Approve](${CLOUD}/x) <a href="${CLOUD}">y</a>` }))));
     expect(screen.getAllByRole("link")).toHaveLength(1);
     expect(container.textContent).toContain(`[Approve](${CLOUD}/x)`);
+  });
+
+  it("says a progress or next-step card is under way, not waiting for the person", async () => {
+    for (const kind of ["setup_progress", "handoff"]) {
+      await show(item(cardRow(card({ kind }))));
+      expect(screen.getByText("In progress")).toBeTruthy();
+      expect(screen.queryByText("Open")).toBeNull();
+      expect(screen.queryByText(/can't complete/)).toBeNull();
+      expect(screen.getByRole("link", { name: "Open in the Dewee console" })).toBeTruthy();
+      cleanup();
+    }
   });
 
   it("turns to expired when its time passes", async () => {

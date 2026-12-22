@@ -388,5 +388,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
     idempotent refresh);
   - run status;
   - answering a setup card: the client API has no route for it, and history does not list the cards.
-    A card in a streamed turn (`ui_action`) is shown read only, until the page is reloaded, with a
-    link to the conversation in the signed-in server's Dewee console.
+    A card in a streamed turn (`ui_action`) is shown read only, with a link to the conversation in
+    the Dewee console at the issuer's address, not at another `console_origin` the server may
+    publish: the page is not told of one. A card that comes while its conversation is open is kept
+    in memory for that account and conversation, until a reload or a sign-out; one that comes while
+    the conversation is not open is not shown.

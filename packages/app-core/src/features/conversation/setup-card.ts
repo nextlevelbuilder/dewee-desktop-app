@@ -61,11 +61,18 @@ export function parseSetupCard(payload: Record<string, unknown> | undefined, ses
   return { id, sessionKey, supported: true, kind, status, title, body, expiresAt };
 }
 
+/** Kinds that only show progress or a next step: while open, nothing in them waits for the person. */
+export const INFO_KINDS: ReadonlySet<SetupCardKind> = new Set<SetupCardKind>(["setup_progress", "handoff"]);
+
 /**
- * The console page of this conversation on the server the person signed in to, which serves both
- * the client API and its own console: Dewee Cloud's, or a self-hosted server's own. Built only from
- * the signed-in session (`server`, `workspaceId`) and the open conversation. Null while either is
- * missing, as in a demo.
+ * The console page of this conversation at the address the person signed in to: Dewee Cloud's, or a
+ * self-hosted server's own. Built only from the signed-in session (`server`, `workspaceId`) and the
+ * open conversation. Null while either is missing, as in a demo.
+ *
+ * A server may publish another address for its console (`console_origin` in its server check,
+ * `consoleOriginOf`): one signed in to through an alias host, or with its console on a host of its
+ * own. Both hosts read that check only for a connector reconnect and pass none of it on to the
+ * screens, so it is not known here, and this link stays on the sign-in address.
  */
 export function consoleChatUrl(server: string | null, workspaceId: string | undefined, sessionKey: string): string | null {
   if (!server || !workspaceId) return null;

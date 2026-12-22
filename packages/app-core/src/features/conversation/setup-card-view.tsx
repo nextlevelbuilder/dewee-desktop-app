@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { useServerOrigin } from "../start/sign-in-adapter";
-import { consoleChatUrl, type SetupCard, type SetupCardStatus } from "./setup-card";
+import { consoleChatUrl, INFO_KINDS, type SetupCard, type SetupCardStatus } from "./setup-card";
 import { setupCardMessages } from "./setup-card-messages";
 
 const TONE = { pending: "warn", resolved: "ok", cancelled: undefined, expired: undefined, failed: "bad" } as const satisfies Record<
@@ -41,17 +41,20 @@ export function SetupCardView({ card }: { card: SetupCard }) {
     card.sessionKey,
   );
   const status = useShownStatus(card);
-  const open = status === null || status === "pending";
+  // An open card that only shows progress or a next step is under way, not waiting for an answer.
+  const active = status === "pending" && card.supported && INFO_KINDS.has(card.kind);
+  const open = !active && (status === null || status === "pending");
   return (
     <section className="card pad col" aria-labelledby={titleId} style={{ maxWidth: 560, marginTop: 6, gap: 8 }}>
       <div className="row wrap small" style={{ gap: 8 }}>
         <span className="muted">{card.supported ? t(`kind.${card.kind}`) : t("card")}</span>
-        {status && <Chip tone={TONE[status]}>{t(`status.${status}`)}</Chip>}
+        {status && <Chip tone={active ? undefined : TONE[status]}>{t(active ? "status.active" : `status.${status}`)}</Chip>}
       </div>
       <b id={titleId} style={{ overflowWrap: "anywhere" }}>
         {card.supported ? card.title : t("unsupportedTitle")}
       </b>
       {card.supported && card.body && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{card.body}</div>}
+      {active && <div className="small sub">{t("activeNote")}</div>}
       {open && <div className="small sub">{card.supported ? t("note") : t("unsupportedBody")}</div>}
       {href ? (
         <div>

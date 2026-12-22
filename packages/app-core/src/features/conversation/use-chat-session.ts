@@ -8,6 +8,7 @@ import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, type RunState, visibleMessages } from "./chat-reducer";
 import { sendFailure } from "./errors";
+import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
 import { scopeOf, useConversationScope } from "./scope";
@@ -261,21 +262,25 @@ export function useChatSession(target: ChatTarget | null) {
     if (!owner) return;
     const keep = !!keepKey && keepKey === owner;
     const local = keep ? keptUnsettled(owner) : [];
+    const cards = keep ? keptCards(owner) : undefined;
     const prev = stateRef.current;
     if (prev.owner && prev.owner !== owner) {
       // Without a verified key nothing is kept: leaving the conversation ends its messages
       // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
       if (!prev.keep) forgetUnkept(prev.owner);
-      else if (base === lastBase.current) recordUnsettled(prev.owner, [], true);
+      else if (base === lastBase.current) {
+        recordUnsettled(prev.owner, [], true);
+        keepCards(prev.owner, undefined);
+      }
     }
     if (base === lastBase.current) {
       if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
-      dispatch({ type: "retag", owner, keep, local });
+      dispatch({ type: "retag", owner, keep, local, cards });
     } else {
       aliases.current.clear();
       // Another conversation, account or workspace: the previews of images sent here go.
       clearLocalPreviews();
-      dispatch({ type: "reset", owner, keep, local });
+      dispatch({ type: "reset", owner, keep, local, cards });
       setStopError(false);
       lastAsk.current = null;
     }
@@ -295,6 +300,9 @@ export function useChatSession(target: ChatTarget | null) {
   useEffect(() => {
     if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
   }, [state.owner, state.keep, state.local]);
+  useEffect(() => {
+    if (state.owner && state.keep && state.cards) keepCards(state.owner, state.cards);
+  }, [state.owner, state.keep, state.cards]);
 
   // A send or check outcome reaches the conversation it belongs to, even after a switch and back.
   useEffect(

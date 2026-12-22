@@ -450,3 +450,67 @@ describe("Check and retry when the user switches away during the check", () => {
     expect(keptUnsettled(key)[0]?.delivery).toBe("unknown");
   });
 });
+
+describe("setup cards for the app session", () => {
+  // Kept cards outlive a test like they outlive a screen: only a sign-out drops them.
+  afterEach(() => announceSignOut(ACC_A));
+
+  const CARD_ID = "0b7c1f0e-7f4a-4c55-9d53-0f6f8a1f2b11";
+  const ui_action = {
+    schema: "dewee.ui-action.v1",
+    id: CARD_ID,
+    kind: "permission_request",
+    status: "pending",
+    title: "Allow it",
+    expires_at: "2099-01-01T00:00:00Z",
+  };
+  /** A conversation whose turn showed a card, and whose answer is in history. */
+  async function withCard() {
+    let stored: unknown[] = [];
+    const view = setup({
+      "chat.history": (params) => ({ messages: (params as { sessionKey: string }).sessionKey === ROOM_1.sessionKey ? stored : [] }),
+      "chat.send": (_params, emit) => {
+        const event = (type: string, payload?: unknown) => emit("agent", { type, sessionKey: ROOM_1.sessionKey, runId: "r1", payload });
+        event("run.started");
+        event("tool.result", { id: "t1", ui_action });
+        stored = [
+          { role: "user", content: "set up" },
+          { role: "assistant", content: "See the card" },
+        ];
+        event("run.completed", { content: "See the card" });
+        return { runId: "r1" };
+      },
+    });
+    await waitFor(() => expect(view.result.current.historyStatus).toBe("success"));
+    act(() => view.result.current.send("set up"));
+    const rows = () => view.result.current.messages.map((m) => (m.setupCard ? "card" : m.text));
+    await waitFor(() => expect(rows()).toEqual(["set up", "card", "See the card"]));
+    return { ...view, rows };
+  }
+
+  it("come back in place after another conversation or workspace was open", async () => {
+    const { rerender, switchTo, remount, rows } = await withCard();
+    rerender(ROOM_2);
+    await waitFor(() => expect(rows()).toEqual([]));
+    rerender(ROOM_1);
+    await waitFor(() => expect(rows()).toEqual(["set up", "card", "See the card"]));
+
+    switchTo(ACC_B_WORKSPACE);
+    remount(ROOM_1);
+    await waitFor(() => expect(rows()).toEqual(["set up", "See the card"]));
+    switchTo(ACC_A);
+    remount(ROOM_1);
+    await waitFor(() => expect(rows()).toEqual(["set up", "card", "See the card"]));
+  });
+
+  it("are never shown to another person, and go when their account signs out", async () => {
+    const { switchTo, remount, rows } = await withCard();
+    switchTo(ACC_OTHER_USER);
+    remount(ROOM_1);
+    await waitFor(() => expect(rows()).toEqual(["set up", "See the card"]));
+    await act(async () => void (await announceSignOut(ACC_A)));
+    switchTo(ACC_A);
+    remount(ROOM_1);
+    await waitFor(() => expect(rows()).toEqual(["set up", "See the card"]));
+  });
+});
