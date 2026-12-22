@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { catalogSamples } from "../../screens/widgets/demo-samples";
-import { excerpt, findHits, findQuery, rangesIn } from "./find-text";
+import { excerpt, findHits, findQuery, nthAt, rangesIn } from "./find-text";
 import { MessageItem } from "./message-item";
 import type { ChatMessage, WidgetData } from "./types";
 
@@ -52,6 +52,15 @@ describe("the text find looks in", () => {
     expect(onScreen(el, "duc")).toEqual(["Đức"]);
     // The query's marks are forgiven too, and so is space around and inside it.
     expect(inData(m, "  Báo   giá ")).toBe(2);
+  });
+
+  it("goes on from a spot at the match there, else the nearest before it, else the first", () => {
+    const m = msg("ab ab xx ab");
+    const at = (spot: number) => nthAt(m, findQuery("ab"), spot);
+    expect(at(3)).toBe(1);
+    expect(at(6)).toBe(1);
+    expect(at(9)).toBe(2);
+    expect(nthAt(m, findQuery("xx"), 0)).toBe(0);
   });
 
   it("marks letters written as a base and combining marks", () => {
