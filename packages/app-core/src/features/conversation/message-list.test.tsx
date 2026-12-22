@@ -134,12 +134,12 @@ describe("delivery states", () => {
       author: { kind: "me", name: "Duy" },
       text: "báo giá",
       delivery: "failed",
-      failure: { retryable: false, clientReason: "new-conversation-unavailable" },
+      failure: { retryable: false, clientReason: "not-on-web" },
     };
     render(list([refused], {}, { locale: "vi" }));
     const alert = screen.getByRole("alert");
-    expect(alert.textContent).toContain("Không được chấp nhận: Dewee Chat trên web chưa hỗ trợ bắt đầu cuộc trò chuyện mới.");
-    expect(alert.textContent).not.toMatch(/Starting a new conversation/);
+    expect(alert.textContent).toContain("Không được chấp nhận: Tính năng này chưa có trong Dewee Chat trên web.");
+    expect(alert.textContent).not.toMatch(/not available/);
   });
 });
 

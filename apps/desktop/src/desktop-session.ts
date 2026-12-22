@@ -28,6 +28,10 @@ import {
   translate,
 } from "@dewee/core";
 import { createDesktopChat, type DesktopChat } from "./desktop-chat";
+import type { HostSourcesRequest, SourcesOp } from "./desktop-sources";
+
+/** The connected-source operations that only read. */
+const SOURCES_READS: ReadonlySet<SourcesOp> = new Set<SourcesOp>(["bindings", "events", "rows", "google_status", "sheets_pick_status"]);
 
 /** The host's relay code for a call that got no answer at all from the server. */
 const NO_ANSWER = "no_answer";
@@ -245,6 +249,12 @@ export interface ClientRelay {
    */
   /** `type`: the file's type as the WebView knows it (`File.type`); the host guesses one from the name when it is empty. */
   upload(request: { workspaceId: string; fileName: string; type?: string; bytes: Uint8Array }, options?: UploadOptions): Promise<unknown>;
+  /**
+   * One connected-source call (`desktop-sources.ts`). A read takes a signal and runs as
+   * `client_sources_read`; a step (connect, confirm, cancel, pick) takes none and runs as
+   * `client_sources_step`.
+   */
+  sources(request: HostSourcesRequest, options?: ReadOptions): Promise<unknown>;
 }
 
 export interface DesktopSession {
@@ -613,6 +623,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
+    sources: (request, options) =>
+      SOURCES_READS.has(request.op) ? read("client_sources_read", { request }, options?.signal) : relay("client_sources_step", { request }),
   };
   const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
   chat = conversation;

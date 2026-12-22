@@ -101,7 +101,7 @@ const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
-  "apps-business": ["connectors.google", "packages.install"],
+  "apps-business": ["sources.google"],
   "widget-refund": ["work.approvals", "work.refund_adapter"],
   "room-pins": ["chat.pins"],
   "room-widgets": ["chat.widgets"],
@@ -334,6 +334,44 @@ describe("resolving an id from a read", () => {
     const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
     const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
     for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("connected sources (apps-business)", () => {
+  /** The capability read exactly as the relay serializes the `sources` group. */
+  const server = (sources: unknown) => parseCapabilityRead({ contract_version: "2026-12-02", features: { sources } }) ?? {};
+
+  it("is live only when the group and its google child are on", () => {
+    expect(resolveFeature("apps-business", server({ state: "on", children: { google: { state: "on" } } }))).toEqual({
+      availability: "live",
+    });
+  });
+
+  it("follows the group when the server turned it off, lacks the scope or predates it", () => {
+    expect(resolveFeature("apps-business", server({ state: "off", reason: "client_unavailable" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("apps-business", server({ state: "scope_required", reason: "scope_required" }))).toEqual({
+      availability: "gated",
+      reason: "scope-required",
+    });
+    expect(resolveFeature("apps-business", server({ state: "unsupported", reason: "unsupported" }))).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+    expect(resolveFeature("apps-business", parseCapabilityRead({ contract_version: "2026-12-02", features: {} }) ?? {})).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+  });
+
+  it("stays gated when the group is on but its google child is off or missing", () => {
+    expect(resolveFeature("apps-business", server({ state: "on", children: { google: { state: "off" } } }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("apps-business", server({ state: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
   });
 });
 

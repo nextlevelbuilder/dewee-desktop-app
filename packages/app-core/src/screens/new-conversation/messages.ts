@@ -1,0 +1,38 @@
+import { defineMessages } from "@dewee/core";
+
+export const newConversationMessages = defineMessages({
+  en: {
+    title: "New conversation",
+    close: "Close",
+    agent: "Agent",
+    agentsLoading: "Loading agents…",
+    agentsError: "Couldn't load your agents.",
+    noAgents: "No agent is available to chat with in this workspace yet.",
+    message: "Message",
+    messagePlaceholder: "What can the agent help with?",
+    hint: "The conversation starts when you send your first message.",
+    start: "Send",
+    starting: "Sending…",
+    cancel: "Cancel",
+    refused: "The conversation didn't start: {reason}",
+    unknown: "Dewee couldn't confirm the conversation started. Check Conversations before sending again.",
+    openList: "Open Conversations",
+  },
+  vi: {
+    title: "Cuộc trò chuyện mới",
+    close: "Đóng",
+    agent: "Agent",
+    agentsLoading: "Đang tải agent…",
+    agentsError: "Không tải được danh sách agent.",
+    noAgents: "Workspace này chưa có agent nào để trò chuyện.",
+    message: "Tin nhắn",
+    messagePlaceholder: "Agent có thể giúp gì cho bạn?",
+    hint: "Cuộc trò chuyện bắt đầu khi bạn gửi tin nhắn đầu tiên.",
+    start: "Gửi",
+    starting: "Đang gửi…",
+    cancel: "Hủy",
+    refused: "Cuộc trò chuyện chưa bắt đầu: {reason}",
+    unknown: "Dewee chưa xác nhận được cuộc trò chuyện đã bắt đầu. Hãy xem mục Cuộc trò chuyện trước khi gửi lại.",
+    openList: "Mở Cuộc trò chuyện",
+  },
+});

@@ -2,6 +2,7 @@ import { formatDate, type GateReason } from "@dewee/core";
 import { mascotUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate } from "react-router";
+import { SourceTodayCard } from "../../features/sources/today-card";
 import { startDemo } from "../../features/start/demo-registry";
 import { SampleBadge } from "../../features/start/page-header";
 import { useSignInSession } from "../../features/start/sign-in-adapter";
@@ -148,6 +149,8 @@ export default function HomeScreen() {
             }
           />
         )}
+        {/* The connected calendar does not depend on the summary: it shows whenever the person has one. */}
+        {!demo && <SourceTodayCard />}
       </div>
     </main>
   );

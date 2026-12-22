@@ -495,7 +495,7 @@ label.cv-off {
   margin: 0;
 }
 /*
- * The files a person's message carried: display only (no open action). A long name ends in an
+ * The files a person's message carried: chips, or thumbnails for images this device holds. A long name ends in an
  * ellipsis inside the chip, and the chip never grows past the message.
  */
 .cv-msg-files {
@@ -530,6 +530,46 @@ label.cv-off {
 }
 .cv-msg-file-size {
   flex: none;
+}
+/* An image this device sent and still holds: a thumbnail that opens a larger preview. */
+.cv-msg-thumb-item {
+  display: inline-flex;
+}
+.cv-msg-thumb {
+  display: block;
+  width: 120px;
+  height: 90px;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--paper-2);
+  cursor: zoom-in;
+}
+.cv-msg-thumb:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: 2px;
+}
+.cv-msg-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cv-msg-thumb[aria-busy="true"] img {
+  visibility: hidden;
+}
+.cv-preview-head {
+  gap: 8px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+.cv-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 56vh;
+  margin: 0 auto;
+  object-fit: contain;
 }
 /* Files a history turn holds that this app cannot preview yet: a named card, not an image. */
 .cv-shared {
