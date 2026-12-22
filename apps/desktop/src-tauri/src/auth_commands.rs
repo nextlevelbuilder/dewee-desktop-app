@@ -23,7 +23,8 @@ use crate::auth::search::WorkspaceSearchRequest;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
     AuthError, AuthFailure, ChatFileOpenRequest, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
+    ConnectorRequest, HistoryRequest, Host, InstalledRequest, InteractionRequest,
+    InteractionResolveRequest, InteractionsRequest, KnowledgeDocumentRequest,
     KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
     RunStatusRequest, RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionView,
     SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
@@ -743,6 +744,41 @@ pub async fn client_run_timeline(
         .relay()?
         .run_timeline(&request, request_id.as_deref())
         .await
+}
+
+/// One page of pending interaction cases of one kind (`approval` or `consultation`).
+#[tauri::command]
+pub async fn client_interactions(
+    session: State<'_, Session>,
+    request: InteractionsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .interactions(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_interaction(
+    session: State<'_, Session>,
+    request: InteractionRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .interaction(&request, request_id.as_deref())
+        .await
+}
+
+/// Decide one interaction case: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_interaction_resolve(
+    session: State<'_, Session>,
+    request: InteractionResolveRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.interaction_resolve(&request).await
 }
 
 #[tauri::command]
