@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, type Locale, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
@@ -438,7 +438,8 @@ describe("the macOS permission steps", () => {
     );
     mount(<ComputerUseSection />, { host });
     await screen.findByText("Both permissions are allowed.");
-    expect(host.retry).toHaveBeenCalledTimes(1);
+    // The text can be found before React has run the effect that starts the broker.
+    await waitFor(() => expect(host.retry).toHaveBeenCalledTimes(1));
   });
 
   it("shows a recovery line when the request fails", async () => {
