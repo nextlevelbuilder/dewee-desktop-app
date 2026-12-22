@@ -255,16 +255,22 @@ export default function InboxScreen() {
     setPickedCase(null);
     noteCase();
   };
-  // Only on arrival, and only a request still in this session's list: one decided meanwhile
-  // stays closed, and nothing opens by itself later.
+  // Only on arrival, only a request in this session's list, and only while this entry still names
+  // it: once the person moved to another tab or a review, a late list opens nothing over it. A
+  // cached list may still hold a request decided meanwhile; its own read then says so.
   const arrivedCase = useRef(openCaseId(location.state));
   useEffect(() => {
     const id = arrivedCase.current;
-    if (id === undefined || !signedIn || !cases.isSuccess) return;
+    if (id === undefined) return;
+    if (openCaseId(location.state) !== id) {
+      arrivedCase.current = undefined;
+      return;
+    }
+    if (!signedIn || !cases.isSuccess) return;
     arrivedCase.current = undefined;
     const kase = owned ? actionableCases.find((c) => c.id === id) : undefined;
     if (kase) setPickedCase({ scope, kase });
-  }, [signedIn, owned, scope, cases.isSuccess, actionableCases]);
+  }, [signedIn, owned, scope, location.state, cases.isSuccess, actionableCases]);
   const openReview = (id: string) => {
     // Clicking again while that review waits adds no history entry, so one Back leaves it;
     // after the wait ran out, it tries again.

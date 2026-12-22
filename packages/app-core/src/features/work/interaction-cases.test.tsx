@@ -611,6 +611,51 @@ describe("the trace behind a case", () => {
     expect(back.router.state.location.state).not.toHaveProperty("openCase");
   });
 
+  it("opens nothing over what the person moved on to while the list was still being read", async () => {
+    const state = { ...reviewLinkState(scopeOf({ user: WORK_TEST_USER, workspace: WORK_TEST_WORKSPACE })), openCase: CASE_A };
+    const approval = {
+      id: "apv-1",
+      commandSummary: "Send restock quote",
+      command: "python send_quote.py",
+      approveAllowed: true,
+      agentId: "agent-1",
+      riskClass: "external_send",
+      status: "pending",
+      createdAt: Date.now() - 60_000,
+      expiresAt: Date.now() + 3_600_000,
+    };
+    const arrive = () => {
+      let answer = () => {};
+      const late = new Promise((resolve) => {
+        answer = () => resolve({ cases: [kase(CASE_A, { traceId: TRACE })], more: false });
+      });
+      const view = renderScreen(InboxScreen, {
+        path: "/inbox",
+        state,
+        capabilities: WITH_AUDIT,
+        handlers: traced({ "interaction.list": () => late, "exec.approval.list": () => ({ pending: [approval] }) }),
+      });
+      return { view, answer: () => act(async () => answer()) };
+    };
+
+    const tab = arrive();
+    fireEvent.click(await screen.findByRole("tab", { name: /^Waiting/ }));
+    await tab.answer();
+    // Back on Needs me the late list shows, so it did arrive.
+    fireEvent.click(screen.getByRole("tab", { name: /^Needs me/ }));
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    tab.view.unmount();
+
+    const review = arrive();
+    fireEvent.click(await screen.findByRole("button", { name: /^Review/ }));
+    await screen.findByRole("dialog", { name: "Dewee approval" });
+    await review.answer();
+    await screen.findByText("Send the March invoice to Acme");
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(screen.getByRole("dialog", { name: "Dewee approval" })).toBeTruthy();
+  });
+
   it("opens nothing on arrival for another session, or once the request left the list", async () => {
     const other = renderScreen(InboxScreen, {
       path: "/inbox",
