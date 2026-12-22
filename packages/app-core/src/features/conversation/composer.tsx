@@ -2,6 +2,7 @@ import type { MediaRef } from "@dewee/core";
 import { formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { carriesFiles } from "../../shell/file-drop-guard";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { formatBytes } from "../start/build-info";
@@ -205,12 +206,6 @@ function announcements(
   }
   return { lines, reached };
 }
-
-/**
- * True while an input method (Vietnamese Telex or VNI) is still building a word. WebKit ends
- * the word before the key that ended it arrives, and marks that key only with code 229.
- */
-const isComposingKey = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229;
 
 /**
  * Message composer. Enter sends, Shift+Enter adds a line, and IME composition (Vietnamese
@@ -450,7 +445,7 @@ export function Composer({
                 files.add(pasted);
               }}
               onKeyDown={(e) => {
-                if (isComposingKey(e)) return;
+                if (isComposingKey(e.nativeEvent)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   submit();

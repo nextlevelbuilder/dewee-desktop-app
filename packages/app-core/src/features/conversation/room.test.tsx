@@ -133,6 +133,16 @@ describe("demo room", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
   });
 
+  it("does not send with the Enter that confirms a composition in WebKit", async () => {
+    setup();
+    await flush(50);
+    const box = (await screen.findByRole("textbox", { name: "Message" })) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "xin chào" } });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    expect(box.value).toBe("xin chào");
+    expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
+  });
+
   it("keeps Shift+Enter as a new line and does not send", async () => {
     setup();
     await flush(50);

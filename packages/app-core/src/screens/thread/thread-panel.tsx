@@ -5,6 +5,7 @@ import { MessageItem } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
 import type { ChatMessage } from "../../features/conversation/types";
 import { useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { useSession } from "../../shell/session";
 import { threadMessages } from "./messages";
 
@@ -96,7 +97,7 @@ export function ThreadPanel({
                 placeholder={t("replyLabel")}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && !e.shiftKey && !isComposingKey(e.nativeEvent)) {
                     e.preventDefault();
                     submit();
                   }
