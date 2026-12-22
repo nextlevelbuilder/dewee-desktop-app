@@ -586,6 +586,67 @@ describe("find in a long conversation", () => {
     expect(topOf(before.n)).toBeCloseTo(before.top);
   });
 
+  it("announces the words around the match itself, not the message's first one", () => {
+    const text = `Báo giá cũ ${"word ".repeat(30)}báo giá mới`;
+    render(page(messages.map((m) => (m.id === "m500" ? { ...m, text } : m))));
+    open();
+    type("bao gia");
+    key("Enter");
+    expect(said()).toMatch(/^Match 3 of 4\. Mai: ….*báo giá mới$/);
+    key("Enter");
+    expect(said()).toMatch(/^Match 2 of 4\. Mai: Báo giá cũ .*…$/);
+  });
+
+  it("stays at the match the reader stepped to while its query grows, shrinks or changes", () => {
+    const text = `Báo cáo, báo giá một, báo giá hai, ${"word ".repeat(30)}báo giá ba`;
+    render(page(messages.map((m) => (m.id === "m500" ? { ...m, text } : m))));
+    open();
+    type("bao gia");
+    for (let i = 0; i < 3; i++) key("Enter");
+    expect(at()).toBe("m500");
+    expect(said()).toMatch(/^Match 2 of 5\./);
+    type("bao gia m");
+    expect(said()).toMatch(/^Match 1 of 1\./);
+    type("bao");
+    expect(said()).toMatch(/^Match 3 of 6\./);
+    // Nothing at that match any more: the nearest before it in the message, or else after it.
+    type("bao c");
+    expect(said()).toMatch(/^Match 1 of 1\./);
+    type("bao gia h");
+    expect(said()).toMatch(/^Match 1 of 1\./);
+    expect(at()).toBe("m500");
+    type("bao gia");
+    expect(said()).toMatch(/^Match 2 of 5\./);
+  });
+
+  const jump = () => screen.queryByRole("button", { name: /Jump to latest/ });
+
+  it("offers the way to the latest message after a failed search only if it was offered before", () => {
+    render(page());
+    scrollTo(20_000);
+    expect(jump()).toBeNull();
+    open();
+    type("bao");
+    expect(jump()).not.toBeNull();
+    type("bao z");
+    expect(jump()).toBeNull();
+    // A match they stepped to is a place away from the end, and offers it again there.
+    type("bao");
+    key("Enter");
+    type("bao z");
+    expect(jump()).not.toBeNull();
+  });
+
+  it("still offers it after a failed search when a message arrived meanwhile", () => {
+    const { rerender } = render(page());
+    scrollTo(20_000);
+    open();
+    type("bao");
+    rerender(page([...messages, msg(1001)]));
+    type("bao z");
+    expect(jump()).not.toBeNull();
+  });
+
   it("stays at its match while messages arrive before and after it", () => {
     const { rerender } = render(page());
     open();

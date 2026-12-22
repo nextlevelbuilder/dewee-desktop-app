@@ -13,7 +13,7 @@ import {
 } from "react";
 import { useT } from "../../runtime";
 import { findMessages } from "./find-messages";
-import { excerpt, findHits, findQuery, rangesIn } from "./find-text";
+import { excerpt, findHits, findQuery, nthAt, rangesIn, startOf } from "./find-text";
 import { convMessages } from "./messages";
 import type { ChatMessage } from "./types";
 import type { ReadingPlace } from "./use-message-window";
@@ -65,11 +65,17 @@ interface At {
   nth: number;
 }
 
+/** A place in the log, and whether find had taken the reader away from its end to get there. */
+interface LogPlace extends ReadingPlace {
+  away: boolean;
+}
+
 /** Where searches start from, and where one that finds nothing brings the reader back to. */
 interface Start {
-  place: ReadingPlace;
-  /** The match they went to there, if any. */
+  place: LogPlace;
+  /** The message of the match they went to there, if any, and where in its text that match starts. */
   id?: string;
+  spot?: number;
 }
 
 /** The log was not scrolled between the two: its first message in view is where it was. */
@@ -124,9 +130,9 @@ export function useFindInLog({
   mounted: readonly number[] | null;
   /** Earlier messages are not loaded yet. */
   hasOlder: boolean;
-  reading(): ReadingPlace;
+  reading(): LogPlace;
   reveal(id: string, spotIn: (row: HTMLElement) => DOMRect | null): void;
-  goBack(place: ReadingPlace): void;
+  goBack(place: LogPlace): void;
 }): { bar: ReactNode; current?: string } {
   const find = useContext(FindContext);
   const open = !!find?.open;
@@ -141,13 +147,13 @@ export function useFindInLog({
   const nth = at && hit ? Math.min(at.nth, hit.count - 1) : 0;
   const current = hit?.id;
 
-  const goTo = (next: At | null, wanted: string) => {
+  const goTo = (next: At, wanted: string) => {
     setAt(next);
-    if (next) reveal(next.id, (row) => spotOf(rangeAt(row, wanted, next.nth)));
+    reveal(next.id, (row) => spotOf(rangeAt(row, wanted, next.nth)));
   };
   const start = useRef<Start | null>(null);
   /** Where the last query typed left the log. */
-  const left = useRef<ReadingPlace | null>(null);
+  const left = useRef<LogPlace | null>(null);
   /** The place of a match, or of the last message in view. */
   const indexAt = ({ id, place }: Start) => {
     const index = messages.findIndex((m) => m.id === (id ?? place.rows.at(-1)?.key));
@@ -164,8 +170,16 @@ export function useFindInLog({
     if (!start.current || !left.current || !samePlace(now, left.current)) start.current = { place: now };
     const here = indexAt(start.current);
     const nearest = found.findLast((h) => h.index <= here) ?? found[0];
-    goTo(nearest ? { id: nearest.id, nth: nearest.index <= here ? nearest.count - 1 : 0 } : null, wanted);
-    if (!nearest) goBack(start.current.place);
+    if (nearest) {
+      const { id, spot } = start.current;
+      const m = messages[nearest.index];
+      // In the message they stepped to, go on from that match, not from the message's last one.
+      const nth = m && nearest.id === id && spot !== undefined ? nthAt(m, wanted, spot) : nearest.index <= here ? nearest.count - 1 : 0;
+      goTo({ id: nearest.id, nth }, wanted);
+    } else {
+      setAt(null);
+      goBack(start.current.place);
+    }
     left.current = reading();
   };
   const step = (by: 1 | -1) => {
@@ -180,10 +194,12 @@ export function useFindInLog({
     }
     const to = hits.findLast((h) => h.before <= n);
     if (!to) return;
-    goTo({ id: to.id, nth: n - to.before }, query);
+    const next = { id: to.id, nth: n - to.before };
+    goTo(next, query);
     // They chose to go there, so that is their place now.
     left.current = reading();
-    start.current = { id: to.id, place: left.current };
+    const m = messages[to.index];
+    start.current = { id: to.id, spot: m && startOf(m, query, next.nth), place: left.current };
   };
   const close = () => {
     find?.setOpen(false);

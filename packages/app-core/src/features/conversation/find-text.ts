@@ -93,6 +93,16 @@ export function findHits(messages: readonly ChatMessage[], query: string): Hit[]
   return hits;
 }
 
+/** Where in its message's text the `nth` match of the query (`findQuery`) starts. */
+export const startOf = (m: ChatMessage, query: string, nth: number): number | undefined => starts(textOf(m), query)[nth];
+
+/** Which match of the query starts at `spot`, or else the nearest before it, or else the first. */
+export const nthAt = (m: ChatMessage, query: string, spot: number): number =>
+  Math.max(
+    0,
+    starts(textOf(m), query).findLastIndex((at) => at <= spot),
+  );
+
 /** The words around a message's `nth` match of the query (`findQuery`), as written; empty without one. */
 export function excerpt(m: ChatMessage, query: string, nth: number, radius = 40): string {
   let left = nth;
