@@ -64,7 +64,10 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],
-  "apps-business": ["connectors.google", "packages.install"],
+  // The calendar, stock and orders apps are first-party screens over the connected-source reads,
+  // not installed packages. The server reports them as the `sources` group's `google` child,
+  // which every member of the workspace holds (the connectors group needs integrations.manage).
+  "apps-business": ["sources.google"],
   "widget-refund": ["work.approvals", "work.refund_adapter"],
   "room-pins": ["chat.pins"],
   "room-widgets": ["chat.widgets"],
@@ -197,7 +200,16 @@ function required(id: FeatureId): readonly string[] {
 export function resolveFeature(id: FeatureId, features: ServerFeatures): { availability: "live" | "gated"; reason?: GateReason } {
   const needs = required(id);
   if (!needs.length) return { availability: "gated", reason: "unsupported" };
-  const states = needs.map((name) => (Object.hasOwn(features, name) ? features[name] : "unsupported"));
+  // A child the server leaves out under a group that is not on takes the group's own state: a
+  // group turned off or lacking a scope reports no children, and that is not "unsupported".
+  const stateOfEntry = (name: string): ServerCapabilityState => {
+    const own = features[name];
+    if (own !== undefined) return own;
+    const dot = name.indexOf(".");
+    const group = dot > 0 ? features[name.slice(0, dot)] : undefined;
+    return group !== undefined && group !== "on" ? group : "unsupported";
+  };
+  const states = needs.map(stateOfEntry);
   const worst = ORDER.find((state) => states.includes(state));
   return worst ? { availability: "gated", reason: REASON[worst] } : { availability: "live" };
 }

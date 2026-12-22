@@ -33,6 +33,8 @@ import {
   installedKindOf,
   interactionCaseIdOf,
   interactionResolveOf,
+  isSessionKey,
+  isSourcesMethod,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
@@ -80,6 +82,7 @@ import {
   SESSIONS_PAGE,
   servedFileType,
   sessionKeySegment,
+  sourcesCall,
   type Transport,
   takeFrame,
   traceIdOf,
@@ -111,17 +114,6 @@ const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 
 const invalid = (message: string) => new ClientError("incomplete-request", { code: "INVALID_REQUEST", message });
-
-/**
- * The client relay cannot start an empty conversation yet (an upstream request):
- * a send needs an existing conversation of this member.
- */
-const newConversationUnavailable = () =>
-  new ClientError("new-conversation-unavailable", {
-    code: "METHOD_NOT_FOUND",
-    message: "Starting a new conversation isn't available in Dewee Chat on the web yet.",
-    details: { relayCode: "new_conversation_unavailable" },
-  });
 
 interface Params {
   agentId?: string;
@@ -502,6 +494,13 @@ export class BffTransport implements Transport {
         return (await this.client.json("POST", `${await this.workspacePath()}/chat/abort`, body)) as T;
       }
       default:
+        if (isSourcesMethod(method)) {
+          // The shared rules build the relay path from checked parts; the BFF checks them again.
+          const call = sourcesCall(method, raw);
+          if (call.method === "GET")
+            return (await this.client.json("GET", `${await this.workspacePath(fresh)}/${call.path}`, undefined, signal)) as T;
+          return (await this.client.json(call.method, `${await this.workspacePath()}/${call.path}`, call.body)) as T;
+        }
         throw new ClientError("not-on-web", { code: "METHOD_NOT_FOUND", message: "This is not available in Dewee Chat on the web yet." });
     }
   }
@@ -570,11 +569,12 @@ export class BffTransport implements Transport {
   /**
    * Sends a message and streams the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that.
+   * Without `sessionKey` the turn starts a new conversation: the server makes its key and
+   * names it in `chat.started`, and the answer carries it.
    */
-  private async send(p: Params): Promise<{ runId?: string }> {
+  private async send(p: Params): Promise<{ runId?: string; sessionKey?: string }> {
     if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
     if (p.media === null) throw invalid("The attached files are not valid.");
-    if (!p.sessionKey) throw newConversationUnavailable();
     const path = `${await this.workspacePath()}/chat/stream`;
     const controller = new AbortController();
     this.streams.add(controller);
@@ -583,7 +583,12 @@ export class BffTransport implements Transport {
       res = await this.client.call(
         "POST",
         path,
-        { agent_key: p.agentId, session_key: p.sessionKey, message: p.message, ...(p.media ? { media: mediaWire(p.media) } : {}) },
+        {
+          agent_key: p.agentId,
+          ...(p.sessionKey ? { session_key: p.sessionKey } : {}),
+          message: p.message,
+          ...(p.media ? { media: mediaWire(p.media) } : {}),
+        },
         controller.signal,
       );
     } catch (error) {
@@ -595,7 +600,8 @@ export class BffTransport implements Transport {
       throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
     }
     const frames = readFrames(res.body);
-    const ctx: RelayTurn = { agentId: p.agentId, sessionKey: p.sessionKey };
+    // Without a key the turn starts a new conversation; its key is learnt from `chat.started`.
+    const ctx: RelayTurn = { agentId: p.agentId, sessionKey: p.sessionKey ?? "" };
     // An aborted stream delivers nothing more, even frames already read: the page that
     // stopped it (signed out, or its account ended) must not show them.
     const pump = async (first?: RelayFrame) => {
@@ -633,8 +639,17 @@ export class BffTransport implements Transport {
       this.streams.delete(controller);
       throw new RpcError(chatErrorShape(first.value.data));
     }
+    // The first frame (`chat.started`) is applied synchronously here, so `ctx` already holds its keys.
     void pump(first.value);
-    return { runId: ctx.runId };
+    // A key the server made goes into a link: one outside the key rule leaves the turn's
+    // outcome unknown rather than naming a conversation this app cannot open.
+    if (!p.sessionKey && ctx.sessionKey && !isSessionKey(ctx.sessionKey)) {
+      throw new ClientError("unexpected-answer", {
+        code: "UNAVAILABLE",
+        message: "The server named the new conversation in an unexpected way.",
+      });
+    }
+    return { runId: ctx.runId, ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}) };
   }
 
   /** Emits one frame; true when it ended the run. */

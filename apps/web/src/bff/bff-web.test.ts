@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -554,7 +554,7 @@ describe("a page whose account another tab replaced", () => {
     expect(parts.adapter.stopped()).toBeNull();
 
     refusing = false;
-    await expect(parts.parts.transport.request("chat.send", SEND)).resolves.toEqual({ runId: "r1" });
+    await expect(parts.parts.transport.request("chat.send", SEND)).resolves.toEqual({ runId: "r1", sessionKey: "k" });
     expect(sends(bff.calls).at(-1)?.headers.get("x-dewee-csrf")).toBe(renewed);
   });
 
@@ -587,6 +587,33 @@ describe("transport", () => {
     });
     const sessions = (await t.request("sessions.list")) as { sessions: { key: string; agentId: string; title: string }[] };
     expect(sessions.sessions[0]).toMatchObject({ key: "agent:super-agent:app:direct:u_1-1", agentId: "super-agent", title: "Plan" });
+  });
+
+  it("reaches the connected-source routes under the workspace, with checked parts only", async () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const { parts, bff } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () => Response.json({ features: { chat: { state: "on" } } }),
+      [`GET /bff/api/workspaces/ws_1/sources/rows?binding=${ID}&limit=10`]: () => Response.json({ snapshot_at: "t", rows: [] }),
+      "POST /bff/api/workspaces/ws_1/connectors/google/connect": () =>
+        Response.json({ authorization_url: "https://accounts.google.com/x" }),
+      "DELETE /bff/api/workspaces/ws_1/connectors/google": () => Response.json({ disconnected: true }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("sources.rows.read", { bindingId: ID, limit: 10 })).toEqual({ snapshot_at: "t", rows: [] });
+    expect(await t.request("connectors.google.connect", { products: ["calendar"] })).toEqual({
+      authorization_url: "https://accounts.google.com/x",
+    });
+    const step = bff.calls.find((c) => c.path === "/bff/api/workspaces/ws_1/connectors/google/connect");
+    expect(step?.body).toEqual({ products: ["calendar"] });
+    // The person's own disconnect is a DELETE with the CSRF token and no body.
+    expect(await t.request("connectors.google.disconnect", {})).toEqual({ disconnected: true });
+    const gone = bff.calls.find((c) => c.method === "DELETE");
+    expect(gone).toMatchObject({ path: "/bff/api/workspaces/ws_1/connectors/google" });
+    expect(gone?.headers.get("x-dewee-csrf")).toBe(CSRF);
+    expect(gone?.body).toBeUndefined();
+    const before = bff.calls.length;
+    await expect(t.request("sources.rows.read", { bindingId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
   });
 
   it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
@@ -669,7 +696,7 @@ describe("transport", () => {
     const events: { type: string; payload?: unknown; runId?: string }[] = [];
     parts.parts.transport.subscribe("agent", (e) => events.push(e as (typeof events)[number]));
     const sent = await parts.parts.transport.request("chat.send", { agentId: "super-agent", sessionKey: "k", message: "Hi", stream: true });
-    expect(sent).toEqual({ runId: "r1" });
+    expect(sent).toEqual({ runId: "r1", sessionKey: "k" });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe("run.completed"));
     expect(events.map((e) => e.type)).toEqual(["run.started", "chunk", "chunk", "run.completed"]);
     expect(events.every((e) => e.runId === "r1")).toBe(true);
@@ -719,6 +746,32 @@ describe("transport", () => {
     expect(toRpcError(429, null, "0").retryAfterMs).toBe(1_000);
     expect(toRpcError(429, null, "30").retryAfterMs).toBe(30_000);
     expect(toRpcError(429, { error: { code: "rate_limited", retry_after_seconds: 999_999 } }).retryAfterMs).toBe(300_000);
+  });
+
+  it("reads each connected-source refusal of the relay into the problem the screens show", () => {
+    const problem = (status: number, code: string, extra: Record<string, unknown> = {}) =>
+      sourceProblem(toRpcError(status, { error: { code, message: "server text", ...extra } }));
+    expect(problem(409, "source_not_connected", { details: { reason: "reconnect_required", owner_can_reconnect: true } })).toEqual({
+      kind: "not-connected",
+      reason: "reconnect_required",
+      ownerCanReconnect: true,
+    });
+    // An unknown reason is dropped, and a missing flag means this person cannot reconnect it.
+    expect(problem(409, "source_not_connected", { details: { reason: "Ask Bob" } })).toEqual({
+      kind: "not-connected",
+      reason: "not_connected",
+      ownerCanReconnect: false,
+    });
+    expect(problem(429, "source_rate_limited", { retry_after_seconds: 12 })).toEqual({ kind: "rate-limited", retryAfterSeconds: 12 });
+    expect(problem(422, "source_schema_mismatch").kind).toBe("schema");
+    expect(problem(502, "source_unavailable").kind).toBe("unavailable");
+    expect(problem(410, "google_confirmation_expired").kind).toBe("expired");
+    expect(problem(404, "google_no_pending_connection").kind).toBe("expired");
+    expect(problem(409, "google_client_not_configured").kind).toBe("not-set-up");
+    expect(problem(503, "google_picker_unavailable").kind).toBe("picker-unavailable");
+    expect(problem(403, "scope_required").kind).toBe("sign-in-again");
+    expect(problem(404, "not_found").kind).toBe("gone");
+    expect(problem(403, "forbidden").kind).toBe("forbidden");
   });
 
   it("reads a refused file type as final, passing on only a known reason code", () => {
@@ -1993,14 +2046,38 @@ describe("no open workspace", () => {
 });
 
 describe("new conversations", () => {
-  it("explains that starting a conversation is not available yet, without a request", async () => {
-    const { parts, bff } = await boot({});
-    const before = bff.calls.length;
-    const err = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
-    expect(classifyError(err).kind).toBe("unsupported");
-    expect((err as RpcError).details).toEqual({ relayCode: "new_conversation_unavailable" });
-    expect(clientReasonOf(err)).toBe("new-conversation-unavailable");
-    expect(bff.calls.length).toBe(before);
+  it("starts one with a send that names no conversation, and answers the key the server made", async () => {
+    const sse = [
+      'event: chat.started\ndata: {"run_id":"r1","session_key":"agent:super-agent:app:direct:u1-x","agent_key":"super-agent"}\n\n',
+      'event: message.completed\ndata: {"message":{"role":"assistant","content":"Hello"}}\n\n',
+    ].join("");
+    const { parts, bff } = await boot({
+      "POST /bff/api/workspaces/ws_1/chat/stream": () => new Response(sse, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const events: { type: string; sessionKey?: string }[] = [];
+    parts.parts.transport.subscribe("agent", (e) => events.push(e as (typeof events)[number]));
+    const sent = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi", stream: true });
+    expect(sent).toEqual({ runId: "r1", sessionKey: "agent:super-agent:app:direct:u1-x" });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe("run.completed"));
+    expect(events.every((e) => e.sessionKey === "agent:super-agent:app:direct:u1-x")).toBe(true);
+    // No key is sent: the server makes the conversation.
+    const call = bff.calls.find((c) => c.path.endsWith("/chat/stream"))!;
+    expect(call.body).toEqual({ agent_key: "super-agent", message: "Hi" });
+  });
+
+  it("leaves the outcome unknown when the server names the new conversation outside the key rule", async () => {
+    const { parts } = await boot({
+      "POST /bff/api/workspaces/ws_1/chat/stream": () =>
+        new Response('event: chat.started\ndata: {"run_id":"r1","session_key":"../other"}\n\n', {
+          headers: { "content-type": "text/event-stream" },
+        }),
+    });
+    const error = await parts.parts.transport.request("chat.send", { agentId: "super-agent", message: "Hi" }).catch((e: unknown) => e);
+    expect(clientReasonOf(error)).toBe("unexpected-answer");
+  });
+
+  it("keeps team rooms gated: a new conversation is not a room", async () => {
+    const { parts } = await boot({});
     expect(parts.parts.capabilities.get("rooms")).toBe("gated");
   });
 });

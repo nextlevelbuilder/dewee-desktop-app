@@ -281,6 +281,8 @@ pub fn run() {
             auth_commands::client_sessions,
             auth_commands::client_history,
             auth_commands::client_run_status,
+            auth_commands::client_sources_read,
+            auth_commands::client_sources_step,
             auth_commands::client_usage,
             auth_commands::client_usage_quota,
             auth_commands::client_usage_caps,

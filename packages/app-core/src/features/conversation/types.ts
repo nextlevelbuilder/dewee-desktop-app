@@ -78,6 +78,8 @@ export interface ChatMessage {
    * history does list is shown once (`sentFiles`). Memory only.
    */
   fileNames?: string[];
+  /** The upload reference of each of `fileNames`, by position, for a preview this device holds. Memory only. */
+  fileRefs?: string[];
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
   ownBefore?: number;
   /**

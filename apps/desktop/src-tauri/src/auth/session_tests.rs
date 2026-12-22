@@ -3916,6 +3916,7 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         retry_after_seconds: None,
         reason: None,
         conflict_case: None,
+        owner_can_reconnect: false,
     };
     for side_effect in [false, true] {
         assert_ne!(map_api_error(&answered, side_effect).details, marked);
@@ -3931,6 +3932,7 @@ fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
         retry_after_seconds: None,
         reason: reason.map(str::to_owned),
         conflict_case: None,
+        owner_can_reconnect: false,
     };
     let mapped = map_api_error(&refused(Some("content_mismatch")), true);
     assert_eq!(mapped.code, "INVALID_REQUEST");
@@ -5159,6 +5161,7 @@ fn a_case_conflicts_case_is_kept_only_for_that_code() {
         retry_after_seconds: None,
         reason: Some("already_resolved".into()),
         conflict_case: Some(Box::new(json!({ "id": FAKE_CASE, "state": "approved" }))),
+        owner_can_reconnect: false,
     };
     let mapped = map_api_error(&conflict("interaction_conflict"), true);
     assert_eq!(mapped.code, "FAILED_PRECONDITION");

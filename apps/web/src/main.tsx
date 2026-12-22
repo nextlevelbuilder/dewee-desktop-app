@@ -1,4 +1,12 @@
-import { App, createRouter, createSignedOutParts, guardFileDrops, type Runtime, SignInAdapterProvider } from "@dewee/app-core";
+import {
+  App,
+  createRouter,
+  createSignedOutParts,
+  type ExternalTab,
+  guardFileDrops,
+  type Runtime,
+  SignInAdapterProvider,
+} from "@dewee/app-core";
 import { createPreferences, detectLocale, type PreferenceStorage } from "@dewee/core";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -53,6 +61,33 @@ let pwa: Runtime["pwa"];
 // bundles contain no demo module.
 const demoBuild = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEMO === "1";
 
+/**
+ * An empty tab opened inside the person's click, for a link that arrives after a server answer
+ * (`Runtime.reserveExternal`). It opens without `noopener` so it can be sent on later, so the
+ * opener is cut by hand at once; the link it gets is always checked by the caller first.
+ */
+function reserveTab(): ExternalTab | null {
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) return null;
+  try {
+    tab.opener = null;
+  } catch {
+    // Some browsers do not let the opener be cleared; the tab is only ever sent to a checked link.
+  }
+  return {
+    go(url) {
+      if (tab.closed) {
+        window.open(url, "_blank", "noopener,noreferrer");
+        return;
+      }
+      tab.location.replace(url);
+    },
+    close() {
+      if (!tab.closed) tab.close();
+    },
+  };
+}
+
 /** Mounts the app once, with the parts the BFF probe settled on. */
 async function mount(bff: BffParts | null, appViewOrigin: string | null): Promise<void> {
   const parts = bff
@@ -66,6 +101,7 @@ async function mount(bff: BffParts | null, appViewOrigin: string | null): Promis
     ...parts,
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+    reserveExternal: reserveTab,
     // Agent file links open only through the BFF's file route; demo and signed-out builds keep them text.
     openAgentFile: bff ? createAgentFileOpener(parts.transport) : undefined,
     pwa,

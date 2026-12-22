@@ -506,6 +506,9 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
   is used for that session; one still being set up is not. With none open, a read fails as
   `no-workspace` and can be retried. A send or stop whose session changed while that list was
   read sends nothing and fails as `ACCOUNT_CHANGED`.
+- A `chat.send` without `sessionKey` starts a new conversation: the stream request omits
+  `session_key`, the server makes the conversation and names it in `chat.started`, and the send
+  resolves with that `sessionKey`. The web transport does the same.
 - History pages as on the web: the newest 200 entries, then older pages by log position
   (`before`) and everything since a kept position (`since`), through the same `client-relay`
   code. The conversation list pages 50 at a time by offset, up to offset 100,000 (the most the
@@ -531,5 +534,4 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
 
 - Every feature other than chat, agents and conversations stays gated, and their Gateway RPC
   requests answer `NOT_IMPLEMENTED`.
-- Starting a new conversation: the client relay needs an existing one.
 - Linux needs a running Secret Service (GNOME Keyring, KWallet); without it sign-in is refused.

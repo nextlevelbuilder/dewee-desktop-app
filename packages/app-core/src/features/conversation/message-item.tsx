@@ -40,7 +40,7 @@ export function AuthorAvatar({ author, small, name }: { author: Author; small?: 
 }
 
 /** Why the server refused a message, in the app's words: never the server's own. */
-const REFUSED_COPY = {
+export const REFUSED_COPY = {
   "signed-out": "refusedSignedOut",
   denied: "refusedDenied",
   "not-member": "refusedNotMember",

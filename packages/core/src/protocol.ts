@@ -105,6 +105,17 @@ export const CLIENT_METHODS = [
   "interaction.list",
   "interaction.get",
   "interaction.resolve",
+  // Connected sources (Google sign-in handoff and the source-agnostic typed reads): see `sources.ts`.
+  "sources.bindings.list",
+  "sources.events.list",
+  "sources.rows.read",
+  "connectors.google.status",
+  "connectors.google.connect",
+  "connectors.google.confirm",
+  "connectors.google.cancel",
+  "connectors.google.disconnect",
+  "connectors.google.sheets.pick",
+  "connectors.google.sheets.pick.status",
   // PROPOSAL (client method names): the Knowledge Base reads of the open workspace, both
   // served by the client relay. `knowledge.documents.list` takes `{filter?, cursor?}` (see
   // `knowledgeDocumentsQuery`), `knowledge.documents.get` takes `{documentId}`.

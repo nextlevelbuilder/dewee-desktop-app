@@ -3,8 +3,10 @@ import { DemoBadge, Skeleton, StateNotice } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { useLocale, useRuntime, useT } from "../../../runtime";
+import { useAvailability, useLocale, useRuntime, useT } from "../../../runtime";
 import { ReadRetry, useRetryInPlace } from "../../../shared/retry-action";
+import { isBusinessApp } from "../../sources/model";
+import { BusinessAppView } from "../../sources/source-views";
 import { detailHref } from "../dock";
 import { appsMessages } from "../messages";
 import { useAppsData } from "../use-apps-data";
@@ -56,7 +58,17 @@ export function MiniAppPanelBody({
   // Try again keeps the notice and its button in place while the retry runs.
   const dataShown = useRetryInPlace({ ...query, queryKey });
   const viewShown = useRetryInPlace({ ...view, queryKey: VIEW_KEY });
+  const business = useAvailability("apps-business");
 
+  // The official calendar, stock and orders apps read the workspace's connected sources
+  // directly once the server offers them; they need no packaged view.
+  if (business === "live" && isBusinessApp(appId)) {
+    return (
+      <div style={{ padding: 12 }}>
+        <BusinessAppView appId={appId} />
+      </div>
+    );
+  }
   if (!enabled) return <>{fallback}</>;
   const listed = query.data?.catalog.find((e) => e.id === appId);
   const entry = listed?.installed && listed.trust !== "mcp" ? listed : undefined;

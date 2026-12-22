@@ -214,6 +214,7 @@ mod tests {
                 retry_after_seconds: retry,
                 reason: None,
                 conflict_case: None,
+                owner_can_reconnect: false,
             },
             true,
         ))

@@ -53,6 +53,9 @@ pub enum ApiError {
         /// `interaction_conflict`, the body's `case` beside `error`), passed on for the app to
         /// rebuild from named fields; None for any other answer. Boxed to keep the error small.
         conflict_case: Option<Box<Value>>,
+        /// `details.owner_can_reconnect` of a connected source with no usable connection
+        /// (`source_not_connected`): whether this person may reconnect it themselves.
+        owner_can_reconnect: bool,
     },
     /// No answer arrived: the request failed before the server's status line (connect,
     /// TLS, a timeout before the status line, or a connection reset). A timeout while the
@@ -512,6 +515,23 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// A `DELETE` with no body, reading the JSON answer.
+    pub async fn delete_json(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        token: &Secret,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .delete(issuer.url(path))
+            .bearer_auth(token.expose())
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
     /// `post_json` with an `Idempotency-Key` header, for the one route that requires one (the
     /// connector reconnect). `key` is already checked by the caller.
     pub async fn post_json_keyed(
@@ -749,6 +769,7 @@ fn too_large() -> ApiError {
         retry_after_seconds: None,
         reason: None,
         conflict_case: None,
+        owner_can_reconnect: false,
     }
 }
 
@@ -845,11 +866,27 @@ const INTERACTION_FORBIDDEN_REASONS: [&str; 3] = [
     "forbidden",
 ];
 
+/// The relay code of a connected source with no usable connection.
+pub const SOURCE_NOT_CONNECTED: &str = "source_not_connected";
+
+/// The codes `source_not_connected` gives as `details.reason`. Keep in step with
+/// `NOT_CONNECTED_REASONS` in apps/web/src/bff/bff-client.ts.
+const NOT_CONNECTED_REASONS: [&str; 6] = [
+    "not_connected",
+    "reconnect_required",
+    "account_changed",
+    "client_changed",
+    "owner_authority_lost",
+    "scope_missing",
+];
+
 /// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
-/// why an approval or an interaction case no longer takes a decision, or why a case was
-/// refused), never the server's text.
+/// why an approval or an interaction case no longer takes a decision, why a case was refused, or
+/// why a source is not connected), never the server's text.
 fn known_reason(code: &str, reason: &str) -> bool {
-    if APPROVAL_CONFLICT_CODES.contains(&code) {
+    if code == SOURCE_NOT_CONNECTED {
+        NOT_CONNECTED_REASONS.contains(&reason)
+    } else if APPROVAL_CONFLICT_CODES.contains(&code) {
         APPROVAL_CONFLICT_REASONS.contains(&reason)
     } else if code == INTERACTION_CONFLICT {
         INTERACTION_CONFLICT_REASONS.contains(&reason)
@@ -893,6 +930,13 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
                 .and_then(Value::as_str)
                 .filter(|r| known_reason(&error.code, r))
                 .map(str::to_owned),
+            owner_can_reconnect: error.code == SOURCE_NOT_CONNECTED
+                && error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("owner_can_reconnect"))
+                    .and_then(Value::as_bool)
+                    == Some(true),
             code: error.code,
             message: error.message,
             retry_after_seconds: error.retry_after_seconds,
@@ -905,6 +949,7 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
             retry_after_seconds: None,
             reason: None,
             conflict_case: None,
+            owner_can_reconnect: false,
         },
     }
 }
@@ -1106,6 +1151,80 @@ connection: close
             other,
             ApiError::Status { status: 400, ref code, reason: None, .. } if code == "invalid_request"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_source_not_connected_keeps_its_reason_and_owner_flag_through_to_the_app() {
+        let refused = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"source_not_connected\",\"message\":\"x\",\"details\":{\"reason\":\"reconnect_required\",\"owner_can_reconnect\":true}}}",
+        )
+        .await;
+        assert!(matches!(
+            refused,
+            ApiError::Status { status: 409, ref code, reason: Some(ref r), owner_can_reconnect: true, .. }
+                if code == "source_not_connected" && r == "reconnect_required"
+        ));
+        let mapped = crate::auth::session::map_api_error(&refused, false);
+        assert_eq!(
+            mapped.details,
+            Some(serde_json::json!({
+                "relay_code": "source_not_connected",
+                "status": 409,
+                "reason": "reconnect_required",
+                "owner_can_reconnect": true
+            }))
+        );
+        // Free text as the reason is dropped, and a missing flag reads as "cannot reconnect".
+        let plain = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"source_not_connected\",\"details\":{\"reason\":\"Ask Bob\"}}}",
+        )
+        .await;
+        assert_eq!(
+            crate::auth::session::map_api_error(&plain, false).details,
+            Some(serde_json::json!({
+                "relay_code": "source_not_connected",
+                "status": 409,
+                "owner_can_reconnect": false
+            }))
+        );
+        // The flag means nothing on any other code.
+        let other = error_of(
+            b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"owner_can_reconnect\":true}}}",
+        )
+        .await;
+        assert!(matches!(
+            other,
+            ApiError::Status {
+                owner_can_reconnect: false,
+                ..
+            }
+        ));
+        // A rate-limited source read keeps the server's wait.
+        let busy = error_of(
+            b"HTTP/1.1 429 Too Many Requests
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"source_rate_limited\",\"retry_after_seconds\":12}}",
+        )
+        .await;
+        let mapped = crate::auth::session::map_api_error(&busy, false);
+        assert_eq!(
+            (mapped.code, mapped.retry_after_ms),
+            ("RATE_LIMITED", Some(12_000))
+        );
     }
 
     #[tokio::test]

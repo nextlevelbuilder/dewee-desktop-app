@@ -150,6 +150,19 @@ const MEDIA_REFUSAL_REASONS: ReadonlySet<string> = new Set([
   "text_encoding_unsupported",
 ]);
 
+/**
+ * Why a connected source has no usable connection (`source_not_connected`), as the relay names it.
+ * Keep in step with `NOT_CONNECTED_REASONS` in the desktop host (apps/desktop/src-tauri/src/auth/api.rs).
+ */
+const NOT_CONNECTED_REASONS: ReadonlySet<string> = new Set([
+  "not_connected",
+  "reconnect_required",
+  "account_changed",
+  "client_changed",
+  "owner_authority_lost",
+  "scope_missing",
+]);
+
 const boundedWait = (ms: number) => Math.min(Math.max(ms, MIN_RETRY_AFTER_MS), MAX_RETRY_AFTER_MS);
 
 /**
@@ -164,10 +177,15 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   // Only a known refusal code is passed on, never the server's text: why a file was refused, why
   // an approval or an interaction case no longer takes the decision as asked, or why a case was refused.
   const given = isRec(e.details) ? str(e.details.reason) : undefined;
-  const known = APPROVAL_CONFLICT_CODES.has(relayCode)
-    ? APPROVAL_CONFLICT_REASONS
-    : (interactionReasonsFor(relayCode) ?? MEDIA_REFUSAL_REASONS);
+  const notConnected = relayCode === "source_not_connected";
+  const known = notConnected
+    ? NOT_CONNECTED_REASONS
+    : APPROVAL_CONFLICT_CODES.has(relayCode)
+      ? APPROVAL_CONFLICT_REASONS
+      : (interactionReasonsFor(relayCode) ?? MEDIA_REFUSAL_REASONS);
   const reason = given !== undefined && known.has(given) ? given : undefined;
+  // A source with no usable connection also says whether this person can reconnect it.
+  const owner = notConnected && isRec(e.details) ? { owner_can_reconnect: e.details.owner_can_reconnect === true } : {};
   // A case conflict answers the case as it stands beside the error; it is passed on for the
   // screen, which rebuilds it from named fields (`interactionConflictCase`) like any other case.
   const conflictCase = relayCode === INTERACTION_CONFLICT && isRec(body) && isRec(body.case) ? body.case : undefined;
@@ -191,7 +209,12 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
     code,
     message,
     details: relayCode
-      ? { relayCode, ...(reason === undefined ? {} : { reason }), ...(conflictCase === undefined ? {} : { case: conflictCase }) }
+      ? {
+          relayCode,
+          ...(reason === undefined ? {} : { reason }),
+          ...owner,
+          ...(conflictCase === undefined ? {} : { case: conflictCase }),
+        }
       : undefined,
     retryAfterMs: retryAfter,
     // The relay never sends a retryable flag; only a switched-off feature is known not to recover by retrying.
@@ -361,15 +384,22 @@ export class BffClient {
    * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
-  async call(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal, options: CallOptions = {}): Promise<Response> {
+  async call(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+    options: CallOptions = {},
+  ): Promise<Response> {
     if (this.changed) throw accountChangedError();
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
     if (method === "POST") {
       headers["content-type"] = "application/json";
-      if (this.csrf) headers["x-dewee-csrf"] = this.csrf;
       if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
     }
+    // Every state change (a POST, or the one DELETE: the person's own Google disconnect) carries the CSRF token.
+    if (method !== "GET" && this.csrf) headers["x-dewee-csrf"] = this.csrf;
     let res: Response;
     try {
       res = await this.fetchFn(path, {
@@ -487,7 +517,7 @@ export class BffClient {
   }
 
   async json<T = unknown>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "DELETE",
     path: string,
     body?: unknown,
     signal?: AbortSignal,

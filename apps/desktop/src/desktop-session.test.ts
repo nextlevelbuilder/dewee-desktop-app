@@ -1,5 +1,5 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError } from "@dewee/core";
+import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopChat, DESKTOP_CHAT_METHODS } from "./desktop-chat";
 import { createDesktopFileOpener } from "./desktop-file-opener";
@@ -77,6 +77,7 @@ function fakeHost(handlers: Record<string, Handler>) {
 }
 
 const reject = (value: unknown) => () => Promise.reject(value);
+const refusalOf = (relay_code: string, status: number) => ({ code: "FAILED_PRECONDITION", message: "x", details: { relay_code, status } });
 
 const SERVER = {
   origin: "https://dewee.acme.example",
@@ -1937,6 +1938,80 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.length).toBe(before);
   });
 
+  it("sends connected-source reads and steps to the host as typed requests, never a path", async () => {
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" } } }),
+      client_sources_read: () => ({ bindings: [] }),
+      client_sources_step: () => ({ authorization_url: "https://accounts.google.com/x" }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const signal = new AbortController().signal;
+    await transport.request("sources.events.list", { bindingId: ID, limit: 5 }, { signal });
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_read",
+      args: { request: { workspaceId: "ws_acme", op: "events", bindingId: ID, limit: 5 }, requestId: expect.any(String) },
+    });
+    await transport.request("connectors.google.confirm", {});
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_step",
+      args: { request: { workspaceId: "ws_acme", op: "google_confirm" } },
+    });
+    await transport.request("connectors.google.disconnect", {});
+    expect(host.calls.at(-1)).toEqual({
+      command: "client_sources_step",
+      args: { request: { workspaceId: "ws_acme", op: "google_disconnect" } },
+    });
+    // A request the shared rules refuse never reaches the host.
+    const before = host.calls.length;
+    await expect(transport.request("sources.rows.read", { bindingId: "../x" }, { signal })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    await expect(transport.request("connectors.google.sheets.pick", { name: "x", preset: "payroll" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(host.calls.length).toBe(before);
+  });
+
+  it("reads the host's connected-source refusals into the problem the screens show", async () => {
+    const refusals: Record<string, unknown> = {
+      "sources.rows.read": {
+        code: "FAILED_PRECONDITION",
+        message: "x",
+        details: { relay_code: "source_not_connected", status: 409, reason: "account_changed", owner_can_reconnect: true },
+      },
+      "sources.events.list": {
+        code: "RATE_LIMITED",
+        message: "x",
+        retryAfterMs: 7000,
+        details: { relay_code: "source_rate_limited", status: 429 },
+      },
+      "connectors.google.status": { code: "PERMISSION_DENIED", message: "x", details: { relay_code: "scope_required", status: 403 } },
+    };
+    let next: unknown;
+    const host = fakeHost({
+      auth_session: ready(),
+      client_capabilities: () => ({ features: { chat: { state: "on" } } }),
+      client_sources_read: () => Promise.reject(next),
+      client_sources_step: () => Promise.reject(next),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const ID = "11111111-1111-4111-8111-111111111111";
+    const ask = async (method: keyof typeof refusals | "connectors.google.confirm", params: object) => {
+      next = method === "connectors.google.confirm" ? refusalOf("google_client_not_configured", 409) : refusals[method];
+      return sourceProblem(await transport.request(method as never, params as never).catch((e: unknown) => e));
+    };
+    expect(await ask("sources.rows.read", { bindingId: ID })).toEqual({
+      kind: "not-connected",
+      reason: "account_changed",
+      ownerCanReconnect: true,
+    });
+    expect(await ask("sources.events.list", { bindingId: ID })).toEqual({ kind: "rate-limited", retryAfterSeconds: 7 });
+    expect(await ask("connectors.google.status", {})).toEqual({ kind: "sign-in-again" });
+    expect(await ask("connectors.google.confirm", {})).toEqual({ kind: "not-set-up" });
+  });
+
   it("reads agents, conversations and the newest history page in the shapes the screens read", async () => {
     const log = Array.from({ length: 3 }, (_, i) => ({
       id: `m${i}`,
@@ -2139,7 +2214,7 @@ describe("desktop chat over the relay", () => {
     const sent = transport.request("chat.send", { ...SEND, stream: true });
     await turn.opened;
     turn.frame("chat.started", { run_id: "r1" });
-    await expect(sent).resolves.toEqual({ runId: "r1" });
+    await expect(sent).resolves.toEqual({ runId: "r1", sessionKey: "s1" });
     turn.frame("message.delta", { delta: "Xin " });
     turn.frame("message.completed", { message: { content: "Xin chào" } });
     turn.frame("message.delta", { delta: "after the end" });
@@ -2299,12 +2374,53 @@ describe("desktop chat over the relay", () => {
   it("refuses a send it cannot make before anything reaches the host", async () => {
     const host = fakeHost({ auth_session: ready() });
     const { transport } = await createDesktopSession(host.bridge);
-    expect(clientReasonOf(await transport.request("chat.send", { agentId: "lan-bot", message: "hi" }).catch((e: unknown) => e))).toBe(
-      "new-conversation-unavailable",
-    );
     await expect(transport.request("chat.send", { ...SEND, agentId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     await expect(transport.request("chat.send", { ...SEND, message: "" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(host.calls.map((c) => c.command)).toEqual(["auth_session"]);
+  });
+
+  describe("a new conversation", () => {
+    it("starts one with a send that names no conversation, and answers the key the server made", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const seen = agentEvents(transport);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi", stream: true });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1", session_key: "agent:lan-bot:app:direct:u1-x" });
+      await expect(sent).resolves.toEqual({ runId: "r1", sessionKey: "agent:lan-bot:app:direct:u1-x" });
+      turn.frame("message.delta", { delta: "Xin" });
+      turn.end();
+      await vi.waitFor(() => expect(seen).toHaveLength(2));
+      // Every event of the turn belongs to the conversation the server made.
+      expect(seen.every((e) => (e as { sessionKey?: string }).sessionKey === "agent:lan-bot:app:direct:u1-x")).toBe(true);
+      const args = host.calls.find((c) => c.command === "client_stream")?.args;
+      expect(args?.request).toEqual({ workspaceId: "ws_acme", message: "hi", agentKey: "lan-bot" });
+    });
+
+    it("leaves the outcome unknown when the server names the new conversation outside the key rule", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi" });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1", session_key: "../other" });
+      const error = await sent.catch((e: unknown) => e);
+      expect(clientReasonOf(error)).toBe("unexpected-answer");
+      expect(classifyError(error).kind).not.toBe("denied");
+      turn.end();
+    });
+
+    it("answers no key when the server named none", async () => {
+      const turn = hostTurn();
+      const host = fakeHost({ auth_session: ready(), client_stream: turn.handler });
+      const { transport } = await createDesktopSession(host.bridge);
+      const sent = transport.request("chat.send", { agentId: "lan-bot", message: "hi" });
+      await turn.opened;
+      turn.frame("chat.started", { run_id: "r1" });
+      await expect(sent).resolves.toEqual({ runId: "r1" });
+      turn.end();
+    });
   });
 });
 
@@ -2408,7 +2524,7 @@ describe("a chat turn's end", () => {
     const seen: { type?: string }[] = [];
     chat.onAgent((p) => seen.push(p as { type?: string }));
     const sent = chat.request("chat.send", { agentId: "lan-bot", sessionKey: "s1", message: "hi" }, {});
-    if (startFirst) await expect(sent).resolves.toEqual({ runId: "r1" });
+    if (startFirst) await expect(sent).resolves.toEqual({ runId: "r1", sessionKey: "s1" });
     else expect(clientReasonOf(await sent.catch((e: unknown) => e))).toBe("closed-early");
     await new Promise((r) => setTimeout(r, 0));
     const settled = seen.map((e) => e.type);
