@@ -526,11 +526,16 @@ function caretEdit(value: string, format: InlineFormat, caret: number): FormatEd
   return untyped(made);
 }
 
-/** The first and last line a selection touches; one that only reaches a line's start leaves it out. */
+/**
+ * The first and last line a selection touches; one that only reaches a line's start leaves it out,
+ * unless that is the empty end of a code block, which no selection could reach further into.
+ */
 function lineRange(lines: readonly Line[], start: number, end: number): Range {
   const last = lines.findLastIndex((l) => l.start <= end);
   const first = lines.findLastIndex((l) => l.start <= start);
-  return [first, last > first && lines[last]?.start === end ? last - 1 : last];
+  const line = lines[last];
+  const blockEnd = !line?.text && line?.region?.last === last;
+  return [first, last > first && line?.start === end && !blockEnd ? last - 1 : last];
 }
 
 /** Whole lines rewritten: a caret keeps its place in its line, a selection covers what it became. */
@@ -604,21 +609,28 @@ function codeBlockEdit(lines: readonly Line[], first: number, last: number, star
     const all = lines.slice(region.open, region.last + 1);
     const open = all[0] as Line;
     const body = all.slice(1, region.closed ? -1 : undefined);
-    let text = body.map((l) => l.text).join("\n");
-    let lead = "";
-    let dropped = 0;
-    if (fenceStart(open.text.slice(open.quote)) === null) {
-      // The opening fence shares its line with a list mark, which stays and takes the first code line.
-      lead = open.text.slice(0, open.body);
-      const line = body[0];
-      const indent = line ? (/^\s*/.exec(line.text.slice(line.quote))?.[0].length ?? 0) : 0;
-      dropped = line ? line.quote + Math.min(indent, open.body - open.quote) : 0;
-      text = lead + text.slice(dropped);
+    const src = all.map((l) => l.text).join("\n");
+    const spaces = (text: string) => text.length - text.trimStart().length;
+    const at = open.body + spaces(open.text.slice(open.body));
+    const fence = fenceStart(open.text.slice(at)) as Fence;
+    const typed = open.text.slice(at + fence.len);
+    const info = typed.trim();
+    // An opening fence that shares its line with a list mark leaves the mark to the first code line.
+    const lead = fenceStart(open.text.slice(open.quote)) === null ? open.body : 0;
+    let head: Range;
+    if (info && (info !== fence.lang || body.every(isBlank))) {
+      // More than a language name: words typed on the fence's line, which stay as the first line.
+      head = [at, at + fence.len + spaces(typed)];
+    } else {
+      const under = lead ? body[0] : undefined;
+      const indent = under ? under.quote + Math.min(spaces(under.text.slice(under.quote)), open.body - open.quote) : 0;
+      head = [lead, Math.min(src.length, open.text.length + 1 + indent)];
     }
     const lastLine = all[all.length - 1] as Line;
-    const inner = open.start + open.text.length + 1 + dropped;
-    const move = (p: number) => open.start + Math.min(text.length, lead.length + Math.max(0, p - inner));
-    return { from: open.start, to: lastLine.start + lastLine.text.length, text, start: move(start), end: move(end) };
+    const foot: Range = [region.closed ? Math.max(head[1], lastLine.start - open.start - 1) : src.length, src.length];
+    const { text, move } = cut(src, [head, foot]);
+    const place = (p: number) => open.start + Math.max(lead, move(Math.max(0, p - open.start)));
+    return { from: open.start, to: open.start + src.length, text, start: place(start), end: place(end) };
   }
   if (cutsBlock(picked, first, last)) return null;
   const from = (picked[0] as Line).start;
@@ -636,7 +648,20 @@ function codeBlockEdit(lines: readonly Line[], first: number, last: number, star
   };
 }
 
-/** A line format's edit, unless it would change which backticks pair up around it. */
+/** Which lines are in a code block or a table (empty ones aside), and which open one, leaving out those within `from`..`to`. */
+const blocksOf = (text: string, from: number, to: number): string =>
+  readLines(text)
+    .map((l, i) => {
+      if (l.start >= from && l.start + l.text.length <= to) return "";
+      const block = isBlank(l) ? null : (l.region ?? l.table);
+      return block ? `${l.region ? "code" : "table"}${block.open === i ? " opens" : ""},` : "text,";
+    })
+    .join("");
+
+/**
+ * A line format's edit, unless it would change which backticks pair up around it, or make a code
+ * block or table of lines that were not in one.
+ */
 function lineEdit(
   value: string,
   lines: readonly Line[],
@@ -655,6 +680,9 @@ function lineEdit(
   if (!e) return null;
   const [head, tail] = [value.slice(0, e.from), value.slice(e.to)];
   const next = head + e.text + tail;
+  // A code block's own lines change with it; the other line formats leave every line what it was.
+  const [from, was, now] = block ? [e.from, e.to, e.from + e.text.length] : [0, -1, -1];
+  if (blocksOf(value, from, was) !== blocksOf(next, from, now)) return null;
   if (!block) return keepsCode([value], [next]) ? e : null;
   // A code block parts the text above it from the text below, and its own text shows as typed.
   const off = lines[first]?.region;

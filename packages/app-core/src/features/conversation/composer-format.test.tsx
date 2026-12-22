@@ -291,6 +291,42 @@ describe("line formats", () => {
     expect(apply("- [ ] ```‸\n  ```", "codeblock")).toBe("- [ ] ‸");
   });
 
+  it("keeps words typed on the opening fence's line, and drops only a language name", () => {
+    expect(apply("```npm install foo‸", "codeblock")).toBe("npm install foo‸");
+    expect(apply("hi\n```npm install foo\nnpm te‸st\n```", "codeblock")).toBe("hi\nnpm install foo\nnpm te‸st");
+    expect(apply("[[``` npm install foo\nnpm test\n```]]", "code")).toBe("[[npm install foo\nnpm test]]");
+    expect(apply("- ```npm install foo\n  x‸\n  ```", "codeblock")).toBe("- npm install foo\n  x‸");
+    expect(apply("> ```npm install foo\n> x‸\n> ```\nz", "codeblock")).toBe("> npm install foo\n> x‸\nz");
+    // One word is a language only where there is code under it.
+    expect(apply("```hello‸", "codeblock")).toBe("hello‸");
+    expect(apply("```hello\n\n```‸", "codeblock")).toBe("hello\n‸");
+    expect(apply("```js\nx‸\n```", "codeblock")).toBe("x‸");
+    expect(apply("- ```js\n  x‸\n  ```", "codeblock")).toBe("- x‸");
+  });
+
+  it("takes a code block that ends in an empty line whole", () => {
+    expect(apply("[[```\nx\n]]", "quote")).toBe("[[> ```\n> x\n>]]");
+    expect(apply("```\n[[x\n]]", "quote")).toBeNull();
+  });
+
+  it.each<[string, Format]>([
+    ["[[> ```\n> x]]\nafter", "quote"],
+    ["[[> a | b\n> --|--]]\nc | d", "quote"],
+    // The second table would become rows of the first.
+    ["[[> a | b\n> --|--]]\nc | d\n--|--", "quote"],
+    ["a| a | b |\n[[|---|---|]]", "bullets"],
+    ["[[- a | b\n- --|--]]", "bullets"],
+    ["[[````\n```\nx\n````]]\nafter", "codeblock"],
+  ])("refuses to make other lines code or a table: %j, %s", (marked, format) => {
+    expect(apply(marked, format)).toBeNull();
+    const { value, start, end } = read(marked);
+    expect(refusalOf(value, start, end, format)).toBe("marks");
+  });
+
+  it("takes a quote off an unclosed code block with only empty lines under it", () => {
+    expect(apply("[[> ```\n> x]]\n", "quote")).toBe("[[```\nx]]\n");
+  });
+
   it("refuses to cut a code block, or to mark up its lines", () => {
     expect(apply("[[a\n```\nb]]\n```", "quote")).toBeNull();
     expect(apply("[[a\n```\nb]]\n```", "codeblock")).toBeNull();
