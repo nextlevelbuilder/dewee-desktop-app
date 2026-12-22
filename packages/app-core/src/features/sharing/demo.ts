@@ -35,7 +35,7 @@ export function demoGrantRows(now = Date.now()): Record<string, unknown>[] {
       agent: { id: "demo-agent-ops", name: "Ops Agent" },
       mode: { access: "observe", presence: "background" },
       resource: "app:com.example.Ledger",
-      actions: ["screen.capture", "window.list"],
+      actions: ["screen.capture", "windows.list"],
       session_id: "demo-cu-session-1",
       scope_summary: "Observe Ledger in the background",
       expires_at: at(HOUR),

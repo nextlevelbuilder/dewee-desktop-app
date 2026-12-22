@@ -111,8 +111,8 @@ function every<T>(v: unknown, map: (item: unknown) => T | undefined): T[] | unde
   return out;
 }
 
-/** A bare host name: letters, digits, dots, hyphens, an optional port; no scheme, path or space. */
-const HOST = /^[a-z0-9*]([a-z0-9.*-]*[a-z0-9])?(:\d{1,5})?$/i;
+/** A bare host name or a bracketed IPv6 address, with an optional port; no scheme, path or space. */
+const HOST = /^([a-z0-9*]([a-z0-9.*-]*[a-z0-9])?|\[[0-9a-f:.]*:[0-9a-f:.]*\])(:\d{1,5})?$/i;
 const toHost = (v: unknown): string | undefined => {
   const s = str(v);
   return s && s.length <= 253 && HOST.test(s) ? s.toLowerCase() : undefined;

@@ -5,7 +5,8 @@ import { LocalDemoBadge, OFF_STYLE, OffNotice, ReasonButton, TrustedPreview } fr
 import { StopBar } from "../../features/sharing/stop-bar";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { STOP_SHORTCUT } from "../../shell/device-control";
-import { DEVICES_HEADING_ID, DeviceList } from "./device-list";
+import { DeviceList } from "./device-list";
+import { DEVICES_HEADING_ID } from "./grant-list";
 import { devicesMessages } from "./messages";
 
 function ModeCards() {

@@ -121,6 +121,47 @@ describe("Device grants", () => {
     expect(isOff(within(group("Duy’s MacBook")).getByRole("button", { name: /^Revoke Sales Assistant/ }))).toBe(true);
   });
 
+  it("says a clipboard grant is about the clipboard, in the list and in the confirmation", async () => {
+    const row = { ...demoGrantRows()[1], resource: "desktop:demo-dev-mac", actions: ["clipboard.read", "clipboard.write"] };
+    open({ capabilities: LIVE_SWITCH, grants: createGrantHandlers([{ ...row, mode: { access: "control", presence: "foreground" } }]) });
+    const mac = await screen.findByRole("region", { name: "Duy’s MacBook" });
+    expect(within(mac).getByText("Read and change the clipboard")).toBeTruthy();
+    fireEvent.click(within(mac).getByRole("button", { name: /^Revoke / }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Ops Agent will lose this access on Duy’s MacBook: Read and change the clipboard.")).toBeTruthy();
+    for (const el of [mac, dialog]) expect(el.textContent).not.toMatch(/mouse and keyboard|can’t name/);
+  });
+
+  it("moves focus to a heading once the revoked grant is gone from the list", async () => {
+    // The server lists active grants only, so a revoked one is missing from the next read.
+    const handlers = createGrantHandlers(demoGrantRows().slice(0, 2));
+    open({
+      capabilities: LIVE_SWITCH,
+      grants: {
+        ...handlers,
+        "devices.grants.list": async (p, emit) => {
+          const { grants } = (await handlers["devices.grants.list"]!(p, emit)) as { grants: Record<string, unknown>[] };
+          return { grants: grants.filter((g) => g.state === "active") };
+        },
+      },
+    });
+    const revoke = async (name: string) => {
+      const button = await screen.findByRole("button", { name });
+      button.focus();
+      fireEvent.click(button);
+      const dialog = screen.getByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Revoke access" }));
+      expect(await within(dialog).findByText("Revoked")).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    };
+    await revoke("Revoke Sales Assistant’s access on Duy’s MacBook");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Duy’s MacBook" }));
+    // The device's last grant takes its group along.
+    await revoke("Revoke Ops Agent’s access on Duy’s MacBook");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Grants" }));
+  });
+
   it("keeps the key for Try again after an unknown outcome, and makes a new one for a new action", async () => {
     const handlers = createGrantHandlers();
     let calls = 0;
@@ -185,7 +226,9 @@ describe("Device grants", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Revoke Sales Assistant’s access on Duy’s MacBook" }));
     let dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Revoke access" }));
-    expect(await within(dialog).findByText("Your account can’t revoke this access. Ask a workspace owner or admin.")).toBeTruthy();
+    expect(
+      await within(dialog).findByText(/^Nothing was revoked\. Only the person who enrolled this device can revoke access on it/),
+    ).toBeTruthy();
     expect(within(dialog).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(within(dialog).getByRole("alert")).toBeTruthy();
     expect(revokeCalls(request)).toHaveLength(1);

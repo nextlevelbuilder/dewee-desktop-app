@@ -39,6 +39,11 @@ const desktop = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("grant rows", () => {
+  it("keeps a site on an IPv6 address, and nothing else in brackets", () => {
+    expect(toGrant(browser({ sites: ["[::1]:8080", "[2001:DB8::1]"] }))).toMatchObject({ sites: ["[::1]:8080", "[2001:db8::1]"] });
+    for (const site of ["::1", "[::1", "[shop.example]", "[]", "[::1]/x"]) expect(toGrant(browser({ sites: [site] })), site).toBeNull();
+  });
+
   it("maps a browser row, normalising hosts and leaving ids out of what it names", () => {
     expect(toGrant(browser())).toEqual({
       kind: "browser",
@@ -210,6 +215,59 @@ describe("localised scope", () => {
     );
     expect(actionsLine(["telepathy.read"], t("vi"))).toBe("Được phép: 1 thao tác mà ứng dụng này chưa nhận ra");
     expect(actionsLine([], t("en"))).toBeNull();
+  });
+
+  it("describes a clipboard grant by what it may do with the clipboard", () => {
+    const scope = (access: string, actions: string[], locale: "en" | "vi") =>
+      scopeLine(
+        toGrant(desktop({ mode: { access, presence: "foreground" }, resource: "desktop:d1", actions })) as Grant,
+        t(locale),
+        locale,
+      );
+    expect(scope("observe", ["clipboard.read"], "en")).toBe("Read the clipboard");
+    expect(scope("observe", ["clipboard.read"], "vi")).toBe("Đọc bảng nhớ tạm");
+    expect(scope("control", ["clipboard.write"], "en")).toBe("Change the clipboard");
+    expect(scope("control", ["clipboard.write"], "vi")).toBe("Thay đổi bảng nhớ tạm");
+    expect(scope("control", ["clipboard.read", "clipboard.write"], "en")).toBe("Read and change the clipboard");
+    expect(scope("control", ["clipboard.read", "clipboard.write"], "vi")).toBe("Đọc và thay đổi bảng nhớ tạm");
+    // Anything beside the clipboard keeps the wider words.
+    expect(scope("control", ["clipboard.read", "pointer.click"], "en")).toBe(
+      "Use the mouse and keyboard in the whole desktop, in the foreground",
+    );
+  });
+
+  it("names every action of the server's version 1 table in both languages", () => {
+    const served = [
+      "displays.list",
+      "screen.capture",
+      "apps.list",
+      "windows.list",
+      "observe.wait",
+      "clipboard.read",
+      "pointer.move",
+      "pointer.click",
+      "pointer.drag",
+      "pointer.scroll",
+      "keyboard.type",
+      "keyboard.key",
+      "apps.open",
+      "apps.focus",
+      "windows.focus",
+      "clipboard.write",
+      "files.list",
+      "files.read",
+      "files.write",
+    ];
+    for (const action of served) {
+      expect(actionsLine([action], t("en")), action).not.toMatch(/can’t name/);
+      expect(actionsLine([action], t("vi")), action).not.toMatch(/chưa nhận ra/);
+    }
+    expect(actionsLine(["apps.open", "windows.focus", "pointer.drag"], t("en"))).toBe("Allowed: open apps, switch windows, drag");
+  });
+
+  it("counts one unnamed action in the singular", () => {
+    expect(actionsLine(["telepathy.read"], t("en"))).toBe("Allowed: 1 action this app can’t name");
+    expect(actionsLine(["telepathy.read", "teleport"], t("en"))).toBe("Allowed: 2 actions this app can’t name");
   });
 
   it("never shows the English scope_summary outside English", () => {

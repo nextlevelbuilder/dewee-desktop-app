@@ -144,7 +144,10 @@ describe("Removing a device", () => {
   });
 
   it.each([
-    ["PERMISSION_DENIED", "Your account can’t remove this device. Ask a workspace owner or admin."],
+    [
+      "PERMISSION_DENIED",
+      "Nothing was removed. Only the person who enrolled this device can remove it; check that you’re signed in with that account.",
+    ],
     ["NOT_FOUND", "This device is no longer in your list. Your devices have been read again."],
   ])("explains a refused removal (%s) without a retry", async (code, text) => {
     const { request } = open({ "devices.revoke": () => Promise.reject(new RpcError({ code, message: code })) });

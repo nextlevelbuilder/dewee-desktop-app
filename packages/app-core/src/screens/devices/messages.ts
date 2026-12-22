@@ -59,7 +59,8 @@ export const devicesMessages = defineMessages({
       "Dewee didn’t confirm the removal, so it may or may not have happened. Your devices are being read again; trying again is safe and never removes twice.",
     removeSignedOutBody: "Sign in again, then remove the device from this page. Nothing was removed.",
     notRemoved: "Not removed",
-    removeDeniedBody: "Your account can’t remove this device. Ask a workspace owner or admin.",
+    removeDeniedBody:
+      "Nothing was removed. Only the person who enrolled this device can remove it; check that you’re signed in with that account.",
     removeGoneBody: "This device is no longer in your list. Your devices have been read again.",
     removeBusyBody: "Dewee couldn’t remove this device just now. Nothing was removed; try again in a moment.",
     removeFinalBody: "Dewee couldn’t remove this device, and trying again won’t change that.",
@@ -164,7 +165,7 @@ export const devicesMessages = defineMessages({
       "Dewee chưa xác nhận việc gỡ, nên có thể đã hoặc chưa gỡ. Danh sách thiết bị đang được đọc lại; thử lại là an toàn và không bao giờ gỡ hai lần.",
     removeSignedOutBody: "Hãy đăng nhập lại rồi gỡ thiết bị từ trang này. Chưa có gì bị gỡ.",
     notRemoved: "Chưa gỡ",
-    removeDeniedBody: "Tài khoản của bạn không gỡ được thiết bị này. Hãy hỏi chủ sở hữu hoặc quản trị viên.",
+    removeDeniedBody: "Chưa có gì bị gỡ. Chỉ người đã đăng ký thiết bị này mới gỡ được; hãy kiểm tra bạn đang đăng nhập đúng tài khoản đó.",
     removeGoneBody: "Thiết bị này không còn trong danh sách của bạn. Danh sách đã được đọc lại.",
     removeBusyBody: "Dewee chưa gỡ được thiết bị này lúc này. Chưa có gì bị gỡ; hãy thử lại sau giây lát.",
     removeFinalBody: "Dewee không gỡ được thiết bị này, và thử lại cũng không thay đổi được.",

@@ -12,7 +12,7 @@ import { safeReturnPath } from "../../features/work/return-path";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
-import { GrantList, grantGroupId } from "./grant-list";
+import { DEVICES_HEADING_ID, GrantList, grantGroupId } from "./grant-list";
 import { grantMessages } from "./grant-messages";
 import { devicesMessages } from "./messages";
 import { RevokeFlow, type RevokeWords } from "./revoke-flow";
@@ -20,9 +20,6 @@ import { RevokeFlow, type RevokeWords } from "./revoke-flow";
 type T = (key: keyof typeof devicesMessages.en, vars?: Vars) => string;
 
 const PERM_KEYS = { screen: "permScreen", accessibility: "permAccessibility" } as const;
-
-/** The Devices heading, where focus goes when the button that opened a removal is gone. */
-export const DEVICES_HEADING_ID = "devices-heading";
 
 const KIND_KEYS = { browser: "kindBrowser", desktop: "kindDesktop" } as const;
 const OS_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux", other: "" } as const;

@@ -1,6 +1,6 @@
 import { formatDayMonth, formatRelativeTime, formatTime, type Locale, type Vars } from "@dewee/core";
 import { Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import type { DeviceView } from "../../features/sharing/devices";
 import { canRevoke, type Grant, type GrantGroup, groupGrants } from "../../features/sharing/grants";
@@ -17,20 +17,33 @@ import { RevokeFlow, type RevokeWords } from "./revoke-flow";
 type Key = keyof typeof grantMessages.en;
 type T = (key: Key, vars?: Vars) => string;
 
+/** The Devices heading, where focus goes when the button that opened a removal is gone. */
+export const DEVICES_HEADING_ID = "devices-heading";
+
 /** The DOM id of a device's group heading, so the device row's Grants button can move focus there. */
 export const grantGroupId = (deviceId: string) => `device-grants-${encodeURIComponent(deviceId)}`;
 
-/** Action names this client can name, looked up as own keys only (never indexed with a raw server string). */
+/** The Grants heading, where focus goes when a revoked grant took its button and its device's group with it. */
+const GRANTS_HEADING_ID = "device-grants-heading";
+
+/** The served action names this client can name, looked up as own keys only (never indexed with a raw server string). */
 const ACTION_KEYS: Readonly<Record<string, Key>> = {
+  "displays.list": "action.displays.list",
   "screen.capture": "action.screen.capture",
+  "apps.list": "action.apps.list",
+  "windows.list": "action.windows.list",
+  "observe.wait": "action.observe.wait",
+  "clipboard.read": "action.clipboard.read",
   "pointer.move": "action.pointer.move",
   "pointer.click": "action.pointer.click",
+  "pointer.drag": "action.pointer.drag",
   "pointer.scroll": "action.pointer.scroll",
   "keyboard.type": "action.keyboard.type",
   "keyboard.key": "action.keyboard.key",
-  "window.list": "action.window.list",
-  "window.focus": "action.window.focus",
-  "app.open": "action.app.open",
+  "apps.open": "action.apps.open",
+  "apps.focus": "action.apps.focus",
+  "windows.focus": "action.windows.focus",
+  "clipboard.write": "action.clipboard.write",
   "files.list": "action.files.list",
   "files.read": "action.files.read",
   "files.write": "action.files.write",
@@ -53,6 +66,17 @@ export function agentsLabel(grant: Grant, t: T): string {
 }
 
 /**
+ * The scope of a clipboard grant, which the server sends as a whole-desktop grant whose only
+ * actions are the clipboard's; null for any other grant. A grant that lists something else
+ * beside the clipboard keeps the wider desktop words, so its reach is never understated.
+ */
+function clipboardScope(actions: readonly string[]): Key | null {
+  if (!actions.length || !actions.every((a) => a === "clipboard.read" || a === "clipboard.write")) return null;
+  if (!actions.includes("clipboard.write")) return "clipboardRead";
+  return actions.includes("clipboard.read") ? "clipboardReadWrite" : "clipboardWrite";
+}
+
+/**
  * The grant's scope in the person's language, composed from the structured fields. The
  * server's English `scope_summary` is used only for a kind this client does not know, and
  * only in English; other languages get a localised "can't describe" line instead.
@@ -66,6 +90,8 @@ export function scopeLine(grant: Grant, t: T, locale: Locale): string {
   if (grant.kind === "desktop") {
     // A folder grant is about files only, so the pointer and keyboard words never apply to it.
     if (grant.resource.kind === "folder") return t(grant.access === "control" ? "folderControl" : "folderObserve");
+    const clipboard = clipboardScope(grant.actions);
+    if (clipboard) return t(clipboard);
     const access = t(grant.access === "control" ? "accessDesktopControl" : "accessObserve");
     const resource =
       grant.resource.kind === "desktop"
@@ -85,7 +111,7 @@ export function actionsLine(actions: readonly string[], t: T): string | null {
   const named = [...new Set(actions)].flatMap((a) => (Object.hasOwn(ACTION_KEYS, a) ? [t(ACTION_KEYS[a] as Key)] : []));
   const unnamed = new Set(actions).size - named.length;
   const list = named.join(", ");
-  if (!named.length) return t("actions", { list: t("actionsOnlyMore", { count: unnamed }) });
+  if (!named.length) return t("actions", { list: t(unnamed === 1 ? "actionsOnlyMoreOne" : "actionsOnlyMore", { count: unnamed }) });
   return t("actions", { list: unnamed ? t("actionsMore", { list, count: unnamed }) : list });
 }
 
@@ -177,13 +203,28 @@ export function GrantList({ devices, hidden }: { devices: readonly DeviceView[];
   const [revoking, setRevoking] = useState<{ grant: Grant; device: string } | null>(null);
   // Stable, so the dialog keeps focus while it is open.
   const close = useRef(() => setRevoking(null)).current;
+  // The device whose revoke dialog was last open, kept until that dialog has closed.
+  const openedFor = useRef<string | null>(null);
+  const deviceId = revoking?.grant.deviceId ?? null;
+  // The dialog returns focus to its opener; a revoked grant's button is gone, so its device's heading
+  // takes it, or the Grants heading when that was the device's last grant.
+  useEffect(() => {
+    const was = openedFor.current;
+    openedFor.current = deviceId;
+    if (was === null || deviceId !== null || document.activeElement !== document.body) return;
+    const ids = [grantGroupId(was), GRANTS_HEADING_ID, DEVICES_HEADING_ID];
+    ids
+      .map((id) => document.getElementById(id))
+      .find(Boolean)
+      ?.focus();
+  }, [deviceId]);
   if (!grants.enabled) return null;
   const current = revoking && grants.data?.grants.find((g) => g.id === revoking.grant.id);
   return (
     <>
       {!hidden && (
         <>
-          <h2 className="divider eyebrow" style={{ margin: 0 }}>
+          <h2 id={GRANTS_HEADING_ID} className="divider eyebrow" tabIndex={-1} style={{ margin: 0 }}>
             {td("grants")}
           </h2>
           <GrantListBody grants={grants} devices={devices} onRevoke={(grant, device) => setRevoking({ grant, device })} />
