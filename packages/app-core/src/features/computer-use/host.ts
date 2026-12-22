@@ -111,8 +111,12 @@ export interface ComputerUseHost {
   permissions?(): Promise<ComputerUsePermissions | null>;
   /** macOS's own prompt the first time, then the permission's System Settings pane. */
   requestPermission?(permission: ComputerUsePermission): Promise<void>;
-  /** Quits and reopens Dewee, which macOS needs before a new Screen Recording grant applies. */
-  restartApp?(): void;
+  /**
+   * Quits and reopens Dewee, which macOS needs before a new Screen Recording grant applies.
+   * Resolves `unsent-work` when the host refused because unsent work would be lost; rejects
+   * on failure.
+   */
+  restartApp?(): Promise<"restarting" | "unsent-work">;
 }
 
 export const COMPUTER_USE_OFF: ComputerUseView = {

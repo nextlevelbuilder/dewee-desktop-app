@@ -90,6 +90,7 @@ export const computerUseMessages = defineMessages({
     "perm.asked.screen-recording":
       "Turn on Dewee in System Settings › Privacy & Security › Screen & System Audio Recording, then restart Dewee so macOS applies it.",
     "perm.restart": "Restart Dewee",
+    "perm.restartUnsent": "Send or discard your unsent work first, then restart Dewee.",
     "perm.failed": "That didn’t work. Try again, or open System Settings yourself.",
     "perm.allDone": "Both permissions are allowed.",
   },
@@ -180,6 +181,7 @@ export const computerUseMessages = defineMessages({
     "perm.asked.screen-recording":
       "Bật Dewee trong Cài đặt hệ thống › Quyền riêng tư & Bảo mật › Ghi màn hình & âm thanh hệ thống, rồi khởi động lại Dewee để macOS áp dụng.",
     "perm.restart": "Khởi động lại Dewee",
+    "perm.restartUnsent": "Hãy gửi hoặc bỏ nội dung chưa gửi trước, rồi khởi động lại Dewee.",
     "perm.failed": "Chưa thực hiện được. Hãy thử lại, hoặc tự mở Cài đặt hệ thống.",
     "perm.allDone": "Đã cho phép cả hai quyền.",
   },
