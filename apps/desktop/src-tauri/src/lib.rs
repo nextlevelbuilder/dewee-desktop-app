@@ -308,6 +308,8 @@ pub fn run() {
             auth_commands::client_interactions,
             auth_commands::client_interaction,
             auth_commands::client_interaction_resolve,
+            auth_commands::client_work_task_stop,
+            auth_commands::client_team_task_review,
             auth_commands::client_devices,
             auth_commands::client_device_revoke,
             auth_commands::client_device_grants,

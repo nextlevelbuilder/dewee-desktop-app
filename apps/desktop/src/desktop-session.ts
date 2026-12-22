@@ -223,6 +223,21 @@ export interface ClientRelay {
   teams(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   teamTasks(request: { workspaceId: string; teamId: string }, options?: ReadOptions): Promise<unknown>;
   teamTask(request: { workspaceId: string; teamId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * Two side effects, each under the key of the person's one confirmation: stopping their own
+   * task (nothing else is sent with it), and approving or rejecting a team task in review, with an
+   * optional `text` (the comment of an approval, the reason of a rejection). A review the server
+   * no longer takes (409 `action_closed`) carries the task as it stands in its details (`task`).
+   */
+  workTaskStop(request: { workspaceId: string; taskId: string; idempotencyKey: string }): Promise<unknown>;
+  teamTaskReview(request: {
+    workspaceId: string;
+    teamId: string;
+    taskId: string;
+    decision: "approve" | "reject";
+    text?: string;
+    idempotencyKey: string;
+  }): Promise<unknown>;
   runTimeline(request: { workspaceId: string; runId: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
   /**
    * Interaction cases, the case id checked by the host as one UUID path segment: one page of
@@ -456,6 +471,13 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const stopListening = await bridge.listen<unknown>(SESSION_EVENT, apply);
   await sync();
 
+  /**
+   * Whether a sign-in to `origin` may ask for the `workspace_controls` scope: only the server this
+   * app is signed in to now has said so, in its own capability read.
+   */
+  const asksWorkspaceControls = (origin: string): boolean =>
+    current.session.status === "signed-in" && current.session.account.origin === origin && capabilities?.workspaceControls() === true;
+
   const adapter: SignInAdapter = {
     get secureStore() {
       return secureStore;
@@ -480,6 +502,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
           origin: server.origin,
           kind: server.kind,
           locale: locale(),
+          workspaceControls: asksWorkspaceControls(server.origin),
           onWaiting: bridge.channel<number>((expiresAt) => onWaiting(expiresAt)),
           onHint: bridge.channel<unknown>((value) => {
             const hint = toHint(value);
@@ -645,6 +668,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     teams: (workspaceId, options) => read("client_teams", { workspaceId }, options?.signal),
     teamTasks: (request, options) => read("client_team_tasks", { request }, options?.signal),
     teamTask: (request, options) => read("client_team_task", { request }, options?.signal),
+    workTaskStop: (request) => relay("client_work_task_stop", { request }),
+    teamTaskReview: (request) => relay("client_team_task_review", { request }),
     runTimeline: (request, options) => read("client_run_timeline", { request }, options?.signal),
     interactions: (request, options) => read("client_interactions", { request }, options?.signal),
     interaction: (request, options) => read("client_interaction", { request }, options?.signal),

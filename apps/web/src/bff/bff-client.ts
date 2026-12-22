@@ -21,6 +21,7 @@ import {
   isAbortError,
   NoAnswerError,
   RpcError,
+  TEAM_REVIEW_CLOSED,
 } from "@dewee/core";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "@dewee/web-worker/account-header";
 
@@ -126,6 +127,9 @@ const CODE_MAP: Record<string, string> = {
   // answer carries the case as it stands), or this person may not see or decide it.
   interaction_conflict: "FAILED_PRECONDITION",
   interaction_forbidden: "PERMISSION_DENIED",
+  // A team task left review before the decision arrived (`details.reason` says why, and
+  // `details.task` is the task as it stands).
+  [TEAM_REVIEW_CLOSED]: "FAILED_PRECONDITION",
   // The desktop host's code for the same outcome: the request was not made for this account.
   [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
   [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
@@ -196,6 +200,9 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   // A case conflict answers the case as it stands beside the error; it is passed on for the
   // screen, which rebuilds it from named fields (`interactionConflictCase`) like any other case.
   const conflictCase = relayCode === INTERACTION_CONFLICT && isRec(body) && isRec(body.case) ? body.case : undefined;
+  // A closed review answers the task as it stands in its details; the screen rebuilds it the same
+  // way (`closedReviewTask`).
+  const closedTask = relayCode === TEAM_REVIEW_CLOSED && isRec(e.details) && isRec(e.details.task) ? e.details.task : undefined;
   const retryAfter =
     typeof e.retry_after_seconds === "number" && e.retry_after_seconds >= 0
       ? boundedWait(e.retry_after_seconds * 1000)
@@ -221,6 +228,7 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
           ...(reason === undefined ? {} : { reason }),
           ...owner,
           ...(conflictCase === undefined ? {} : { case: conflictCase }),
+          ...(closedTask === undefined ? {} : { task: closedTask }),
         }
       : undefined,
     retryAfterMs: retryAfter,

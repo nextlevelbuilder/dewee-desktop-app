@@ -4,6 +4,7 @@ import {
   approvalDecisionOf,
   approvalIdOf,
   approvalStatusOf,
+  closedReviewTask,
   DECIDED_APPROVAL_READS,
   interactionConflictCase,
   interactionResolveOf,
@@ -18,10 +19,13 @@ import {
   mapNativeTaskList,
   mapNativeTaskOne,
   mapRunTimeline,
+  mapTeamReview,
   mapWorkTeamTasks,
   readApprovalsAs,
   readDecidedApprovals,
   runTimelineOf,
+  taskStopOf,
+  teamReviewOf,
   WORK_LIST_LIMIT,
   workTaskIdOf,
 } from "./work-relay";
@@ -38,7 +42,9 @@ import {
   isApprovalId,
   isInteractionCaseId,
   isRunId,
+  isTaskStopBody,
   TASKS_QUERY,
+  teamReviewBody,
   workQuery,
 } from "./work-routes";
 
@@ -687,5 +693,75 @@ describe("interaction cases", () => {
     expect(interactionReasonsFor("interaction_conflict")).toContain("action_mismatch");
     expect(interactionReasonsFor("interaction_forbidden")).toContain("approver_not_authorized");
     expect(interactionReasonsFor("approval_conflict")).toBeUndefined();
+  });
+});
+
+describe("task stop and team task review", () => {
+  const ID = "6b1f3c2a-1d4e-4f5a-9b8c-7d6e5f4a3b2c";
+  const TEAM_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const key = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  const ids = { teamId: TEAM_ID, taskId: ID, idempotencyKey: key };
+
+  it("takes only an empty stop body", () => {
+    expect(isTaskStopBody({})).toBe(true);
+    for (const body of [{ reason: "x" }, [], null, "", undefined]) expect(isTaskStopBody(body)).toBe(false);
+  });
+
+  it("hands on a stop's task and key only", () => {
+    expect(taskStopOf({ taskId: ID, idempotencyKey: key, reason: "x" })).toEqual({ taskId: ID, idempotencyKey: key });
+    for (const raw of [{ taskId: ID }, { taskId: ID, idempotencyKey: "k" }, { taskId: "x", idempotencyKey: key }, null]) {
+      expect(() => taskStopOf(raw)).toThrow(ClientError);
+    }
+  });
+
+  it("rebuilds a review body from its one optional text, at most 2,000 characters once trimmed", () => {
+    expect(teamReviewBody("approve", {})).toEqual({});
+    expect(teamReviewBody("approve", { comment: " ok\n" })).toEqual({ comment: "ok" });
+    expect(teamReviewBody("reject", { reason: "  " })).toEqual({});
+    // Counted by character, not by UTF-16 unit.
+    expect(teamReviewBody("reject", { reason: ` ${"\u{1f600}".repeat(2000)} ` })).toEqual({ reason: "\u{1f600}".repeat(2000) });
+    for (const input of [
+      { comment: "a".repeat(2001) },
+      { reason: "x" },
+      { comment: 1 },
+      { comment: null },
+      { comment: "\u0000" },
+      { comment: "\ud800" },
+      null,
+    ]) {
+      expect(teamReviewBody("approve", input)).toBeNull();
+    }
+  });
+
+  it("checks a review's ids, key and text before anything is sent", () => {
+    expect(teamReviewOf("approve", { ...ids, comment: "ok" })).toEqual({
+      teamId: TEAM_ID,
+      taskId: ID,
+      body: { comment: "ok" },
+      idempotencyKey: key,
+    });
+    for (const raw of [{ ...ids, teamId: "x" }, { ...ids, taskId: "x" }, { ...ids, idempotencyKey: "" }, { ...ids, reason: "x" }, null]) {
+      expect(() => teamReviewOf("approve", raw)).toThrow(ClientError);
+    }
+  });
+
+  it("counts a review as applied only when the returned task has the decision's status", () => {
+    const answer = (status: string) => ({ task: { id: ID, subject: "Report", status } });
+    expect(mapTeamReview("approve", answer("completed"), TEAM_ID)).toMatchObject({ reviewed: true, task: { team_id: TEAM_ID } });
+    expect(mapTeamReview("reject", answer("cancelled"), TEAM_ID).reviewed).toBe(true);
+    expect(mapTeamReview("approve", answer("cancelled"), TEAM_ID).reviewed).toBe(false);
+    expect(mapTeamReview("reject", answer("in_review"), TEAM_ID).reviewed).toBe(false);
+    expect(mapTeamReview("approve", {}, TEAM_ID)).toEqual({ reviewed: false, task: null });
+  });
+
+  it("rebuilds the task a closed review carried, or none", () => {
+    const closed = new RpcError({
+      code: "FAILED_PRECONDITION",
+      message: "",
+      details: { task: { id: ID, subject: "R", status: "completed" } },
+    });
+    expect(closedReviewTask(closed, TEAM_ID)).toMatchObject({ id: ID, team_id: TEAM_ID, status: "completed" });
+    expect(closedReviewTask(new RpcError({ code: "X", message: "" }), TEAM_ID)).toBeNull();
+    expect(closedReviewTask(new Error("x"), TEAM_ID)).toBeNull();
   });
 });

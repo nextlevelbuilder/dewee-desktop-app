@@ -104,4 +104,29 @@ describe("work features the server does not offer", () => {
     expect(screen.queryByRole("dialog", { name: "Cancel this task?" })).toBeNull();
     expect(calls(request, "native_task.stop")).toBe(0);
   });
+
+  it("asks an owner or admin to sign in again when this sign-in lacks workspace controls", async () => {
+    const { request } = renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live", "task-stop": "gated" },
+      reasons: { "task-stop": "scope-required" },
+      handlers: { "native_task.get": () => TASK },
+    });
+    const cancel = await screen.findByRole("button", { name: "Cancel task" });
+    expectBlocked(cancel, /owner or admin of this workspace, sign in again and allow workspace controls/, request);
+    expect(screen.getByRole("link", { name: "Sign in again" }).getAttribute("href")).toBe("/login");
+  });
+
+  it("shows no cancel to a member the server would refuse", async () => {
+    renderScreen(McpTaskScreen, {
+      path: "/tasks/task-1",
+      pattern: "/tasks/:taskId",
+      capabilities: { tasks: "live", "task-stop": "gated" },
+      reasons: { "task-stop": "forbidden" },
+      handlers: { "native_task.get": () => TASK },
+    });
+    expect(await screen.findByRole("heading", { name: "Restock report" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+  });
 });

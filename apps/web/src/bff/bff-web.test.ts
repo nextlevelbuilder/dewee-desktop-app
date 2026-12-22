@@ -218,6 +218,22 @@ describe("sign-in adapter", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
 
+  it.each([
+    ["on", true],
+    ["scope_required", true],
+    ["forbidden", false],
+    ["unsupported", false],
+  ])("asks a new sign-in for workspace controls only when this server's own read proved it: %s", async (state, asked) => {
+    const { parts, nav: n } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on" }, work: { state: "on", children: { task_stop: { state } } } } }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("tasks")).toBe("live"));
+    const server = await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    void parts.adapter.begin(server, { signal: new AbortController().signal, onWaiting: () => {} });
+    expect(n.assign).toHaveBeenCalledWith(`/bff/auth/login?return_to=%2Fchat%3Fx%3D1${asked ? "&controls=1" : ""}`);
+  });
+
   it("refuses a self-hosted server this BFF is not configured for, and says it signs in only to its own", async () => {
     const { parts } = await boot({});
     expect(parts.adapter.servers).toBe("own");
@@ -742,7 +758,7 @@ describe("transport", () => {
   it("refuses every method outside the relay allowlist without a request", async () => {
     const { parts, bff } = await boot({});
     const before = bff.calls.length;
-    for (const method of ["native_task.stop", "teams.get", "skills.list"] as const) {
+    for (const method of ["teams.get", "skills.list"] as const) {
       const err = await parts.parts.transport.request(method, {}).catch((e: unknown) => e);
       expect(classifyError(err).kind).toBe("unsupported");
     }
@@ -1693,6 +1709,68 @@ describe("transport", () => {
       ["interaction.resolve", { caseId: CASE, decision: "respond", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
       ["interaction.resolve", { caseId: "x", decision: "deny", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
     ] as const)("refuses %s with %j before any request", async (method, params) => {
+      const { parts, bff } = await boot({});
+      const before = bff.calls.length;
+      await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(bff.calls.length).toBe(before);
+    });
+  });
+
+  describe("task stop and team task review", () => {
+    const WS = "/bff/api/workspaces/ws_1";
+    const REVIEW = `${WS}/teams/${DOC}/tasks/${DOC}`;
+    const team = (status: string) => ({ id: DOC, subject: "Report", status });
+
+    it("sends each as one keyed POST, and says a review applied only when the task shows it", async () => {
+      const { parts, bff } = await boot({
+        [`POST ${WS}/tasks/${DOC}/stop`]: () => Response.json({ task: { id: DOC, subject: "Mine", status: "cancelled" } }),
+        [`POST ${REVIEW}/approve`]: () => Response.json({ task: team("completed") }),
+        // A replayed key answers 200 with the task as it is now.
+        [`POST ${REVIEW}/reject`]: () => Response.json({ task: team("in_review") }),
+      });
+      const t = parts.parts.transport;
+      const key = { idempotencyKey: RECONNECT_KEY };
+      expect(await t.request("native_task.stop", { taskId: DOC, ...key })).toMatchObject({ status: "cancelled" });
+      const ids = { teamId: DOC, taskId: DOC, ...key };
+      expect(await t.request("teams.tasks.approve", { ...ids, comment: " ok " })).toMatchObject({
+        reviewed: true,
+        task: { id: DOC, team_id: DOC, status: "completed" },
+      });
+      expect(await t.request("teams.tasks.reject", ids)).toMatchObject({ reviewed: false, task: { status: "in_review" } });
+      const sent = bff.calls.filter((c) => c.method === "POST" && c.path.startsWith(WS));
+      expect(sent.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+        [`${WS}/tasks/${DOC}/stop`, {}, CSRF, RECONNECT_KEY],
+        [`${REVIEW}/approve`, { comment: "ok" }, CSRF, RECONNECT_KEY],
+        [`${REVIEW}/reject`, {}, CSRF, RECONNECT_KEY],
+      ]);
+    });
+
+    it("keeps a closed review's known reason and its task, never the server's own words", async () => {
+      let reason = "retry_budget_exhausted";
+      const { parts } = await boot({
+        [`POST ${REVIEW}/approve`]: () =>
+          Response.json({ error: { code: "action_closed", message: "Text", details: { reason, task: team("failed") } } }, { status: 409 }),
+      });
+      const ask = () =>
+        parts.parts.transport
+          .request("teams.tasks.approve", { teamId: DOC, taskId: DOC, idempotencyKey: RECONNECT_KEY })
+          .catch((e: unknown) => e) as Promise<RpcError>;
+      expect(await ask()).toMatchObject({
+        code: "FAILED_PRECONDITION",
+        details: { relayCode: "action_closed", reason: "retry_budget_exhausted", task: { status: "failed" } },
+      });
+      reason = "Someone did";
+      expect((await ask()).details).toEqual({ relayCode: "action_closed", task: team("failed") });
+    });
+
+    it.each([
+      ["native_task.stop", { taskId: DOC }],
+      ["native_task.stop", { taskId: "x", idempotencyKey: RECONNECT_KEY }],
+      ["teams.tasks.approve", { teamId: DOC, taskId: DOC }],
+      ["teams.tasks.approve", { teamId: DOC, taskId: DOC, reason: "x", idempotencyKey: RECONNECT_KEY }],
+      ["teams.tasks.reject", { teamId: DOC, taskId: DOC, reason: "a".repeat(2001), idempotencyKey: RECONNECT_KEY }],
+      ["teams.tasks.reject", { teamId: "../x", taskId: DOC, idempotencyKey: RECONNECT_KEY }],
+    ] as const)("refuses %s with bad params before any request", async (method, params) => {
       const { parts, bff } = await boot({});
       const before = bff.calls.length;
       await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });

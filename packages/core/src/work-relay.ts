@@ -29,6 +29,9 @@ import {
   isRunId,
   isWorkflowApprovalType,
   isWorkUuid,
+  type TeamReviewBody,
+  type TeamReviewKind,
+  teamReviewBody,
 } from "./work-routes";
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -105,11 +108,47 @@ export function workTaskIdOf(raw: unknown): string {
   return id;
 }
 
+/** One task stop as a client hands it to its host: the task and the person's one key. No reason is sent. */
+export interface TaskStopRequest {
+  taskId: string;
+  idempotencyKey: string;
+}
+
+/** A stop's params (`{taskId, idempotencyKey}`), checked before anything is sent. */
+export function taskStopOf(raw: unknown): TaskStopRequest {
+  const taskId = workTaskIdOf(raw);
+  const key = (raw as Record<string, unknown>).idempotencyKey;
+  if (typeof key !== "string" || !DECISION_KEY.test(key)) throw invalid("A stop key is required.");
+  return { taskId, idempotencyKey: key };
+}
+
 /** A team's id (`teamId`), checked as a UUID before anything is sent. */
 export function workTeamIdOf(raw: unknown): string {
   const id = isRec(raw) ? raw.teamId : undefined;
   if (!isWorkUuid(id)) throw invalid("A valid team is required.");
   return id;
+}
+
+/** One review of a team task as a client hands it to its host. */
+export interface TeamReviewRequest {
+  teamId: string;
+  taskId: string;
+  body: TeamReviewBody;
+  idempotencyKey: string;
+}
+
+/**
+ * A review's params (`{teamId, taskId, comment?, idempotencyKey}` to approve, `reason?` in place
+ * of `comment?` to reject), checked before anything is sent.
+ */
+export function teamReviewOf(kind: TeamReviewKind, raw: unknown): TeamReviewRequest {
+  const teamId = workTeamIdOf(raw);
+  const taskId = workTaskIdOf(raw);
+  const { idempotencyKey: key, teamId: _team, taskId: _task, ...text } = raw as Record<string, unknown>;
+  if (typeof key !== "string" || !DECISION_KEY.test(key)) throw invalid("A decision key is required.");
+  const body = teamReviewBody(kind, text);
+  if (!body) throw invalid(kind === "approve" ? "The comment cannot be sent." : "The reason cannot be sent.");
+  return { teamId, taskId, body, idempotencyKey: key };
 }
 
 /** A run timeline read (`runId`, `limit` 1 to 499 when given), checked before anything is sent. */
@@ -346,6 +385,31 @@ export function mapWorkTeamTasks(raw: unknown, teamId: string): { tasks: Record<
 
 export function mapWorkTeamTask(raw: unknown, teamId: string): { task: Record<string, unknown> | null } {
   return { task: mapTeamTask(isRec(raw) ? raw.task : undefined, teamId) };
+}
+
+/** The status a team task has once each decision applied. */
+const TEAM_STATUS_AFTER: Readonly<Record<TeamReviewKind, string>> = { approve: "completed", reject: "cancelled" };
+
+/**
+ * A review's answer (`{task}`). A replayed key answers 200 with the task as it is now, so
+ * `reviewed` is the returned task's status matching the decision, never the 200 alone.
+ */
+export function mapTeamReview(
+  kind: TeamReviewKind,
+  raw: unknown,
+  teamId: string,
+): { reviewed: boolean; task: Record<string, unknown> | null } {
+  const { task } = mapWorkTeamTask(raw, teamId);
+  return { reviewed: task?.status === TEAM_STATUS_AFTER[kind], task };
+}
+
+/**
+ * The team task a refused review carried (409 `action_closed` answers it as it stands), as a host
+ * passed it on in `details.task`, rebuilt like any other team task; null when there is none.
+ */
+export function closedReviewTask(err: unknown, teamId: string): Record<string, unknown> | null {
+  const details = isRec(err) ? err.details : undefined;
+  return isRec(details) ? mapTeamTask(details.task, teamId) : null;
 }
 
 /**

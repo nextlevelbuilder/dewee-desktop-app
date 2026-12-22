@@ -5,10 +5,12 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import McpTaskScreen from "../../screens/mcp-task";
-import { STOP_REASON, StopDialog } from "../../screens/mcp-task/stop-dialog";
+import { StopDialog } from "../../screens/mcp-task/stop-dialog";
 import { WORKSPACE_UNCONFIRMED } from "../../shell/app-status";
 import { type NativeTask, parseNativeTask } from "./parse";
 import { expectBlocked, renderScreen } from "./test-utils";
+
+const KEY = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 
 const KEEP_OPEN = () => {};
 
@@ -69,7 +71,7 @@ describe("task stop flow", () => {
     let task = TASK;
     const answer = deferred<unknown>();
     const stop = vi.fn((params: unknown) => {
-      expect(params).toEqual({ taskId: "task-1", reason: STOP_REASON });
+      expect(params).toEqual({ taskId: "task-1", idempotencyKey: KEY });
       return answer.promise;
     });
     renderTask({ "native_task.get": () => task, "native_task.stop": stop });
@@ -124,6 +126,63 @@ describe("task stop flow", () => {
     expect(await within(dialog).findByText(/the task now shows as: Running/)).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Cancel again…" })).toBeTruthy();
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels again under the same key after a 503, and under a new key once Dewee answered", async () => {
+    const keys: string[] = [];
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new RpcError({ code: "UNAVAILABLE", message: "still running", retryable: true });
+      },
+      () => {
+        throw new RpcError({ code: "POLICY_DENIED", message: "no" });
+      },
+      () => ({ ...TASK, status: "cancelled" }),
+    ];
+    const stop = vi.fn((params: unknown) => {
+      keys.push((params as { idempotencyKey: string }).idempotencyKey);
+      return answers[keys.length - 1]?.();
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Cancel again…" }));
+    // Cancelling again is still the person's own confirmation: nothing was sent yet.
+    expect(stop).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+    expect(await within(dialog).findByText(/Dewee refused to stop this task/)).toBeTruthy();
+    expect(keys).toEqual([KEY, keys[0]]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    const reopened = await confirmStop();
+    expect(await within(reopened).findByText("The task is stopped.")).toBeTruthy();
+    expect(keys[2]).toEqual(KEY);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it("keeps the unconfirmed key when the repeat is paused and the dialog is closed and reopened", async () => {
+    const keys: string[] = [];
+    const answers: (() => unknown)[] = [
+      () => {
+        throw new Error("socket closed");
+      },
+      () => {
+        throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "", retryable: true });
+      },
+      () => ({ ...TASK, status: "cancelled" }),
+    ];
+    const stop = vi.fn((params: unknown) => {
+      keys.push((params as { idempotencyKey: string }).idempotencyKey);
+      return answers[keys.length - 1]?.();
+    });
+    renderTask({ "native_task.get": () => TASK, "native_task.stop": stop });
+    const dialog = await confirmStop();
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Cancel again…" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel task" }));
+    expect(await within(dialog).findByText(/Changes are paused/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    const reopened = await confirmStop();
+    expect(await within(reopened).findByText("The task is stopped.")).toBeTruthy();
+    expect(keys).toEqual([KEY, keys[0], keys[0]]);
   });
 
   it("says so when the re-check fails and re-checks only on request", async () => {
@@ -337,7 +396,7 @@ describe("task stop flow", () => {
     expect(within(dialog).getByRole("button", { name: "Cancel task" })).toBeTruthy();
     expect(within(dialog).queryByText("Waiting for Dewee to confirm…")).toBeNull();
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledWith({ taskId: "task-1", reason: STOP_REASON }, expect.anything(), {});
+    expect(stop).toHaveBeenCalledWith({ taskId: "task-1", idempotencyKey: KEY }, expect.anything(), {});
     await act(async () => answer.resolve(null));
   });
 

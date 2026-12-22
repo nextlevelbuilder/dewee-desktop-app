@@ -34,8 +34,8 @@ use super::session::{
     KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
     KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
     SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
-    TeamTaskRequest, TeamTasksRequest, TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER,
-    SECURE_STORE, UNEXPECTED_ANSWER,
+    TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
+    WorkTaskRequest, WorkTaskStopRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
@@ -271,7 +271,7 @@ impl Harness {
 
     async fn sign_in(&self) -> AccountView {
         self.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_or_else(|e| panic!("sign-in failed: {e:?}"))
     }
@@ -428,7 +428,7 @@ async fn a_declined_callback_stores_nothing() {
     let h = Harness::new(Browser::Deny).await;
     let outcome = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await;
     assert_eq!(outcome.unwrap_err(), AuthFailure::Denied);
     assert_eq!(h.stored_tokens(), 0);
@@ -456,7 +456,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -471,6 +471,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
                 "",
                 "self-hosted",
                 PageLocale::En,
+                false,
                 move |_| signal.notify_one(),
                 |_| {},
             )
@@ -516,7 +517,7 @@ async fn refuses_to_start_without_the_secure_store() {
     h.store.broken.store(true, Ordering::SeqCst);
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::SecureStore
@@ -533,7 +534,7 @@ async fn refuses_to_start_when_the_system_blocks_the_account_check() {
     h.table_unreadable.store(true, Ordering::SeqCst);
     let failure = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failure, AuthFailure::LocalCheck);
@@ -563,7 +564,7 @@ async fn a_callback_from_another_account_does_not_sign_in() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -614,6 +615,7 @@ async fn opening_the_sign_in_page_again_opens_the_same_start_page() {
                 "",
                 "self-hosted",
                 PageLocale::En,
+                false,
                 move |_| signal.notify_one(),
                 |_| {},
             )
@@ -831,7 +833,7 @@ async fn a_locked_managed_server_refuses_other_servers_and_keeps_their_accounts_
     assert_eq!(
         locked
             .manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::ManagedServer
@@ -1658,6 +1660,33 @@ async fn sign_in_asks_for_the_devices_and_search_scopes_only_from_a_server_that_
         );
         // The server check carries no token.
         assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_workspace_controls_only_when_told_and_the_server_knows_search() {
+    let base = "workspaces chat computer work usage knowledge activity connectors";
+    for (meta, controls, expected) in [
+        (
+            true,
+            true,
+            format!("{base} devices search workspace_controls"),
+        ),
+        (true, false, format!("{base} devices search")),
+        (false, true, base.to_string()),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        let known = meta.then(|| json!({ "supports": { "workspace_search": true } }));
+        h.server.with(|s| s.meta = known);
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, controls, |_| {}, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{meta} {controls}"
+        );
     }
 }
 
@@ -3894,7 +3923,7 @@ async fn a_cancel_that_arrives_during_the_exchange_keeps_nothing() {
     let manager = h.manager.clone();
     let attempt = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
     });
     h.server.arrived.notified().await;
@@ -3919,7 +3948,7 @@ async fn a_full_device_is_explained_before_the_browser_opens() {
     }
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::AccountLimit
@@ -4285,7 +4314,7 @@ async fn a_pinned_server_that_fails_its_preflight_never_opens_the_browser() {
     .await;
     let failed = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::CertificateChanged);
@@ -4323,7 +4352,7 @@ async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
     let manager = h.manager.clone();
     let begun = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
     });
     for _ in 0..200 {
@@ -4370,7 +4399,7 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
         .any(|line| line.contains("pinned by the organization")));
     let failed = pinned
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::CertificateChanged);
@@ -4418,7 +4447,7 @@ async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() 
     .await;
     let failed = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::Unreachable);
@@ -5158,6 +5187,162 @@ fn resolve(decision: &str, response: Option<&str>) -> InteractionResolveRequest 
         response: response.map(str::to_owned),
         idempotency_key: DECISION_KEY.into(),
     }
+}
+
+fn stop() -> WorkTaskStopRequest {
+    WorkTaskStopRequest {
+        workspace_id: "ws_acme".into(),
+        task_id: FAKE_DOCUMENT.into(),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+fn review(decision: &str, text: Option<&str>) -> TeamTaskReviewRequest {
+    TeamTaskReviewRequest {
+        workspace_id: "ws_acme".into(),
+        team_id: FAKE_CASE.into(),
+        task_id: FAKE_DOCUMENT.into(),
+        decision: decision.into(),
+        text: text.map(str::to_owned),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_stop_sends_one_keyed_empty_body() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h.manager.work_task_stop(&stop()).await.unwrap();
+    assert_eq!(answer["task"]["status"], json!("cancelled"));
+    let path = format!("/api/client/v1/workspaces/ws_acme/tasks/{FAKE_DOCUMENT}/stop");
+    let one = (path, Some(DECISION_KEY.to_string()), "{}".to_string());
+    assert_eq!(h.server.with(|s| s.decisions.clone()), vec![one.clone()]);
+
+    // Not stopped yet: said once with its code, never sent again by the host. The app's retry
+    // carries the same key.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.stop_pending = true;
+    });
+    let pending = h.manager.work_task_stop(&stop()).await.unwrap_err();
+    assert_eq!(
+        pending.details,
+        Some(json!({ "relay_code": "runtime_unavailable", "status": 503 }))
+    );
+    assert_eq!(h.server.with(|s| s.decisions.clone()), vec![one]);
+
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        WorkTaskStopRequest {
+            task_id: "..".into(),
+            ..stop()
+        },
+        WorkTaskStopRequest {
+            idempotency_key: "retry-1".into(),
+            ..stop()
+        },
+        WorkTaskStopRequest {
+            workspace_id: "../x".into(),
+            ..stop()
+        },
+    ] {
+        let refused = h.manager.work_task_stop(&bad).await.unwrap_err();
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+    // A reason is not part of the request at all.
+    let with_reason =
+        json!({ "workspaceId": "w", "taskId": "t", "idempotencyKey": "k", "reason": "x" });
+    assert!(serde_json::from_value::<WorkTaskStopRequest>(with_reason).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_task_review_sends_one_keyed_rebuilt_body_and_keeps_a_closed_task() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let long = "đ".repeat(2000);
+    for (asked, body) in [
+        (review("approve", None), json!({})),
+        (
+            review("approve", Some("  Good.  ")),
+            json!({ "comment": "Good." }),
+        ),
+        (review("reject", Some("   ")), json!({})),
+        (review("reject", Some(&long)), json!({ "reason": long })),
+    ] {
+        h.server.with(|s| s.decisions.clear());
+        h.manager.team_task_review(&asked).await.unwrap();
+        let sent = h.server.with(|s| s.decisions.clone());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].0,
+            format!(
+                "/api/client/v1/workspaces/ws_acme/teams/{FAKE_CASE}/tasks/{FAKE_DOCUMENT}/{}",
+                asked.decision
+            )
+        );
+        assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+        assert_eq!(serde_json::from_str::<Value>(&sent[0].2).unwrap(), body);
+    }
+
+    // The task left review first: the reason code and the task as it stands are kept.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.review_closed = Some("state_changed".into());
+    });
+    let closed = h
+        .manager
+        .team_task_review(&review("reject", None))
+        .await
+        .unwrap_err();
+    assert_eq!(closed.code, "FAILED_PRECONDITION");
+    let details = closed.details.unwrap();
+    assert_eq!(details["relay_code"], json!("action_closed"));
+    assert_eq!(details["reason"], json!("state_changed"));
+    assert_eq!(details["task"]["status"], json!("completed"));
+    assert!(details.get("case").is_none());
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+    h.server
+        .with(|s| s.review_closed = Some("Someone else did it".into()));
+    let unknown = h
+        .manager
+        .team_task_review(&review("reject", None))
+        .await
+        .unwrap_err();
+    assert!(unknown.details.unwrap().get("reason").is_none());
+
+    // A value outside the shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        review("deny", None),
+        review("../stop", None),
+        review("approve", Some("bad\u{0}")),
+        review("reject", Some(&"x".repeat(2001))),
+        TeamTaskReviewRequest {
+            team_id: "..".into(),
+            ..review("approve", None)
+        },
+        TeamTaskReviewRequest {
+            task_id: "abc".into(),
+            ..review("approve", None)
+        },
+        TeamTaskReviewRequest {
+            idempotency_key: String::new(),
+            ..review("approve", None)
+        },
+    ] {
+        let refused = h.manager.team_task_review(&bad).await.unwrap_err();
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]

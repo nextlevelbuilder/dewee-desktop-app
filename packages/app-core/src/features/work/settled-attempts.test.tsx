@@ -37,9 +37,9 @@ describe("answered side effects", () => {
       handlers: { "native_task.stop": refuse },
     });
     // The answer for task-1 is shown; the one for task-2 is not.
-    await act(async () => void (await probe.send?.({ taskId: "task-1", reason: "" })));
+    await act(async () => void (await probe.send?.({ taskId: "task-1" })));
     expect(screen.getByText("task-1: refused")).toBeTruthy();
-    await act(async () => void (await probe.send?.({ taskId: "task-2", reason: "" })));
+    await act(async () => void (await probe.send?.({ taskId: "task-2" })));
 
     // A new opening for task-1 starts fresh and removes that shown answer.
     await act(async () => router.navigate("/p/task-1?m=2"));

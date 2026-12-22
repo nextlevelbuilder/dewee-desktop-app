@@ -11,6 +11,7 @@ import {
   resolveFeature,
   SERVER_ENTRIES,
   type ServerFeatures,
+  takesWorkspaceControls,
 } from "./server-capabilities";
 
 const ALL_IDS = Object.keys(DEMO_CAPABILITIES) as FeatureId[];
@@ -337,6 +338,25 @@ describe("resolving an id from a read", () => {
     const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
     const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
     for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("the task stop and its scope", () => {
+  const read = (work: string, stop?: string) =>
+    parseCapabilityRead({ features: { work: { state: work, ...(stop ? { children: { task_stop: { state: stop } } } : {}) } } })!;
+
+  it.each([
+    ["on", "on", "live", undefined, true],
+    ["on", "scope_required", "gated", "scope-required", true],
+    ["on", "forbidden", "gated", "forbidden", false],
+    ["on", "off", "gated", "off", false],
+    ["on", "unsupported", "gated", "unsupported", false],
+    ["on", undefined, "gated", "unsupported", false],
+    ["scope_required", "on", "gated", "scope-required", false],
+  ] as const)("with work %s and task_stop %s is %s (%s), scope asked: %s", (work, stop, availability, reason, asked) => {
+    const features = read(work, stop);
+    expect(resolveFeature("task-stop", features)).toEqual(reason ? { availability, reason } : { availability });
+    expect(takesWorkspaceControls(features)).toBe(asked);
   });
 });
 

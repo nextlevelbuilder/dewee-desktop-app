@@ -428,6 +428,20 @@ describe("sign-in", () => {
     expect(check[0]?.headers.get("authorization")).toBeNull();
   });
 
+  it.each([
+    ["the page says so and the check knows workspace search", "?controls=1", true, true],
+    ["the page says so but the check does not know workspace search", "?controls=1", false, false],
+    ["the page says something else", "?controls=yes", true, false],
+    ["the page says nothing", "", true, false],
+  ])("asks for workspace_controls only when a signed-in page proved it: %s", async (_label, query, known, asked) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports: known ? { workspace_search: true } : {} }));
+    const res = await handle(req(`/bff/auth/login${query}`), h.deps);
+    expect(res.status).toBe(302);
+    const base = `workspaces chat work usage knowledge activity connectors${known ? " devices search" : ""}`;
+    expect(new URL(res.headers.get("location")!).searchParams.get("scope")).toBe(asked ? `${base} workspace_controls` : base);
+  });
+
   it("refuses a sign-in started from another site", async () => {
     const res = await handle(req("/bff/auth/login", { headers: { "sec-fetch-site": "cross-site" } }), createHarness().deps);
     expect(res.status).toBe(403);
@@ -2887,7 +2901,8 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ["approvals/exec-abc/history", 404],
     ["tasks?mine=false", 400],
     ["tasks/not-a-uuid", 400],
-    [`tasks/${DOC}/stop`, 404],
+    [`tasks/${DOC}/history`, 404],
+    [`teams/${DOC}/tasks/${DOC}/assign`, 404],
     [`teams/${DOC}`, 404],
     ["teams/x/tasks", 400],
     [`teams/${DOC}/tasks?filter=open`, 400],
@@ -3059,6 +3074,82 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect((await handle(decide(c, "interactions?kind=approval", body), h.deps)).status).toBe(405);
     expect((await handle(decide(c, `interactions/${DOC}/resolve?force=1`, body), h.deps)).status).toBe(400);
     expect((await handle(decide(c, "interactions/x/resolve", body), h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it.each([
+    ["a task stop", `tasks/${DOC}/stop`, {}, {}],
+    ["an approval with a comment", `teams/${DOC}/tasks/${DOC}/approve`, { comment: "  Good " }, { comment: "Good" }],
+    ["an approval without one", `teams/${DOC}/tasks/${DOC}/approve`, { comment: " " }, {}],
+    ["a rejection with a reason", `teams/${DOC}/tasks/${DOC}/reject`, { reason: "Not yet" }, { reason: "Not yet" }],
+  ])("forwards %s once under the page's key, with the body rebuilt", async (_what, path, sent, forwarded) => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${W}/${path}`, () => Response.json({ task: { id: DOC, status: "completed" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, path, JSON.stringify(sent)), h.deps);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ task: { id: DOC, status: "completed" } });
+    expect(h.upstream.callsTo(`${W}/${path}`).map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([
+      ["POST", KEY, forwarded],
+    ]);
+  });
+
+  it("passes a closed review through with its reason and the task, and a task still stopping as a 503", async () => {
+    const h = createHarness();
+    const closed = {
+      error: {
+        code: "action_closed",
+        message: "Left review.",
+        details: { reason: "state_changed", task: { id: DOC, status: "completed" } },
+      },
+    };
+    const review = `teams/${DOC}/tasks/${DOC}/approve`;
+    h.upstream.routes.set(`POST ${W}/${review}`, () => Response.json(closed, { status: 409 }));
+    const stopping = { error: { code: "runtime_unavailable", message: "Try again with the same request key." } };
+    h.upstream.routes.set(`POST ${W}/tasks/${DOC}/stop`, () => Response.json(stopping, { status: 503 }));
+    const c = await signIn(h);
+    const refused = await handle(decide(c, review, "{}"), h.deps);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject(closed);
+    const later = await handle(decide(c, `tasks/${DOC}/stop`, "{}"), h.deps);
+    expect(later.status).toBe(503);
+    expect(await later.json()).toMatchObject({ error: { code: "upstream_unavailable" } });
+    // The relay never repeats a side effect on its own.
+    expect(h.upstream.callsTo(`${W}/tasks/${DOC}/stop`)).toHaveLength(1);
+  });
+
+  it.each([
+    ["a stop with no key", `tasks/${DOC}/stop`, {}, ""],
+    ["a stop whose key is not a UUID", `tasks/${DOC}/stop`, {}, "retry-1"],
+    ["a stop with a reason", `tasks/${DOC}/stop`, { reason: "x" }, KEY],
+    ["a stop with a query", `tasks/${DOC}/stop?force=1`, {}, KEY],
+    ["a stop of a task that is not a UUID", "tasks/x/stop", {}, KEY],
+    ["a review with no key", `teams/${DOC}/tasks/${DOC}/approve`, {}, ""],
+    ["an approval with a reason", `teams/${DOC}/tasks/${DOC}/approve`, { reason: "x" }, KEY],
+    ["a rejection with a comment", `teams/${DOC}/tasks/${DOC}/reject`, { comment: "x" }, KEY],
+    ["a comment over 2000 characters", `teams/${DOC}/tasks/${DOC}/approve`, { comment: "a".repeat(2001) }, KEY],
+    ["a comment that is not text", `teams/${DOC}/tasks/${DOC}/approve`, { comment: 7 }, KEY],
+    ["a review of a team that is not a UUID", `teams/x/tasks/${DOC}/approve`, {}, KEY],
+    ["a review of a task that is not a UUID", `teams/${DOC}/tasks/x/reject`, {}, KEY],
+    ["a review with a query", `teams/${DOC}/tasks/${DOC}/reject?force=1`, {}, KEY],
+  ])("refuses %s before any upstream call", async (_what, path, body, key) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const asked = decide(c, path, JSON.stringify(body), key ? { "idempotency-key": key } : {});
+    if (!key) asked.headers.delete("idempotency-key");
+    expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("takes a stop and a review as POST only, under the CSRF check of every POST", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    for (const path of [`tasks/${DOC}/stop`, `teams/${DOC}/tasks/${DOC}/approve`, `teams/${DOC}/tasks/${DOC}/reject`]) {
+      expect((await handle(get(c, path), h.deps)).status).toBe(405);
+      expect((await handle(decide(c, path, "{}", { [CSRF_HEADER]: "wrong" }), h.deps)).status).toBe(403);
+    }
     expect(h.upstream.calls.length).toBe(before);
   });
 

@@ -78,6 +78,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "undo-send": ["chat.retract"],
   "undo-accept": ["work.accept_revert"],
   "approval-amend": ["work.approval_amend"],
+  // Stopping the person's own running task: the work group's `task_stop` child. It also needs the
+  // `workspace_controls` scope and a workspace owner or admin, both part of the reported state.
+  "task-stop": ["work.task_stop"],
   "task-pause": ["work.task_pause"],
   "task-templates": ["work.task_templates"],
   "work-metrics": ["usage.work_metrics"],
@@ -215,6 +218,18 @@ export function resolveFeature(id: FeatureId, features: ServerFeatures): { avail
   return worst ? { availability: "gated", reason: REASON[worst] } : { availability: "live" };
 }
 
+/**
+ * True when this server is known to take the `workspace_controls` scope, so a new sign-in may ask
+ * for it. The server publishes no such signal before sign-in, and one that does not know a scope
+ * refuses the whole sign-in, so the only proof is its own task stop entry: a server without the
+ * scope reports it `unsupported`. The group must be `on` too, since a server lists a group's
+ * children only then. A member the server would refuse anyway (`forbidden`) is not asked for it.
+ */
+export function takesWorkspaceControls(features: ServerFeatures): boolean {
+  const stop = features["work.task_stop"];
+  return features.work === "on" && (stop === "on" || stop === "scope_required");
+}
+
 /** The relay's own error code, as the web BFF (`relayCode`) or the desktop host (`relay_code`) carries it. */
 export function relayCodeOf(error: unknown): string | undefined {
   if (!(error instanceof RpcError) || !isRec(error.details)) return undefined;
@@ -275,6 +290,8 @@ export interface CapabilitySource {
 export interface ServerCapabilities {
   get(id: FeatureId): "live" | "gated";
   reason(id: FeatureId): GateReason | undefined;
+  /** Whether a new sign-in to this server may ask for `workspace_controls` (`takesWorkspaceControls`). */
+  workspaceControls(): boolean;
   subscribe(listener: () => void): () => void;
   revision(): number;
   /** A person's Try again: reads again for the same scope, showing the pending state after a failure. */
@@ -398,6 +415,7 @@ export function createServerCapabilities(
           return resolveFeature(id, view.features).reason;
       }
     },
+    workspaceControls: () => view.kind === "ready" && takesWorkspaceControls(view.features),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

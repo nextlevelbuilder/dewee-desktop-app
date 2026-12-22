@@ -27,6 +27,7 @@ use tokio::sync::{oneshot, Mutex};
 
 use super::api::{
     Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, SOURCE_NOT_CONNECTED,
+    TEAM_REVIEW_CLOSED,
 };
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
@@ -387,6 +388,8 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // An interaction case no longer takes the decision as asked; `reason` says why and
         // `case` is the case as it stands.
         (409, "interaction_conflict") => "FAILED_PRECONDITION",
+        // A team task left review first; `reason` says why and `task` is the task as it stands.
+        (409, "action_closed") => "FAILED_PRECONDITION",
         (429, _) => "RATE_LIMITED",
         (413, _) => "REQUEST_TOO_LARGE",
         (400, _) => "INVALID_REQUEST",
@@ -410,7 +413,12 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         details["reason"] = json!(reason);
     }
     if let Some(case) = conflict_case {
-        details["case"] = (**case).clone();
+        let field = if code == TEAM_REVIEW_CLOSED {
+            "task"
+        } else {
+            "case"
+        };
+        details[field] = (**case).clone();
     }
     if code == SOURCE_NOT_CONNECTED {
         // Whether this person may reconnect the source, so the screen offers the right step.
@@ -1005,12 +1013,14 @@ impl SessionManager {
     /// Sign in through the system browser. `on_waiting` gets the time (ms since the
     /// epoch) when the pending browser step expires; `on_hint` gets what the person
     /// should know while it is pending; `locale` is the language of the page the
-    /// browser shows when it returns.
+    /// browser shows when it returns. `workspace_controls` asks for that scope too: the page sets
+    /// it only when the signed-in capability read of this same server proved it takes it.
     pub async fn begin(
         &self,
         origin: &str,
         kind: &str,
         locale: PageLocale,
+        workspace_controls: bool,
         on_waiting: impl FnOnce(u64),
         on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
@@ -1066,10 +1076,10 @@ impl SessionManager {
             // feature works as before.
             .append_pair(
                 "scope",
-                if knows_search {
-                    SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH
-                } else {
-                    SIGN_IN_SCOPE
+                match (knows_search, workspace_controls) {
+                    (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,
+                    (true, false) => SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH,
+                    (false, _) => SIGN_IN_SCOPE,
                 },
             );
         // With a start page, the browser opens a loopback address without the secrets and
@@ -2131,8 +2141,7 @@ impl SessionManager {
         self.get_read(path, query, id).await
     }
 
-    /// One of this person's tasks (`GET …/tasks/{uuid}`). No query. Stopping a task is not
-    /// relayed: the server does not serve it to this app.
+    /// One of this person's tasks (`GET …/tasks/{uuid}`). No query.
     pub async fn work_task(
         &self,
         request: &WorkTaskRequest,
@@ -2144,6 +2153,79 @@ impl SessionManager {
         let tail = format!("tasks/{}", request.task_id);
         let path = workspace_path(&request.workspace_id, &tail)?;
         self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Stop this person's own running task (`POST …/tasks/{uuid}/stop`): a side effect with the
+    /// fixed body `{}`, so no reason is ever sent, under the key of the person's one confirmation.
+    /// A 503 may mean the task has not stopped yet; the app reads the task again and may then send
+    /// the same key.
+    pub async fn work_task_stop(
+        &self,
+        request: &WorkTaskStopRequest,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.task_id) {
+            return Err(ClientError::invalid("invalid task id").with_relay_code(NOT_SENT));
+        }
+        let tail = format!("tasks/{}/stop", request.task_id);
+        self.work_action(
+            &request.workspace_id,
+            &tail,
+            json!({}),
+            &request.idempotency_key,
+        )
+        .await
+    }
+
+    /// Approve or reject a team task in review (`POST …/teams/{uuid}/tasks/{uuid}/approve` or
+    /// `/reject`), with the optional comment or reason under `team_review_body`. A task that left
+    /// review first is a 409 `action_closed`, which keeps its reason code and the task as it
+    /// stands (`details.task`).
+    pub async fn team_task_review(
+        &self,
+        request: &TeamTaskReviewRequest,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_document_id(&request.team_id) {
+            return Err(not_sent("invalid team id"));
+        }
+        if !valid_document_id(&request.task_id) {
+            return Err(not_sent("invalid task id"));
+        }
+        let body = team_review_body(&request.decision, request.text.as_deref())
+            .ok_or_else(|| not_sent("invalid review body"))?;
+        let tail = format!(
+            "teams/{}/tasks/{}/{}",
+            request.team_id, request.task_id, request.decision
+        );
+        self.work_action(&request.workspace_id, &tail, body, &request.idempotency_key)
+            .await
+    }
+
+    /// One side effect of the work group whose ids and body are already checked. Params this host
+    /// refuses carry the `not_sent` relay code: nothing reached the server. It is sent once: only a
+    /// 401 sends it again, with a fresh token, as the same account and under the same key. No
+    /// answer is an unknown outcome, which the app reconciles by reading the task.
+    async fn work_action(
+        &self,
+        workspace_id: &str,
+        tail: &str,
+        body: Value,
+        key: &str,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(key) {
+            return Err(ClientError::invalid("invalid idempotency key").with_relay_code(NOT_SENT));
+        }
+        let path =
+            workspace_path(workspace_id, tail).map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
     }
 
     /// The workspace's teams (`GET …/teams`); the server needs team management.
@@ -2689,6 +2771,11 @@ pub(crate) const SIGN_IN_SCOPE: &str =
 /// learned `search`, so one that knows `search` knows both.
 pub(crate) const SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH: &str =
     "workspaces chat computer work usage knowledge activity connectors devices search";
+/// `SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH` with `workspace_controls`, which stopping a task also
+/// needs. No public answer of a server says it knows this scope, so it is asked only when the page
+/// says so (see `begin`).
+pub(crate) const SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS: &str =
+    "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls";
 
 /// A field that was sent, `null` included: `Some(None)` for `null`, so it is told apart from
 /// a field that is absent (`None`, through `#[serde(default)]`).
@@ -3223,6 +3310,57 @@ pub struct InteractionResolveRequest {
     pub response: Option<String>,
     /// The key of the person's one confirmed decision, a UUID made in the app.
     pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkTaskStopRequest {
+    pub workspace_id: String,
+    pub task_id: String,
+    /// The key of the person's one confirmed stop, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamTaskReviewRequest {
+    pub workspace_id: String,
+    pub team_id: String,
+    pub task_id: String,
+    /// `approve` or `reject`.
+    pub decision: String,
+    /// The comment of an approval or the reason of a rejection.
+    pub text: Option<String>,
+    /// The key of the person's one confirmed review, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+/// The upstream's longest review comment or reason, in code points once trimmed
+/// (`TEAM_REVIEW_TEXT_MAX` in packages/core/src/work-routes.ts).
+const TEAM_REVIEW_TEXT_MAX: usize = 2000;
+
+/// The review body to forward, or None when it is not one the server takes; the rule of
+/// `teamReviewBody` in packages/core/src/work-routes.ts: `{comment?}` to approve, `{reason?}` to
+/// reject, the text trimmed, left out when empty, at most `TEAM_REVIEW_TEXT_MAX` code points and
+/// with no control character other than a line break or tab.
+fn team_review_body(decision: &str, text: Option<&str>) -> Option<Value> {
+    let field = match decision {
+        "approve" => "comment",
+        "reject" => "reason",
+        _ => return None,
+    };
+    let text = text
+        .unwrap_or_default()
+        .trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let control = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}');
+    if text.chars().any(control) || text.chars().count() > TEAM_REVIEW_TEXT_MAX {
+        return None;
+    }
+    let mut body = serde_json::Map::new();
+    if !text.is_empty() {
+        body.insert(field.to_owned(), json!(text));
+    }
+    Some(Value::Object(body))
 }
 
 /// The interaction case kinds this app reads (`INTERACTION_KINDS` in
