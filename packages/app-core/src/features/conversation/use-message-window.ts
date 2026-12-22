@@ -8,6 +8,8 @@ import { mountedRows, type RowRange, rowOffsets, rowsBetween, skippedHeight } fr
 export interface LogRow {
   key: string;
   divider?: boolean;
+  /** Stays mounted wherever it is: it holds an alert, which would be read out again each time it came back. */
+  keep?: boolean;
 }
 
 /** Rows mounted before the log has been laid out: the newest ones. */
@@ -38,10 +40,13 @@ interface Place {
   rows: { key: string; y: number }[];
 }
 
-/** The part of the log a selection covers; a missing end reaches past the log. */
+/** The rows a text selection covers, by key so that it outlives one of them being removed or getting another id. */
 interface Selected {
-  from?: string;
-  to?: string;
+  keys: string[];
+  /** It starts above the log, so earlier rows that arrive join it. */
+  fromStart: boolean;
+  /** It ends in what follows the rows (the running answer) or below the log, so newer ones join it. */
+  toEnd: boolean;
 }
 
 function shownRange(shown: Shown | null, count: number, indexOf: ReadonlyMap<string, number>): RowRange {
@@ -53,6 +58,37 @@ function shownRange(shown: Shown | null, count: number, indexOf: ReadonlyMap<str
   const start = indexOf.get(firstKey) as number;
   const end = shown.toEnd ? count : (indexOf.get(lastKey) as number) + 1;
   return { start, end: Math.min(Math.max(start, end), start + shown.keys.length + MAX_NEW_ROWS) };
+}
+
+/**
+ * The rows between the ends of a selection, `end` not included: `start` is -1 above the log
+ * and `end` is one past the last row's when it lies below them all.
+ */
+function selectedRows(ol: HTMLElement, at: Range, count: number, indexOf: ReadonlyMap<string, number>): RowRange {
+  const childAt = (node: Node, inList: number): HTMLElement | null => {
+    if (node === ol) return (ol.childNodes[inList] as HTMLElement | undefined) ?? null;
+    let child: Node | null = node;
+    while (child && child.parentNode !== ol) child = child.parentNode;
+    return child as HTMLElement | null;
+  };
+  // An empty stretch has no key of its own: the row beside it tells which rows it stands for.
+  const start = () => {
+    if (!ol.contains(at.startContainer)) return -1;
+    const child = childAt(at.startContainer, at.startOffset);
+    if (!child) return count;
+    if (child.dataset.row !== undefined) return indexOf.get(child.dataset.row) ?? count;
+    const before = (child.previousElementSibling as HTMLElement | null)?.dataset.row;
+    return before === undefined ? 0 : (indexOf.get(before) ?? count - 1) + 1;
+  };
+  const end = () => {
+    if (!ol.contains(at.endContainer)) return count + 1;
+    const child = childAt(at.endContainer, at.endOffset - 1);
+    if (!child) return 0;
+    if (child.dataset.row !== undefined) return (indexOf.get(child.dataset.row) ?? count) + 1;
+    const after = (child.nextElementSibling as HTMLElement | null)?.dataset.row;
+    return after === undefined ? count : (indexOf.get(after) ?? count);
+  };
+  return { start: start(), end: end() };
 }
 
 const rowOf = (node: Node | null): HTMLElement | null =>
@@ -67,8 +103,8 @@ const rowOf = (node: Node | null): HTMLElement | null =>
  * reader at the end follows the end instead. Focus is never moved.
  *
  * Rows that would lose something by going away stay mounted wherever they are: the focused
- * one, all of a text selection, and any whose controls the person used (their open or filled
- * state lives in the row).
+ * one, all of a text selection, any whose controls the person used (their open or filled
+ * state lives in the row), and those marked `keep`.
  */
 export function useMessageWindow({
   rows,
@@ -95,6 +131,7 @@ export function useMessageWindow({
   const [everything, setEverything] = useState(false);
 
   const indexOf = useMemo(() => new Map(rows.map((r, i) => [r.key, i])), [rows]);
+  const kept = useMemo(() => rows.flatMap((r) => (r.keep ? [r.key] : [])), [rows]);
   const range = shownRange(shown, rows.length, indexOf);
 
   /** Row tops, computed again only when a height, the rows or the gap changed. */
@@ -116,11 +153,14 @@ export function useMessageWindow({
       if (i !== undefined) ranges.push({ start: i - around, end: i + around + 1 });
     };
     for (const key of used) hold(key, 0);
+    for (const key of kept) hold(key, 0);
     hold(focused, FOCUS_NEIGHBOURS);
     if (selected) {
-      const start = selected.from === undefined ? 0 : indexOf.get(selected.from);
-      const end = selected.to === undefined ? rows.length : indexOf.get(selected.to);
-      if (start !== undefined && end !== undefined) ranges.push({ start, end: end + 1 });
+      const first = selected.keys.find((k) => indexOf.has(k));
+      const last = selected.keys.findLast((k) => indexOf.has(k));
+      const start = selected.fromStart ? 0 : first === undefined ? undefined : indexOf.get(first);
+      const end = selected.toEnd ? rows.length : last === undefined ? undefined : (indexOf.get(last) as number) + 1;
+      if (start !== undefined && end !== undefined) ranges.push({ start, end });
     }
     mounted = mountedRows(rows.length, ranges);
   }
@@ -198,15 +238,18 @@ export function useMessageWindow({
     // A log that got shorter is moved up by the browser; any other move is the reader's, not reported yet.
     const pulledUp = el.scrollTop < was.top && el.scrollTop >= end - 1;
     if (el.scrollTop !== was.top && !pulledUp) following.current = was.height - el.scrollTop - was.client < FOLLOW_PX;
-    if (following.current) el.scrollTop = el.scrollHeight;
-    else {
-      const viewTop = el.getBoundingClientRect().top;
-      const kept = was.rows.find((r) => nodes.has(r.key));
-      if (kept) {
-        const y = (nodes.get(kept.key) as Element).getBoundingClientRect().top - viewTop + el.scrollTop;
-        const target = (pulledUp ? was.top : el.scrollTop) + y - kept.y;
-        if (target !== el.scrollTop) el.scrollTop = target;
-      }
+    const stood = pulledUp ? was.top : el.scrollTop;
+    const reading = was.rows.find((r) => nodes.has(r.key));
+    if (reading) {
+      const y = (nodes.get(reading.key) as Element).getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      const target = stood + y - reading.y;
+      if (target !== el.scrollTop) el.scrollTop = target;
+    }
+    if (following.current) {
+      // A reader a little above the end is taken to it when it moves, not by a render that changed nothing.
+      const before = was.height - stood - was.client;
+      const now = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (!reading || before < 2 || Math.abs(now - before) > 1) el.scrollTop = el.scrollHeight;
     }
     notePlace(el, ol);
     chooseRows(el, ol, sync);
@@ -215,14 +258,14 @@ export function useMessageWindow({
   // After every render: what it added, removed or resized must not move what is being read.
   useLayoutEffect(() => settle(false));
 
-  const latest = useRef(settle);
+  const latest = useRef({ settle, rows, indexOf });
   useLayoutEffect(() => {
-    latest.current = settle;
+    latest.current = { settle, rows, indexOf };
   });
   // Heights that change without a render: images, fonts, a widget's own state, the window.
   useEffect(() => {
     if (typeof ResizeObserver === "undefined" || !scroller.current || !list.current) return;
-    const observer = new ResizeObserver(() => latest.current(true));
+    const observer = new ResizeObserver(() => latest.current.settle(true));
     observer.observe(scroller.current);
     observer.observe(list.current);
     return () => observer.disconnect();
@@ -244,8 +287,16 @@ export function useMessageWindow({
     const onSelection = () => {
       const selection = document.getSelection();
       const at = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
-      const next = at?.intersectsNode(ol) ? { from: keyOf(at.startContainer), to: keyOf(at.endContainer) } : null;
-      setSelected((s) => (s?.from === next?.from && s?.to === next?.to && !s === !next ? s : next));
+      if (!at?.intersectsNode(ol)) return setSelected(null);
+      const { rows, indexOf } = latest.current;
+      const { start, end } = selectedRows(ol, at, rows.length, indexOf);
+      const keys = rows.slice(Math.max(0, start), end).map((r) => r.key);
+      const next = { keys, fromStart: start < 0, toEnd: end > rows.length };
+      setSelected((s) =>
+        s?.fromStart === next.fromStart && s.toEnd === next.toEnd && s.keys.length === keys.length && s.keys.every((k, i) => k === keys[i])
+          ? s
+          : next,
+      );
     };
     ol.addEventListener("click", onUse, true);
     ol.addEventListener("input", onUse, true);
@@ -276,17 +327,22 @@ export function useMessageWindow({
     const el = scroller.current;
     const ol = list.current;
     if (!el || !ol) return following.current;
-    // The event for a move made by `settle` says nothing new, and the log may have grown since.
-    if (el.scrollTop !== place.current.top) following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_PX;
-    notePlace(el, ol);
-    chooseRows(el, ol, true);
+    // The event for a move made by `settle` says nothing new. The log may have grown since, and
+    // noting that height as the known one would hide it from the `settle` that is still to come.
+    if (el.scrollTop === place.current.top) return following.current;
+    if (el.scrollHeight !== place.current.height) settle(true);
+    else {
+      following.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_PX;
+      notePlace(el, ol);
+      chooseRows(el, ol, true);
+    }
     return following.current;
   };
   const toEnd = useCallback(() => {
-    // Forget the old place first, so its position is not read as the reader scrolling away.
-    if (scroller.current) place.current = { ...place.current, top: scroller.current.scrollTop };
+    // Forget the old place first, so its position is not read as the reader scrolling away, nor kept.
+    if (scroller.current) place.current = { ...place.current, top: scroller.current.scrollTop, rows: [] };
     following.current = true;
-    latest.current(true);
+    latest.current.settle(true);
   }, []);
 
   return { scroller, list, following, mounted, skipped, scrolled, toEnd };

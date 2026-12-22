@@ -221,6 +221,40 @@ describe("a long conversation", () => {
     expect(screen.queryByRole("button", { name: /Jump to latest/ })).toBeNull();
   });
 
+  it("does not lose a late height to a scroll event that comes before it is reported", () => {
+    render(list(range(1, 1000)));
+    extra.m1000 = 300;
+    fireEvent.scroll(log());
+    layoutChanged();
+    expect(fromEnd()).toBe(0);
+    scrollTo(log().scrollHeight * 0.4);
+    const { n, top } = inView();
+    const above = mounted().findLast((li) => li.getBoundingClientRect().bottom < 0) as HTMLElement;
+    extra[above.dataset.row as string] = 333;
+    fireEvent.scroll(log());
+    layoutChanged();
+    expect(topOf(n)).toBeCloseTo(top);
+    // The reader's own move, in the same frame as another late height, stays theirs.
+    extra[above.dataset.row as string] = 433;
+    scrollTo(log().scrollTop + 50);
+    layoutChanged();
+    expect(topOf(n)).toBeCloseTo(top - 50);
+  });
+
+  it("leaves a reader a little above the end where they are until the end moves", () => {
+    const messages = range(1, 1000);
+    const view = render(list(messages));
+    scrollTo(log().scrollTop - 60);
+    view.rerender(list(messages.map((m) => ({ ...m }))));
+    expect(fromEnd()).toBeCloseTo(60);
+    // A height above them moves neither them nor the end.
+    extra.m980 = 200;
+    layoutChanged();
+    expect(fromEnd()).toBeCloseTo(60);
+    view.rerender(list([...messages, msg(1001)]));
+    expect(fromEnd()).toBe(0);
+  });
+
   it("keeps the message being read when the window is resized, though every guessed height changes", () => {
     render(list(Array.from({ length: 1000 }, (_, i) => msg(i + 1, { text: "word ".repeat(60) }))));
     scrollTo(log().scrollHeight * 0.4);
@@ -305,6 +339,66 @@ describe("rows that stay mounted", () => {
     selection.removeAllRanges();
     changed();
     expect(row(300)).toBeNull();
+  });
+
+  it("keeps a selection that ends in the running answer, also when a message in it changes id and when the answer lands", () => {
+    const answering = streaming("half an answer");
+    const messages = range(1, 300);
+    const view = render(list(messages, answering));
+    const run = log().querySelector("li[aria-busy=true] .grow") as Element;
+    const selection = document.getSelection() as Selection;
+    const changed = () => act(() => void document.dispatchEvent(new Event("selectionchange")));
+    const first = row(295) as HTMLElement;
+    selection.setBaseAndExtent(first, 0, run, 1);
+    changed();
+    scrollTo(0);
+    const held = (...keys: string[]) => {
+      for (const key of keys) expect(log().querySelector(`li[data-row="${key}"]`), key).not.toBeNull();
+      expect(row(295)).toBe(first);
+      expect(row(280)).toBeNull();
+    };
+    held("m296", "m297", "m298", "m299", "m300");
+    // The server's id replaces the one a sent message had here.
+    const renamed = messages.map((m) => (m.id === "m300" ? { ...m, id: "server" } : m));
+    view.rerender(list(renamed, answering));
+    held("m296", "m299", "server");
+    const landed = [...renamed, msg(301, { author: { kind: "agent", name: "Agent" } })];
+    view.rerender(list(landed));
+    held("m296", "m299", "server", "m301");
+    // The answer took its end of the selection with it, so that end is now in the log itself.
+    changed();
+    held("m296", "m299", "server");
+    selection.removeAllRanges();
+    changed();
+    expect(row(295)).toBeNull();
+  });
+
+  it("keeps the rest of a selection whose first or last message goes away", () => {
+    const messages = range(1, 300);
+    const view = render(list(messages));
+    document.getSelection()?.setBaseAndExtent(row(294) as Node, 0, row(299) as Node, 1);
+    act(() => void document.dispatchEvent(new Event("selectionchange")));
+    scrollTo(0);
+    view.rerender(list(messages.filter((m) => m.id !== "m294" && m.id !== "m299")));
+    for (let n = 295; n <= 298; n++) expect(row(n)).not.toBeNull();
+    expect(row(300)).toBeNull();
+  });
+
+  it("does not mount the log for a selection within how a run ended", () => {
+    render(list(range(1, 300), { ...streaming(""), status: "failed", error: "No model" }));
+    const alert = screen.getByRole("alert");
+    document.getSelection()?.setBaseAndExtent(alert, 0, alert, 1);
+    act(() => void document.dispatchEvent(new Event("selectionchange")));
+    scrollTo(0);
+    expect(row(299)).toBeNull();
+  });
+
+  it("keeps a message that was not sent, whose alert would be read again if it came back", () => {
+    render(list([...range(1, 990), msg(991, { author: { kind: "me", name: "Duy" }, delivery: "failed" }), ...range(992, 1000)]));
+    const alert = screen.getByRole("alert");
+    scrollTo(0);
+    expect(row(990)).toBeNull();
+    expect(screen.getByRole("alert")).toBe(alert);
   });
 
   it("mounts every row for the browser's find in page, and not where there is none", () => {

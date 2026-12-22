@@ -42,7 +42,8 @@ function toRows(messages: readonly ChatMessage[]): Row[] {
       m.at - prev.at < GROUP_MS &&
       !prev.delivery;
     if (newDay) rows.push({ key: `${DAY_ROW}${m.id}`, divider: true, m, continued: false });
-    rows.push({ key: m.id, m, continued });
+    // These two show an alert (see Delivery in message-item.tsx).
+    rows.push({ key: m.id, m, continued, keep: m.delivery === "failed" || m.delivery === "unknown" });
     prev = m;
     prevDay = day;
   }
@@ -139,7 +140,7 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
   const t = useT(convMessages);
   if (run.status === "failed") {
     return (
-      <li className="card pad col" role="alert" style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
+      <li className="card pad col" role="alert" data-row={RUN_ROW} style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
         <div className="row">
           <Chip tone="bad">{t("runFailed", { agent: agentName })}</Chip>
         </div>
@@ -156,7 +157,7 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
     );
   }
   return (
-    <li className="row small muted" role="status">
+    <li className="row small muted" role="status" data-row={RUN_ROW}>
       {t("runCancelled", { agent: agentName })}
       <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
         {t("dismiss")}

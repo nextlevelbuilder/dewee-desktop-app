@@ -264,6 +264,46 @@ try {
     copied.found === copied.expected && copied.found > 20,
   );
 
+  // The same into the running answer, then up and away from it, and then the answer ends.
+  const intoAnswer = await page.evaluate(async () => {
+    longConversation.stream("The running answer");
+    await t.settle();
+    await t.scrollTo(t.log.scrollHeight);
+    const from = t.inView();
+    const answer = document.querySelector("section.cv-list li[aria-busy=true] p").firstChild;
+    getSelection().setBaseAndExtent(from.querySelector("p").firstChild, 0, answer, 11);
+    await t.settle();
+    const text = getSelection().toString();
+    await t.scrollTo(t.log.scrollHeight * 0.3);
+    const away = from.isConnected && getSelection().toString() === text;
+    longConversation.stream(null);
+    longConversation.append(1);
+    await t.settle();
+    const ended =
+      from.isConnected &&
+      getSelection()
+        .toString()
+        .startsWith(text.slice(0, text.lastIndexOf("No. ") + 20));
+    getSelection().removeAllRanges();
+    await t.settle();
+    return { chars: text.length, away, ended };
+  });
+  check(
+    "selection into the running answer: characters, same after leaving, messages kept when it ends",
+    `${intoAnswer.chars}, ${intoAnswer.away}, ${intoAnswer.ended}`,
+    intoAnswer.chars > 50 && intoAnswer.away && intoAnswer.ended,
+  );
+
+  const nearEnd = await page.evaluate(async () => {
+    await t.scrollTo(t.log.scrollHeight);
+    await t.scrollTo(t.log.scrollTop - 60);
+    longConversation.reload();
+    await t.settle();
+    return t.fromEnd();
+  });
+  check("60px above the end, the same messages again: px from the end", nearEnd, Math.abs(nearEnd - 60) <= 1);
+  await page.evaluate(() => t.scrollTo(t.log.scrollHeight * 0.5));
+
   const semantics = await page.evaluate(() => {
     const li = t.inView();
     return `${li.getAttribute("aria-posinset")} of ${li.getAttribute("aria-setsize")}`;
