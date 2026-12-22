@@ -22,29 +22,30 @@ Desktop stable **v0.1.0 is published** and the `dev` freeze is lifted. Do not re
 
 ## P1, in priority order
 
-1. **#424 and #425.**
-   - #424 makes the empty steps copy accurate. #425 lists, opens and resolves agent interaction cases in the Inbox.
-   - Both are drafts being updated onto `dev`. #425 has one low QA finding to fix first, with a test: a detail read with an unexpected shape shows the "gone" copy instead of the unreadable state.
-   - Done when: a fresh independent review approves, CI is green, both are merged, and staging evidence is on #336. For #425 that evidence covers list, open, resolve, a stale resolve, and the denied and off states.
-2. **#336, agent action Inbox and run visibility.**
-   - Whisper cards, the trace view in the Right Inspector, Catch Me Up and the Inbox split are still open. Check the served contract before each slice.
-   - Steps on history replies are blocked on nextlevelbuilder/dewee#4283. On upstream `dev`, client history rows carry no `run_id`. When they do, open steps by id and delete the matching by words; for an older server, offer no steps instead of guessing.
-3. **#372, everyday mobile-first PWA.**
-   - One-button sign-in (#376) and live approvals, tasks and Inbox (#377) are merged. The other everyday screens, iOS voice input and the offline cache are open. Web Push is #256.
-   - Done when, per slice: checked at 390 and 768 px on a real mobile browser and as an installed PWA, with denied and offline states.
-4. **#98, unsent work at exit and OS shutdown.**
-   - Merged, so do not build them again: the quit guard, the macOS Dock's Quit, macOS logout, restart and shutdown, Windows log-off and shutdown, and the Linux logout hold. [SECURITY.md](../../docs/SECURITY.md) describes each one; the macOS and Windows code is in `end_session.rs`.
-   - Done when: a real macOS logout or shutdown, a real Windows sign-out and a real Linux logout each ask when there is unsent work, and do not ask when there is none.
-5. **#138, global search.**
+None of the merged changes below has been checked signed in on staging, on a real device or in an installed PWA. That evidence is what each issue still needs.
+
+1. **#336, agent action Inbox and run visibility.**
+   - Merged: accurate empty steps copy (#424), and listing, opening and resolving agent interaction cases (#425).
+   - Open: staging evidence for #425 (list, open, resolve, a stale resolve, and the denied and off states). Whisper cards, Catch Me Up and scheduled send have no client route.
+   - Questions with set options can only be answered in the conversation: the client case detail does not carry the options.
+   - Steps on history replies are blocked on nextlevelbuilder/dewee#4283. When history rows carry `run_id`, open steps by id and delete the matching by words; for an older server, offer no steps instead of guessing.
+2. **#372, everyday mobile-first PWA.**
+   - Merged: one-button sign-in (#376), live approvals, tasks and Inbox (#377), and a live Home (#447).
+   - Open: checks at 390 and 768 px on a real mobile browser and as an installed PWA, with denied and offline states. Web Push is #256.
+   - Pause all, voice input, rooms, members and onboarding have no client route. An offline read cache needs a product and security decision first.
+3. **#98, unsent work at exit and OS shutdown.**
+   - Merged, so do not build them again: the quit, logout and shutdown guards on the three systems, and (#446) the first message of a new conversation and the restart after granting Screen Recording. [SECURITY.md](../../docs/SECURITY.md) describes each one and what is not covered.
+   - Done when: a real macOS logout or shutdown, a real Windows sign-out and a real Linux logout (GNOME and KDE) each ask when there is unsent work, and do not ask when there is none. This needs a person at each machine.
+4. **#138, global search.**
    - The first client slice (#406) is merged and on staging. The signed-in checks wait for a maintainer to sign in again with the `search` permission. The cross-member checks need a second existing test account.
    - nextlevelbuilder/dewee#4429 decides whether search stays on when the Gateway is promoted.
-6. **#329, long conversations.**
-   - The virtualized message list comes first, then the Right Inspector as its own PR.
-   - Done when: a trace of a long conversation shows smooth scrolling, no jump on prepend or append, and focus and reduced motion still work.
-7. **Verification and CI reliability.**
+5. **#329, long conversations.**
+   - Merged: conversations of more than 200 messages mount only the rows near the view (#448). Checked in Chromium only.
+   - Open: Safari, the desktop WebViews, real phones and screen readers, then the Right Inspector as its own PR.
+6. **Verification and CI reliability.**
    - #158 and #404: run the missing checks above and add the result to each issue. Reopen it if the check fails.
-   - #422: the cause is the test's fake server. It answers `Off` at enrolment while its switch read still says `On`, so the next poll starts a second broker and the test misses the short `Off` state. First make the fake consistent: turn its switch read off together with the enrolment `Off`, then assert that the view reaches `Off` and no second broker launches. Optional hardening after that: ignore a switch read sent before the enrolment answered `Off`, with a test for that order. Ignoring those reads alone does not fix the flake. Done after 200 passing local runs in a row.
-   - #419: replace the fixed sleep with a bounded readiness check that proves openbox manages a window. An earlier wait on the window manager property failed and was reverted (#421). Done after 20 green Linux selftest runs in a row.
+   - #422: fixed in #444 by ignoring a switch read older than a server Off, and by making the test's fake server consistent.
+   - #419: fixed in #445 by waiting until openbox really manages a window. Watch the Linux selftest on `dev` before closing it.
 
 ## Blocked or waiting
 
