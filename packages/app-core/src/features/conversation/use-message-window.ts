@@ -258,9 +258,9 @@ export function useMessageWindow({
   // After every render: what it added, removed or resized must not move what is being read.
   useLayoutEffect(() => settle(false));
 
-  const latest = useRef({ settle, rows, indexOf });
+  const latest = useRef({ settle, rows, indexOf, offsetsNow });
   useLayoutEffect(() => {
-    latest.current = { settle, rows, indexOf };
+    latest.current = { settle, rows, indexOf, offsetsNow };
   });
   // Heights that change without a render: images, fonts, a widget's own state, the window.
   useEffect(() => {
@@ -345,5 +345,36 @@ export function useMessageWindow({
     latest.current.settle(true);
   }, []);
 
-  return { scroller, list, following, mounted, skipped, scrolled, toEnd };
+  /**
+   * Brings a part of a row into view (`spotIn` says where it is; the row itself without one),
+   * mounting the row first if needed, and leaves the view alone when the part is already in it.
+   * The place it goes to is then the reading place. For event handlers only: it may render at once.
+   */
+  const reveal = useCallback((key: string, spotIn: (row: HTMLElement) => DOMRect | null) => {
+    const el = scroller.current;
+    const ol = list.current;
+    if (!el || !ol) return;
+    // The way to a row never laid out goes by guessed heights, so look again after each move.
+    for (let tries = 0; tries < 5; tries++) {
+      const { indexOf, offsetsNow } = latest.current;
+      const index = indexOf.get(key);
+      if (index === undefined) return;
+      const view = el.getBoundingClientRect();
+      const row = [...ol.children].find((li) => (li as HTMLElement).dataset.row === key) as HTMLElement | undefined;
+      const spot = row && (spotIn(row) ?? row.getBoundingClientRect());
+      const top = spot ? spot.top - view.top : ol.getBoundingClientRect().top - view.top + (offsetsNow()[index] as number);
+      const margin = Math.min(40, el.clientHeight / 8);
+      if (spot && top >= margin && top + Math.min(spot.height, el.clientHeight / 2) <= el.clientHeight - margin) return;
+      const to = Math.max(0, Math.min(el.scrollTop + top - el.clientHeight / 3, el.scrollHeight - el.clientHeight));
+      if (spot && Math.abs(to - el.scrollTop) < 1) return;
+      // Forget the old place first, or `settle` would hold it.
+      place.current = { ...place.current, rows: [] };
+      el.scrollTop = to;
+      latest.current.settle(true);
+    }
+  }, []);
+  /** The messages in view, from top to bottom. */
+  const inView = useCallback(() => place.current.rows.map((r) => r.key), []);
+
+  return { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, inView };
 }

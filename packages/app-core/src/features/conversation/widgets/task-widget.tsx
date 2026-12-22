@@ -29,12 +29,15 @@ export function TaskWidget({ data }: { data: TaskWidgetData }) {
           >
             {s.status === "done" && (
               <>
-                <span style={{ color: "var(--success-ink)" }}>{t("stepDone")}</span> · {s.label}
+                <span data-find="off" style={{ color: "var(--success-ink)" }}>
+                  {t("stepDone")}
+                </span>{" "}
+                · {s.label}
               </>
             )}
             {s.status === "waiting" && (
               <b>
-                {t("stepWaiting")} · {s.label}
+                <span data-find="off">{t("stepWaiting")}</span> · {s.label}
               </b>
             )}
             {s.status === "pending" && (

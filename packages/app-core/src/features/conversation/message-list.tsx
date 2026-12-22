@@ -3,6 +3,7 @@ import { Avatar, Chip } from "@dewee/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
+import { useFindInLog } from "./find-in-conversation";
 import { MarkdownText, spokenText } from "./markdown-text";
 import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
@@ -240,13 +241,27 @@ export function MessageList({
   const messages = useSameItems(given);
   const names = useSameItems(givenNames);
   const rows = useMemo(() => toRows(messages), [messages]);
-  const { scroller, list, following, mounted, skipped, scrolled, toEnd } = useMessageWindow({
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, inView } = useMessageWindow({
     rows,
     windowed: messages.length > WINDOW_ABOVE,
     estimate: (i, width) => rowHeight(rows[i] as Row, width),
   });
   const [unseen, setUnseen] = useState(false);
   const [announce, setAnnounce] = useState("");
+  const find = useFindInLog({
+    messages,
+    names,
+    list,
+    scroller,
+    mounted,
+    inView,
+    hasOlder: !!older,
+    reveal: (key, spotIn) => {
+      reveal(key, spotIn);
+      // A match away from the end leaves the way back to the latest message on screen.
+      setUnseen(!following.current);
+    },
+  });
   const first = messages[0];
   const last = messages.at(-1);
   const active = isRunActive(run);
@@ -354,6 +369,7 @@ export function MessageList({
           fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
           position={position}
           total={total}
+          found={find.current === key}
         />
       ),
     );
@@ -362,6 +378,7 @@ export function MessageList({
 
   return (
     <div className="cv-list-wrap">
+      {find.bar}
       <section
         ref={scroller}
         className="cv-list"

@@ -11,6 +11,7 @@ import { isRunActive, type RunState } from "./chat-reducer";
 import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
 import { useReadReason } from "./errors";
+import { FindProvider } from "./find-in-conversation";
 import { AgentFileOpening, useAgentFileScope } from "./markdown-text";
 import type { MessageHandlers } from "./message-item";
 import { MessageList, type OlderMessages } from "./message-list";
@@ -200,6 +201,8 @@ export function ConversationView({
   const fileScope = useAgentFileScope(model.ownSessionKey);
   const offline = model.connection !== "connected";
 
+  const listShown = model.historyStatus !== "pending" && (model.historyStatus !== "error" || model.messages.length > 0);
+
   let content: ReactNode;
   if (model.historyStatus === "pending") {
     content = (
@@ -232,7 +235,7 @@ export function ConversationView({
     );
   }
 
-  return (
+  const view = (
     <AgentFileOpening.Provider value={fileScope}>
       <WidgetActionsContext.Provider value={widgetActions}>
         <section className="cv-main" aria-label={label}>
@@ -270,4 +273,5 @@ export function ConversationView({
       </WidgetActionsContext.Provider>
     </AgentFileOpening.Provider>
   );
+  return <FindProvider available={listShown && model.messages.length > 0}>{view}</FindProvider>;
 }

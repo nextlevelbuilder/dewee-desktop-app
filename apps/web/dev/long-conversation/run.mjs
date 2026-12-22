@@ -313,6 +313,51 @@ try {
     await page.screenshot({ path: join(args.shots, "reading.png") });
   }
 
+  // Find in the conversation: a match far away is mounted, in view and marked; the list stays windowed.
+  const findBox = page.getByRole("textbox", { name: "Find in this conversation" });
+  const target = await page.evaluate(() => t.numberIn(t.inView()) - 3000);
+  const found = () =>
+    page.evaluate(() => {
+      const marked = [...(CSS.highlights.get("cv-find-current") ?? [])][0];
+      const spot = marked?.getBoundingClientRect();
+      const view = t.log.getBoundingClientRect();
+      return {
+        text: marked?.toString() ?? "",
+        inView: !!spot && spot.height > 0 && spot.top >= view.top && spot.bottom <= view.bottom,
+        y: spot?.top,
+        count: document.querySelector(".cv-find-count").textContent,
+        mounted: document.querySelectorAll("section.cv-list ol > li").length,
+      };
+    });
+  if (target > 100_000) {
+    await page.getByRole("button", { name: "Find in this conversation" }).click();
+    await findBox.fill(`No. ${target}:`);
+    const far = await found();
+    check("find a message 3,000 back", `${far.text} ${far.count}`, far.text === `No. ${target}:` && far.count === "1 of 1" && far.inView);
+    check("find: rows mounted", far.mounted, far.mounted < 150);
+    await page.evaluate(() => t.settle(8));
+    const later = await found();
+    check("find: px the match moved after it was reached", Math.abs(later.y - far.y), Math.abs(later.y - far.y) <= 1);
+    const asked = Date.now();
+    await findBox.fill("gia");
+    check("find: ms for a common word", Date.now() - asked, true);
+    let lost = 0;
+    for (let i = 0; i < 60; i++) {
+      await page.keyboard.press(i < 40 ? "Enter" : "Shift+Enter");
+      if (!(await found()).inView) lost++;
+    }
+    check("find: 60 steps, matches not in view", lost, lost === 0);
+    if (args.shots) await page.screenshot({ path: join(args.shots, "find.png") });
+    const held = await page.evaluate(() => t.numberIn(t.inView()));
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => t.settle(8));
+    const closed = await page.evaluate((n) => {
+      const r = t.find(n)?.getBoundingClientRect();
+      return { shown: !!r && r.bottom > t.log.getBoundingClientRect().top, focus: document.activeElement === t.log };
+    }, held);
+    check("find closed: same message in view, focus in the log", `${closed.shown}, ${closed.focus}`, closed.shown && closed.focus);
+  }
+
   // Find in page needs every row; the log mounts them once someone searches, and keeps its place.
   const place = await page.evaluate(() => ({ n: t.numberIn(t.inView()), y: t.inView().getBoundingClientRect().top }));
   const asked = Date.now();

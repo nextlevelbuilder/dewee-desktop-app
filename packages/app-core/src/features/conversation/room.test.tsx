@@ -101,6 +101,19 @@ describe("demo room", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("finds a word of the conversation from the header, and Esc closes only the find bar", async () => {
+    setup();
+    await flush(50);
+    fireEvent.click(await screen.findByRole("button", { name: "Find in this conversation" }));
+    const box = screen.getByRole("textbox", { name: "Find in this conversation" });
+    fireEvent.change(box, { target: { value: "bao gia" } });
+    expect(document.querySelector(".cv-find-count")?.textContent).toMatch(/^\d+ of \d+$/);
+    expect(document.querySelector('li.msg[aria-current="true"]')?.textContent).toMatch(/báo giá/i);
+    // Handled: a panel beside the conversation leaves an Esc that is prevented alone.
+    expect(fireEvent.keyDown(box, { key: "Escape" })).toBe(false);
+    expect(document.querySelector(".cv-find")).toBeNull();
+  });
+
   it("never carries a draft into another workspace", async () => {
     setup();
     await flush(50);

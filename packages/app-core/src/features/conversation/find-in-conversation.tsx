@@ -1,0 +1,322 @@
+import { Icon } from "@dewee/ui";
+import {
+  createContext,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useT } from "../../runtime";
+import { snippet } from "../../screens/search/match";
+import { findMessages } from "./find-messages";
+import { findHits, findQuery, rangesIn } from "./find-text";
+import { spokenText } from "./markdown-text";
+import { convMessages } from "./messages";
+import type { ChatMessage } from "./types";
+
+interface Find {
+  open: boolean;
+  setOpen(open: boolean): void;
+  /** There are messages to look in. */
+  available: boolean;
+  button: RefObject<HTMLButtonElement | null>;
+}
+const FindContext = createContext<Find | null>(null);
+
+/** Joins the header's Find button and the log it searches. */
+export function FindProvider({ available, children }: { available: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const find = useMemo(() => ({ open, setOpen, available, button }), [open, available]);
+  return <FindContext.Provider value={find}>{children}</FindContext.Provider>;
+}
+
+/**
+ * Opens and closes find. It has no window-level key: Ctrl/Cmd+F belongs to the browser and the
+ * WebView (`shell/shortcut-registry.ts`), and the log mounts every row for it.
+ */
+export function FindButton({ compact }: { compact?: boolean }) {
+  const t = useT(findMessages);
+  const find = useContext(FindContext);
+  if (!find || (!find.available && !find.open)) return null;
+  return (
+    <button
+      ref={find.button}
+      type="button"
+      className={compact ? "btn-g" : "btn btn-sm"}
+      aria-label={t("open")}
+      title={t("open")}
+      aria-expanded={find.open}
+      onClick={() => find.setOpen(!find.open)}
+    >
+      <Icon name="search" size={compact ? 18 : 14} />
+      {!compact && t("find")}
+    </button>
+  );
+}
+
+/** A match: its message, and which of the message's matches it is. */
+interface At {
+  id: string;
+  nth: number;
+}
+
+const ALL = "cv-find";
+const CURRENT = "cv-find-current";
+/** Marks matches without touching the rows' elements; an engine without it still tints the found message. */
+const marks = () => (typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined" ? CSS.highlights : null);
+
+/** The match on screen, or the last one there when a card shows fewer than its message holds. */
+const rangeAt = (row: Element, query: string, nth: number): Range | undefined => {
+  const ranges = rangesIn(row, query);
+  return ranges[Math.min(nth, ranges.length - 1)];
+};
+
+/** Where a match is, after scrolling a wide code block or table sideways to it. */
+function spotOf(range: Range | undefined): DOMRect | null {
+  if (!range?.getBoundingClientRect) return null;
+  const box = range.startContainer.parentElement?.closest("pre, .md-table");
+  if (box) {
+    const view = box.getBoundingClientRect();
+    const spot = range.getBoundingClientRect();
+    if (spot.left < view.left || spot.right > view.right) box.scrollLeft += spot.left - view.left - view.width / 3;
+  }
+  return range.getBoundingClientRect();
+}
+
+/**
+ * Find in the loaded messages of a log. It searches the messages themselves, so a match in a row
+ * that is not mounted counts too, and `reveal` mounts it when the reader goes there. Moving to a
+ * match never animates. Closing leaves the reader at the message they are reading.
+ */
+export function useFindInLog({
+  messages,
+  names,
+  list,
+  scroller,
+  mounted,
+  inView,
+  hasOlder,
+  reveal,
+}: {
+  messages: ChatMessage[];
+  names: string[];
+  list: RefObject<HTMLElement | null>;
+  scroller: RefObject<HTMLElement | null>;
+  /** The mounted rows, or null for all. */
+  mounted: readonly number[] | null;
+  /** Earlier messages are not loaded yet. */
+  hasOlder: boolean;
+  /** Ids of the messages in view. */
+  inView(): string[];
+  reveal(id: string, spotIn: (row: HTMLElement) => DOMRect | null): void;
+}): { bar: ReactNode; current?: string } {
+  const find = useContext(FindContext);
+  const open = !!find?.open;
+  const [typed, setTyped] = useState("");
+  const [at, setAt] = useState<At | null>(null);
+  const query = open ? findQuery(typed) : "";
+  const hits = useMemo(() => findHits(messages, query), [messages, query]);
+  const last = hits.at(-1);
+  const total = last ? last.before + last.count : 0;
+  const hit = at ? hits.find((h) => h.id === at.id) : undefined;
+  // A message read again may hold fewer matches than it did.
+  const nth = at && hit ? Math.min(at.nth, hit.count - 1) : 0;
+  const current = hit?.id;
+
+  const goTo = (next: At | null, wanted: string) => {
+    setAt(next);
+    if (next) reveal(next.id, (row) => spotOf(rangeAt(row, wanted, next.nth)));
+  };
+  /** Where the reader is: the match they are at, or the last message in view. */
+  const from = () => {
+    const id = at?.id ?? inView().at(-1);
+    const index = messages.findIndex((m) => m.id === id);
+    return index < 0 ? messages.length : index;
+  };
+  /** Starts at the reader's place and looks back, where a conversation's past is. */
+  const type = (text: string) => {
+    setTyped(text);
+    const wanted = findQuery(text);
+    if (wanted === query) return;
+    const found = findHits(messages, wanted);
+    const here = from();
+    const nearest = found.findLast((h) => h.index <= here) ?? found[0];
+    goTo(nearest ? { id: nearest.id, nth: nearest.index <= here ? nearest.count - 1 : 0 } : null, wanted);
+  };
+  const step = (by: 1 | -1) => {
+    if (!total) return;
+    let n: number;
+    if (hit) n = (hit.before + nth + by + total) % total;
+    else {
+      // The match they were at is gone: go on from where they are.
+      const here = from();
+      const next = by < 0 ? hits.findLast((h) => h.index <= here) : hits.find((h) => h.index >= here);
+      n = next ? next.before + (by < 0 ? next.count - 1 : 0) : by < 0 ? total - 1 : 0;
+    }
+    const to = hits.findLast((h) => h.before <= n);
+    if (to) goTo({ id: to.id, nth: n - to.before }, query);
+  };
+  const close = () => {
+    find?.setOpen(false);
+    // Back to the control that opened it, or to the log once a match took the reader there: the
+    // arrow keys then read on from it.
+    const target = current ? scroller.current : find?.button.current;
+    target?.focus({ preventScroll: true });
+  };
+
+  // A search starts afresh each time.
+  useEffect(() => {
+    if (open) return;
+    setTyped("");
+    setAt(null);
+  }, [open]);
+
+  // Marks what is mounted. Text nodes stay the same across renders unless a message or a name
+  // in it changed, so a streamed answer does not mark everything again.
+  const shown = mounted ? mounted.join() : "all";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `shown` and `names` say that rows were drawn anew
+  useLayoutEffect(() => {
+    const registry = marks();
+    const ol = list.current;
+    if (!registry || !ol || !hits.length) return;
+    const withHits = new Set(hits.map((h) => h.id));
+    const others = new Highlight();
+    const here = new Highlight();
+    here.priority = 1;
+    for (const row of ol.children) {
+      const id = (row as HTMLElement).dataset.row;
+      if (id === undefined || !withHits.has(id)) continue;
+      const ranges = rangesIn(row, query);
+      const mine = id === current ? ranges[Math.min(nth, ranges.length - 1)] : undefined;
+      for (const range of ranges) (range === mine ? here : others).add(range);
+    }
+    registry.set(ALL, others);
+    registry.set(CURRENT, here);
+    return () => {
+      registry.delete(ALL);
+      registry.delete(CURRENT);
+    };
+  }, [hits, query, current, nth, shown, names, list]);
+
+  if (!open) return { bar: null };
+  return {
+    current,
+    bar: (
+      <FindBar
+        typed={typed}
+        searching={query !== ""}
+        hasOlder={hasOlder}
+        n={hit ? hit.before + nth + 1 : 0}
+        total={total}
+        message={hit && messages[hit.index]}
+        onType={type}
+        onStep={step}
+        onClose={close}
+      />
+    ),
+  };
+}
+
+function FindBar({
+  typed,
+  searching,
+  hasOlder,
+  n,
+  total,
+  message,
+  onType,
+  onStep,
+  onClose,
+}: {
+  typed: string;
+  searching: boolean;
+  hasOlder: boolean;
+  /** The match the reader is at, from 1; 0 when at none. */
+  n: number;
+  total: number;
+  message?: ChatMessage;
+  onType(text: string): void;
+  onStep(by: 1 | -1): void;
+  onClose(): void;
+}) {
+  const t = useT(findMessages);
+  const tc = useT(convMessages);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus({ preventScroll: true }), []);
+  const name = !message
+    ? ""
+    : message.author.name || tc(message.author.kind === "me" ? "you" : message.author.kind === "agent" ? "agentFallback" : "unknownMember");
+  const said = !searching
+    ? ""
+    : total === 0
+      ? t("noneLoaded")
+      : message
+        ? t("at", { n, total, name, text: snippet(spokenText(message.text), typed).slice(0, 160) })
+        : t("total", { total });
+  const onKeyDown = (e: KeyboardEvent) => {
+    // Keys that confirm an input method's composition (Vietnamese Telex, for example) are its own.
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Escape") onClose();
+    else if (e.target !== input.current) return;
+    else if (e.key === "Enter") onStep(e.shiftKey ? 1 : -1);
+    else if (e.key === "ArrowUp") onStep(-1);
+    else if (e.key === "ArrowDown") onStep(1);
+    else return;
+    // Handled here: a panel beside the conversation must not close on the same Esc.
+    e.preventDefault();
+  };
+  return (
+    <search className="cv-find col" style={{ gap: 4 }} onKeyDown={onKeyDown}>
+      <div className="row" style={{ gap: 6 }}>
+        <input
+          ref={input}
+          className="input"
+          type="text"
+          inputMode="search"
+          enterKeyHint="search"
+          autoComplete="off"
+          aria-label={t("input")}
+          placeholder={t("placeholder")}
+          value={typed}
+          onChange={(e) => onType(e.target.value)}
+        />
+        <span className="cv-find-count small muted" aria-hidden="true">
+          {searching && (total === 0 ? t("none") : n ? t("count", { n, total }) : t("total", { total }))}
+        </span>
+        <button
+          type="button"
+          className="btn-g"
+          aria-label={t("earlier")}
+          title={t("earlier")}
+          aria-disabled={!total || undefined}
+          onClick={() => onStep(-1)}
+        >
+          <Icon name="chevron" size={18} className="cv-find-up" />
+        </button>
+        <button
+          type="button"
+          className="btn-g"
+          aria-label={t("later")}
+          title={t("later")}
+          aria-disabled={!total || undefined}
+          onClick={() => onStep(1)}
+        >
+          <Icon name="chevron" size={18} className="cv-find-down" />
+        </button>
+        <button type="button" className="btn-g" aria-label={t("close")} title={t("close")} onClick={onClose}>
+          <span aria-hidden="true">✕</span>
+        </button>
+      </div>
+      <div className="small muted">{t(hasOlder ? "scopeOlder" : "scope")}</div>
+      <div className="sr" role="status" aria-atomic="true">
+        {said}
+      </div>
+    </search>
+  );
+}

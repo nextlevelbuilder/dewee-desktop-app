@@ -3,6 +3,7 @@
  * (`run.mjs`). For checks only: no part of the app imports it.
  */
 
+import { FindButton, FindProvider } from "@conversation/find-in-conversation";
 import { MessageList } from "@conversation/message-list";
 import type { ChatMessage } from "@conversation/types";
 import { RuntimeProvider } from "@dewee/app-core";
@@ -92,7 +93,10 @@ const runtime = {
   demo: false,
   transport: createFixtureTransport({}),
   capabilities: createCapabilities({ chat: "live" }),
-  preferences: createPreferences({ get: (k) => memory.get(k) ?? null, set: (k, v) => void memory.set(k, v) }, "en"),
+  preferences: createPreferences(
+    { get: (k) => memory.get(k) ?? null, set: (k, v) => void memory.set(k, v) },
+    params.get("lang") === "vi" ? "vi" : "en",
+  ),
   openExternal: () => {},
 };
 const handlers = {};
@@ -108,17 +112,22 @@ function Page() {
   );
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column" }}>
-      <MessageList
-        label="Conversation"
-        messages={messages}
-        run={run}
-        agentName="Quote Agent"
-        // A new array every time, as the room screen passes.
-        names={["Quote Agent", "Mai", "Duy"]}
-        handlers={handlers}
-        onRetryRun={none}
-        onDismissRun={none}
-      />
+      <FindProvider available>
+        <div className="row" style={{ padding: 8 }}>
+          <FindButton />
+        </div>
+        <MessageList
+          label="Conversation"
+          messages={messages}
+          run={run}
+          agentName="Quote Agent"
+          // A new array every time, as the room screen passes.
+          names={["Quote Agent", "Mai", "Duy"]}
+          handlers={handlers}
+          onRetryRun={none}
+          onDismissRun={none}
+        />
+      </FindProvider>
       <input aria-label="Composer" />
     </div>
   );
