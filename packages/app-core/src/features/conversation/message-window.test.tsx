@@ -531,15 +531,15 @@ describe("find in a long conversation", () => {
     expect(document.activeElement).toBe(opener());
   });
 
-  it("closes to its button when what had the keyboard can no longer take it", () => {
+  it("closes to its button when only the screen's frame had the keyboard", () => {
     render(page(messages, "desktop"));
-    // The screen's frame after a navigation: focusable only until the page is pressed.
+    // The shell focuses the frame after a navigation.
     const frame = document.body.appendChild(document.createElement("div"));
+    frame.className = "shell-route";
     frame.tabIndex = -1;
     frame.focus();
     fireEvent.keyDown(frame, { key: "f", ctrlKey: true });
     expect(document.activeElement).toBe(box());
-    frame.removeAttribute("tabindex");
     key("Escape");
     expect(document.activeElement).toBe(opener());
     frame.remove();

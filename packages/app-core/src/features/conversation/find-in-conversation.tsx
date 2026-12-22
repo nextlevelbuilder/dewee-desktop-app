@@ -13,6 +13,7 @@ import {
 } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { focusedControl } from "../../shared/focused-control";
 import { bindingMatches, GLOBAL_SHORTCUTS } from "../../shell/shortcut-registry";
 import { findMessages } from "./find-messages";
 import { excerpt, findHits, findQuery, nthAt, rangesIn, startOf } from "./find-text";
@@ -55,8 +56,7 @@ export function FindProvider({ available, children }: { available: boolean; chil
         input.current?.select();
         return;
       }
-      const focused = document.activeElement;
-      from.current = focused instanceof HTMLElement && focused !== document.body ? focused : null;
+      from.current = focusedControl();
       setOpen(true);
     };
     window.addEventListener("keydown", onKey);
@@ -243,8 +243,6 @@ export function useFindInLog({
     const from = find?.from.current;
     const target = current ? scroller.current : from?.isConnected ? from : find?.button.current;
     target?.focus({ preventScroll: true });
-    // What had focus may no longer take it: the screen's frame after a click on the page.
-    if (target && document.activeElement !== target) find?.button.current?.focus({ preventScroll: true });
   };
 
   // A search starts afresh each time.
