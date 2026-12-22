@@ -2,18 +2,25 @@ import type { Availability } from "@dewee/core";
 import { UnreadableReplyError } from "../../shared/read-failure";
 
 /**
- * Device list as read by the Devices screen. The `browser.device.list` payload shape
- * is not documented in this repository, so this mapping is a proposal. Fields are read
- * defensively from `unknown`; a fact the payload does not state stays `undefined`
+ * Device list as read by the Devices screen (`browser.device.list`, served as
+ * `GET /api/client/v1/workspaces/{id}/devices`): `{devices: [{kind, id, name, platform,
+ * broker_version, last_seen_at, state}]}`, the person's own active devices, newest first. The
+ * served rows say nothing about OS permissions, desktop control or grant counts; those fields
+ * and the camelCase spellings are read only for this client's labelled demo rows. Fields are
+ * read defensively from `unknown`; a fact the payload does not state stays `undefined`
  * ("unknown") instead of being guessed, and an unrecognised envelope is an error, never
  * an empty list. The Gateway and the Device Broker stay authoritative.
  */
 export type DeviceOs = "macos" | "windows" | "linux" | "other";
+/** undefined on a row: a kind this client does not know, or none stated. */
+export type DeviceKind = "browser" | "desktop";
 export type KnownPermission = "screen" | "accessibility";
 
 export interface DeviceView {
   id: string;
+  /** Empty when the server has no name for the device; it can still be shown and revoked. */
   name: string;
+  kind?: DeviceKind;
   os: DeviceOs;
   osLabel?: string;
   /** undefined: connectivity not reported. */
@@ -69,7 +76,7 @@ const OFFLINE = new Set(["offline", "disconnected"]);
 function toOnline(raw: Record<string, unknown>): boolean | undefined {
   const explicit = bool(raw.online);
   if (explicit !== undefined) return explicit;
-  const status = str(raw.status)?.toLowerCase();
+  const status = (str(raw.state) ?? str(raw.status))?.toLowerCase();
   if (status && ONLINE.has(status)) return true;
   if (status && OFFLINE.has(status)) return false;
   return undefined;
@@ -88,18 +95,20 @@ function toActiveGrants(raw: Record<string, unknown>): number | undefined {
 export function toDeviceView(raw: unknown): DeviceView | null {
   if (!isRecord(raw)) return null;
   const id = toId(raw.id);
-  const name = str(raw.name) ?? str(raw.label);
-  if (!id || !name) return null;
+  const name = str(raw.name) ?? str(raw.label) ?? (typeof raw.name === "string" ? "" : undefined);
+  if (!id || name === undefined) return null;
+  const kind = raw.kind === "browser" || raw.kind === "desktop" ? raw.kind : undefined;
   const caps = isRecord(raw.capabilities) ? raw.capabilities : {};
   const perms = Array.isArray(raw.permissions) ? raw.permissions.filter((p): p is string => typeof p === "string" && p !== "") : [];
   return {
     id,
     name,
+    ...(kind ? { kind } : {}),
     os: toOs(raw.os ?? raw.platform),
     osLabel: str(raw.osLabel) ?? str(raw.osVersion),
     online: toOnline(raw),
-    lastSeenAt: toDate(raw.lastSeenAt ?? raw.lastSeen),
-    brokerVersion: str(raw.brokerVersion),
+    lastSeenAt: toDate(raw.last_seen_at ?? raw.lastSeenAt ?? raw.lastSeen),
+    brokerVersion: str(raw.broker_version) ?? str(raw.brokerVersion),
     permissions: perms,
     desktopControl: bool(caps.desktopControl),
     activeGrants: toActiveGrants(raw),
@@ -116,7 +125,8 @@ export interface DeviceList {
  * Accepts `{ devices: [...] }` or a bare array. Any other envelope, or a non-empty
  * list where no row maps, throws so the screen shows an error instead of claiming
  * "no devices". Rows are de-duplicated by id (first wins); unreadable rows are counted
- * so the screen can say that some devices could not be shown.
+ * so the screen can say that some devices could not be shown. A row the server marks revoked
+ * is no longer enrolled, so it is left out without being counted.
  */
 export function toDeviceList(payload: unknown): DeviceList {
   const rows = Array.isArray(payload) ? payload : isRecord(payload) && Array.isArray(payload.devices) ? payload.devices : null;
@@ -124,7 +134,12 @@ export function toDeviceList(payload: unknown): DeviceList {
   const seen = new Set<string>();
   const devices: DeviceView[] = [];
   let skipped = 0;
+  let revoked = 0;
   for (const row of rows) {
+    if (isRevoked(row)) {
+      revoked += 1;
+      continue;
+    }
     const view = toDeviceView(row);
     if (!view) {
       skipped += 1;
@@ -134,8 +149,21 @@ export function toDeviceList(payload: unknown): DeviceList {
     seen.add(view.id);
     devices.push(view);
   }
-  if (rows.length > 0 && devices.length === 0) throw new DeviceListError("No readable device in the response");
+  if (rows.length > revoked && devices.length === 0) throw new DeviceListError("No readable device in the response");
   return { devices, skipped };
+}
+
+function isRevoked(raw: unknown): boolean {
+  return isRecord(raw) && str(raw.state)?.toLowerCase() === "revoked";
+}
+
+/**
+ * What a device revoke answer (`{device}`) says. `revoked`: the server returned this device as
+ * revoked. Anything else is `unknown`, reconciled by reading the list again rather than claimed.
+ */
+export function deviceRevokeAnswer(payload: unknown, deviceId: string): "revoked" | "unknown" {
+  const device = isRecord(payload) ? payload.device : undefined;
+  return isRecord(device) && toId(device.id) === deviceId && isRevoked(device) ? "revoked" : "unknown";
 }
 
 /**
@@ -145,9 +173,8 @@ export function toDeviceList(payload: unknown): DeviceList {
  * codes the Gateway has not confirmed; `browser.device.list` adds none, and a reply
  * this client cannot read is a `DeviceListError`.
  *
- * - Listing devices is a read, so retries follow the shared read rule. Nothing here has
- *   a side effect: a device side effect added later (such as revoking a grant) must
- *   gate its retry on the shared `serverRetryable` instead.
+ * - Listing devices is a read, so retries follow the shared read rule. The revokes are side
+ *   effects and never use it: their dialog offers Try again only as `revokeFailure` allows.
  * - A session-ambiguous code such as UNAUTHORIZED reads as signed out once the
  *   transport is signed out, and as a denial while it is connected. Until a transport
  *   reports `signed-out` after an expiry, an expired session that answers UNAUTHORIZED

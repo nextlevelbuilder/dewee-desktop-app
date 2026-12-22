@@ -1,18 +1,18 @@
-import { type ConnectionState, formatDayMonth, formatRelativeTime, formatTime, isNoAnswer, type Locale, type Vars } from "@dewee/core";
-import { Button, Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
+import { formatDayMonth, formatRelativeTime, formatTime, type Locale, type Vars } from "@dewee/core";
+import { Chip, Dialog, Skeleton, StateNotice } from "@dewee/ui";
 import { useId, useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import type { DeviceView } from "../../features/sharing/devices";
 import { canRevoke, type Grant, type GrantGroup, groupGrants } from "../../features/sharing/grants";
 import { ReasonButton } from "../../features/sharing/parts";
-import { newIdempotencyKey, useDeviceGrants, useRevokeGrant } from "../../features/sharing/use-grants";
+import { useDeviceGrants, useRevokeGrant } from "../../features/sharing/use-grants";
 import { safeReturnPath } from "../../features/work/return-path";
-import { useLocale, useRuntime, useT } from "../../runtime";
-import { classifyEffect } from "../../shared/effect-failure";
+import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction, useRetryInPlace } from "../../shared/retry-action";
 import { grantMessages } from "./grant-messages";
 import { devicesMessages } from "./messages";
+import { RevokeFlow, type RevokeWords } from "./revoke-flow";
 
 type Key = keyof typeof grantMessages.en;
 type T = (key: Key, vars?: Vars) => string;
@@ -31,6 +31,9 @@ const ACTION_KEYS: Readonly<Record<string, Key>> = {
   "window.list": "action.window.list",
   "window.focus": "action.window.focus",
   "app.open": "action.app.open",
+  "files.list": "action.files.list",
+  "files.read": "action.files.read",
+  "files.write": "action.files.write",
 };
 
 const SHOWN_AGENTS = 3;
@@ -41,9 +44,10 @@ function when(date: Date, locale: Locale): string {
 
 /** Who holds the grant: every agent of a browser grant (the first few, then a count), or the desktop grant's agent. */
 export function agentsLabel(grant: Grant, t: T): string {
-  if (grant.kind === "desktop") return grant.agent.name;
+  if (grant.kind === "desktop") return grant.agent.name || t("formerAgent");
   if (grant.kind !== "browser") return "";
-  const names = grant.agents.map((a) => a.name);
+  // The server sends an empty name for an agent that no longer exists.
+  const names = grant.agents.map((a) => a.name || t("formerAgent"));
   if (names.length <= SHOWN_AGENTS) return names.join(", ");
   return t("agentsMore", { names: names.slice(0, SHOWN_AGENTS).join(", "), count: names.length - SHOWN_AGENTS });
 }
@@ -60,6 +64,8 @@ export function scopeLine(grant: Grant, t: T, locale: Locale): string {
     return grant.tabOnly ? `${main} · ${t("tabOnly")}` : main;
   }
   if (grant.kind === "desktop") {
+    // A folder grant is about files only, so the pointer and keyboard words never apply to it.
+    if (grant.resource.kind === "folder") return t(grant.access === "control" ? "folderControl" : "folderObserve");
     const access = t(grant.access === "control" ? "accessDesktopControl" : "accessObserve");
     const resource =
       grant.resource.kind === "desktop"
@@ -161,9 +167,12 @@ function GroupSection({ group, onRevoke }: { group: GrantGroup; onRevoke: (grant
 /**
  * The grants section of the Devices screen, grouped per enrolled device. The revoke dialog
  * sits outside the list's states, so a re-read that fails while it is open never closes it.
+ * `hidden` leaves the section out (the device list above is not on screen) but keeps an open
+ * dialog and its answer.
  */
-export function GrantList({ devices }: { devices: readonly DeviceView[] }) {
+export function GrantList({ devices, hidden }: { devices: readonly DeviceView[]; hidden: boolean }) {
   const t = useT(grantMessages);
+  const td = useT(devicesMessages);
   const grants = useDeviceGrants(true);
   const [revoking, setRevoking] = useState<{ grant: Grant; device: string } | null>(null);
   // Stable, so the dialog keeps focus while it is open.
@@ -172,9 +181,16 @@ export function GrantList({ devices }: { devices: readonly DeviceView[] }) {
   const current = revoking && grants.data?.grants.find((g) => g.id === revoking.grant.id);
   return (
     <>
-      <GrantListBody grants={grants} devices={devices} onRevoke={(grant, device) => setRevoking({ grant, device })} />
+      {!hidden && (
+        <>
+          <h2 className="divider eyebrow" style={{ margin: 0 }}>
+            {td("grants")}
+          </h2>
+          <GrantListBody grants={grants} devices={devices} onRevoke={(grant, device) => setRevoking({ grant, device })} />
+        </>
+      )}
       <Dialog open={revoking !== null} onClose={close} title={t("dialogTitle")}>
-        {revoking && <RevokeFlow key={revoking.grant.id} grant={current ?? revoking.grant} device={revoking.device} onClose={close} />}
+        {revoking && <GrantRevoke key={revoking.grant.id} grant={current ?? revoking.grant} device={revoking.device} onClose={close} />}
       </Dialog>
     </>
   );
@@ -249,151 +265,42 @@ function GrantListBody({
   );
 }
 
-export type RevokeResult =
-  | { kind: "done" }
-  | { kind: "unknown" }
-  | { kind: "signed-out" }
-  | { kind: "denied" }
-  | { kind: "gone" }
-  | { kind: "busy" }
-  | { kind: "final" };
-
-/**
- * What a failed revoke means, by the rules every lane shares for side effects
- * (`classifyEffect`, as the work lane's `sideEffectOutcome`). Only a definite refusal is
- * "not revoked"; no answer, a server failure, an unflagged unavailable and any code this
- * client does not know are an unknown outcome, reconciled by reading the list again.
- * `connection` is the transport's state when the failure is handled.
- */
-export function revokeFailure(err: unknown, connection: ConnectionState): RevokeResult {
-  const c = classifyEffect(err, connection);
-  // Held by this client before anything was sent: nothing happened on the server.
-  if (c.held) return { kind: "busy" };
-  if (isNoAnswer(err) || c.mayHaveRun) return { kind: "unknown" };
-  switch (c.kind) {
-    case "signed-out":
-      return { kind: "signed-out" };
-    case "denied":
-    case "not-member":
-      return { kind: "denied" };
-    case "not-found":
-      return { kind: "gone" };
-    case "invalid":
-    case "unsupported":
-      return { kind: "final" };
-    case "unavailable":
-    case "rate-limited":
-      // Only the server's own flag says the revoke was not made; the kind's default is a guess.
-      return c.serverRetryable ? { kind: "busy" } : { kind: "unknown" };
-    case "unknown":
-      return { kind: "unknown" };
-  }
-}
-
-/**
- * One revoke action, from confirmation to answer. The idempotency key is made when the
- * person confirms, kept for this action's Try again, and dropped with the dialog, so a
- * new action always sends a new key. Never optimistic: the row changes only when the
- * list is read again.
- */
-function RevokeFlow({ grant, device, onClose }: { grant: Grant; device: string; onClose: () => void }) {
+/** One grant's revoke: names the agents, the device and the scope, then sends it once. */
+function GrantRevoke({ grant, device, onClose }: { grant: Grant; device: string; onClose: () => void }) {
   const t = useT(grantMessages);
   const locale = useLocale();
-  const { transport } = useRuntime();
-  const location = useLocation();
   const revoke = useRevokeGrant();
   // The list as read again after the answer: Try again waits for it, as any re-check does.
   const check = useDeviceGrants(true);
-  const key = useRef<string | null>(null);
-  const [result, setResult] = useState<RevokeResult | null>(null);
-  const send = () => {
-    if (revoke.isPending) return;
-    key.current ??= newIdempotencyKey();
-    setResult(null);
-    revoke.mutate(
-      { grantId: grant.id, idempotencyKey: key.current },
-      {
-        onSuccess: (answer) => setResult({ kind: answer === "revoked" ? "done" : "unknown" }),
-        onError: (err) => setResult(revokeFailure(err, transport.state())),
-      },
-    );
-  };
+  const reread = check.data?.grants.find((g) => g.id === grant.id);
   const agents = agentsLabel(grant, t) || t(KIND[grant.kind]);
-  if (revoke.isPending)
-    return (
-      <div className="col" style={{ gap: 14, padding: 20 }}>
-        <h2 className="h2" style={{ margin: 0 }}>
-          {t("dialogTitle")}
-        </h2>
-        <div role="status" aria-busy="true">
-          <Chip tone="warn">{t("pending")}</Chip>
-        </div>
-      </div>
-    );
-  if (result) {
-    // Try again (with the same key) only where it can help, and only once the list was read
-    // again without error and still shows this grant active.
-    const reread = check.data?.grants.find((g) => g.id === grant.id);
-    const reconciled = check.fetchStatus === "idle" && !check.isError && reread?.state === "active";
-    const again = (result.kind === "busy" || result.kind === "unknown") && reconciled;
-    const from = safeReturnPath(`${location.pathname}${location.search}${location.hash}`);
-    const [title, body, tone] = RESULT_WORDS[result.kind];
-    return (
-      <div className="col" style={{ gap: 14, padding: 20 }}>
-        <h2 className="h2" style={{ margin: 0 }}>
-          {t("dialogTitle")}
-        </h2>
-        <div role={tone === "bad" ? "alert" : "status"} className="col" style={{ gap: 8 }}>
-          <span>
-            <Chip tone={tone}>{t(title)}</Chip>
-          </span>
-          <p className="s13" style={{ margin: 0 }}>
-            {t(body)}
-          </p>
-        </div>
-        <div className="row wrap">
-          <Button onClick={onClose}>{t("close")}</Button>
-          {again && (
-            <Button variant="danger" onClick={send}>
-              {t("tryAgain")}
-            </Button>
-          )}
-          {result.kind === "signed-out" && (
-            <Link className="btn-p" to="/login" state={from ? { from } : undefined}>
-              {t("signIn")}
-            </Link>
-          )}
-        </div>
-      </div>
-    );
-  }
+  const words: RevokeWords = {
+    title: t("dialogTitle"),
+    body: t("dialogBody", { agents, device, scope: scopeLine(grant, t, locale) }),
+    note: t("dialogKeeps"),
+    keep: t("keep"),
+    confirm: t("confirm"),
+    pending: t("pending"),
+    close: t("close"),
+    tryAgain: t("tryAgain"),
+    signIn: t("signIn"),
+    results: {
+      done: [t("doneTitle"), t("doneBody")],
+      unknown: [t("unknownTitle"), t("unknownBody")],
+      "signed-out": [t("signedOutTitle"), t("signedOutBody")],
+      denied: [t("refusedTitle"), t("deniedRevokeBody")],
+      gone: [t("refusedTitle"), t("goneBody")],
+      busy: [t("refusedTitle"), t("busyBody")],
+      final: [t("refusedTitle"), t("finalBody")],
+    },
+  };
   return (
-    <div className="col" style={{ gap: 14, padding: 20 }}>
-      <h2 className="h2" style={{ margin: 0 }}>
-        {t("dialogTitle")}
-      </h2>
-      <p className="s13" style={{ margin: 0 }}>
-        {t("dialogBody", { agents, device, scope: scopeLine(grant, t, locale) })}
-      </p>
-      <p className="s13 sub" style={{ margin: 0 }}>
-        {t("dialogKeeps")}
-      </p>
-      <div className="row wrap">
-        <Button onClick={onClose}>{t("keep")}</Button>
-        <Button variant="danger" onClick={send}>
-          {t("confirm")}
-        </Button>
-      </div>
-    </div>
+    <RevokeFlow
+      words={words}
+      pending={revoke.isPending}
+      stillActive={check.fetchStatus === "idle" && !check.isError && reread?.state === "active"}
+      onRevoke={(idempotencyKey, callbacks) => revoke.mutate({ grantId: grant.id, idempotencyKey }, callbacks)}
+      onClose={onClose}
+    />
   );
 }
-
-const RESULT_WORDS: Record<RevokeResult["kind"], [Key, Key, "ok" | "warn" | "bad"]> = {
-  done: ["doneTitle", "doneBody", "ok"],
-  unknown: ["unknownTitle", "unknownBody", "warn"],
-  "signed-out": ["signedOutTitle", "signedOutBody", "warn"],
-  denied: ["refusedTitle", "deniedRevokeBody", "bad"],
-  gone: ["refusedTitle", "goneBody", "bad"],
-  busy: ["refusedTitle", "busyBody", "bad"],
-  final: ["refusedTitle", "finalBody", "bad"],
-};

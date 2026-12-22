@@ -1,7 +1,8 @@
-import { NoAnswerError, RpcError, translate } from "@dewee/core";
+import { NoAnswerError, RpcError, translate, type Vars } from "@dewee/core";
 import { describe, expect, it } from "vitest";
-import { actionsLine, agentsLabel, revokeFailure, scopeLine } from "../../screens/devices/grant-list";
+import { actionsLine, agentsLabel, scopeLine } from "../../screens/devices/grant-list";
 import { grantMessages } from "../../screens/devices/grant-messages";
+import { revokeFailure } from "../../screens/devices/revoke-flow";
 import { readFailure } from "../../shared/read-failure";
 import { createGrantHandlers, demoGrantRows } from "./demo";
 import { canRevoke, type Grant, GrantListError, groupGrants, MAX_GRANT_AGENTS, revokeAnswer, toGrant, toGrantList } from "./grants";
@@ -72,7 +73,7 @@ describe("grant rows", () => {
     ["an unknown state", browser({ state: "paused" })],
     ["no expiry", browser({ expires_at: "soon" })],
     ["an unknown access", browser({ access: "write" })],
-    ["no agent", browser({ agents: [] })],
+    ["agents that are not a list", browser({ agents: null })],
     ["an agent without a name", browser({ agents: [{ id: "a1" }] })],
     ["too many agents", browser({ agents: Array.from({ length: MAX_GRANT_AGENTS + 1 }, (_, i) => ({ id: `a${i}`, name: `A${i}` })) })],
     ["a site that is a URL", browser({ sites: ["https://shop.example/x"] })],
@@ -124,6 +125,26 @@ describe("grant list envelope", () => {
     expect(list.grants.map((g) => g.kind)).toEqual(["browser", "desktop", "browser", "desktop", "other"]);
     expect(list.skipped).toBe(2);
     expect(list.skippedDesktop).toBe(0);
+  });
+});
+
+describe("rows only the served contract has", () => {
+  const t = (locale: "en" | "vi") => (key: keyof typeof grantMessages.en, vars?: Vars) => translate(grantMessages, locale, key, vars);
+
+  it("keeps a grant whose agents no longer exist, so it can still be revoked", () => {
+    const gone = toGrant(browser({ agents: [{ id: "a1", name: "" }] })) as Grant;
+    expect(canRevoke(gone)).toBe(true);
+    expect(agentsLabel(gone, t("en"))).toBe("An agent that no longer exists");
+    expect(toGrant(browser({ agents: [] }))).not.toBeNull();
+  });
+
+  it("describes a folder grant by files, never by mouse and keyboard, and shows no folder id", () => {
+    const folder = toGrant(
+      desktop({ resource: "folder:fld-abc", mode: { access: "control", presence: "foreground" }, actions: ["files.list", "files.write"] }),
+    ) as Grant;
+    expect(scopeLine(folder, t("en"), "en")).toBe("Read and change files in one folder you picked");
+    expect(scopeLine(folder, t("vi"), "vi")).toBe("Đọc và thay đổi tệp trong một thư mục bạn đã chọn");
+    expect(folder.kind === "desktop" && actionsLine(folder.actions, t("en"))).toBe("Allowed: list files, change files");
   });
 });
 

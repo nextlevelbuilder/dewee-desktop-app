@@ -9,8 +9,8 @@ const HOUR = 3_600_000;
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
- * Demo device grant rows in the server's draft wire shape: both known kinds, a kind this
- * client does not know, and rows that break the draft (no state, too many agents, a site
+ * Demo device grant rows in the server's wire shape: both known kinds, a kind this
+ * client does not know, and rows that break it (no state, too many agents, a site
  * that is not a host name), so the screen's boundary checks show in the demo too.
  */
 export function demoGrantRows(now = Date.now()): Record<string, unknown>[] {
@@ -116,42 +116,71 @@ export function createGrantHandlers(rows: Record<string, unknown>[] = demoGrantR
   };
 }
 
-export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
-  ...createGrantHandlers(),
-  "browser.device.list": () => ({
-    devices: [
-      {
-        id: "demo-dev-mac",
-        name: "Duy’s MacBook",
-        os: "macos",
-        osLabel: "macOS 15",
-        online: true,
-        brokerVersion: "0.3",
-        permissions: ["screen", "accessibility"],
-        capabilities: { desktopControl: true },
-        activeGrants: 1,
-      },
-      {
-        id: "demo-dev-win",
-        name: "Máy kho Thủ Đức",
-        os: "windows",
-        osLabel: "Windows 11",
-        online: false,
-        lastSeenAt: new Date(Date.now() - 2 * HOUR).toISOString(),
-        permissions: [],
-        capabilities: { desktopControl: true },
-        activeGrants: 0,
-      },
-      {
-        id: "demo-dev-linux",
-        name: "Laptop kế toán",
-        os: "linux",
-        osLabel: "Ubuntu 24.04 GNOME",
-        online: true,
-        permissions: [],
-        capabilities: { desktopControl: false },
-        activeGrants: 0,
-      },
-    ],
-  }),
-};
+/** Demo devices, in this client's own row shape (it also names facts the server does not state). */
+export function demoDeviceRows(): Record<string, unknown>[] {
+  return [
+    {
+      id: "demo-dev-mac",
+      name: "Duy’s MacBook",
+      os: "macos",
+      osLabel: "macOS 15",
+      online: true,
+      brokerVersion: "0.3",
+      permissions: ["screen", "accessibility"],
+      capabilities: { desktopControl: true },
+      activeGrants: 1,
+    },
+    {
+      id: "demo-dev-win",
+      name: "Máy kho Thủ Đức",
+      os: "windows",
+      osLabel: "Windows 11",
+      online: false,
+      lastSeenAt: new Date(Date.now() - 2 * HOUR).toISOString(),
+      permissions: [],
+      capabilities: { desktopControl: true },
+      activeGrants: 0,
+    },
+    {
+      id: "demo-dev-linux",
+      name: "Laptop kế toán",
+      os: "linux",
+      osLabel: "Ubuntu 24.04 GNOME",
+      online: true,
+      permissions: [],
+      capabilities: { desktopControl: false },
+      activeGrants: 0,
+    },
+  ];
+}
+
+/**
+ * Stateful demo handlers for the device list and a device's revoke, under the same key rule as
+ * the grants'. A revoked device leaves the list and its active grants end with it.
+ */
+export function createDeviceHandlers(
+  devices: Record<string, unknown>[] = demoDeviceRows(),
+  grants: Record<string, unknown>[] = demoGrantRows(),
+): Partial<Record<ClientMethod, FixtureHandler>> {
+  const answers = new Map<string, unknown>();
+  const revoked = new Set<unknown>();
+  return {
+    ...createGrantHandlers(grants),
+    "browser.device.list": () => ({ devices: devices.filter((d) => !revoked.has(d.id)).map((d) => ({ ...d })) }),
+    "devices.revoke": (params) => {
+      const p = isRecord(params) ? params : {};
+      const key = typeof p.idempotencyKey === "string" ? p.idempotencyKey : "";
+      if (!key) throw new RpcError({ code: "INVALID_REQUEST", message: "Idempotency-Key is required" });
+      if (answers.has(key)) return answers.get(key);
+      const row = devices.find((d) => d.id === p.deviceId);
+      if (!row) throw new RpcError({ code: "NOT_FOUND", message: "No such device" });
+      revoked.add(row.id);
+      for (const g of grants) if (g.device_id === row.id && g.state === "active") g.state = "revoked";
+      const answer = { device: { ...row, state: "revoked" } };
+      answers.set(key, answer);
+      return answer;
+    },
+  };
+}
+
+export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = createDeviceHandlers();
