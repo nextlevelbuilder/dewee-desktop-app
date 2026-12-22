@@ -221,13 +221,30 @@ function isolate(keep: HTMLElement): () => void {
 /**
  * Modal dialog: focus moves in on open and Tab / Shift+Tab wrap inside it; the rest of
  * the page is inert and hidden from assistive technology while it is open; Escape and a
- * backdrop click close it; focus returns to the element that opened it.
+ * backdrop click close it; focus returns to the element that opened it, or to what
+ * `returnFocus` names once it closed. `full` fills the window, for narrow windows.
  */
-export function Dialog({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  full,
+  returnFocus,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  full?: boolean;
+  returnFocus?: () => HTMLElement | null;
+  children: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
   useEffect(() => {
     const dialog = ref.current;
     const overlay = overlayRef.current;
@@ -283,14 +300,22 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
       win.removeEventListener("keydown", onEscape);
       doc.removeEventListener("focusin", onFocusIn);
       restoreBackground();
-      if (opener?.isConnected) opener.focus();
+      const back = returnFocusRef.current?.() ?? opener;
+      if (back?.isConnected) back.focus();
     };
   }, [open]);
   if (!open) return null;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: backdrop click is a pointer shortcut; Escape closes for keyboard users
-    <div ref={overlayRef} className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={ref} className="card float dialog" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+    <div ref={overlayRef} className={full ? "overlay full" : "overlay"} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={ref}
+        className={full ? "card dialog full" : "card float dialog"}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+      >
         {children}
       </div>
     </div>

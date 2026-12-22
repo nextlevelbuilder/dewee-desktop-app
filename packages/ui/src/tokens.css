@@ -912,6 +912,25 @@ body {
   max-height: 70vh;
   overflow: auto;
 }
+/* A dialog that fills a narrow window. It starts below the device stop bar when one is shown,
+   and otherwise keeps clear of the display's own edges. Its content scrolls, not its header. */
+.overlay.full {
+  place-items: stretch;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding-top: var(--stop-bar-bottom, 0px);
+}
+.dialog.full {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+  padding: max(0px, calc(env(safe-area-inset-top, 0px) - var(--stop-bar-bottom, 0px))) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  overscroll-behavior: contain;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
