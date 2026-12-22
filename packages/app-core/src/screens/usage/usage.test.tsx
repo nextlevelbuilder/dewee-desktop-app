@@ -301,6 +301,56 @@ describe("Usage screen outside demo builds", () => {
     expect(screen.getByText("Không cho phép chi tiêu")).toBeTruthy();
   });
 
+  it.each([
+    ["en", "Cap reached, no more spend allowed", "No spend allowed"],
+    ["vi", "Đã chạm hạn mức, không được chi thêm", "Không cho phép chi tiêu"],
+  ] as const)("says a zero cap is reached once spend is recorded, not only that none is allowed (%s)", async (locale, reached, none) => {
+    renderScreen(<UsageScreen />, {
+      locale,
+      handlers: { "usage.summary": () => ({ spent: 4, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) },
+    });
+    expect(await screen.findByText(reached)).toBeTruthy();
+    expect(screen.queryByText(none)).toBeNull();
+  });
+
+  it("does not say a $0 cap is reached when the server reports no spend figure", async () => {
+    show({ "usage.summary": () => ({ currency: "USD", acceptedTasks: 1 }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) });
+    expect(await screen.findByText("No spend allowed")).toBeTruthy();
+    expect(screen.queryByText(/Cap reached/)).toBeNull();
+  });
+
+  it.each([
+    [
+      "en",
+      "This cap is 0, so scheduled runs are refused when they would cost money.",
+      "This cap is 0, so batch-import runs are refused when they would cost money.",
+      /^This cap is 0/,
+    ],
+    [
+      "vi",
+      "Hạn mức này bằng 0, nên lượt chạy theo lịch sẽ bị từ chối nếu tốn chi phí.",
+      "Hạn mức này bằng 0, nên lượt chạy batch-import sẽ bị từ chối nếu tốn chi phí.",
+      /^Hạn mức này bằng 0/,
+    ],
+  ] as const)("explains a zero cap on one run origin by that origin, and only a zero one (%s)", async (locale, cron, other, any) => {
+    const originCaps = [
+      { origin: "cron", monthlyCap: 0 },
+      { origin: "batch-import", monthlyCap: 0 },
+      { origin: "event", monthlyCap: 5 },
+    ];
+    renderScreen(<UsageScreen />, {
+      locale,
+      handlers: {
+        "usage.summary": () => ({ spent: 4, currency: "USD" }),
+        "quota.usage": () => ({ currency: "USD", monthlyCap: null, originCaps }),
+      },
+    });
+    expect(await screen.findByText(cron)).toBeTruthy();
+    expect(screen.getByText(other)).toBeTruthy();
+    // Neither the $5 cap nor the workspace, which has no cap, is said to refuse runs.
+    expect(screen.getAllByText(any)).toHaveLength(2);
+  });
+
   it("labels each origin-scoped cap with its origin and never shows it as the workspace monthly cap", async () => {
     const originCaps = [
       { origin: "cron", monthlyCap: 5 },

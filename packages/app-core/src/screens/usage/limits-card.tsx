@@ -1,6 +1,6 @@
 import { formatNumber } from "@dewee/core";
 import { Chip, Skeleton } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { useQuotaUsage } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { ActionsOff, NotReported, OffButton } from "../../features/agents/ui";
@@ -120,7 +120,10 @@ export function LimitsCard() {
     return shown ? t("originOther", { origin: shown }) : t("originUnknown");
   };
   const originRows = (q?.originCaps ?? [])
-    .map((c, i) => ({ key: `${i}:${c.origin ?? ""}`, label: t("originMonthlyCap", { origin: originLabel(c.origin) }), cap: c.monthlyCap }))
+    .map((c, i) => {
+      const origin = originLabel(c.origin);
+      return { key: `${i}:${c.origin ?? ""}`, origin, label: t("originMonthlyCap", { origin }), cap: c.monthlyCap };
+    })
     .sort((a, b) => a.label.localeCompare(b.label, locale));
   return (
     <section className="card pad col" aria-labelledby="ak-limits">
@@ -153,10 +156,13 @@ export function LimitsCard() {
               </div>
               {q?.monthlyCap === 0 && <span className="small muted">{t("zeroMonthlyCap")}</span>}
               {originRows.map((r) => (
-                <div key={r.key} className="row s13">
-                  <span className="grow">{r.label}</span>
-                  <span className="mono">{money(r.cap)}</span>
-                </div>
+                <Fragment key={r.key}>
+                  <div className="row s13">
+                    <span className="grow">{r.label}</span>
+                    <span className="mono">{money(r.cap)}</span>
+                  </div>
+                  {r.cap === 0 && <span className="small muted">{t("zeroOriginCap", { origin: r.origin })}</span>}
+                </Fragment>
               ))}
               <div className="row s13">
                 <span className="grow">{t("perAgentDay")}</span>

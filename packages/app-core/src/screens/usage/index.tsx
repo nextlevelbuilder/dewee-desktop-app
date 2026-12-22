@@ -40,8 +40,10 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
   const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
   const capLabel = { under: t("capUnder"), near: t("capNear"), reached: t("capReached") };
-  // A $0 cap has no share to be near or past: it allows no spend at all.
-  const chip = s.cap === 0 ? <Chip tone="bad">{t("capZero")}</Chip> : status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>;
+  // A $0 cap has no share to be near or past: it allows no spend at all, and spend already
+  // recorded (from before it was set) has reached it.
+  const zeroLabel = s.spent !== undefined && s.spent > 0 ? t("capZeroSpent") : t("capZero");
+  const chip = s.cap === 0 ? <Chip tone="bad">{zeroLabel}</Chip> : status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>;
   return (
     <div className="ak-grid-stats">
       <StatCard label={t("acceptedTasks")} value={n(s.acceptedTasks)} />
