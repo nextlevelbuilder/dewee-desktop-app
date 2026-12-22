@@ -2,7 +2,7 @@
 import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTestRuntime, renderScreen } from "../start/test-runtime.test-utils";
-import { activeFormats, type Format, formatEdit } from "./composer-format";
+import { activeFormats, type Format, formatEdit, refusalOf } from "./composer-format";
 import { MarkdownText } from "./markdown-text";
 
 afterEach(cleanup);
@@ -50,6 +50,8 @@ describe("inline formats", () => {
     // Half of another format is never cut.
     ["a [[b *c]] d* e", "bold", "a __[[b *c d*]]__ e"],
     ["see [[`x]]y`", "bold", "see **[[`xy`]]**"],
+    // Stars here would end the italic around them, so the other form is used.
+    ["*a [[b]] c*", "bold", "*a __[[b]]__ c*"],
   ])("%s, %s", (from, format, to) => {
     expect(apply(from, format)).toBe(to);
     // And the same command again takes it off.
@@ -96,6 +98,102 @@ describe("inline formats", () => {
     expect(apply("[[   ]]", "bold")).toBeNull();
     expect(apply("[[one\ntwo]]", "link")).toBeNull();
     expect(apply("[[a [b] c]]", "link")).toBeNull();
+  });
+});
+
+describe("inline formats around other blocks", () => {
+  const table = "| a | b |\n|---|---|\n| c | d |";
+  const shows = (marked: string) => [...html(read(marked).value).querySelectorAll("th, td")].map((c) => c.innerHTML);
+
+  it("formats table text cell by cell, and takes it off again", () => {
+    const head = apply("| [[a | b]] |\n|---|---|\n| c | d |", "bold") as string;
+    expect(head).toBe("| **[[a** | **b]]** |\n|---|---|\n| c | d |");
+    expect(shows(head)).toEqual(["<strong>a</strong>", "<strong>b</strong>", "c", "d"]);
+    expect(read(apply(head, "bold") as string).value).toBe(table);
+
+    const row = apply("| a | b |\n|---|---|\n[[| c | d |]]", "italic") as string;
+    expect(shows(row)).toEqual(["a", "b", "<em>c</em>", "<em>d</em>"]);
+  });
+
+  it.each<[Format, string]>([
+    ["bold", "strong"],
+    ["code", "code"],
+  ])("keeps a wholly selected table a table: %s", (format, tag) => {
+    const made = apply(`[[${table}]]`, format) as string;
+    expect(read(made).value.split("\n")[1]).toBe("|---|---|");
+    expect(shows(made)).toEqual(["a", "b", "c", "d"].map((c) => `<${tag}>${c}</${tag}>`));
+  });
+
+  it("reads quoted tables, bare rows and escaped pipes", () => {
+    expect(apply("> [[a | b\n> --|--\n> c | d]]", "bold")).toBe("> **[[a** | **b**\n> --|--\n> **c** | **d]]**");
+    expect(apply("| a [[\\| x]] | b |\n|---|---|", "bold")).toBe("| a **[[\\| x]]** | b |\n|---|---|");
+  });
+
+  it("formats at a caret in a cell, and refuses beside the cells", () => {
+    expect(apply("| wo‸rd | b |\n|---|---|", "bold")).toBe("| **wo‸rd** | b |\n|---|---|");
+    expect(apply("| a | b |\n|---|---|\n| ‸ | d |", "bold")).toBe("| a | b |\n|---|---|\n| **‸** | d |");
+    expect(apply("‸| a | b |\n|---|---|", "bold")).toBeNull();
+    expect(apply("| a | b |\n|--‸-|---|", "bold")).toBeNull();
+    expect(apply("| a | b |\n[[|---|---|]]", "bold")).toBeNull();
+    expect(apply("| [[a | b]] |\n|---|---|", "link")).toBeNull();
+  });
+
+  it("neither lists a table nor cuts one in two", () => {
+    expect(apply(`[[${table}]]`, "bullets")).toBeNull();
+    expect(apply("| a | b |\n|---|---|\n[[| c | d |]]", "quote")).toBeNull();
+    expect(apply("| a | b |\n|---|---|\n[[| c | d |]]", "codeblock")).toBeNull();
+    expect(apply(`[[${table}]]`, "quote")).toBe("[[> | a | b |\n> |---|---|\n> | c | d |]]");
+  });
+
+  it("leaves a horizontal rule alone", () => {
+    expect(apply("[[a\n\n---\n\nb]]", "bold")).toBe("**[[a**\n\n---\n\n**b]]**");
+    expect(apply("a\n\n[[---]]\n\nb", "bold")).toBeNull();
+  });
+
+  it("leaves a heading's closing # run out", () => {
+    const made = apply("# [[five #]]", "bold") as string;
+    expect(made).toBe("# **[[five]]** #");
+    expect(html(read(made).value).textContent).toBe("five");
+    expect(apply("# [[C#]]", "bold")).toBe("# **[[C#]]**");
+  });
+
+  it("refuses code that runs over a line break, and formats the text around it", () => {
+    expect(apply("x `[[a\nb]]` y", "bold")).toBeNull();
+    expect(apply("x [[`a\nb`]] y", "bold")).toBeNull();
+    expect(apply("> x `a\n> [[b]]` y", "italic")).toBeNull();
+    expect(apply("x `a\nb` [[y]]", "bold")).toBe("x `a\nb` **[[y]]**");
+    // Two paragraphs: neither tick has a partner.
+    expect(apply("x ` a\n\nb ` [[y]]", "bold")).toBe("x ` a\n\nb ` **[[y]]**");
+  });
+
+  it("refuses new code whose ticks an earlier line would take", () => {
+    expect(apply("a ` b\n[[c]]", "code")).toBeNull();
+    expect(apply("a b\n[[c]]", "code")).toBe("a b\n`[[c]]`");
+  });
+
+  it("stays quick on deeply repeated list marks, read as deep as messages show them", () => {
+    const deep = `${"- ".repeat(5_000)}x`;
+    const from = performance.now();
+    activeFormats(deep, deep.length, deep.length);
+    expect(performance.now() - from).toBeLessThan(200);
+    expect(apply(`${"- ".repeat(6)}[[- x]]`, "bold")).toBe(`${"- ".repeat(6)}**[[- x]]**`);
+  });
+
+  it.each<[string, Format, string]>([
+    ["[[   ]]", "bold", "noText"],
+    ["a\n\n[[---]]", "bold", "noText"],
+    ["```\n[[a]]\n```", "bold", "code"],
+    ["`a‸ b`", "bold", "code"],
+    ["`[[a\nb]]`", "link", "code"],
+    ["[[a\n```\nb]]\n```", "quote", "cutBlock"],
+    ["```\n[[a]]\n```", "bullets", "listBlock"],
+    ["[[a\nb]]", "link", "linkSpan"],
+    ["[[a [b] c]]", "link", "linkBrackets"],
+    ["a ` b\n[[c]]", "code", "marks"],
+  ])("says why %j refuses %s", (marked, format, why) => {
+    expect(apply(marked, format)).toBeNull();
+    const { value, start, end } = read(marked);
+    expect(refusalOf(value, start, end, format)).toBe(why);
   });
 });
 
@@ -176,7 +274,8 @@ describe("what the commands write", () => {
   });
 
   it("never loses or adds words, whatever is selected", () => {
-    const text = "a **b *c* d** `e` ~~f~~ [g](https://h.i) _j_\n- k **l**\n> m\n\n1. n o";
+    const text =
+      "a **b *c* d** `e` ~~f~~ [g](https://h.i) _j_\n- k **l**\n> m\n\n1. n o\n\n---\n\n# p #\nq `r\ns` t\n\n| u | v |\n|---|---|\n| w | x |";
     const words = (s: string) => html(s).textContent?.replace(/\s+/g, "");
     const plain = words(text);
     for (let a = 0; a < text.length; a++) {

@@ -6,7 +6,7 @@ import { carriesFiles } from "../../shell/file-drop-guard";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
-import { applyEdit, type Format, formatEdit } from "./composer-format";
+import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "./composer-format";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
 import { FormatToolbar } from "./format-toolbar";
@@ -75,6 +75,16 @@ function Menu({
 
 /** The composer's bound catalog. */
 type ConvT = ReturnType<typeof useT<ConvKey>>;
+
+const REFUSED_COPY = {
+  noText: "formatNoText",
+  code: "formatInCode",
+  cutBlock: "formatCutBlock",
+  listBlock: "formatListBlock",
+  linkSpan: "formatLinkSpan",
+  linkBrackets: "formatLinkBrackets",
+  marks: "formatMarks",
+} as const satisfies Record<Refusal, ConvKey>;
 
 /** Whole seconds until `at`, ticking each second while there are any; 0 once it has passed. */
 function useSecondsUntil(at: number | undefined): number {
@@ -350,7 +360,8 @@ export function Composer({
   };
   const barId = useId();
   const [formatting, setFormatting] = useState(false);
-  const [refused, setRefused] = useState(false);
+  /** Why the last format was refused, and for which text: the note goes once the text is another. */
+  const [refused, setRefused] = useState<{ why: Refusal; text: string } | null>(null);
   const composing = useRef(false);
   /** A format asked for in the middle of a word the input method is building: it goes after it. */
   const afterWord = useRef<Format | null>(null);
@@ -366,7 +377,7 @@ export function Composer({
     const edit = formatEdit(el.value, el.selectionStart, el.selectionEnd, kind);
     if (edit) applyEdit(el, edit);
     else el.focus();
-    setRefused(!edit);
+    setRefused(edit ? null : { why: refusalOf(el.value, el.selectionStart, el.selectionEnd, kind), text: el.value });
   };
   const closeMenu = () => {
     setMenu(null);
@@ -419,7 +430,7 @@ export function Composer({
               aria-describedby={hintId}
               onChange={(e) => {
                 setText(e.target.value);
-                setRefused(false);
+                setRefused(null);
               }}
               onCompositionStart={() => {
                 composing.current = true;
@@ -459,7 +470,8 @@ export function Composer({
           <button
             type="button"
             className="chip chip-n cv-format-toggle"
-            aria-label={t("formatBar")}
+            // Starts with the letters it shows, so voice control finds it by them.
+            aria-label={`Aa, ${t("formatBar")}`}
             title={t("formatBar")}
             aria-expanded={formatting}
             aria-controls={formatting ? barId : undefined}
@@ -471,7 +483,7 @@ export function Composer({
         </div>
         {/* Always present, so a screen reader hears the words arrive. */}
         <div role="status" className="small muted cv-format-note">
-          {refused ? t("formatRefused") : ""}
+          {refused?.text === text ? t(REFUSED_COPY[refused.why]) : ""}
         </div>
         {formatting && <FormatToolbar id={barId} area={area} onFormat={format} />}
         {menu === "agent" && (

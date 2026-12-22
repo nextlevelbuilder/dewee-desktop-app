@@ -29,7 +29,7 @@ function write(text: string, start = 0, end = text.length) {
   box().focus();
   box().setSelectionRange(start, end);
 }
-const open = () => fireEvent.click(screen.getByRole("button", { name: "Text formatting" }));
+const open = () => fireEvent.click(screen.getByRole("button", { name: "Aa, Text formatting" }));
 const button = (name: string) => within(screen.getByRole("toolbar")).getByRole("button", { name });
 
 describe("composer formatting", () => {
@@ -110,7 +110,7 @@ describe("composer formatting", () => {
   it("keeps the toolbar closed until asked, then shows what the selection has", () => {
     show();
     expect(screen.queryByRole("toolbar")).toBeNull();
-    const toggle = screen.getByRole("button", { name: "Text formatting" });
+    const toggle = screen.getByRole("button", { name: "Aa, Text formatting" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     open();
     expect(toggle.getAttribute("aria-controls")).toBe(screen.getByRole("toolbar").id);
@@ -154,14 +154,25 @@ describe("composer formatting", () => {
     write("```\ncode\n```", 4, 8);
     fireEvent.keyDown(box(), { key: "b", ctrlKey: true });
     expect(box().value).toBe("```\ncode\n```");
-    expect(screen.getByText(/That format can't be used on this text/)).toBeTruthy();
+    expect(screen.getByText("Code stays as typed. Select text outside it.")).toBeTruthy();
     fireEvent.change(box(), { target: { value: "code" } });
-    expect(screen.queryByText(/That format can't be used/)).toBeNull();
+    expect(screen.queryByText(/Code stays as typed/)).toBeNull();
+  });
+
+  it("drops the note when the message is sent", () => {
+    show();
+    write("```\ncode\n```", 4, 8);
+    fireEvent.keyDown(box(), { key: "b", ctrlKey: true });
+    expect(screen.getByText(/Code stays as typed/)).toBeTruthy();
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(onSend).toHaveBeenCalled();
+    expect(box().value).toBe("");
+    expect(screen.queryByText(/Code stays as typed/)).toBeNull();
   });
 
   it("speaks Vietnamese", () => {
     show("vi");
-    fireEvent.click(screen.getByRole("button", { name: "Định dạng chữ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Aa, Định dạng chữ" }));
     expect(button("Chữ đậm").title).toBe("Chữ đậm (Ctrl+B)");
     expect(button("Khối mã")).toBeTruthy();
   });

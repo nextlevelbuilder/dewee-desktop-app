@@ -79,7 +79,9 @@ const typing = (keys: string, owner: string, platforms: readonly ShortcutPlatfor
  * assistive technology and OS keys outside these sources can still collide.
  *
  * Browser keys deliberately left out: Mod+K, the shipped command palette (Chrome's "search
- * from anywhere" yields to a page that handles it); keys that only act in the address bar
+ * from anywhere" yields to a page that handles it); Mod+Shift+L, the composer's link key,
+ * which Safari's View menu is reported to use for its sidebar though Apple's list above does
+ * not name it (it acts only in the message field, and the sidebar stays in the menu); keys that only act in the address bar
  * or tab strip (Enter combinations, Ctrl+Left/Right on a focused tab); key sequences
  * (Alt+Space then N); and keys widgets own: plain Tab, Space, Home, End, PageUp, PageDown
  * and Esc, and Safari's Option-Tab (Alt+Tab), which moves focus as Tab does.

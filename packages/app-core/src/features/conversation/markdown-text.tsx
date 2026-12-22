@@ -45,7 +45,7 @@ import { splitMentions } from "./ui-helpers";
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
  */
 
-type Block =
+export type Block =
   | { t: "p"; text: string }
   | { t: "h"; level: number; text: string }
   | { t: "code"; lang: string; text: string }
@@ -72,7 +72,7 @@ export const QUOTE = /^\s*>/;
 /** A language name is only ever shown as a label, and only when it looks like one. */
 const LANG = /^[\w#+.-]{1,24}$/;
 /** Quotes and lists inside quotes and lists: deeper than this is shown as plain text. */
-const MAX_DEPTH = 6;
+export const MAX_DEPTH = 6;
 
 export interface Fence {
   char: string;
@@ -157,13 +157,27 @@ export function marker(line: string): Marker | null {
   return null;
 }
 
-function cells(line: string): string[] {
-  const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+/** Where each cell of a table row is in the line, without the spaces around it. */
+export function cellRanges(line: string): (readonly [start: number, end: number])[] {
+  let from = line.length - line.trimStart().length;
+  let to = line.trimEnd().length;
+  if (line[from] === "|") from++;
+  if (to > from && line[to - 1] === "|") to--;
+  const out: (readonly [number, number])[] = [];
+  for (let i = from; i <= to; i++) {
+    if (i < to && (line[i] !== "|" || line[i - 1] === "\\")) continue;
+    const cell = line.slice(from, i);
+    const start = from + cell.length - cell.trimStart().length;
+    out.push([start, start + cell.trim().length]);
+    from = i + 1;
+  }
+  return out;
 }
 
+const cells = (line: string) => cellRanges(line).map(([a, b]) => line.slice(a, b).replace(/\\\|/g, "|"));
+
 /** A heading's text: trimmed, without a closing run of # that stands apart from it ("# C#" keeps its #). */
-function headingText(raw: string): string {
+export function headingText(raw: string): string {
   const s = raw.trim();
   let end = s.length;
   while (end > 0 && s[end - 1] === "#") end--;
@@ -176,7 +190,7 @@ function headingText(raw: string): string {
  * delimiter row with a pipe and as many cells as the line, as on GitHub. Checked cell by cell
  * rather than with one pattern, so a line full of spaces costs its length, not its square.
  */
-function tableStart(line: string, next: string | undefined): boolean {
+export function tableStart(line: string, next: string | undefined): boolean {
   if (!line.includes("|") || !next?.includes("|")) return false;
   const sep = cells(next);
   return sep.length === cells(line).length && sep.every((c) => SEP_CELL.test(c));

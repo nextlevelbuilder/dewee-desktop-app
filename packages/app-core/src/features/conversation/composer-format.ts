@@ -1,10 +1,28 @@
-import { closesFence, type Fence, fenceStart, HEADING, INLINE, marker, QUOTE, RULE, safeHref, TASK } from "./markdown-text";
+import {
+  type Block,
+  cellRanges,
+  closesFence,
+  type Fence,
+  fenceStart,
+  HEADING,
+  headingText,
+  INLINE,
+  MAX_DEPTH,
+  marker,
+  parseBlocks,
+  QUOTE,
+  RULE,
+  safeHref,
+  TASK,
+  tableStart,
+} from "./markdown-text";
 
 /**
  * The composer's format commands: each turns a text and its selection into one replacement.
  * They write only what `MarkdownText` shows. The line and inline grammar is the renderer's own,
- * and an inline mark is checked against it before it is offered, so a command that cannot be
- * shown (bold inside a code block, a link over two lines) returns null instead of stray marks.
+ * and new inline marks are checked by reading the whole text as the renderer does, before and
+ * after: a command that cannot be shown (bold inside a code block, a link over two lines)
+ * returns null instead of stray marks, and `refusalOf` says why.
  */
 
 export type InlineFormat = "bold" | "italic" | "strike" | "code" | "link";
@@ -26,6 +44,14 @@ interface Region {
   closed: boolean;
 }
 
+/** A table, from its head to its last row. */
+interface Table {
+  open: number;
+  last: number;
+  cols: number;
+  quoted: boolean;
+}
+
 interface Line {
   start: number;
   text: string;
@@ -35,6 +61,11 @@ interface Line {
   body: number;
   /** The fenced code block the line belongs to, its fences included. */
   region: Region | null;
+  table: Table | null;
+  /** Where the line's shown text is, each part formatted by itself: table cells, or all of it. */
+  parts: readonly Range[];
+  /** The first line of the paragraph this line belongs to: code may run on from line to line in it. */
+  para: number;
 }
 
 interface Span {
@@ -53,19 +84,20 @@ const WORD = /[\p{L}\p{M}\p{N}_]/u;
 /** Stands in for what is typed next at a bare caret, so an empty pair of marks reads as a span. */
 const NEXT = "x";
 
-/** Lengths of a line's quote marks, of all its block marks, and of those with a heading's. */
+/** Lengths of a line's quote marks, of all its block marks, and of those with a heading's, as deep as the renderer reads. */
 function marksOf(text: string): { quote: number; block: number; body: number } {
   let quote = 0;
-  while (QUOTE.test(text.slice(quote))) quote += QUOTE_MARK.exec(text.slice(quote))?.[0].length ?? 1;
+  let depth = 0;
+  for (; depth < MAX_DEPTH && QUOTE.test(text.slice(quote)); depth++) quote += QUOTE_MARK.exec(text.slice(quote))?.[0].length ?? 1;
   let block = quote;
-  for (;;) {
+  for (; depth < MAX_DEPTH; depth++) {
     const rest = text.slice(block);
     const m = RULE.test(rest) ? null : marker(rest);
     if (!m) break;
     block = text.length - m.text.length;
     if (TASK.test(m.text)) block += TASK_MARK.exec(m.text)?.[0].length ?? 0;
   }
-  const h = HEADING.exec(text.slice(block));
+  const h = depth < MAX_DEPTH ? HEADING.exec(text.slice(block)) : null;
   return { quote, block, body: h ? text.length - (h[2] ?? "").length : block };
 }
 
@@ -73,11 +105,17 @@ function readLines(value: string): Line[] {
   const lines: Line[] = [];
   let at = 0;
   let open: { fence: Fence; region: Region; quoted: boolean } | null = null;
-  for (const [i, text] of value.split("\n").entries()) {
+  let table: Table | null = null;
+  /** The paragraph the line above is in, and how far a line must be indented to go on in it. */
+  let para: { first: number; quote: number; listed: boolean; indent: number } | null = null;
+  const all = value.split("\n");
+  for (const [i, text] of all.entries()) {
     const { quote, block, body } = marksOf(text);
     // A quote ends at the first line without its mark, and so does code inside it.
     if (open?.quoted && quote === 0) open = null;
-    const line: Line = { start: at, text, quote, body, region: null };
+    const line: Line = { start: at, text, quote, body, region: null, table: null, parts: [], para: i };
+    const cellsFrom = (from: number) => cellRanges(text.slice(from)).map(([a, b]) => [from + a, from + b] as const);
+    if (table && (!text.slice(quote).trim() || (i > table.open + 1 && !text.includes("|")) || (table.quoted && quote === 0))) table = null;
     if (open) {
       line.region = open.region;
       open.region.last = i;
@@ -85,12 +123,39 @@ function readLines(value: string): Line[] {
         open.region.closed = true;
         open = null;
       }
+    } else if (table) {
+      line.table = table;
+      table.last = i;
+      // The row under the head only draws the line; cells past the head's are not shown.
+      if (i > table.open + 1) line.parts = cellsFrom(table.quoted ? quote : 0).slice(0, table.cols);
     } else {
+      const under = all[i + 1];
+      const next = under === undefined ? undefined : under.slice(quote > 0 ? marksOf(under).quote : 0);
       const fence = fenceStart(text.slice(block));
+      const rule = RULE.test(text.slice(block));
+      const from = fence || rule || body > block ? undefined : [quote, block].find((p) => tableStart(text.slice(p), next));
       if (fence) {
         line.region = { open: i, last: i, closed: false };
         open = { fence, region: line.region, quoted: quote > 0 };
-      }
+      } else if (from !== undefined) {
+        line.parts = cellsFrom(from);
+        table = { open: i, last: i, cols: line.parts.length, quoted: quote > 0 };
+        line.table = table;
+      } else if (body > block) {
+        const raw = text.slice(body);
+        const lead = body + raw.length - raw.trimStart().length;
+        line.parts = [[lead, lead + headingText(raw).length]];
+      } else if (!rule) line.parts = [[body, text.length]];
+    }
+    const rest = text.slice(quote);
+    const indent = rest.length - rest.trimStart().length;
+    if (line.region || line.table || body > block || line.parts.length === 0 || !rest.trim()) para = null;
+    else {
+      const m = marker(rest);
+      // "born in\n1990. Then" is one paragraph; under a list item only an indented line goes on.
+      const goesOn = para && para.quote === quote && (para.listed ? !m && indent >= para.indent : !m || (m.ordered && m.start !== 1));
+      if (para && goesOn) line.para = para.first;
+      else para = { first: i, quote, listed: m !== null, indent: indent + 2 };
     }
     lines.push(line);
     at += text.length + 1;
@@ -124,6 +189,54 @@ function spansOf(text: string): Span[] {
   };
   walk(text, 0, 0);
   return out;
+}
+
+/** Inline text as a message shows it, without its marks. */
+function plainOf(text: string, depth = 0): string {
+  let out = "";
+  let rest = text;
+  while (rest) {
+    const m = depth < 4 ? INLINE.exec(rest) : null;
+    if (!m) return out + rest;
+    out += rest.slice(0, m.index);
+    if (m[1]) out += m[2];
+    else if (m[10]) out += m[10];
+    else out += plainOf((m[4] !== undefined ? m[3] || m[4] : (m[5] ?? m[6] ?? m[7] ?? m[8] ?? m[9])) as string, depth + 1);
+    rest = rest.slice(m.index + m[0].length);
+  }
+  return out;
+}
+
+/** Blocks with their inline marks read away: the same for two texts that show the same words in the same places. */
+const shownOf = (blocks: readonly Block[]): unknown[] =>
+  blocks.map((b) => {
+    if (b.t === "p" || b.t === "h") return [b.t, plainOf(b.text)];
+    if (b.t === "quote") return [b.t, shownOf(b.blocks)];
+    if (b.t === "list") return [b.t, b.ordered, b.items.map((it) => [it.task, shownOf(it.blocks)])];
+    if (b.t === "table") return [b.t, [b.head, ...b.rows.map((r) => r.slice(0, b.head.length))].map((r) => r.map((c) => plainOf(c)))];
+    return b;
+  });
+
+/** One change to check: `was` stands at `from`..`to` before it and `now` after it. */
+interface Change {
+  from: number;
+  to: number;
+  was: string;
+  now: string;
+}
+
+/** Whether a message shows the same words with the changes made: no mark standing, no block broken. */
+function keepsWords(value: string, changes: readonly Change[]): boolean {
+  const written = (side: "was" | "now") => {
+    let out = "";
+    let at = 0;
+    for (const c of changes) {
+      out += value.slice(at, c.from) + c[side];
+      at = c.to;
+    }
+    return JSON.stringify(shownOf(parseBlocks(out + value.slice(at))));
+  };
+  return written("was") === written("now");
 }
 
 /** The innermost span of `format` that holds the whole range, its marks included. */
@@ -189,8 +302,11 @@ interface Rewrite {
   end: number;
 }
 
-/** The line with `range` in the format, and where that text is now; null when no writing would show it. */
-function wrap(text: string, spans: readonly Span[], format: InlineFormat, range: Range): (Rewrite & { open: number }) | null {
+/** A new format's rewrite, and the length of its opening mark. */
+type Made = Rewrite & { open: number };
+
+/** The text with `range` in the format, and where that range is now; null when no writing would show it. */
+function wrap(text: string, spans: readonly Span[], format: InlineFormat, range: Range): Made | null {
   const [a, b] = widen(spans, range);
   const same = spans.filter((s) => s.format === format && s.start >= a && s.end <= b).flatMap(marks);
   const content = cut(
@@ -203,7 +319,8 @@ function wrap(text: string, spans: readonly Span[], format: InlineFormat, range:
     const end = a + open.length + inner.length + close.length;
     const shown = spansOf(next);
     if (!shown.some((s) => s.format === format && s.start === a && s.end === end)) continue;
-    // Marks that run together could also break a format already there. (Code shows its marks as typed.)
+    // Marks that run together could also break a format already there, where the other form of
+    // the mark might not. (Code shows its marks as typed.)
     if (format !== "code" && others(shown) !== others(spans)) continue;
     return { text: next, start: a + open.length, end: a + open.length + inner.length, open: open.length };
   }
@@ -212,32 +329,86 @@ function wrap(text: string, spans: readonly Span[], format: InlineFormat, range:
 
 interface Segment {
   line: Line;
-  /** The line's text after its block marks; `range` and `spans` count from its start. */
+  /** Where `body` starts in the whole text. */
+  at: number;
+  /** One part of the line's shown text; `range` and `spans` count from its start. */
   body: string;
   range: Range;
   spans: Span[];
+  /** Code that runs on over a line break: it stays as typed. */
+  literal: boolean;
 }
 
-/** The selected text of each line outside code blocks, without block marks and outer spaces. */
+/** The code spans that cross a line break in the paragraph starting at line `first`. */
+function crossingCode(lines: readonly Line[], first: number): Range[] {
+  const own: Line[] = [];
+  for (let i = first; lines[i]?.para === lines[first]?.para; i++) own.push(lines[i] as Line);
+  const text = own.map((l) => l.text.slice(l.quote)).join("\n");
+  if (own.length < 2 || !text.includes("`")) return [];
+  const starts: number[] = [];
+  let n = 0;
+  for (const l of own) {
+    starts.push(n);
+    n += l.text.length - l.quote + 1;
+  }
+  // Spans come in order, so the search goes on from the last line found.
+  let i = 0;
+  const whole = (p: number) => {
+    while ((starts[i + 1] ?? Number.POSITIVE_INFINITY) <= p) i++;
+    const l = own[i] as Line;
+    return l.start + l.quote + p - (starts[i] ?? 0);
+  };
+  return spansOf(text)
+    .filter((s) => s.format === "code" && text.slice(s.start, s.end).includes("\n"))
+    .map((s) => [whole(s.start), whole(s.end - 1) + 1] as const);
+}
+
+/** The selected part of each line's shown text, without outer spaces. */
 function segmentsOf(lines: readonly Line[], start: number, end: number): Segment[] {
   const out: Segment[] = [];
-  for (const line of lines) {
-    const at = line.start + line.body;
+  const crossing = new Map<number, Range[]>();
+  for (const [i, line] of lines.entries()) {
     const stop = line.start + line.text.length;
-    if (line.region || stop <= start || at >= end) continue;
-    const body = line.text.slice(line.body);
-    const a = Math.max(0, start - at);
-    const picked = body.slice(a, Math.max(a, end - at));
-    const lead = picked.length - picked.trimStart().length;
-    if (picked.trim()) out.push({ line, body, range: [a + lead, a + picked.trimEnd().length], spans: spansOf(body) });
+    if (line.parts.length === 0 || stop <= start || line.start >= end) continue;
+    const first = line.para;
+    const code = crossing.get(first) ?? (first === i && lines[i + 1]?.para !== i ? [] : crossingCode(lines, first));
+    crossing.set(first, code);
+    const add = (at: number, to: number, literal: boolean) => {
+      if (at >= to || to <= start || at >= end) return;
+      const body = line.text.slice(at - line.start, to - line.start);
+      const a = Math.max(0, start - at);
+      const picked = body.slice(a, Math.max(a, end - at));
+      const lead = picked.length - picked.trimStart().length;
+      if (picked.trim())
+        out.push({ line, at, body, range: [a + lead, a + picked.trimEnd().length], spans: literal ? [] : spansOf(body), literal });
+    };
+    for (const [a, b] of line.parts) {
+      let at = line.start + a;
+      const to = line.start + b;
+      for (const [x, y] of code) {
+        if (y <= at || x >= to) continue;
+        add(at, x, false);
+        add(Math.max(at, x), Math.min(to, y), true);
+        at = Math.min(to, y);
+      }
+      add(at, to, false);
+    }
   }
   return out;
 }
 
-/** One line of the text, rewritten after its block marks. */
-function lineEdit(line: Line, r: Rewrite): FormatEdit {
-  const at = line.start + line.body;
-  return { from: at, to: line.start + line.text.length, text: r.text, start: at + r.start, end: at + r.end };
+/** One part of a line, rewritten. */
+function partEdit({ at, body }: Segment, r: Rewrite): FormatEdit {
+  return { from: at, to: at + body.length, text: r.text, start: at + r.start, end: at + r.end };
+}
+
+/** What `made` changes in a segment. New code shows its text as typed, marks and all, so a plain letter stands in for it. */
+function changeOf({ at, body }: Segment, format: InlineFormat, made: Made): Change {
+  const [from, to] = [at, at + body.length];
+  if (format !== "code") return { from, to, was: body, now: made.text };
+  const head = made.text.slice(0, made.start);
+  const tail = made.text.slice(made.end);
+  return { from, to, was: head.slice(0, -made.open) + NEXT + tail.slice(made.open), now: head + NEXT + tail };
 }
 
 /** A link's address, as `[label](address)` holds it. */
@@ -254,28 +425,35 @@ function unwrap(body: string, span: Span, [a, b]: Range): Rewrite {
 }
 
 /** Link text around a selection: the caret goes where the address is missing, or the label is. */
-function linkEdit({ line, body, range, spans }: Segment): FormatEdit | null {
+function linkEdit(value: string, seg: Segment): FormatEdit | null {
+  const { body, range, spans } = seg;
+  if (seg.literal) return null;
   const picked = body.slice(...range);
   if (!/\s/.test(picked) && safeHref(picked) && spansOf(`[](${picked})`)[0]?.end === picked.length + 4) {
     const text = `${body.slice(0, range[0])}[](${picked})${body.slice(range[1])}`;
-    return lineEdit(line, { text, start: range[0] + 1, end: range[0] + 1 });
+    const made = { text, start: range[0] + 1, end: range[0] + 1, open: 1 };
+    return keepsWords(value, [changeOf(seg, "link", made)]) ? partEdit(seg, made) : null;
   }
   const made = wrap(body, spans, "link", range);
-  if (!made) return null;
+  if (!made || !keepsWords(value, [changeOf(seg, "link", made)])) return null;
   const text = made.text.slice(0, made.end) + made.text.slice(made.end).replace("](https://a.b)", "]()");
-  return lineEdit(line, { text, start: made.end + 2, end: made.end + 2 });
+  return partEdit(seg, { text, start: made.end + 2, end: made.end + 2 });
 }
 
 /** A format at a bare caret: leaves or removes the one it is in, formats the word it is in, or opens an empty pair. */
 function caretEdit(value: string, format: InlineFormat, caret: number): FormatEdit | null {
   const typed = value.slice(0, caret) + NEXT + value.slice(caret);
+  const lines = readLines(value);
   const seg = segmentsOf(readLines(typed), caret, caret + 1)[0];
-  if (!seg) return null;
+  if (!seg || seg.literal) return null;
   const { line, body, range, spans } = seg;
+  // Beside a table's cells, or in the row that draws its line, any mark would break the table.
+  const own = lines.findLast((l) => l.start <= caret);
+  if (own?.table && own.parts.length !== line.parts.length) return null;
   const [at] = range;
   /** The same edit without the stand-in letter, whose place is the caret. */
   const untyped = (r: Rewrite): FormatEdit => {
-    const e = lineEdit(line, { ...r, text: r.text.slice(0, r.start) + r.text.slice(r.start + 1), end: r.start });
+    const e = partEdit(seg, { ...r, text: r.text.slice(0, r.start) + r.text.slice(r.start + 1), end: r.start });
     return { ...e, to: e.to - 1 };
   };
   const inside = holding(spans, format, range);
@@ -283,14 +461,14 @@ function caretEdit(value: string, format: InlineFormat, caret: number): FormatEd
     if (format === "link" && inside.innerEnd - inside.innerStart === 1 && inside.innerStart === at) {
       const address = addressOf(body, inside);
       const text = body.slice(0, inside.start) + address + body.slice(inside.end);
-      const e = lineEdit(line, { text, start: inside.start, end: inside.start + address.length });
+      const e = partEdit(seg, { text, start: inside.start, end: inside.start + address.length });
       return { ...e, to: e.to - 1 };
     }
     if (format === "link" && at >= inside.innerEnd) {
       // In the address: the link goes, and the caret stays after its label.
       const text = body.slice(0, inside.start) + body.slice(inside.innerStart, inside.innerEnd) + body.slice(inside.end);
       const p = inside.start + inside.innerEnd - inside.innerStart;
-      const e = lineEdit(line, { text, start: p, end: p });
+      const e = partEdit(seg, { text, start: p, end: p });
       return { ...e, to: e.to - 1 };
     }
     // At the end of formatted text, the same command goes on in plain text after it.
@@ -305,22 +483,24 @@ function caretEdit(value: string, format: InlineFormat, caret: number): FormatEd
     let b = caret;
     while (WORD.test(value[a - 1] ?? "")) a--;
     while (WORD.test(value[b] ?? "")) b++;
-    const word = segmentsOf(readLines(value), a, b)[0];
-    if (!word) return null;
-    if (format === "link") return linkEdit(word);
+    const word = segmentsOf(lines, a, b)[0];
+    if (!word || word.literal) return null;
+    if (format === "link") return linkEdit(value, word);
     const made = wrap(word.body, word.spans, format, word.range);
-    if (!made) return null;
-    return { ...lineEdit(word.line, made), start: caret + made.open, end: caret + made.open };
+    if (!made || !keepsWords(value, [changeOf(word, format, made)])) return null;
+    return { ...partEdit(word, made), start: caret + made.open, end: caret + made.open };
   }
   if (format === "link") {
+    const link = { text: `${body.slice(0, at)}[${NEXT}](https://a.b)${body.slice(at + 1)}`, start: at + 1, end: at + 2, open: 1 };
+    if (!keepsWords(typed, [changeOf(seg, format, link)])) return null;
     const text = `${body.slice(0, at)}[]()${body.slice(at + 1)}`;
-    const e = lineEdit(line, { text, start: at + 1, end: at + 1 });
+    const e = partEdit(seg, { text, start: at + 1, end: at + 1 });
     return { ...e, to: e.to - 1 };
   }
   const made = wrap(body, spans, format, range);
   if (!made) return null;
   // Taken around a whole span (code, a link's address), the marks have text to hold already.
-  if (made.end - made.start > 1) return null;
+  if (made.end - made.start > 1 || !keepsWords(typed, [changeOf(seg, format, made)])) return null;
   return untyped(made);
 }
 
@@ -351,9 +531,9 @@ const listed = (picked: readonly Line[]) => {
 const isListed = (l: Line, ordered: boolean) => marker(l.text.slice(l.quote))?.ordered === ordered;
 
 function listEdit(picked: readonly Line[], ordered: boolean, start: number, end: number): FormatEdit | null {
-  if (picked.some((l) => l.region)) return null;
   const targets = new Set(listed(picked));
   const off = [...targets].every((l) => isListed(l, ordered));
+  if (picked.some((l) => l.region || (l.table && !off))) return null;
   // Items count on per indentation; an outer item starts the count of those under it again.
   const counts = new Map<number, number>();
   const next = picked.map((l) => {
@@ -372,9 +552,9 @@ function listEdit(picked: readonly Line[], ordered: boolean, start: number, end:
   return linesEdit(picked, next, start, end);
 }
 
-/** Whether a selection of lines cuts a code block in two. */
-const cutsCode = (picked: readonly Line[], first: number, last: number) =>
-  picked.some((l) => l.region && (l.region.open < first || l.region.last > last));
+/** Whether a selection of lines cuts a code block or a table in two. */
+const cutsBlock = (picked: readonly Line[], first: number, last: number) =>
+  picked.some(({ region, table }) => [region, table].some((b) => b && (b.open < first || b.last > last)));
 
 function quoteEdit(picked: readonly Line[], first: number, last: number, start: number, end: number): FormatEdit | null {
   if (picked.every((l) => l.quote > 0)) {
@@ -385,7 +565,7 @@ function quoteEdit(picked: readonly Line[], first: number, last: number, start: 
       end,
     );
   }
-  if (cutsCode(picked, first, last)) return null;
+  if (cutsBlock(picked, first, last)) return null;
   return linesEdit(
     picked,
     picked.map((l) => (l.text || picked.length === 1 ? `> ${l.text}` : ">")),
@@ -409,7 +589,7 @@ function codeBlockEdit(lines: readonly Line[], first: number, last: number, star
     const move = (p: number) => open.start + Math.min(text.length, Math.max(0, p - inner));
     return { from: open.start, to: lastLine.start + lastLine.text.length, text, start: move(start), end: move(end) };
   }
-  if (cutsCode(picked, first, last)) return null;
+  if (cutsBlock(picked, first, last)) return null;
   const from = (picked[0] as Line).start;
   const text = picked.map((l) => l.text).join("\n");
   const longest = Math.max(2, ...Array.from(text.matchAll(/`+/g), (m) => m[0].length));
@@ -436,23 +616,31 @@ export function formatEdit(value: string, start: number, end: number, format: Fo
   if (format === "codeblock") return codeBlockEdit(lines, first, last, start, end);
   if (format === "quote") return quoteEdit(picked, first, last, start, end);
   if (format === "bullets" || format === "numbers") return listEdit(picked, format === "numbers", start, end);
-  // Code over several lines, or in a code block, is a code block.
-  if (format === "code" && (lines[first]?.region || (start !== end && segmentsOf(lines, start, end).length > 1)))
+  const segs = start === end ? [] : segmentsOf(lines, start, end);
+  // Code over several lines, or in a code block, is a code block; in a table it is code in each cell.
+  if (format === "code" && (lines[first]?.region || (segs.some((s) => s.line !== segs[0]?.line) && !segs.every((s) => s.line.table))))
     return codeBlockEdit(lines, first, last, start, end);
   if (start === end) return caretEdit(value, format, start);
 
-  const segs = segmentsOf(lines, start, end);
-  if (segs.length === 0) return null;
+  if (segs.length === 0 || segs.some((s) => s.literal)) return null;
   const off = segs.every((s) => holding(s.spans, format, s.range));
-  if (format === "link" && !off) return segs.length === 1 ? linkEdit(segs[0] as Segment) : null;
+  if (format === "link" && !off) return segs.length === 1 ? linkEdit(value, segs[0] as Segment) : null;
   const edits: FormatEdit[] = [];
-  for (const { line, body, range, spans } of segs) {
+  const changes: Change[] = [];
+  for (const seg of segs) {
+    const { body, range, spans } = seg;
     const span = holding(spans, format, range);
     if (span && !off) continue;
-    const made = span ? unwrap(body, span, range) : wrap(body, spans, format, range);
+    if (span) {
+      edits.push(partEdit(seg, unwrap(body, span, range)));
+      continue;
+    }
+    const made = wrap(body, spans, format, range);
     if (!made) return null;
-    edits.push(lineEdit(line, made));
+    edits.push(partEdit(seg, made));
+    changes.push(changeOf(seg, format, made));
   }
+  if (!off && !keepsWords(value, changes)) return null;
   const head = edits[0] as FormatEdit;
   const tail = edits[edits.length - 1] as FormatEdit;
   if (head === tail) return head;
@@ -466,6 +654,29 @@ export function formatEdit(value: string, start: number, end: number, format: Fo
     at = e.to;
   }
   return { from: head.from, to: tail.to, text, start: head.start, end: tail.end + grown };
+}
+
+/** Why a command was refused, so the note can say what to do instead. */
+export type Refusal = "noText" | "code" | "cutBlock" | "listBlock" | "linkSpan" | "linkBrackets" | "marks";
+
+/** The reason `formatEdit` returned null for the same arguments. */
+export function refusalOf(value: string, start: number, end: number, format: Format): Refusal {
+  const lines = readLines(value);
+  const [first, last] = lineRange(lines, start, end);
+  const picked = lines.slice(first, last + 1);
+  if (format === "bullets" || format === "numbers") return "listBlock";
+  if (format === "quote" || format === "codeblock" || (format === "code" && picked.some((l) => l.region)))
+    return cutsBlock(picked, first, last) ? "cutBlock" : "marks";
+  if (start !== end && !value.slice(start, end).trim()) return "noText";
+  const segs =
+    start === end
+      ? segmentsOf(readLines(value.slice(0, start) + NEXT + value.slice(start)), start, start + 1)
+      : segmentsOf(lines, start, end);
+  if (picked.some((l) => l.region) || segs.some((s) => s.literal || holding(s.spans, "code", s.range))) return "code";
+  if (segs.length === 0) return "noText";
+  if (format === "link" && segs.length > 1) return "linkSpan";
+  if (format === "link" && segs.some((s) => /[[\]]/.test(s.body.slice(...s.range)))) return "linkBrackets";
+  return "marks";
 }
 
 /** Longer selections show no pressed buttons: reading their marks on each key would slow typing. */
@@ -485,8 +696,8 @@ export function activeFormats(value: string, start: number, end: number): Readon
   const caret = start === end;
   const segs = caret
     ? segmentsOf(readLines(value.slice(0, start) + NEXT + value.slice(start)), start, start + 1)
-    : segmentsOf(picked, start, end);
-  if (segs.length === 0) return on;
+    : segmentsOf(lines, start, end);
+  if (segs.length === 0 || segs.some((s) => s.literal)) return on;
   for (const f of ["bold", "italic", "strike", "code", "link"] as const) if (segs.every((s) => holding(s.spans, f, s.range))) on.add(f);
   return on;
 }
