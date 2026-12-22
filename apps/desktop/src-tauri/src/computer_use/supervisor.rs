@@ -287,6 +287,10 @@ struct Actor {
     session: Option<String>,
     /// Failed reads of the switch in a row; a successful read resets it.
     switch_failures: u32,
+    /// Only a switch read started in the current epoch counts. It moves on when the account
+    /// or workspace changes, and when the server answers an enrolment or a relay key with
+    /// `Off`: a read started before that may still say `On`, and must not start the broker
+    /// again.
     epoch: u64,
     server_on: Option<bool>,
     broker: Option<Broker>,
@@ -893,6 +897,7 @@ impl Actor {
             }
             GatewayFailure::Off => {
                 self.server_on = Some(false);
+                self.epoch += 1;
                 true
             }
             GatewayFailure::SignInAgain => {
