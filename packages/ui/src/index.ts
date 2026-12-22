@@ -15,6 +15,7 @@ export { default as mascotFeaturedUrl } from "./assets/mascot-featured.svg";
 export { default as mascotLostAccessUrl } from "./assets/mascot-lost-access.svg";
 export { default as mascotQuietUrl } from "./assets/mascot-quiet.svg";
 export { default as mascotWorkingUrl } from "./assets/mascot-working.svg";
+export { isComposingKey } from "./composing-key";
 export { Icon, type IconName } from "./icons";
 export { avatarInitials } from "./initials";
 export { Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "./menu";
