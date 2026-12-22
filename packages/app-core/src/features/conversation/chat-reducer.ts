@@ -1,5 +1,6 @@
 import { type AgentEvent, type HistoryAttachment, historyAttachments, isRunId, type MediaRef } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
+import { parseSetupCard } from "./setup-card";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
 export type RunStatus = "running" | "stopping" | "retrying" | "failed" | "cancelled";
@@ -35,6 +36,15 @@ export interface RunState {
    * ends with is preferred over it.
    */
   joinedLate?: boolean;
+  /** The message typed here that the run answers, as of its start; a setup card it shows goes below it. */
+  question?: AskedHere;
+}
+
+/** A message typed here. `before`: the own copies of its words sent earlier (`ownBefore`). */
+interface AskedHere {
+  id: string;
+  words: string;
+  before: number;
 }
 
 /**
@@ -77,6 +87,25 @@ export interface ChatState {
    * history copy still opens its steps (`visibleMessages`). Memory only; a reset forgets them.
    */
   replyRuns?: ReplyRun[];
+  /** Setup cards streamed here, oldest first. History lists none; a verified owner's are kept across resets (`kept-cards.ts`). */
+  cards?: PlacedCard[];
+}
+
+/**
+ * A setup card's row and where it goes: right below the message that asked for it. That is
+ * `question` while this device shows it, then the history row that took it over (`copy`), and,
+ * with no question known, the history row `after` (both `copyKey`; undefined: from the start).
+ */
+export interface PlacedCard {
+  row: ChatMessage;
+  /** The message typed here that the turn answers. */
+  question?: AskedHere;
+  copy?: string;
+  after?: string;
+  /** It came before history was read, so rows of any age may be new to this state. */
+  unread?: boolean;
+  /** The question was typed elsewhere and history did not show it yet: the next read that does places the card. */
+  seeking?: boolean;
 }
 
 /**
@@ -101,12 +130,12 @@ export interface SentFiles {
 
 export type ChatAction =
   /** A new conversation or identity: start clean, with any unsettled messages kept for it. */
-  | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[] }
+  | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[]; cards?: PlacedCard[] }
   /**
    * Same conversation and account, but whether it has a verified key changed (the sign-in
    * adapter finished loading, say): keep everything and adopt any kept messages for the key.
    */
-  | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[] }
+  | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[]; cards?: PlacedCard[] }
   | { type: "history"; messages: ChatMessage[] }
   /** An earlier page is being read from `floor`: the newest read keeps starting there from now on. */
   | { type: "pin"; floor: string }
@@ -136,6 +165,12 @@ export const initialChatState: ChatState = { history: [], local: [], run: null }
 
 const emptyRun = (runId?: string): RunState => ({ runId, status: "running", text: "", thinking: false, tools: [] });
 
+/** What a run starting now answers: the newest message that left this device. One waiting or refused started none. */
+function askedHere(local: ChatMessage[]): Pick<RunState, "question"> {
+  const q = local.findLast((m) => m.author.kind !== "agent" && m.delivery !== "failed" && m.delivery !== "queued");
+  return q ? { question: { id: q.id, words: q.text, before: q.ownBefore ?? 0 } } : {};
+}
+
 function commit(state: ChatState, text: string, agentName: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage[] {
   // A reply that only delivered files is still a reply.
   if (!text.trim() && !extra.widget && !extra.attachments?.length) return state.local;
@@ -163,12 +198,16 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
   // Late events from an older run are ignored once a newer run is known.
   if (event.type !== "run.started" && active?.runId && event.runId && event.runId !== active.runId) return state;
   const agentId = event.agentId ?? active?.agentId;
-  const cur = { ...(active ?? { ...emptyRun(event.runId), joinedLate: true }), agentName, agentId };
+  const cur = { ...(active ?? { ...emptyRun(event.runId), ...askedHere(state.local), joinedLate: true }), agentName, agentId };
   const content = contentText(event.payload?.content);
 
   switch (event.type) {
-    case "run.started":
-      return { ...state, run: { ...emptyRun(event.runId), agentName, agentId } };
+    case "run.started": {
+      // Told again of the run in flight: it still answers the message it began with.
+      const again = isRunActive(run) && !!run?.runId && run.runId === event.runId;
+      const asked = again && run.question ? { question: run.question } : askedHere(state.local);
+      return { ...state, run: { ...emptyRun(event.runId), ...asked, agentName, agentId } };
+    }
     case "chunk":
       return { ...state, run: { ...cur, text: cur.text + content, thinking: false, runId: cur.runId ?? event.runId } };
     case "thinking":
@@ -183,7 +222,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       const id = event.payload?.id === undefined ? undefined : String(event.payload.id);
       const idx = id ? cur.tools.findIndex((t) => t.id === id) : cur.tools.findIndex((t) => !t.done);
       const tools = cur.tools.map((t, i) => (i === idx ? { ...t, done: true } : t));
-      return { ...state, run: { ...cur, tools } };
+      return { ...withCard(state, a, cur.question), run: { ...cur, tools } };
     }
     case "block.reply":
     case "message": {
@@ -225,14 +264,22 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case "reset":
-      return { ...initialChatState, owner: action.owner, keep: action.keep, local: action.local ?? [] };
+      return {
+        ...initialChatState,
+        owner: action.owner,
+        keep: action.keep,
+        local: action.local ?? [],
+        ...(action.cards?.length ? { cards: action.cards } : {}),
+      };
     case "retag": {
       const extra = (action.local ?? []).filter((k) => !state.local.some((m) => m.id === k.id));
-      return { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
+      const cards = (action.cards ?? []).filter((k) => !state.cards?.some((c) => c.row.id === k.row.id));
+      const next = { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
+      return cards.length ? settleCards({ ...next, cards: [...cards, ...(state.cards ?? [])] }) : next;
     }
     case "resume":
       // A finished run on screen (failed, interrupted, stopped) gives way to the one the server reports.
-      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), resumed: true } };
+      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), ...askedHere(state.local), resumed: true } };
     case "history": {
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       const retired: ChatMessage[] = [];
@@ -242,7 +289,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withReplyRuns(withSentFiles({ ...state, history: action.messages, historyRead: true, local }, retired), retired);
+      const read = settleCards({ ...state, history: action.messages, historyRead: true, local }, true);
+      return withReplyRuns(withSentFiles(read, retired), retired);
     }
     case "pin":
       return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
@@ -294,14 +342,14 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withSentFiles({ ...state, local }, retired);
+      return withSentFiles(settleCards({ ...state, local }), retired);
     }
     case "serverIdle":
       return isRunActive(state.run) ? { ...state, run: null } : state;
     case "remove":
       // A check found the message in history: its files are listed there from now on.
       return withSentFiles(
-        { ...state, local: state.local.filter((m) => m.id !== action.id) },
+        settleCards({ ...state, local: state.local.filter((m) => m.id !== action.id) }),
         state.local.filter((m) => m.id === action.id),
       );
     case "event":
@@ -315,6 +363,82 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "dismissRun":
       return state.run && (state.run.status === "failed" || state.run.status === "cancelled") ? { ...state, run: null } : state;
   }
+}
+
+/** `state` with the setup card a tool result carries, if any. A card shown again updates in place. */
+function withCard(state: ChatState, a: Extract<ChatAction, { type: "event" }>, question?: AskedHere): ChatState {
+  const card = parseSetupCard(a.event.payload, a.sessionKey);
+  if (!card) return state;
+  const cards = state.cards ?? [];
+  const id = `card:${card.id}`;
+  const row: ChatMessage = { id, author: { kind: "agent", name: a.agentName }, text: "", at: a.at, setupCard: card };
+  if (cards.some((c) => c.row.id === id)) {
+    return { ...state, cards: cards.map((c) => (c.row.id === id ? { ...c, row: { ...row, at: c.row.at } } : c)) };
+  }
+  const last = state.history.at(-1);
+  const placed: PlacedCard = {
+    row,
+    ...(question ? { question } : {}),
+    ...(last ? { after: copyKey(last) } : {}),
+    ...(state.historyRead ? {} : { unread: true }),
+    ...(!question && (!last || last.author.kind === "agent") ? { seeking: true } : {}),
+  };
+  return settleCards({ ...state, cards: [...cards, placed] });
+}
+
+/**
+ * `state` with each setup card tied to the history row that holds its question, once one does. The
+ * row is found by the rule that retires the question (`hasLanded`), and stays the card's from then on.
+ * `read`: the history was just read.
+ */
+function settleCards(state: ChatState, read = false): ChatState {
+  if (!state.cards?.length) return state;
+  const { history, local } = state;
+  const cards = state.cards.map((c): PlacedCard => {
+    const { copy, unread, seeking, ...rest } = c;
+    const still = unread && !read ? { unread } : {};
+    if (c.question) {
+      const { id, words, before } = c.question;
+      const m = local.find((x) => x.id === id);
+      if (m && !m.landed) return { ...rest, ...still };
+      const copies = ownCopies(history, words);
+      // Before the first read nothing earlier was counted: the newest copy is the question.
+      const found = copies.length > before ? (unread ? copies.at(-1) : copies[before]) : undefined;
+      const key = (m ? undefined : copy) ?? (found && copyKey(found));
+      return { ...rest, ...still, ...(key ? { copy: key } : {}) };
+    }
+    if (!seeking || !read) return c;
+    const isPerson = (h: ChatMessage) => h.author.kind !== "agent";
+    const known = history.findIndex((h) => copyKey(h) === c.after);
+    const asked = unread ? history.findLast(isPerson) : history.slice(known + 1).find(isPerson);
+    return asked ? { ...rest, after: copyKey(asked) } : { ...rest, seeking };
+  });
+  return { ...state, cards };
+}
+
+/**
+ * `rows` with each setup card right below its question, so the answer that follows it stays below
+ * it, streamed or read back. A card with no row left to go by (the log moved on) is shown first
+ * rather than lost.
+ */
+function withCards(rows: ChatMessage[], cards: PlacedCard[] | undefined): ChatMessage[] {
+  if (!cards?.length) return rows;
+  const slots = cards.map((c) => {
+    const asked = c.question ? rows.findIndex((m) => m.id === c.question?.id) : -1;
+    if (asked >= 0) return asked + 1;
+    const copy = c.copy === undefined ? -1 : rows.findIndex((m) => copyKey(m) === c.copy);
+    if (copy >= 0) return copy + 1;
+    return c.after === undefined ? 0 : rows.findIndex((m) => copyKey(m) === c.after) + 1;
+  });
+  const out: ChatMessage[] = [];
+  for (let i = 0; i <= rows.length; i++) {
+    cards.forEach((c, k) => {
+      if (slots[k] === i) out.push(c.row);
+    });
+    const m = rows[i];
+    if (m) out.push(m);
+  }
+  return out;
 }
 
 /**
@@ -486,8 +610,15 @@ function withFileNames(history: ChatMessage[], sent: SentFiles[] | undefined): C
   return out;
 }
 
-/** Messages in display order: earlier pages read on request, confirmed history, then this device's local tail. */
+/**
+ * Messages in display order: earlier pages read on request, confirmed history, then this device's
+ * local tail, with setup cards in their turns.
+ */
 export function visibleMessages(state: ChatState): ChatMessage[] {
+  return withCards(messageRows(state), state.cards);
+}
+
+function messageRows(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
   // A send still in flight that history already shows lends that copy its files too, so an
   // image's preview never blinks out while the send settles.
@@ -519,9 +650,13 @@ export function sameWords(text: string): string {
  * a message must be treated as landed rather than sent twice; a named other person never does.
  */
 export function ownCount(history: ChatMessage[], text: string): number {
+  return ownCopies(history, text).length;
+}
+
+/** The messages `ownCount` counts, oldest first. */
+function ownCopies(history: ChatMessage[], text: string): ChatMessage[] {
   const words = sameWords(text);
-  return history.filter((h) => sameWords(h.text) === words && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name)))
-    .length;
+  return history.filter((h) => sameWords(h.text) === words && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name)));
 }
 
 /** True when history holds more copies of the message than it did when it was sent. */

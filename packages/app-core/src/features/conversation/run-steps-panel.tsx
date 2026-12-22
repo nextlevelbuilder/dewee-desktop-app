@@ -3,6 +3,7 @@ import { ariaKeyShortcut, Dialog, formatShortcut, Icon, Skeleton, StateNotice } 
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
+import { isComposingKey } from "../../shared/composing-key";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
 import { canQuery, useRunTimeline } from "../work/hooks";
@@ -211,7 +212,7 @@ export function RunStepsPanel({
   }
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || holdsText(e.target)) return;
+    if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e.nativeEvent) || holdsText(e.target)) return;
     e.preventDefault();
     onClose();
   };

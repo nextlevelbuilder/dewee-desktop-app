@@ -168,6 +168,9 @@ pub struct State {
     /// notified when it is held), then rotate and answer it, whether or not the client
     /// still waits, as a server that already took the request does.
     pub hold_refresh: bool,
+    /// Hold the next server check after its answer was chosen until `proceed` is notified
+    /// (`arrived` is notified when it is held).
+    pub hold_meta: bool,
     /// Each workspace request that passed the sign-in check: its route and its person.
     pub calls: Vec<(String, String)>,
     /// Hold a chat stream after its first frame until released or the flag goes off.
@@ -333,6 +336,7 @@ impl FakeServer {
                 hold_once: None,
                 left_while_held: false,
                 hold_refresh: false,
+                hold_meta: false,
                 calls: Vec::new(),
                 hold_stream: false,
                 refresh_calls: 0,
@@ -454,6 +458,10 @@ impl FakeServer {
                     s.meta_reads.push(bearer.is_some());
                     (s.meta.clone(), s.meta_page)
                 });
+                if self.with(|s| std::mem::take(&mut s.hold_meta)) {
+                    self.arrived.notify_one();
+                    self.proceed.notified().await;
+                }
                 match (page, meta) {
                     (Some(status), _) => {
                         let page = format!("HTTP/1.1 {status} Page\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>");

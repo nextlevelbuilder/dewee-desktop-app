@@ -3,6 +3,7 @@ import { ariaKeyShortcut, Chip, formatShortcut, Icon, StateNotice } from "@dewee
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useLocale, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { MiniAppPanelBody } from "../apps/panel/panel-body";
 import { useDemoPins } from "./demo-store";
@@ -294,7 +295,7 @@ export function MiniAppPanel({ appId, onClose, variant = "panel" }: { appId: str
   }, [variant]);
 
   const onKeyDown = (e: ReactKeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing) return;
+    if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e.nativeEvent)) return;
     // React bubbles portalled dialogs through the panel; those own their Escape.
     if (otherModalOpen(ref.current) || holdsText(e.target)) return;
     e.preventDefault();

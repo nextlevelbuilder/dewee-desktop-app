@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { STOP_SHORTCUT } from "./device-control";
 import {
   bindingMatches,
+  COMPOSER_SHORTCUTS,
   defineShortcuts,
   findShortcutConflicts,
   GLOBAL_SHORTCUTS,
@@ -17,6 +18,17 @@ const bind = (keys: string): ShortcutBinding => ({ keys, label: "scPalette", own
 describe("the global shortcut registry", () => {
   it("has no conflicts among its shortcuts or with reserved keys, on macOS or elsewhere", () => {
     expect(findShortcutConflicts(GLOBAL_SHORTCUTS)).toEqual([]);
+  });
+
+  it("has no conflicts between the composer's format keys and the global or reserved keys", () => {
+    expect(findShortcutConflicts({ ...GLOBAL_SHORTCUTS, ...COMPOSER_SHORTCUTS })).toEqual([]);
+  });
+
+  it("leaves a reserved shifted key to its owner only when the binding refuses Shift", () => {
+    expect(() => defineShortcuts({ a: bind("Mod+B") })).toThrow(/bookmarks bar/);
+    expect(() => defineShortcuts({ a: { ...bind("Mod+B"), exactShift: true } })).not.toThrow();
+    expect(() => defineShortcuts({ a: { ...bind("Mod+T"), exactShift: true } })).toThrow(/new tab/);
+    expect(findShortcutConflicts({ a: { ...bind("Mod+B"), exactShift: true }, b: { ...bind("Mod+B"), exactShift: true } })).toHaveLength(1);
   });
 
   it("holds the shipped global shortcuts unchanged", () => {
@@ -62,10 +74,21 @@ describe("the global shortcut registry", () => {
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
     }
-    // Reload, find and back stay taken on the desktop, whose WebView acts on them too.
-    for (const keys of ["Mod+R", "Mod+F", "Alt+Left"]) {
+    // Reload, next match and back stay taken on the desktop, whose WebView acts on them too.
+    for (const keys of ["Mod+R", "Mod+G", "Alt+Left"]) {
       expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/\(desktop\)/);
     }
+  });
+
+  it("opens the app's find on Mod+F on the desktop only, and leaves the key to the browser's on the web", () => {
+    const press = (init = {}) => new KeyboardEvent("keydown", { key: "f", ctrlKey: true, ...init });
+    const { find } = GLOBAL_SHORTCUTS;
+    expect(bindingMatches(press(), find, "desktop")).toBe(true);
+    expect(bindingMatches(press({ shiftKey: true }), find, "desktop")).toBe(false);
+    expect(bindingMatches(press(), find, "web")).toBe(false);
+    expect(() => defineShortcuts({ find: { ...find, hosts: ["web"] } })).toThrow(/find in page\) on \w+ \(web\)/);
+    // Nothing else may take it on the desktop.
+    expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...bind("Mod+F"), hosts: ["desktop"] } })).toThrow(/find \(Mod\+F/);
   });
 
   it("checks two bindings against each other only on hosts they share", () => {
@@ -133,7 +156,7 @@ describe("the global shortcut registry", () => {
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: desktop }), keys).not.toThrow();
       expect(() => defineShortcuts({ ...GLOBAL_SHORTCUTS, other: { ...desktop, hosts: ["web"] } }), keys).toThrow(/\(web\)/);
     }
-    // Developer tools and find stay taken in the desktop WebView.
+    // Developer tools and next match stay taken in the desktop WebView.
     for (const keys of ["F12", "Mod+Shift+I", "Mod+G", "F5"]) {
       expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/\(desktop\)/);
     }
@@ -228,6 +251,14 @@ describe("bindingMatches", () => {
     const desktopOnly: ShortcutBinding = { ...bind("Ctrl+J"), hosts: ["desktop"] };
     expect(bindingMatches(key({ key: "j", ctrlKey: true }), desktopOnly, "desktop")).toBe(true);
     expect(bindingMatches(key({ key: "j", ctrlKey: true }), desktopOnly, "web")).toBe(false);
+  });
+
+  it("tells Mod+B from Mod+Shift+B, and finds a shifted digit by its key", () => {
+    expect(bindingMatches(key({ key: "b", ctrlKey: true }), COMPOSER_SHORTCUTS.bold, "web")).toBe(true);
+    expect(bindingMatches(key({ key: "B", ctrlKey: true, shiftKey: true }), COMPOSER_SHORTCUTS.bold, "web")).toBe(false);
+    const nine = { key: "(", code: "Digit9", ctrlKey: true, shiftKey: true };
+    expect(bindingMatches(key(nine), COMPOSER_SHORTCUTS.quote, "web")).toBe(true);
+    expect(bindingMatches(key({ ...nine, shiftKey: false }), COMPOSER_SHORTCUTS.quote, "web")).toBe(false);
   });
 
   it("recognises text entry targets", () => {

@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { createContext, useContext, useEffect, useId, useRef } from "react";
+import { isComposingKey } from "./composing-key";
 import { avatarInitials } from "./initials";
 
 export type UiLocale = "en" | "vi";
@@ -259,7 +260,7 @@ export function Dialog({
     const restoreBackground = isolate(overlay);
     (focusables()[0] ?? dialog).focus();
     const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || isComposingKey(e)) return;
       e.preventDefault();
       onCloseRef.current();
     };
