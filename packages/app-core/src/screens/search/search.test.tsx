@@ -337,6 +337,15 @@ describe("Search screen with the workspace search", () => {
     expect(at()).toBe("/search?q=sales");
   });
 
+  it("leaves the Escape that cancels a composition to the input method", () => {
+    show({ "search.query": () => answer() }, "/search?q=sales");
+    fireEvent.keyDown(box(), { key: "Escape", isComposing: true });
+    fireEvent.keyDown(box(), { key: "Escape", keyCode: 229 });
+    expect(at()).toBe("/search?q=sales");
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(at()).toBe("/search");
+  });
+
   it("clears the search with Escape from a chip too", async () => {
     show({ "search.query": () => answer() }, "/search?q=sales");
     const chip = screen.getByRole("button", { name: "Tasks" });
@@ -440,7 +449,11 @@ describe("Recent searches", () => {
   it("clears the list with its button and says so, in Vietnamese", () => {
     rememberSearch(HOME, "báo giá");
     open("/search", "vi");
-    fireEvent.click(within(list("Tìm gần đây") as HTMLElement).getByRole("button", { name: "Xoá tìm kiếm gần đây" }));
+    const clearButton = within(list("Tìm gần đây") as HTMLElement).getByRole("button", { name: "Xoá tìm kiếm gần đây" });
+    // A real click or Enter leaves focus on the button, which then goes away with the list.
+    clearButton.focus();
+    expect(document.activeElement).toBe(clearButton);
+    fireEvent.click(clearButton);
     expect(list("Tìm gần đây")).toBeNull();
     expect(recentSearches(HOME)).toEqual([]);
     expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain("Đã xoá tìm kiếm gần đây");
@@ -544,6 +557,11 @@ describe("Recent searches", () => {
     "bao-cao-doanh-thu-quy-4-2026",
     "https://x.vn/bao-cao-2026-quy4",
     "sales@congty-abc2026.com.vn",
+    "/home/user/Documents/Q4_2026/BaoCao_v2/T12",
+    "https://x.vn/a/b/2026/12/22/p1/e2",
+    "https://youtube.com/shorts/dQw4w9WgXcQ",
+    "so_do_to_chuc_cua_cong_ty_2026_v2",
+    "marketing+sales+support+finance+2026",
   ])("remembers the ordinary search %s", (text) => {
     rememberSearch(HOME, text);
     expect(recentSearches(HOME)).toEqual([text]);
@@ -561,6 +579,10 @@ describe("Recent searches", () => {
     ["of a cloud account", `${"AKIA"}${LETTERS.toUpperCase()}`],
     ["of a signed session", `Bearer ${"eyJ"}${LETTERS}.${LETTERS}`],
     ["with no known shape", `[${"a1b2".repeat(6)}]`],
+    ["divided by slashes", ["aB3dE5gH", "Kq7Rt2Wz", "x9Lm4PvC"].join("/")],
+    ["divided by plus signs", ["aB3dE5gH", "Kq7Rt2Wz", "x9Lm4PvC"].join("+")],
+    ["divided by underscores", ["aB3dE5gH", "Kq7Rt2Wz", "x9Lm4PvC"].join("_")],
+    ["divided by slashes in a link", `https://u.vn/files/${["aB3dE5gH", "Kq7Rt2Wz", "x9Lm4PvC"].join("/")}`],
   ])("leaves out a key %s", (_, text) => {
     rememberSearch(HOME, text);
     expect(recentSearches(HOME)).toEqual([]);
