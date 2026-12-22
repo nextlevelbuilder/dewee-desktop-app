@@ -3,6 +3,8 @@ import { Dialog, formatShortcut, Icon } from "@dewee/ui";
 import { useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router";
 import { useAvailability, useRuntime, useT } from "../runtime";
+import { findMatch } from "../screens/search/match";
+import { isComposingKey } from "../shared/composing-key";
 import { shellMessages } from "./messages";
 import { RAIL_ITEMS, SETTINGS_ITEM } from "./nav";
 import { GLOBAL_SHORTCUTS } from "./shortcut-registry";
@@ -49,8 +51,8 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
     ];
   }, [t, navigate, preferences, onShowShortcuts]);
 
-  const q = query.trim().toLowerCase();
-  const matched = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  // Forgives missing Vietnamese accents, as the Search page does: "cong viec" finds "Công việc".
+  const matched = query.trim() ? commands.filter((c) => findMatch(c.label, query) >= 0) : commands;
   // After the matching commands, so Enter still opens a page whose name was typed.
   const results: Command[] = searchText
     ? [
@@ -95,7 +97,7 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
           }}
           onKeyDown={(e) => {
             // Keys that confirm an input method's composition (Vietnamese Telex, for example) are not commands.
-            if (e.nativeEvent.isComposing) return;
+            if (isComposingKey(e.nativeEvent)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => Math.min(a + 1, results.length - 1));
