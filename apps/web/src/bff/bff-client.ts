@@ -309,7 +309,17 @@ export class BffClient {
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
     const res = await this.fetchFn("/bff/session", { headers, credentials: "same-origin", cache: "no-store", signal });
     if (!res.ok) throw toRpcError(res.status, await res.json().catch(() => null), res.headers.get("retry-after"));
-    return parseSessionInfo(await res.json().catch(() => null));
+    // A body that stops midway (lost connection, timeout) fails here, as an answer that never came does.
+    const body = await res.text();
+    let answer: unknown = null;
+    try {
+      answer = JSON.parse(body);
+    } catch (error) {
+      // A page (a host without the BFF) offers no sign-in. JSON cut short says nothing about the
+      // session, so it is a failed read: taken as an answer, it would show a signed-in person as signed out.
+      if (/^application\/json\b/i.test(res.headers.get("content-type") ?? "")) throw error;
+    }
+    return parseSessionInfo(answer);
   }
 
   /**

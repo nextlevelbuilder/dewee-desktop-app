@@ -87,6 +87,9 @@ export const homeMessages = defineMessages({
       "Dewee couldn't read what your server offers in this workspace, so Home can't show approvals and tasks for now. Check your connection, then try again.",
     workNoWorkspaceTitle: "No workspace is open yet",
     workNoWorkspaceBody: "Home fills in once a workspace of yours is ready. If one is still being set up, try again in a moment.",
+    workInactiveTitle: "This workspace is inactive",
+    workInactiveBody:
+      "This workspace isn't active right now, so nothing in it can be opened. Switch to another workspace, or ask a workspace owner about this one.",
     workNoAccessTitle: "No access to this workspace",
     workNoAccessBody: "Your account isn't a member of this workspace any more. A workspace owner or admin can add you again.",
   },
@@ -177,6 +180,9 @@ export const homeMessages = defineMessages({
     workNoWorkspaceTitle: "Chưa có không gian làm việc nào được mở",
     workNoWorkspaceBody:
       "Trang chủ sẽ có nội dung khi một không gian làm việc của bạn sẵn sàng. Nếu đang được thiết lập, hãy thử lại sau ít phút.",
+    workInactiveTitle: "Không gian làm việc này không hoạt động",
+    workInactiveBody:
+      "Không gian làm việc này hiện không hoạt động nên chưa mở được nội dung bên trong. Hãy chuyển sang không gian làm việc khác, hoặc hỏi chủ sở hữu về không gian này.",
     workNoAccessTitle: "Không có quyền vào không gian làm việc này",
     workNoAccessBody:
       "Tài khoản của bạn không còn là thành viên của không gian làm việc này. Chủ sở hữu hoặc quản trị viên có thể thêm bạn lại.",

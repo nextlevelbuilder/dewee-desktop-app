@@ -247,6 +247,7 @@ const RECHECK_CODES: ReadonlySet<string> = new Set([
   "scope_required",
   "forbidden",
   "membership_suspended",
+  "workspace_inactive",
 ]);
 
 /** True when a route's refusal means the capability map may be out of date. */
@@ -263,6 +264,7 @@ export function readFailure(error: unknown): GateReason {
   if (code === "client_unavailable") return "off";
   if (code === "scope_required") return "scope-required";
   if (code === "forbidden" || code === "membership_suspended") return "forbidden";
+  if (code === "workspace_inactive") return "workspace-inactive";
   if (code === "no_workspace") return "no-workspace";
   // The server no longer finds this member in the workspace.
   if (code === "not_found") return "no-access";

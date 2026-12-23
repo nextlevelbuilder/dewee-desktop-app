@@ -212,6 +212,7 @@ const UNAVAILABLE_TEXT = {
   unreachable: ["capUnreachableTitle", "capUnreachableBody"],
   "no-workspace": ["capNoWorkspaceTitle", "capNoWorkspaceBody"],
   "no-access": ["capNoAccessTitle", "capNoAccessBody"],
+  "workspace-inactive": ["capInactiveTitle", "capInactiveBody"],
 } as const satisfies Record<UnavailableReason, readonly [string, string]>;
 
 export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reason?: UnavailableReason }) {
