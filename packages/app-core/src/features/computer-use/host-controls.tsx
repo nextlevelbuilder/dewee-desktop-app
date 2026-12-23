@@ -1,6 +1,6 @@
-import { type Catalog, formatTime, type Locale, type Vars } from "@dewee/core";
+import { type Catalog, formatDateTime, type Locale, type Vars } from "@dewee/core";
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
@@ -100,12 +100,16 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
   );
 }
 
+/** Holds the agent's place in a translated line, where its name then goes as an element. */
+const AGENT_SLOT = "\u0000";
+
 /**
  * What the agent holding the strongest access can do, and until when, then how many
  * permissions are live when it is not the only one. Only this agent is named, and only with
- * its own access.
+ * its own access. Its name is untrusted: it stands in quotes and in its own direction
+ * isolate, so neither its words nor its letters change what the line says.
  */
-function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): string {
+function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): ReactNode {
   const control = grant.mode.access === "control";
   const key = grant.resource.startsWith("folder:")
     ? control
@@ -117,13 +121,26 @@ function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): string {
         ? "barGrantControl"
         : "barGrantObserve";
   const line = t(key, {
-    agent: grant.agentName ?? t("barAnAgent"),
+    agent: AGENT_SLOT,
     scope: t(grant.resource.startsWith("app:") ? "barScopeApp" : "barScopeComputer"),
-    time: formatTime(new Date(grant.expiresAtMs), locale),
+    time: formatDateTime(new Date(grant.expiresAtMs), locale),
   });
-  if (grant.liveGrants < 2) return line;
+  const [before, after] = line.split(AGENT_SLOT);
   const more = grant.liveAgents > 1 ? "barMoreAgents" : "barMoreGrants";
-  return `${line} ${t(more, { count: grant.liveGrants, agents: grant.liveAgents })}`;
+  return (
+    <>
+      {before}
+      {grant.agentName ? (
+        <>
+          “<bdi dir="auto">{grant.agentName}</bdi>”
+        </>
+      ) : (
+        t("barAnAgent")
+      )}
+      {after}
+      {grant.liveGrants > 1 && ` ${t(more, { count: grant.liveGrants, agents: grant.liveAgents })}`}
+    </>
+  );
 }
 
 const STATE_KEY = { running: "stateRunning", paused: "statePaused", stopped: "stateStopped" } as const;
