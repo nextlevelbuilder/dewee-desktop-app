@@ -5,7 +5,9 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Clock, Enablement, FakeProvider, GrantCreate};
+use dewee_desktop_control::{
+    Clock, Enablement, FakeProvider, GrantCreate, LiveTakeover, TakeoverSupport,
+};
 use dewee_device_broker::{
     FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
 };
@@ -22,7 +24,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -1126,4 +1128,34 @@ fn a_folder_grant_never_hides_what_an_agent_can_do_on_the_desktop() {
         ("g-folder", 1)
     );
     assert_eq!(shown.resource, folder);
+}
+
+#[test]
+fn a_consent_to_a_folder_forgives_nothing_the_person_did_with_the_mouse() {
+    let live = Arc::new(Mutex::new(LiveTakeover {
+        support: TakeoverSupport::Reliable,
+        human_idle_ms: Some(60_000),
+    }));
+    let provider = FakeProvider {
+        live_takeover: Some(Arc::clone(&live)),
+        ..FakeProvider::default()
+    };
+    let mut env = Env::with_provider(true, provider);
+    let desktop = env.request("req-desk", "desktop:dev-1", "control", &["keyboard.type"]);
+    env.broker.consent_request(&desktop).unwrap();
+    let create = env.answer("req-desk", Answer::Allow, None);
+    env.accept(&create.unwrap().unwrap(), "g-desk");
+    let screen = ResourceRef::new("desktop:dev-1").unwrap();
+    let type_x = |env: &mut Env| {
+        let typing = env.command(&screen, "keyboard.type", json!({"text": "x"}));
+        let mut cmd: Value = serde_json::from_slice(&typing).unwrap();
+        cmd["target_id"] = json!("screen");
+        cmd["grant_id"] = json!("g-desk");
+        env.run_bytes(cmd.to_string().as_bytes())["outcome"].clone()
+    };
+    assert_eq!(type_x(&mut env)["status"], "succeeded");
+    env.now.fetch_add(1_000, Ordering::SeqCst);
+    live.lock().unwrap().human_idle_ms = Some(100);
+    env.picked_grant();
+    assert_eq!(type_x(&mut env)["code"], "taken_over");
 }

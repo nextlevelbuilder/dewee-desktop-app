@@ -77,7 +77,7 @@ export const computerUseMessages = defineMessages({
     barGrantFolderObserve: "{agent} can read files in a folder you chose until {time}.",
     barMoreGrants: "{count} permissions are active for this agent.",
     barMoreAgents: "{count} permissions are active, held by {agents} agents.",
-    barPaused: "Paused because you used the mouse or keyboard. Resume to continue.",
+    barPaused: "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that. Resume to continue.",
     barStopped: "Stopped. Nothing runs until you resume.",
     "indicator.may-be-covered":
       "The small window that shows this access can be hidden behind other windows on this system, and Dewee can’t tell.",
@@ -180,7 +180,7 @@ export const computerUseMessages = defineMessages({
     barGrantFolderObserve: "{agent} được đọc tệp trong một thư mục bạn chọn đến {time}.",
     barMoreGrants: "Agent này đang có {count} quyền còn hiệu lực.",
     barMoreAgents: "Đang có {count} quyền còn hiệu lực, thuộc về {agents} agent.",
-    barPaused: "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím. Bấm Tiếp tục để chạy tiếp.",
+    barPaused: "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím, hoặc vì Dewee không kiểm tra được việc đó. Bấm Tiếp tục để chạy tiếp.",
     barStopped: "Đã dừng. Không thao tác nào chạy cho đến khi bạn tiếp tục.",
     "indicator.may-be-covered":
       "Trên hệ thống này, cửa sổ nhỏ cho biết ai đang có quyền có thể bị cửa sổ khác che mà Dewee không biết được.",

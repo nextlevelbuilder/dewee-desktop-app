@@ -2,7 +2,7 @@
 //! real OS; tests implement it in memory, so the provider's logic is checked on every OS.
 
 use dewee_desktop_control::{
-    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, WindowInfo,
+    AppId, AppInfo, DisplayInfo, ImageFormat, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
 };
 
 /// A mouse button as macOS input events name it.
@@ -164,8 +164,12 @@ pub trait Backend {
     fn apps(&self) -> Vec<AppInfo>;
     /// The pointer, in global points.
     fn cursor(&self) -> Option<OsPoint>;
+    /// How reliably [`Backend::seconds_since_human_input`] notices the person now:
+    /// [`TakeoverSupport::Reliable`] only while their input is watched.
+    fn takeover_support(&self) -> TakeoverSupport;
     /// Seconds since the person last used a mouse, trackpad or keyboard; the events this
-    /// backend posts do not count. `None` when it cannot be told.
+    /// backend posts do not count, and any time their input was not watched does. `None` when
+    /// it cannot be told.
     fn seconds_since_human_input(&self) -> Option<f64>;
     /// Captures and encodes an image. No effect on the desktop.
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError>;
