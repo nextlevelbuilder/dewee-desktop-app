@@ -182,6 +182,26 @@ describe("a new conversation", () => {
     expect(screen.getByRole("link", { name: "Open Conversations" }).getAttribute("href")).toBe("/chat");
   });
 
+  it("still asks to check the list when the next try was held back before it was sent", async () => {
+    const held = new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true });
+    const answers = [new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" }), held, held];
+    const sends = vi.fn();
+    renderAt("/chat/new", <NewConversationScreen />, {
+      "agents.list": () => AGENTS,
+      "chat.send": () => {
+        sends();
+        throw answers.shift();
+      },
+    });
+    fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Hi" } });
+    for (const tries of [1, 2, 3]) {
+      fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+      await vi.waitFor(() => expect(sends).toHaveBeenCalledTimes(tries));
+      expect((await screen.findByRole("alert")).textContent).toContain("couldn't confirm");
+      expect(screen.getByRole("link", { name: "Open Conversations" })).toBeTruthy();
+    }
+  });
+
   it("says when no agent is available instead of an empty form", async () => {
     renderAt("/chat/new", <NewConversationScreen />, { "agents.list": () => ({ agents: [] }) });
     expect(await screen.findByText(/No agent is available/)).toBeTruthy();
@@ -316,6 +336,11 @@ describe("a first message not sent yet", () => {
   it.each([
     ["may have started", new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" }), "couldn't confirm"],
     ["was refused", new RpcError({ code: "PERMISSION_DENIED", message: "no" }), "didn't start"],
+    [
+      "was not sent",
+      new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true }),
+      "didn't start: Your message was not sent. Try again.",
+    ],
   ])("still says it %s after the person left before the answer and came back", async (_name, error, words) => {
     let fail: (e: unknown) => void = () => {};
     const router = renderAt("/chat/new", <NewConversationScreen />, {

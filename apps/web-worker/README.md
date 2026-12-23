@@ -341,13 +341,18 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   state-changing route, so nothing ran. The page reads the session once (one read for all requests
   refused meanwhile, given up after 10 seconds) and, while it is still the page's own account's,
   sends the refused request once more with the same body and `Idempotency-Key`, and never a third
-  time. A file goes out twice at most, whatever refused it. Nothing is sent again:
+  time. A file goes out twice at most, whatever refused it. The refused request is not sent again (the
+  app may still repeat a plain read, as it does after any brief failure):
   - when another account or nobody is signed in: the page then ends its session or shows the account
     change, as described in this list;
   - when the account signed out here, or another tab announced a sign-out, after the request was
     made, even if the same person is signed in again (the sign-out request itself is still repeated);
   - when the caller cancelled, or the session could not be read;
   - when the answer names an account: it was relayed from the upstream, which may have acted.
+
+  A refused request that could not be sent again while the page is still signed in (the session could
+  not be read, or a sign-out was announced) is shown as not sent, with a way to try again. A repeat
+  that gets no answer may have run, so its outcome stays unknown.
 - **Account changed in another tab.** A page is bound to the account of the first session it read
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
   for another account. It learns the account changed from any of these:
