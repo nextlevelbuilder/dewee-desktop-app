@@ -28,6 +28,7 @@ export type FeatureId =
   | "app-install"
   | "plugins"
   | "workbench"
+  | "workbench-session"
   | "devices"
   | "computer-use"
   | "usage"
@@ -172,6 +173,9 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "app-install": "demo",
   plugins: "demo",
   workbench: "dark",
+  // The coding session and change review boards: no server entry reports them, so they stay dark
+  // here and gated in production while the Workbench lists real DevBoxes.
+  "workbench-session": "dark",
   devices: "dark",
   "computer-use": "dark",
   usage: "demo",

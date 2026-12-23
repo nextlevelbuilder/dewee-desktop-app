@@ -104,6 +104,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // listed and revoked). The server reports one entry for all four routes, with no children.
   devices: ["devices"],
   "device-grants": ["devices"],
+  // The Workbench screen: the DevBox reads (the boxes this person may read and their recent
+  // tasks). The server leaves the entry out while DevBoxes are off.
+  workbench: ["devbox"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

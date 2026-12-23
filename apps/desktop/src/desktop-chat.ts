@@ -17,6 +17,7 @@ import {
   chatFileOpenOf,
   connectorReconnectOf,
   defineMessages,
+  devboxIdOf,
   deviceGrantRevokeOf,
   deviceRevokeOf,
   Emitter,
@@ -578,6 +579,13 @@ export function createDesktopChat(
         case "devices.grants.revoke": {
           const params = deviceGrantRevokeOf(raw);
           return (await relay.deviceGrantRevoke({ workspaceId: await sideEffectWorkspace(), ...params })) as T;
+        }
+        // The DevBoxes this person may read and one box's recent tasks. Neither read wakes a box.
+        case "devboxes.list":
+          return (await relay.devboxes(await workspace(signal), { signal })) as T;
+        case "devboxes.tasks": {
+          const id = devboxIdOf(raw);
+          return (await relay.devboxTasks(await workspace(signal), id, { signal })) as T;
         }
         // Interaction cases: the pending questions and approvals an agent asked this person, one
         // read per kind shown (a takeover is answered in the console). Params are checked here

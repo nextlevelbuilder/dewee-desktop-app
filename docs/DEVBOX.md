@@ -6,6 +6,8 @@ The official Dewee client Workbench extension opens a resizable right sidebar be
 
 The Dewee DevBox design already exposes lifecycle, versioned initial/wakeup scripts, resource presets and managed runtimes on an isolated Docker/gVisor backend. The documented baseline supports Claude Code, Codex, Pi and Antigravity (agy); add DSH after compatibility and vendor terms tests. Persistent home (/home/dev) survives compute replacement; root is read-only. Disk quotas, resize, snapshots, auto-sleep and interactive terminal must not be represented as available until upstream implements them. Recheck capability discovery against the running deployment, not just a build version.
 
+**Served today.** The client lists the DevBoxes a person may read, with their state and recent tasks, and nothing more: no wake, stop, session or terminal ([architecture](ARCHITECTURE.md#devboxes)). The rest of this page is the target design.
+
 ## User journey
 
 Open Workbench from a room header or task card -> select box -> see current state/permissions -> explicit wake if needed -> choose existing session or create new -> select supported mode/runtime -> interact -> detach/reattach or explicitly cancel/terminate -> optionally share authorized diff/artifact/result. Sidebar tabs preserve per-session state; resize, maximize, pop out to a separate trusted window; navigate chat without killing work. Sleep/recreate invalidates interactive processes; home files remain, session runtime resume only where proven. Closing UI detaches, not stop. Admin can see resource status without automatically gaining access to private terminal content.

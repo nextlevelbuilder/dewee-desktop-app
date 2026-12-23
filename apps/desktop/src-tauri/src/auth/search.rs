@@ -119,6 +119,12 @@ pub(crate) fn server_knows_search_scope(meta: &Value) -> bool {
         .is_some_and(Value::is_boolean)
 }
 
+/// Whether a server check says the DevBox reads are served and the `devbox` sign-in scope is known:
+/// exactly `true`, by the rule of packages/core/src/devbox-routes.ts.
+pub(crate) fn server_knows_devbox_scope(meta: &Value) -> bool {
+    meta.get("supports").and_then(|s| s.get("devbox")) == Some(&Value::Bool(true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
