@@ -194,6 +194,10 @@ export function useSetupActions(c: {
       if (held?.state === "offered" && isOpenCard(card) && !busy.current.has(card.id)) settleHandOver(held, undefined);
     }
   }, [query.dataUpdatedAt]);
+  // The list read after a card was found closed says whether its answer is still owed.
+  useEffect(() => {
+    for (const h of Object.values(handOvers)) if (h.closed && query.dataUpdatedAt >= h.closed) settleHandOver(h, undefined);
+  }, [query.dataUpdatedAt, handOvers]);
 
   const say = useCallback((id: string, state: AnswerState | undefined) => {
     setAnswers(({ [id]: _, ...rest }) => (state ? { ...rest, [id]: state } : rest));
@@ -239,6 +243,12 @@ export function useSetupActions(c: {
     const settled = was.owner === owner && was.ids.split(",").some((id) => id && !busy.current.has(id) && !answering.includes(id));
     if (live && settled) void queryClient.cancelQueries({ queryKey, exact: true }).then(reread);
   }, [live, owner, answering, queryClient, queryKey, reread]);
+
+  // One refused because its card is closed: no read that began before counts, so the list is read anew.
+  const closed = Math.max(0, ...Object.values(handOvers).map((h) => h.closed ?? 0));
+  useEffect(() => {
+    if (live && closed) void queryClient.cancelQueries({ queryKey, exact: true }).then(reread);
+  }, [live, closed, queryClient, queryKey, reread]);
 
   // One refused for a run in flight waits for its next try.
   useEffect(() => {

@@ -9,6 +9,7 @@ import {
   type FixtureHandler,
   type GateReason,
   type Locale,
+  mapHistory,
   memoryStorage,
   RpcError,
   type Transport,
@@ -1063,6 +1064,216 @@ describe("the run that takes an answer", () => {
   });
 });
 
+describe("the end of an accepted hand-over that no event tells", () => {
+  const GIVING = "Giving your answer to the agent…";
+  const idle = (run_id?: string, outcome = "completed") => ({ running: false, ...(run_id ? { last_run: { run_id, outcome } } : {}) });
+  const start = (out: Parameters<FixtureHandler>[1], runId: string) =>
+    out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId });
+  const taken = async (status: () => unknown) => {
+    const s = await open({
+      status: () => status(),
+      send: (_p, out) => {
+        start(out, "r1");
+        return { runId: "r1" };
+      },
+    });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    await flush();
+    return s;
+  };
+
+  it.each([
+    ["reconnecting", undefined, true],
+    ["reconnecting", "r5", true],
+    ["reconnecting", "r1", false],
+    ["leaving and returning", undefined, true],
+    ["leaving and returning", "r5", true],
+    ["leaving and returning", "r1", false],
+  ])("is the server's to tell after %s (last run: %s)", async (how, last, offered) => {
+    let status: () => unknown = () => idle();
+    const s = await taken(() => status());
+    status = () => idle(last);
+    if (how === "reconnecting") {
+      s.connection("connecting");
+      s.connection("connected");
+    } else {
+      s.go(OTHER_KEY);
+      await flush();
+      s.go(KEY);
+    }
+    await flush();
+    await screen.findByText("Answer: Friendly");
+    expect(!!screen.queryByText(MAY_NOT)).toBe(offered);
+    expect(screen.queryByText(GIVING)).toBeNull();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not told by a status asked for before it was accepted", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const before = deferred();
+    let status: () => unknown = () => before.promise;
+    const s = await open({ status: () => status(), send: () => ({ runId: "r1" }) });
+    await pick();
+    press("Send answer");
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(s.send).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(GIVING)).toBeTruthy();
+    // The read of the opening is still out, and only that one is answered now.
+    status = () => new Promise(() => {});
+    await act(async () => before.resolve(idle()));
+    await flush();
+    expect(screen.getByText(GIVING)).toBeTruthy();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+  });
+
+  it("is asked for while no run is shown", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = await open({ send: () => ({ runId: "r1" }) });
+    await pick();
+    press("Send answer");
+    expect(await screen.findByText(GIVING)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(screen.getByText(MAY_NOT)).toBeTruthy();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("is still its stream's to tell when the server refuses the status", async () => {
+    let status: () => unknown = () => idle();
+    const s = await taken(() => status());
+    status = () => {
+      throw refusal("forbidden", "PERMISSION_DENIED");
+    };
+    s.server.cards = [DONE];
+    s.go(OTHER_KEY);
+    await flush();
+    s.go(KEY);
+    await screen.findByText("Answer: Friendly");
+    await flush();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    s.emit({ type: "run.cancelled", runId: "r1", payload: {} });
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+  });
+});
+
+describe("another run ending while an answer is being handed over", () => {
+  /** A message's run still streams, unseen since the return because the status is refused, as the answer goes out. */
+  const beside = async (answer: () => unknown) => {
+    const s = await open({
+      status: () => {
+        throw refusal("forbidden", "PERMISSION_DENIED");
+      },
+      send: (p, out) => {
+        if ((p as Card).setupActionId) return answer();
+        out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId: "r0" });
+        return { runId: "r0" };
+      },
+    });
+    await region();
+    say("hello");
+    await waitFor(() => expect(turns(s)).toEqual(["hello"]));
+    s.go(OTHER_KEY);
+    await flush();
+    s.go(KEY);
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(turns(s)).toEqual(["hello", ID]));
+    s.emit({ type: "run.completed", runId: "r0", payload: { content: "hi" } });
+    await flush();
+    return s;
+  };
+
+  it("does not count for it when the server then refuses it: it goes out again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const first = deferred();
+    let tries = 0;
+    const s = await beside(() => (tries++ ? {} : first.promise));
+    await act(async () => first.reject(refusal("run_in_progress", "SESSION_CONFLICT")));
+    expect(await screen.findByText(/The agent is working/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    await waitFor(() => expect(turns(s)).toEqual(["hello", ID, ID]));
+  });
+
+  it("does not count for it when the server then accepts it and its own run is stopped", async () => {
+    const first = deferred();
+    const s = await beside(() => first.promise);
+    await act(async () => first.resolve({ runId: "r1" }));
+    s.emit({ type: "run.cancelled", runId: "r1", payload: {} });
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Tell the agent" })).toBeTruthy();
+  });
+});
+
+describe("a hand-over refused because its card is closed", () => {
+  const closed = refusal("conflict", "FAILED_PRECONDITION", { reason: "action_closed" });
+  const OWED = { ...DONE, continuation_owed: true };
+
+  it("follows the list read after it", async () => {
+    const s = await open({
+      send: () => {
+        s.server.cards = [OWED];
+        throw closed;
+      },
+    });
+    await pick();
+    press("Send answer");
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(s.send).toHaveBeenCalledTimes(1);
+    s.send.mockImplementation(() => {
+      s.server.cards = [DONE];
+      throw closed;
+    });
+    press("Tell the agent");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+  });
+
+  it("does not follow a list read that began before it", async () => {
+    const answer = deferred();
+    const s = await open({ send: () => answer.promise });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    s.go(OTHER_KEY);
+    await flush();
+    const before = deferred();
+    s.list.mockImplementationOnce(() => before.promise);
+    s.go(KEY);
+    await flush();
+    await act(async () => answer.reject(closed));
+    await act(async () => before.resolve({ actions: [OWED] }));
+    expect(await screen.findByText("Answer: Friendly")).toBeTruthy();
+    await flush();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+  });
+});
+
+describe("asking again after a run that failed unseen", () => {
+  it.each([
+    ["is not offered for a question with a card answered since", "2026-12-22T08:05:00Z", false],
+    ["is offered when the card was answered before it", "2026-12-22T07:00:00Z", true],
+  ])("%s", async (_how, resolved_at, offered) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let status: unknown = { running: true, run_id: "r1" };
+    // The turn that carried the answer was never stored.
+    const { messages } = mapHistory({
+      messages: [
+        { id: "m1", role: "user", content: "Q", created_at: NOW },
+        { id: "m2", role: "assistant", content: "Pick one.", created_at: "2026-12-22T08:01:00Z" },
+        { id: "m3", role: "tool", content: "[redacted]", created_at: "2026-12-22T08:02:00Z" },
+      ],
+    });
+    await open({ cards: [{ ...DONE, resolved_at }], history: messages, status: () => status });
+    await screen.findByText("Answer: Friendly");
+    status = { running: false, last_run: { run_id: "r1", outcome: "failed", ended_at: "2026-12-22T08:09:00Z" } };
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(!!screen.queryByRole("button", { name: "Ask again" })).toBe(offered);
+  });
+});
+
 describe("messages around an answer being handed over", () => {
   it("go out although the setup cards were switched off and the answer refused", async () => {
     const first = deferred();
@@ -1264,6 +1475,36 @@ describe("an answer that was not taken", () => {
     expect(await screen.findByRole("button", { name: "Send answer" })).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "Friendly" }).checked).toBe(true);
     expect(s.respond).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps focus on the card when the button is replaced by the check and back, and in a field that stays", async () => {
+    let down = false;
+    const lost = new RpcError({ code: "UNAVAILABLE", message: "x" });
+    await open({
+      list: () => {
+        if (down) throw lost;
+        return { actions: [CARD] };
+      },
+      respond: () => {
+        down = true;
+        throw lost;
+      },
+    });
+    const use = async (name: string, then: string, focus = screen.getByRole("button", { name })) => {
+      focus.focus();
+      press(name);
+      await screen.findByRole("button", { name: then });
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    };
+    await pick();
+    await use("Send answer", "Check again");
+    expect(document.activeElement).toBe(await region());
+    down = false;
+    await use("Check again", "Send answer");
+    expect(document.activeElement).toBe(await region());
+    const field = screen.getByRole("radio", { name: "Friendly" });
+    await use("Send answer", "Check again", field);
+    expect(document.activeElement).toBe(field);
   });
 
   it("shows what someone else answered first", async () => {

@@ -111,16 +111,19 @@ export function SetupCardView({ card }: { card: SetupCard }) {
 
   const handOver = setup && status === "resolved" ? shownHandOver(card, setup) : undefined;
   const signIn = answering === "sign-in" && open && card.supported && ANSWERED_KINDS.has(card.kind);
-  /** The card's own controls, which go once used: its fields, or the button that tells the agent. */
-  const controls = asking ? "fields" : handOver === "offered" ? "tell" : null;
+  /** The last answer's outcome and the card could not be read: a button reads it again, in place of the one that sends. */
+  const unread = state?.phase === "unverified";
+  /** The card's own controls, which go once used: its fields, the button that reads it again, or the one that tells the agent. */
+  const controls = asking ? (unread ? "check" : "fields") : handOver === "offered" ? "tell" : null;
 
-  // When they go (used here, or answered elsewhere), also for the other kind, while focus was in
-  // them, focus stays on the card.
+  // When the focused one goes (used here, or answered elsewhere), also for another kind, focus
+  // stays on the card.
   const section = useRef<HTMLElement>(null);
   const focused = useRef(false);
   const had = useRef(controls);
   useLayoutEffect(() => {
-    if (had.current && had.current !== controls && focused.current) section.current?.focus();
+    const lost = focused.current && !section.current?.contains(document.activeElement);
+    if (had.current && had.current !== controls && lost) section.current?.focus();
     had.current = controls;
   }, [controls]);
 
@@ -165,7 +168,7 @@ export function SetupCardView({ card }: { card: SetupCard }) {
           busy={busy}
           onRespond={(response) => setup.respond(card.id, response)}
           instead={
-            state?.phase === "unverified" ? (
+            unread ? (
               <button type="button" className="btn-p btn-sm" onClick={() => setup.check(card.id)}>
                 {t("checkAgain")}
               </button>

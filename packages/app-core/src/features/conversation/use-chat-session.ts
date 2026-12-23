@@ -30,7 +30,7 @@ import {
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
 import { askedSince, type FollowedRun, followedRun, followRun, questionOf, replyStored, rowBeforeRun } from "./followed-run";
-import { forgetHandOvers, handOverNext, isHandingOver, moveHandOvers, settleTaken, useHandOvers } from "./hand-overs";
+import { forgetHandOvers, handOverNext, handOversOf, isHandingOver, moveHandOvers, settleTaken, useHandOvers } from "./hand-overs";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
@@ -571,6 +571,7 @@ export function useChatSession(target: ChatTarget | null) {
         return "refused";
       }
       const asked = activeRunKey(stateRef.current.run);
+      const taking = Object.values(handOversOf(from));
       const cancel = signal ?? statusReads.current?.signal;
       let raw: unknown;
       try {
@@ -612,7 +613,7 @@ export function useChatSession(target: ChatTarget | null) {
         }
         return "running";
       }
-      if (from) settleTaken(from, status.lastRun);
+      if (from) settleTaken(from, status.lastRun, taking);
       const active = isRunActive(run);
       // Only the outcome of the run followed here counts, never one whose id this page does not know.
       const known = from && (!active || run?.runId) ? followedBy(from)?.runId : undefined;
@@ -700,12 +701,12 @@ export function useChatSession(target: ChatTarget | null) {
   // could not be had or read. One timer, stopped when the conversation, account or workspace
   // changes, the connection drops, the status read is refused or no longer reported, or the page
   // closes. A run whose stream was cut is asked about the same way, at once the first time: the
-  // server may still be answering, or know that it ended otherwise. So is a cut run that took a
-  // card's answer, also once it is off the screen: whether the agent has the answer hangs on it.
-  const taken = Object.values(handOvers).find((h) => h.state === "taking" && h.cut);
-  const cut = !!state.run?.cut || !!taken;
+  // server may still be answering, or know that it ended otherwise. So is a run that took a card's
+  // answer, once it was cut or is off the screen: whether the agent has the answer hangs on it.
+  const taken = Object.values(handOvers).find((h) => h.state === "taking" && (h.cut || !isRunActive(state.run)));
+  const cut = !!state.run?.cut || !!taken?.cut;
   const followed =
-    current && statusOn && connection === "connected" && (cut || (state.run?.resumed && isRunActive(state.run)))
+    current && statusOn && connection === "connected" && (cut || taken || (state.run?.resumed && isRunActive(state.run)))
       ? (state.run?.runId ?? taken?.runId ?? "")
       : null;
   useEffect(() => {
@@ -901,6 +902,12 @@ export function useChatSession(target: ChatTarget | null) {
     if (refusals) void checkRun();
   }, [refusals, checkRun]);
   const answersHere = !!setup;
+  // An outcome read back from the server names the question above it. A card answered since may have
+  // started that run instead, in a turn the server did not store: then nothing is to be asked again.
+  const { ask } = state.run ?? {};
+  const askedAt = ask ? (messageRows(state).findLast((m) => m.author.kind === "me" && m.text === ask)?.at ?? 0) : undefined;
+  const answeredSince =
+    askedAt !== undefined && !!setup && (setup.loading || setup.cards.some((l) => l.answeredAt !== undefined && l.answeredAt > askedAt));
   const sending = state.local.some((m) => m.delivery === "sending");
   /** Hands a card's stored answer to the agent: a turn without words that names the card. */
   const sendHandOver = useCallback(
@@ -1132,7 +1139,7 @@ export function useChatSession(target: ChatTarget | null) {
     retry,
     discard,
     stop,
-    retryRun: handedOver ? undefined : retryRun,
+    retryRun: handedOver || answeredSince ? undefined : retryRun,
     dismissRun,
     setup,
     signInForSetup,

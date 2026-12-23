@@ -212,6 +212,8 @@ function readAnswer(ask: SetupAsk | undefined, result: unknown): SetupAnswer | u
 export interface ListedCard {
   card: SetupCard;
   at?: number;
+  /** When it was answered, once it was. */
+  answeredAt?: number;
   /** It still waits for something, as far as the server says, whether or not this app can read it. */
   open: boolean;
 }
@@ -224,10 +226,15 @@ export function parseListedCard(raw: unknown, sessionKey: string): ListedCard | 
   if (!isRec(raw) || !isSetupActionId(raw.id) || raw.session_key !== sessionKey) return null;
   const card = readCard(raw, sessionKey, raw.id);
   const at = typeof raw.created_at === "string" ? Date.parse(raw.created_at) : Number.NaN;
+  const answeredAt = raw.status === "resolved" && typeof raw.resolved_at === "string" ? Date.parse(raw.resolved_at) : Number.NaN;
   // A card this app cannot read counts as open unless the server clearly says it is not.
   const over = raw.status === "resolved" || raw.status === "cancelled" || raw.status === "expired" || raw.status === "failed";
   const late = typeof raw.expires_at === "string" && Date.parse(raw.expires_at) <= Date.now();
-  const made = { open: !over && !late, ...(Number.isNaN(at) ? {} : { at }) };
+  const made = {
+    open: !over && !late,
+    ...(Number.isNaN(at) ? {} : { at }),
+    ...(Number.isNaN(answeredAt) ? {} : { answeredAt }),
+  };
   if (!card.supported) return { card, ...made };
   const ask = readAsk(card.kind, raw.payload);
   const answer = card.status === "resolved" ? readAnswer(ask, raw.result) : undefined;

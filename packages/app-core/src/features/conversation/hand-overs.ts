@@ -45,6 +45,8 @@ export interface KeptHandOver {
   runId?: string;
   /** That run's stream was cut: only the server can still tell how it ended (`settleTaken`). */
   cut?: boolean;
+  /** When it was refused because the card is closed (epoch ms): the list read after that says what is left. */
+  closed?: number;
 }
 
 type Kept = Readonly<Record<string, KeptHandOver>>;
@@ -159,9 +161,10 @@ function reasonOf(error: unknown): string | undefined {
  */
 function afterRefusal(error: unknown, refused = 0): KeptHandOver {
   const code = reasonOf(error);
-  // A card with nothing to hand over is not offered again either; as a bare code the words say less.
+  // The card is not offered by this; as a bare code the words say less.
   const closed = code === "action_closed" && relayCodeOf(error) === HAND_OVER_CONFLICT;
-  if (code === "continuation_sent" || closed) return { state: "done" };
+  if (closed) return { state: "done", closed: Date.now() };
+  if (code === "continuation_sent") return { state: "done" };
   if (code === "setup_result_delivered") return { state: "unanswered" };
   if ((code === "run_in_progress" || code === "continuation_in_progress") && refused + 1 < MAX_REFUSED) {
     const asked = error instanceof RpcError && error.retryAfterMs !== undefined ? clampRetryAfter(error.retryAfterMs) : 0;
@@ -182,13 +185,14 @@ function afterRun(event: AgentEvent): KeptHandOver {
  * The server says that no run is in flight in `owner`'s conversation, and how the last one ended
  * (`last`), or it does not tell at all. An answer accepted there whose run ended unseen follows
  * that; when nothing speaks of its run it is offered again, which is safe: the server takes each
- * card's answer once.
+ * card's answer once. `asked`: what was kept when the server was asked. One accepted since may
+ * have started its run after that, and without an answer one whose stream still runs is told by it.
  */
-export function settleTaken(owner: string, last?: { runId: string; outcome: RunOutcome }): void {
+export function settleTaken(owner: string, last?: { runId: string; outcome: RunOutcome }, asked: KeptHandOver[] = []): void {
   for (const h of Object.values(handOversOf(owner))) {
     if (h.state !== "taking") continue;
     const told = !!h.runId && last?.runId === h.runId;
-    if (told || h.cut) settleHandOver(h, { state: told && last?.outcome === "completed" ? "done" : "offered" });
+    if (told || h.cut || asked.includes(h)) settleHandOver(h, { state: told && last?.outcome === "completed" ? "done" : "offered" });
   }
 }
 
@@ -236,7 +240,8 @@ export function handOverNext(
       if (!isKept(now)) return stop();
       // Past the wait below, a run that starts may be a message's.
       if (event.type === "run.started" && now.state !== "offered") runId ??= event.runId;
-      if (runId ? !!event.runId && event.runId !== runId : now.state === "offered") return;
+      // Until its own run is known, an end is another one's.
+      if (!runId || (event.runId && event.runId !== runId)) return;
       if (event.type !== "run.completed" && event.type !== "run.failed" && event.type !== "run.cancelled") return;
       stop();
       ended = event.payload?.interrupted === true ? { state: "taking", runId, cut: true } : afterRun(event);
