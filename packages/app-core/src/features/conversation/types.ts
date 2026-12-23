@@ -81,6 +81,13 @@ export interface ChatMessage {
   fileNames?: string[];
   /** The upload reference of each of `fileNames`, by position, for a preview this device holds. Memory only. */
   fileRefs?: string[];
+  /** The own rows with these words history held when this one was sent (`copyKey`), once history was read. Memory only. */
+  ownHeld?: string[];
+  /**
+   * On a history row: the message of this device it took over (`copyKey`), when the reducer can
+   * tell which one, so what the person did to that message carries over. Memory only.
+   */
+  tookOver?: string;
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
   ownBefore?: number;
   /**

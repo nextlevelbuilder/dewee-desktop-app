@@ -308,7 +308,10 @@ export function defineShortcuts<const T extends Record<string, ShortcutBinding>>
  * deliberate: a conflicting set must never ship, and shortcut-registry.test.ts fails on
  * it first, so the throw is a backstop, not something a user should ever reach.
  * Note that Mod+K also fires on Mod+Shift+K (Shift is ignored unless named), so a later
- * Mod+Shift+K binding is reported as a conflict until Mod+K's matching is tightened.
+ * Mod+Shift+K binding is reported as a conflict until Mod+K's matching is tightened. Edge
+ * (duplicate tab) and Firefox (web console) use that key too, though neither browser's list
+ * is in RESERVED_SHORTCUTS, so the conversation filter is on Mod+Shift+2. (Mod+Shift+1 would
+ * take Mod+1 from desktop-only bindings; macOS takes screenshots on Mod+Shift+3 to 6.)
  */
 export const GLOBAL_SHORTCUTS = defineShortcuts({
   palette: { keys: "Mod+K", label: "scPalette", owner: "shell/app-shell.tsx" },
@@ -320,6 +323,12 @@ export const GLOBAL_SHORTCUTS = defineShortcuts({
     owner: "features/conversation/find-in-conversation.tsx",
     hosts: ["desktop"],
     exactShift: true,
+    yieldToHandled: true,
+  },
+  filter: {
+    keys: "Mod+Shift+2",
+    label: "scFilter",
+    owner: "features/conversation/sidebar-filter.tsx",
     yieldToHandled: true,
   },
   // The emergency stop. Its listeners stay in device-control.tsx and the computer-use

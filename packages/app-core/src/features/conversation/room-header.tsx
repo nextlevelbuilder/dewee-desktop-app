@@ -6,6 +6,7 @@ import { shellMessages } from "../../shell/messages";
 import type { DemoRoom } from "./demo-store";
 import { FindButton } from "./find-in-conversation";
 import { roomMessages } from "./messages";
+import { SelectButton } from "./select-messages";
 import { OffButton } from "./ui-helpers";
 
 /** Room header: name, membership summary, routing rule, Tasks / Files / Workbench. */
@@ -38,6 +39,7 @@ export function RoomHeader({
         </h1>
         {demo && <DemoBadge label={ts("demo")} title={ts("demoTitle")} />}
         <FindButton compact />
+        <SelectButton compact />
         {onOpenApps && (
           <button type="button" className="btn-g" aria-label={t("openMiniApps")} title={t("openMiniApps")} onClick={onOpenApps}>
             <Icon name="apps" size={18} />
@@ -68,6 +70,7 @@ export function RoomHeader({
       {/* One group, so the actions move below the name together; inside it they wrap only when even a line of their own is too narrow. */}
       <div className="row wrap cv-head-actions">
         <FindButton />
+        <SelectButton />
         <Link className="btn btn-sm" to="/tasks">
           {t("tasks", { n: taskCount })}
         </Link>

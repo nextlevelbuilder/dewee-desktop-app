@@ -41,6 +41,7 @@ export function shortcutGroups({ host, platform, search }: ShortcutContext): Sho
       rows: [
         ...[GLOBAL_SHORTCUTS.palette, GLOBAL_SHORTCUTS.help, GLOBAL_SHORTCUTS.stop].map((b) => ({ keys: [b.keys], label: b.label })),
         ...(host === "desktop" ? [{ keys: [GLOBAL_SHORTCUTS.find.keys], label: GLOBAL_SHORTCUTS.find.label }] : []),
+        { keys: [GLOBAL_SHORTCUTS.filter.keys], label: GLOBAL_SHORTCUTS.filter.label },
         { keys: ["Esc"], label: "scClose" },
       ],
     },

@@ -112,6 +112,10 @@ describe("shortcutGroups", () => {
     }
   });
 
+  it("lists the conversation list's filter on every host", () => {
+    for (const host of ["web", "desktop"] as const) expect(flat(host, false)).toContain("Mod+Shift+2");
+  });
+
   it("adds Settings and Quit for the macOS desktop app only", () => {
     expect(flat("desktop", true)).toEqual(expect.arrayContaining(["Mod+,", "Mod+Q"]));
     for (const [host, mac] of [
