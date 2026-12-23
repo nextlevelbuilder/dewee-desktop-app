@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { type FeatureId, type GateReason, RpcError } from "@dewee/core";
+import { type FeatureId, type GateReason, NoAnswerError, RpcError } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { signOutAccount, verifiedKey } from "../../features/conversation/verifie
 import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import { createFakeAdapter, TEST_ACCOUNT } from "../../features/start/test-runtime.test-utils";
+import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import SearchScreen from ".";
 import {
@@ -18,7 +19,7 @@ import {
   recentSearches,
   rememberSearch,
 } from "./recent-searches";
-import { SEARCH_DEBOUNCE_MS } from "./use-workspace-search";
+import { RECHECK_FURTHER_READS, SEARCH_DEBOUNCE_MS } from "./use-workspace-search";
 
 /** Where the app went: the route renders the screen and this probe at every path. */
 function Probe() {
@@ -431,6 +432,349 @@ describe("Search screen with the workspace search", () => {
     fireEvent.keyDown(chip, { key: "Escape" });
     expect(at()).toBe("/search");
     expect(document.activeElement).toBe(box());
+  });
+
+  it("leaves the page with a second Escape", () => {
+    show({ "search.query": () => answer() }, "/search?q=sales");
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(at()).toBe("/search");
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(at()).toBe("/");
+  });
+
+  it.each([
+    ["en", "open the conversation where the file was shared", /Search messages/],
+    ["vi", "hãy mở cuộc trò chuyện đã chia sẻ tệp đó", /trong tin nhắn/],
+  ] as const)("points to the conversation for a file, not to message search (%s)", (locale, advice, wrong) => {
+    show({}, "/search?scope=files", { locale });
+    expect(screen.getByText(new RegExp(advice))).toBeTruthy();
+    expect(screen.queryByText(wrong)).toBeNull();
+  });
+
+  describe("rechecks", () => {
+    const RECHECK_MS = 60_000;
+    const named = (name: string) => ({ id: `id-${name}`, kind: "agent", title: [seg(name)], open: { agent_key: name.toLowerCase() } });
+    const GONE = "Some results are no longer in this list: they changed, were removed, or you no longer have access.";
+    const names = () => [...screen.getByRole("region", { name: "Agents" }).querySelectorAll("a.list-i")].map((a) => a.getAttribute("href"));
+    const hrefs = (...list: string[]) => list.map((n) => `/agents/${n.toLowerCase()}`);
+
+    /** A server listing `all` in order, `size` at a time unless asked otherwise; the cursor names the last one listed. */
+    function server(...start: string[]) {
+      const state = { all: start, size: 2, fail: null as null | ((params: Params) => unknown) };
+      type Params = { cursor?: string; limit?: number };
+      const handler = (raw: unknown) => {
+        const params = raw as Params;
+        const failed = state.fail?.(params);
+        if (failed) return failed;
+        // As the real cursor, it holds a place in the order, not a count, so a removal before it shifts nothing.
+        const from = params.cursor ? Number(params.cursor) : -1;
+        const left = state.all.map((name) => ({ name, place: start.indexOf(name) })).filter((x) => x.place > from);
+        const page = left.slice(0, params.limit ?? state.size);
+        const next = left.length > page.length ? { next_cursor: String(page.at(-1)?.place) } : {};
+        return answer(
+          section(
+            "agents",
+            "ok",
+            page.map((x) => named(x.name)),
+            { total: state.all.length, ...next },
+          ),
+        );
+      };
+      return { state, handlers: { "search.query": handler } as Handlers };
+    }
+    const more = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+      await flush(50);
+    };
+
+    it("lists what Show more added again, and drops an added result the server no longer returns", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat", "Dan", "Eve");
+      const { request } = show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      state.all = ["Ann", "Bob", "Dan", "Eve"];
+      await flush(RECHECK_MS);
+      // One further request, for as many results as were added, from the fresh cursor.
+      expect(searches(request).slice(2)).toEqual([
+        { q: "sa", scopes: ["agents"] },
+        { q: "sa", scopes: ["agents"], limit: 2, cursor: "1" },
+      ]);
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Dan", "Eve"));
+      // The page becoming visible again keeps the same rule.
+      state.all = ["Ann", "Bob", "Eve"];
+      act(() => void window.dispatchEvent(new Event("visibilitychange")));
+      await flush(50);
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Eve"));
+      expect(screen.getByText(GONE)).toBeTruthy();
+    });
+
+    it("starts from the first page again when the person comes back to an earlier search", async () => {
+      const { handlers } = server("Ann", "Bob", "Cat", "Dan", "Eve");
+      const { request } = show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      type("sale");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      const sent = searches(request).length;
+      type("sa");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      // The answer to a typed search lands after the wait that sends it.
+      await flush(50);
+      expect(searches(request).slice(sent)).toEqual([{ q: "sa", scopes: ["agents"] }]);
+      expect(names()).toEqual(hrefs("Ann", "Bob"));
+    });
+
+    it("changes nothing on screen until the whole recheck has answered", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat", "Dan");
+      let hold: Promise<void> | null = null;
+      let release = () => {};
+      const slow: Handlers = {
+        "search.query": async (params) => {
+          if ((params as { cursor?: string }).cursor) await hold;
+          return (handlers["search.query"] as (p: unknown) => unknown)(params);
+        },
+      };
+      show(slow, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      state.all = ["Bob", "Cat", "Dan"];
+      hold = new Promise((resolve) => {
+        release = resolve;
+      });
+      await flush(RECHECK_MS);
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      release();
+      await flush(50);
+      expect(names()).toEqual(hrefs("Bob", "Cat", "Dan"));
+    });
+
+    it("keeps a page that Show more reads while a recheck is running", async () => {
+      const { handlers } = server("Ann", "Bob", "Cat", "Dan");
+      let hold: Promise<void> | null = null;
+      let release = () => {};
+      const slow: Handlers = {
+        "search.query": async (params) => {
+          if (!(params as { cursor?: string }).cursor) await hold;
+          return (handlers["search.query"] as (p: unknown) => unknown)(params);
+        },
+      };
+      show(slow, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      hold = new Promise((resolve) => {
+        release = resolve;
+      });
+      await flush(RECHECK_MS);
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      release();
+      await flush(50);
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+    });
+
+    it("puts added results back behind Show more when they cannot be read again, and says so", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat", "Dan");
+      const { request } = show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      state.fail = (params) => {
+        if (params.cursor) throw new RpcError({ code: "RESOURCE_EXHAUSTED", message: "Slow down.", retryable: true });
+      };
+      const sent = searches(request).length;
+      await flush(RECHECK_MS);
+      expect(searches(request)).toHaveLength(sent + 2);
+      expect(names()).toEqual(hrefs("Ann", "Bob"));
+      expect(screen.getByText("More results couldn't be loaded")).toBeTruthy();
+      // They may well still be there, so nothing says they went away.
+      expect(screen.queryByText(GONE)).toBeNull();
+      state.fail = null;
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      expect(screen.queryByText("More results couldn't be loaded")).toBeNull();
+    });
+
+    it("does not list again what a refused section had, and explains the refusal", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat", "Dan");
+      show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      state.fail = (params) => (params.cursor ? answer(section("agents", "forbidden")) : null);
+      await flush(RECHECK_MS);
+      expect(names()).toEqual([]);
+      expect(screen.getByText("You don't have access to search this")).toBeTruthy();
+    });
+
+    it("spends a bounded number of searches on one recheck", async () => {
+      const all = Array.from({ length: 40 }, (_, i) => `N${i}`);
+      const { state, handlers } = server(...all);
+      const { request } = show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      state.size = 20;
+      await more();
+      expect(names()).toHaveLength(22);
+      // A server that answers one result at a time however many are asked for.
+      state.fail = (params) => {
+        const from = params.cursor ? Number(params.cursor) + 1 : 0;
+        return answer(section("agents", "ok", [named(all[from] as string)], { total: 40, next_cursor: String(from) }));
+      };
+      const sent = searches(request).length;
+      await flush(RECHECK_MS);
+      expect(searches(request)).toHaveLength(sent + 1 + RECHECK_FURTHER_READS);
+      expect(names()).toHaveLength(1 + RECHECK_FURTHER_READS);
+      expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
+    });
+
+    it("says so when one result leaves an otherwise good recheck, and takes it back when it returns", async () => {
+      const { state, handlers } = server("Ann", "Bob");
+      show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      const live = within(screen.getByRole("region", { name: "Agents" })).getByRole("status");
+      expect(live.getAttribute("aria-live")).toBe("polite");
+      expect(live.textContent).toBe("");
+      state.all = ["Ann"];
+      await flush(RECHECK_MS);
+      expect(names()).toEqual(hrefs("Ann"));
+      // Written into the region that was already there, so it is announced; it stays until something changes.
+      expect(live.textContent).toBe(GONE);
+      await flush(RECHECK_MS);
+      expect(live.isConnected && live.textContent).toBe(GONE);
+      state.all = ["Ann", "Bob"];
+      await flush(RECHECK_MS);
+      expect(names()).toEqual(hrefs("Ann", "Bob"));
+      expect(live.textContent).toBe("");
+    });
+
+    it("keeps the section to explain itself when every result left it, in Vietnamese", async () => {
+      const { state, handlers } = server("Ann");
+      show(handlers, "/search?q=sa&scope=people", { locale: "vi" });
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      state.all = [];
+      await flush(RECHECK_MS);
+      const agents = within(screen.getByRole("region", { name: "Agent" }));
+      expect(agents.getByText("Không có kết quả")).toBeTruthy();
+      expect(
+        agents.getByText("Một số kết quả không còn trong danh sách: chúng đã thay đổi, đã bị xoá, hoặc bạn không còn quyền truy cập."),
+      ).toBeTruthy();
+      // Another search starts without the notice.
+      type("khác");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      expect(screen.queryByText(/không còn trong danh sách/)).toBeNull();
+    });
+
+    it("does not say a result went away while it may only have moved behind Show more", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat");
+      show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      state.fail = (params) =>
+        params.cursor
+          ? answer(section("agents", "ok", [named("Bob")], { total: 3 }))
+          : answer(section("agents", "ok", [named("Ann"), named("Cat")], { total: 3, next_cursor: "later" }));
+      await flush(RECHECK_MS);
+      expect(names()).toEqual(hrefs("Ann", "Cat"));
+      expect(screen.queryByText(GONE)).toBeNull();
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Cat", "Bob"));
+      await flush(RECHECK_MS);
+      expect(screen.queryByText(GONE)).toBeNull();
+    });
+  });
+
+  describe("when the browser comes back online", () => {
+    const online = async () => {
+      act(() => void window.dispatchEvent(new Event("online")));
+      await flush(50);
+    };
+    const failing = (error: (() => Error) | null) => {
+      const state = { error };
+      const handlers: Handlers = {
+        "search.query": () => {
+          if (state.error) throw state.error();
+          return answer(section("agents", "ok", [agent]));
+        },
+      };
+      return { state, ...show(handlers, "/search?q=sales") };
+    };
+
+    it("sends a search nobody answered once more, and shows its results", async () => {
+      const { state, request } = failing(() => new NoAnswerError());
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      state.error = null;
+      await online();
+      expect(searches(request)).toHaveLength(2);
+      expect(screen.getByRole("link", { name: /Sales/ })).toBeTruthy();
+      // Results on screen are only read again on their own timer.
+      await online();
+      expect(searches(request)).toHaveLength(2);
+    });
+
+    it("sends it only once until the person asks again", async () => {
+      const { request } = failing(() => new NoAnswerError());
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await online();
+      await online();
+      await online();
+      expect(searches(request)).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await flush(50);
+      expect(searches(request)).toHaveLength(3);
+      await online();
+      await online();
+      expect(searches(request)).toHaveLength(4);
+    });
+
+    it.each([
+      ["a refusal", { code: "PERMISSION_DENIED", message: "No.", details: { relayCode: "forbidden" } }],
+      ["a rate limit", { code: "RESOURCE_EXHAUSTED", message: "Slow down.", retryable: true, retryAfterMs: 1000 }],
+      ["a failing server", { code: "UNAVAILABLE", message: "Down.", retryable: true }],
+    ])("does not send a search again after %s", async (_, shape) => {
+      const { request } = failing(() => new RpcError(shape));
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await online();
+      await flush(5_000);
+      expect(searches(request)).toHaveLength(1);
+    });
+
+    it("leaves results that a recheck could not reach to their timer", async () => {
+      const { state, request } = failing(null);
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      state.error = () => new NoAnswerError();
+      await flush(60_000);
+      expect(searches(request)).toHaveLength(2);
+      expect(screen.getByRole("link", { name: /Sales/ })).toBeTruthy();
+      await online();
+      expect(searches(request)).toHaveLength(2);
+    });
+  });
+
+  describe("the side panel shortcut", () => {
+    const KHO: DockApp = { id: "kho", name: "Kho Sales", mono: "KHO", trust: "official", href: "/apps/kho" };
+    const hint = () => screen.queryByText(/side panel/);
+    beforeEach(() => useDock.setState({ apps: [KHO] }));
+    afterEach(() => useDock.setState({ apps: [] }));
+
+    it.each(["metaKey", "ctrlKey"] as const)("opens a mini-app beside the conversation with %s+Enter", async (key) => {
+      show({ "search.query": () => answer(section("agents", "ok", [])) }, "/search?q=kho&scope=apps");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      expect(hint()).toBeTruthy();
+      fireEvent.keyDown(box(), { key: "Enter", [key]: true });
+      expect(at()).toBe("/chat?app=kho");
+    });
+
+    it.each(["metaKey", "ctrlKey"] as const)(
+      "opens a result without a panel as its page with %s+Enter, and offers no panel",
+      async (key) => {
+        show({ "search.query": () => answer(section("agents", "ok", [agent])) }, "/search?q=sales");
+        await flush(SEARCH_DEBOUNCE_MS + 50);
+        expect(hint()).toBeNull();
+        fireEvent.keyDown(box(), { key: "ArrowDown" });
+        expect(hint()).toBeTruthy();
+        fireEvent.keyDown(box(), { key: "ArrowUp" });
+        fireEvent.keyDown(box(), { key: "Enter", [key]: true });
+        expect(at()).toBe("/agents/sales-bot");
+      },
+    );
   });
 });
 

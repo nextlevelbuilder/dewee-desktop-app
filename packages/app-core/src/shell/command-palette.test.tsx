@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { GateReason } from "@dewee/core";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
@@ -6,17 +7,22 @@ import { renderScreen } from "../features/agents/screen-test-harness";
 import { CommandPalette } from "./command-palette";
 
 function Probe() {
-  const { pathname, search } = useLocation();
-  return <output data-testid="at">{`${pathname}${search}`}</output>;
+  const { pathname, search, state } = useLocation();
+  return (
+    <>
+      <output data-testid="at">{`${pathname}${search}`}</output>
+      <output data-testid="from">{(state as { from?: string } | null)?.from}</output>
+    </>
+  );
 }
 
-const show = (search: "live" | "gated", locale: "en" | "vi" = "en") =>
+const show = (search: "live" | "gated", locale: "en" | "vi" = "en", reason?: GateReason) =>
   renderScreen(
     <>
       <CommandPalette open onClose={() => {}} onShowShortcuts={() => {}} />
       <Probe />
     </>,
-    { path: "/", route: "*", capabilities: { search }, locale },
+    { path: "/", route: "*", capabilities: { search }, reasons: reason && { search: reason }, locale },
   );
 const box = () => screen.getByRole("combobox");
 const at = () => screen.getByTestId("at").textContent;
@@ -39,6 +45,39 @@ describe("command palette", () => {
     fireEvent.change(box(), { target: { value: "báo giá" } });
     expect(screen.queryByRole("option", { name: /Search the workspace/ })).toBeNull();
   });
+
+  it("says a sign-in without search needs renewing, and comes back to the search after it", () => {
+    show("gated", "en", "scope-required");
+    // Nothing is said before something search would take is typed.
+    expect(screen.queryByRole("link", { name: "Sign in again" })).toBeNull();
+    fireEvent.change(box(), { target: { value: "báo giá" } });
+    expect(screen.getByText(/Your sign-in doesn't include this/).closest('[role="status"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole("link", { name: "Sign in again" }));
+    expect(at()).toBe("/login");
+    expect(screen.getByTestId("from").textContent).toBe(`/search?q=${encodeURIComponent("báo giá")}`);
+  });
+
+  it("says a role without search has none, in Vietnamese, with no sign-in that would not help", () => {
+    show("gated", "vi", "forbidden");
+    fireEvent.change(box(), { target: { value: "báo giá" } });
+    expect(screen.getByText(/Vai trò của bạn chưa có quyền này/)).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("option", { name: /Tìm “/ })).toBeNull();
+  });
+
+  it.each(["unsupported", "off", "pending", "unreachable", undefined] as const)(
+    "stays quiet about search when the reason is %s",
+    (reason) => {
+      show("gated", "en", reason);
+      fireEvent.change(box(), { target: { value: "settings" } });
+      expect(
+        screen
+          .queryAllByRole("status")
+          .map((s) => s.textContent)
+          .join(""),
+      ).not.toMatch(/Search|sign-in|role/);
+    },
+  );
 
   it("still opens a page whose name was typed, with the search offered after it", () => {
     show("live");
