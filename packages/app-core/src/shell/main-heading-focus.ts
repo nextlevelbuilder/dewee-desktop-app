@@ -3,26 +3,33 @@ import { type RefObject, useLayoutEffect } from "react";
 /** How long the page may take to show its heading, for example while a workspace opens. */
 const HEADING_WAIT_MS = 10_000;
 
-/** Whether the person is not focused on anything: the page took the focused control away. */
-const focusIsLost = () => document.activeElement === null || document.activeElement === document.body;
+/** Focuses a part of the page; like the frame a new page focuses, only until the next press on it. */
+function focusOn(element: HTMLElement): void {
+  element.tabIndex = -1;
+  element.addEventListener("pointerdown", () => element.removeAttribute("tabindex"), { once: true });
+  element.focus({ preventScroll: true });
+}
 
 /**
- * Moves the focus to the current page's main heading once it is shown, unless the person focuses
- * something else first. Like the frame a new page focuses, it stops being focusable at the next press.
+ * Moves the focus the page took away to its main heading. A page that shows none, or none yet, gets
+ * it on its frame, and the heading takes over once shown unless the person focused something else.
  */
 function focusMainHeading(): void {
-  const tryNow = (): boolean => {
-    if (!focusIsLost()) return true;
-    const heading = document.querySelector<HTMLElement>(".shell-route h1");
-    if (!heading) return false;
-    heading.tabIndex = -1;
-    heading.addEventListener("pointerdown", () => heading.removeAttribute("tabindex"), { once: true });
-    heading.focus({ preventScroll: true });
-    return true;
+  /** Whether nothing is left to do: the heading has the focus, or the person put it elsewhere. */
+  const settle = (): boolean => {
+    const { activeElement } = document;
+    // Looked up each time: the frame itself is replaced while a workspace opens.
+    const frame = document.querySelector<HTMLElement>(".shell-route");
+    const lost = activeElement === null || activeElement === document.body;
+    if (!lost && activeElement !== frame) return true;
+    const heading = frame?.querySelector<HTMLElement>("h1");
+    if (heading) focusOn(heading);
+    else if (frame && lost) focusOn(frame);
+    return Boolean(heading);
   };
-  if (tryNow()) return;
+  if (settle()) return;
   const observer = new MutationObserver(() => {
-    if (tryNow()) stop();
+    if (settle()) stop();
   });
   const limit = setTimeout(() => stop(), HEADING_WAIT_MS);
   const stop = () => {
