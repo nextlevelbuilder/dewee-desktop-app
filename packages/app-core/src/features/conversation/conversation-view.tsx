@@ -16,6 +16,7 @@ import { AgentFileOpening, useAgentFileScope } from "./markdown-text";
 import type { MessageHandlers } from "./message-item";
 import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
+import { SelectProvider } from "./select-messages";
 import { SignInLink } from "./sign-in-link";
 import type { ChatMessage } from "./types";
 import { WidgetActionsContext } from "./ui-helpers";
@@ -281,5 +282,12 @@ export function ConversationView({
       </WidgetActionsContext.Provider>
     </AgentFileOpening.Provider>
   );
-  return <FindProvider available={listShown && model.messages.length > 0}>{view}</FindProvider>;
+  const available = listShown && model.messages.length > 0;
+  return (
+    <FindProvider available={available}>
+      <SelectProvider conversation={draftKey} available={available}>
+        {view}
+      </SelectProvider>
+    </FindProvider>
+  );
 }

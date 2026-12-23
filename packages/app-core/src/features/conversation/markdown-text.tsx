@@ -478,7 +478,7 @@ const FileLinksContext = createContext<FileLinks | null>(null);
  */
 const BARE_FILE_PATH = /(?<![\p{L}\p{N}._~:/@%\\-])\/v1\/files\/[^\t\n\f\r )"'<>`*\]]+/gu;
 /** Sentence punctuation after a bare path is the sentence's, not the path's. */
-const TRAILING = /[.,;:!?]+$/;
+export const TRAILING = /[.,;:!?]+$/;
 
 /**
  * A file link's label: the link text, unless it is empty or itself names a file path (agents
@@ -881,9 +881,9 @@ export function useAgentFilesOn(fromAgent: boolean | undefined): boolean {
 }
 
 /** A server file URL or path, with or without the origin before it, up to where its text ends. */
-const SPOKEN_FILE_URL = /(?:[hH][tT][tT][pP][sS]?:\/\/[^\s/()[\]<>"']+)?\/v1\/(?:files|media)\/[^\s)"'<>`*\]]+/g;
+export const FILE_URL = /(?:[hH][tT][tT][pP][sS]?:\/\/[^\s/()[\]<>"']+)?\/v1\/(?:files|media)\/[^\s)"'<>`*\]]+/g;
 /** A link or image as the grammar reads one: its label and target. */
-const SPOKEN_LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
+export const LINKS = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 
 /**
  * A message's text as a screen reader announces it: what the screen shows, in words. No mark
@@ -898,8 +898,8 @@ export function spokenText(text: string): string {
     return agentFileBaseName(path) + end;
   };
   return withoutFileTokens(text)
-    .replace(SPOKEN_LINK, (_, label: string, target: string) => refusedLabel(label, target).replace(SPOKEN_FILE_URL, fileName))
-    .replace(SPOKEN_FILE_URL, fileName)
+    .replace(LINKS, (_, label: string, target: string) => refusedLabel(label, target).replace(FILE_URL, fileName))
+    .replace(FILE_URL, fileName)
     .replace(/^\s*(?:`{3,}|~{3,}).*$/gm, "")
     .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$/gm, "")
     .replace(/^\s{0,3}(?:#{1,6}\s+|(?:>\s?)+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,9}[.)]\s+)/gm, "")
@@ -910,7 +910,7 @@ export function spokenText(text: string): string {
 }
 
 /** What `Inline` shows for a text, without its marks: a link is its label, a file path its file's name. */
-function shownInline(s: string, depth = 0): string {
+export function shownInline(s: string, depth = 0): string {
   let out = "";
   let rest = s;
   while (rest) {

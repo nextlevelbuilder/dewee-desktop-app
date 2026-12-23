@@ -128,6 +128,37 @@ label.cv-off {
   background: var(--paper-2);
   box-shadow: 0 0 0 6px var(--paper-2);
 }
+/* Selecting messages: a box before each one, and a bar between the log and the message field. */
+.cv-pick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.cv-pick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.cv-list li.msg[data-picked] {
+  border-radius: 6px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 6px var(--accent-soft);
+}
+.cv-select {
+  flex: none;
+  gap: 4px;
+  padding: 8px 22px;
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+}
+.cv-select textarea {
+  resize: vertical;
+}
 /* The same marks as .hl; the match the reader is at is stronger and underlined. */
 ::highlight(cv-find) {
   background-color: oklch(0.93 0.09 95 / 0.75);
@@ -830,8 +861,22 @@ label.cv-off {
     justify-content: center;
   }
 }
+@media (pointer: coarse) {
+  /* A finger's target for each box and for the bar's buttons. */
+  .cv-pick {
+    width: 44px;
+    min-height: 44px;
+  }
+  .cv-select .btn-sm {
+    min-height: 44px;
+  }
+  .cv-select textarea {
+    font-size: 16px;
+  }
+}
 @media (max-width: 767px) {
-  .cv-find {
+  .cv-find,
+  .cv-select {
     padding: 8px 12px;
   }
 }
