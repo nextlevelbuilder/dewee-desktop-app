@@ -2035,7 +2035,7 @@ describe("desktop chat over the relay", () => {
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
     expect(host.capabilityReads).toMatchObject([{ workspaceId: "ws_acme" }]);
     expect(host.calls.filter((c) => c.command === "auth_open_workspace")).toEqual([
-      { command: "auth_open_workspace", args: { workspaceId: "ws_acme" } },
+      { command: "auth_open_workspace", args: { workspaceId: "ws_acme", from: null } },
     ]);
   });
 

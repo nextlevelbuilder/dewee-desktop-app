@@ -313,7 +313,7 @@ impl ClientError {
         Self::new("NOT_FOUND", "This workspace is not open.").with_relay_code("workspace_not_open")
     }
 
-    /// The account already works in another workspace that is still open.
+    /// The account works in another workspace than the one the caller meant to leave.
     fn workspace_in_use() -> Self {
         Self::new("FAILED_PRECONDITION", "Another workspace is open.")
             .with_relay_code("workspace_in_use")
@@ -1647,12 +1647,17 @@ impl SessionManager {
 
     /// Make a workspace the one the active account opens, now and at every later start. The
     /// server's list is read again with this session, and only a workspace it names as open is
-    /// taken. One already in use stays while that list still names it open. An answer that comes
-    /// after the session changed writes nothing.
+    /// taken. `from` is the workspace being left, or `None` to open a first one: when the account
+    /// works in any other one by then, nothing changes, so only a person who saw the workspace in
+    /// use can replace it. An answer that comes after the session changed writes nothing.
     ///
     /// As with the console origin, a secure store that refuses the record keeps the workspace for
-    /// this run; the next start has none and opens one the same way.
-    pub async fn open_workspace(&self, workspace_id: &str) -> Result<(), ClientError> {
+    /// this run; the next start has the one stored before, or none.
+    pub async fn open_workspace(
+        &self,
+        workspace_id: &str,
+        from: Option<&str>,
+    ) -> Result<(), ClientError> {
         if !valid_segment(workspace_id) {
             return Err(ClientError::invalid("invalid workspace id"));
         }
@@ -1662,18 +1667,20 @@ impl SessionManager {
         let list = answer["workspaces"]
             .as_array()
             .map_or(&[][..], Vec::as_slice);
-        let open = |id: &str| list.iter().filter_map(open_ref).find(|w| w.id == id);
-        let target = open(workspace_id).ok_or_else(ClientError::workspace_not_open)?;
+        let target = list
+            .iter()
+            .filter_map(open_ref)
+            .find(|w| w.id == workspace_id)
+            .ok_or_else(ClientError::workspace_not_open)?;
         let mut active = self.active.lock().await;
         self.check_unchanged(generation)?;
         let account = active.as_mut().ok_or_else(ClientError::signed_out)?;
-        if let Some(current) = &account.record.workspace {
-            if current.id == target.id {
-                return Ok(());
-            }
-            if open(&current.id).is_some() {
-                return Err(ClientError::workspace_in_use());
-            }
+        let current = account.record.workspace.as_ref().map(|w| w.id.as_str());
+        if current == Some(target.id.as_str()) {
+            return Ok(());
+        }
+        if current != from {
+            return Err(ClientError::workspace_in_use());
         }
         account.record.set_workspace(Some(target));
         let saved = account.record.clone();

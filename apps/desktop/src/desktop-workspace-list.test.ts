@@ -1,102 +1,8 @@
+import { WorkspaceSwitchRefused } from "@dewee/app-core";
 import { relayCodeOf } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
-import { createDesktopSession, type HostBridge, SESSION_EVENT } from "./desktop-session";
-
-const LAN = {
-  id: "dewee.acme.example|user_lan",
-  user: { id: "user_lan", name: "Lan" },
-  workspace: null as { id: string; name: string } | null,
-  server: "self-hosted",
-  where: "dewee.acme.example",
-  origin: "https://dewee.acme.example",
-};
-const MINH = { ...LAN, id: "dewee.acme.example|user_minh", user: { id: "user_minh", name: "Minh" } };
-type Account = typeof LAN;
-const ws = (id: string, status: string) => ({ id, name: `Name ${id}`, role: "owner", status });
-const signal = () => new AbortController().signal;
-
-/** What a desktop host keeps: it outlives the page, and the page's session is only what it reports. */
-function createHost(workspaces: unknown[], account: Account | null = LAN) {
-  const host = {
-    workspaces,
-    account,
-    generation: 1,
-    fail: false,
-    /** Answers held until the test releases them, by command. */
-    hold: {} as Record<string, Promise<void> | undefined>,
-    calls: [] as { command: string; args?: Record<string, unknown> }[],
-    emit: (_payload: unknown): void => {},
-    snapshot: () => ({
-      generation: host.generation,
-      session: host.account ? { status: "signed-in", account: host.account } : { status: "signed-out" },
-    }),
-    /** A session change of the host's own: a sign-in, a switch, a sign-out. */
-    become(next: Account | null) {
-      host.account = next;
-      host.generation += 1;
-      host.emit(host.snapshot());
-    },
-  };
-  const isOpen = (id: unknown) => (host.workspaces as { id: string; status: string }[]).find((w) => w.id === id && w.status === "active");
-  const bridge: HostBridge = {
-    async invoke<T>(command: string, args?: Record<string, unknown>) {
-      host.calls.push({ command, args });
-      const list = host.workspaces;
-      const before = host.generation;
-      await host.hold[command];
-      switch (command) {
-        case "auth_session":
-          return host.snapshot() as T;
-        case "auth_begin":
-          host.become(host.account);
-          return host.account as T;
-        case "client_capabilities":
-          return { features: { chat: { state: "on" } } } as T;
-        case "client_agents":
-          return { agents: [] } as T;
-        case "client_abort":
-        case "client_cancel":
-          return null as T;
-        case "client_workspaces":
-          if (host.fail) throw { code: "UNAVAILABLE", message: "x", details: { relay_code: "no_answer" } };
-          return { workspaces: list } as T;
-        case "auth_open_workspace": {
-          // The rules of the Rust command (`SessionManager::open_workspace`).
-          if (host.generation !== before || !host.account) throw { code: "ACCOUNT_CHANGED", message: "x" };
-          const target = isOpen(args?.workspaceId);
-          if (!target) throw { code: "NOT_FOUND", message: "x", details: { relay_code: "workspace_not_open" } };
-          const current = host.account.workspace;
-          if (current?.id === target.id) return null as T;
-          if (isOpen(current?.id)) throw { code: "FAILED_PRECONDITION", message: "x", details: { relay_code: "workspace_in_use" } };
-          host.become({ ...host.account, workspace: { id: target.id, name: `Name ${target.id}` } });
-          return null as T;
-        }
-        default:
-          throw new Error(`unexpected command ${command}`);
-      }
-    },
-    async listen<T>(event: string, handler: (payload: T) => void) {
-      expect(event).toBe(SESSION_EVENT);
-      host.emit = (payload) => handler(payload as T);
-      return () => {};
-    },
-    channel: () => ({}),
-    invokeBytes: () => Promise.reject(new Error("no uploads")),
-  };
-  return Object.assign(host, { bridge });
-}
-
-/** Holds a command's answers; the returned function lets them go. */
-function hold(host: ReturnType<typeof createHost>, command: string) {
-  let release = () => {};
-  host.hold[command] = new Promise((resolve) => {
-    release = () => {
-      host.hold[command] = undefined;
-      resolve();
-    };
-  });
-  return () => release();
-}
+import { createDesktopSession } from "./desktop-session";
+import { type Account, createHost, hold, LAN, MINH, signal, ws } from "./workspace-host.test-utils";
 
 /** The page over `host`; calling it again is the app started again on the same device. */
 async function start(host: ReturnType<typeof createHost>) {
@@ -191,6 +97,8 @@ describe("workspace list of the desktop sign-in", () => {
     expect(count(host, "client_workspaces")).toBe(1);
     expect(count(host, "auth_open_workspace")).toBe(1);
     expect(new Set(asked(host))).toEqual(new Set(["ws_a"]));
+    // It says that it leaves none, so it can never replace a workspace.
+    expect(host.calls.find((c) => c.command === "auth_open_workspace")?.args).toEqual({ workspaceId: "ws_a", from: null });
     const session = adapter.getSession();
     host.workspaces = [ws("ws_new", "active"), ws("ws_a", "active")];
     await list.recheck(signal());
@@ -215,25 +123,95 @@ describe("workspace list of the desktop sign-in", () => {
     expect(list.get()?.waiting).toHaveLength(1);
   });
 
-  it("asks a suspended workspace for nothing, and lets another one open", async () => {
+  it("asks a suspended workspace for nothing, and never moves to another one by itself", async () => {
     const own = { ...LAN, workspace: { id: "ws_1", name: "One" } };
-    const { host, capabilities, transport, list, workspace } = await boot([ws("ws_1", "suspended"), ws("ws_2", "not_ready")], own);
-    // Until the list was read nobody knows; the server refuses on its own.
-    await vi.waitFor(() => expect(asked(host)).toEqual(["ws_1"]));
+    const { host, adapter, capabilities, transport, list, workspace } = await boot([ws("ws_1", "active"), ws("ws_2", "active")], own);
+    await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
+    const session = adapter.getSession();
+    host.workspaces = [ws("ws_1", "suspended"), ws("ws_2", "active")];
     await list.recheck(signal());
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
     host.calls.length = 0;
     await expect(transport.request("agents.list")).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(asked(host)).toEqual([]);
-    expect(workspace()?.id).toBe("ws_1");
-
-    host.workspaces = [ws("ws_1", "suspended"), ws("ws_2", "active")];
-    // A stop meant for a conversation of the suspended one never goes to the other.
     await expect(transport.request("chat.abort", { sessionKey: "s1" })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(count(host, "client_abort")).toBe(0);
-    expect(workspace()?.id).toBe("ws_2");
+    await list.recheck(signal());
+    capabilities.refresh();
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+    expect(asked(host)).toEqual([]);
+    expect(count(host, "auth_open_workspace")).toBe(0);
+    expect(adapter.getSession()).toBe(session);
+    expect(workspace()?.id).toBe("ws_1");
+    expect(list.get()?.open.map((w) => w.id)).toEqual(["ws_2"]);
+  });
+
+  it("stays in a stored workspace that is suspended when the app starts, and learns that at once", async () => {
+    const own = { ...LAN, workspace: { id: "ws_1", name: "One" } };
+    const { host, capabilities, list, workspace } = await boot([ws("ws_1", "suspended"), ws("ws_2", "active")], own);
+    // The server's refusal of the first read is enough: nobody had to ask for the list.
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+    expect(list.get()).toMatchObject({ open: [{ id: "ws_2" }], waiting: [{ id: "ws_1", status: "suspended" }] });
+    expect(workspace()?.id).toBe("ws_1");
+    expect(count(host, "auth_open_workspace")).toBe(0);
+    expect(asked(host)).toEqual(["ws_1"]);
+  });
+
+  it("offers to read again when neither the workspace nor the list can be read", async () => {
+    const host = createHost([ws("ws_1", "suspended")], { ...LAN, workspace: { id: "ws_1", name: "One" } });
+    host.fail = true;
+    const { capabilities } = await start(host);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    host.fail = false;
+    capabilities.refresh();
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+  });
+
+  it("leaves a suspended workspace when the person says so, and comes back to it later", async () => {
+    const own = { ...LAN, workspace: { id: "ws_1", name: "One" } };
+    const { host, capabilities, workspaces, list, workspace } = await boot([ws("ws_1", "suspended"), ws("ws_2", "active")], own);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+    expect(workspaces.listWorkspaces().map((w) => w.id)).toEqual(["ws_2"]);
+    await expect(workspaces.switchWorkspace("ws_2")).resolves.toEqual({ id: "ws_2", name: "Name ws_2" });
+    expect(host.calls.find((c) => c.command === "auth_open_workspace")?.args).toEqual({ workspaceId: "ws_2", from: "ws_1" });
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
-    expect(new Set(asked(host))).toEqual(new Set(["ws_2"]));
+
+    host.workspaces = [ws("ws_1", "active"), ws("ws_2", "active")];
+    await list.recheck(signal());
+    expect(workspace()?.id).toBe("ws_2");
+    expect(workspaces.listWorkspaces().map((w) => w.id)).toEqual(["ws_1", "ws_2"]);
+    await workspaces.switchWorkspace("ws_1");
+    expect(workspace()?.id).toBe("ws_1");
+    expect((await start(host)).workspace()?.id).toBe("ws_1");
+  });
+
+  it("stays where it is when the host refuses or cannot make a switch, and lists what is open now", async () => {
+    const own = { ...LAN, workspace: { id: "ws_1", name: "One" } };
+    const { host, workspaces, list, workspace } = await boot([ws("ws_1", "active"), ws("ws_2", "active")], own);
+    await list.recheck(signal());
+    host.workspaces = [ws("ws_1", "active"), ws("ws_2", "suspended")];
+    await expect(workspaces.switchWorkspace("ws_2")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(workspaces.listWorkspaces().map((w) => w.id)).toEqual(["ws_1"]);
+    // The host writes nothing when it fails, so the workspace in use is known.
+    host.workspaces = [ws("ws_1", "active"), ws("ws_2", "active")];
+    host.failOpen = true;
+    await expect(workspaces.switchWorkspace("ws_2")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(workspace()?.id).toBe("ws_1");
+    await expect(workspaces.confirmWorkspace()).resolves.toMatchObject({ id: "ws_1" });
+  });
+
+  it("learns the host's session after a refusal, even when its announcement never came", async () => {
+    const { host, capabilities, list, workspace } = await boot([ws("ws_a", "not_ready")]);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
+    host.workspaces = [ws("ws_a", "active"), ws("ws_b", "active")];
+    const release = hold(host, "auth_open_workspace");
+    const check = list.recheck(signal());
+    await vi.waitFor(() => expect(count(host, "auth_open_workspace")).toBe(1));
+    // Another command of the same session opened one first; this page did not hear of it.
+    host.account = { ...LAN, workspace: { id: "ws_b", name: "Name ws_b" } };
+    host.unheard += 1;
+    release();
+    await check;
+    expect(workspace()?.id).toBe("ws_b");
+    expect(list.get()?.open).toHaveLength(2);
   });
 
   it("uses a suspended workspace again once it is active", async () => {

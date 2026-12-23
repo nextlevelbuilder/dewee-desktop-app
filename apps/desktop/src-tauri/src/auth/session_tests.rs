@@ -5613,7 +5613,7 @@ async fn an_opened_workspace_is_the_one_open_after_a_restart() {
     // An older workspace opened too, and the server lists it first.
     h.server
         .with(|s| s.workspaces = listed(&[("ws_old", "active"), ("ws_new", "active")]));
-    h.manager.open_workspace("ws_new").await.unwrap();
+    h.manager.open_workspace("ws_new", None).await.unwrap();
     assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_new"));
     // Published like any session change.
     assert_eq!(h.last_event(), Some(h.manager.session()));
@@ -5624,15 +5624,21 @@ async fn an_opened_workspace_is_the_one_open_after_a_restart() {
     let next = h.restart();
     next.manager.restore().await;
     assert_eq!(next.manager.session(), h.manager.session());
-    // Opening it again changes nothing, and another one never replaces it.
+    // Opening it again changes nothing, and a call that does not know it never replaces it.
     let known = next.manager.snapshot();
-    next.manager.open_workspace("ws_new").await.unwrap();
-    let refused = next.manager.open_workspace("ws_old").await.unwrap_err();
-    assert_eq!(refused.code, "FAILED_PRECONDITION");
-    assert_eq!(
-        refused.details,
-        Some(json!({ "relay_code": "workspace_in_use" }))
-    );
+    next.manager.open_workspace("ws_new", None).await.unwrap();
+    for from in [None, Some("ws_older")] {
+        let refused = next
+            .manager
+            .open_workspace("ws_old", from)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "FAILED_PRECONDITION");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "workspace_in_use" }))
+        );
+    }
     assert_eq!(next.manager.snapshot(), known);
 }
 
@@ -5644,7 +5650,7 @@ async fn a_restored_record_without_a_workspace_opens_one() {
     assert_eq!(opened(&next.manager.session()), None);
     h.server
         .with(|s| s.workspaces = listed(&[("ws_a", "ready"), ("ws_b", "active")]));
-    next.manager.open_workspace("ws_a").await.unwrap();
+    next.manager.open_workspace("ws_a", None).await.unwrap();
     let third = h.restart();
     third.manager.restore().await;
     assert_eq!(opened(&third.manager.session()).as_deref(), Some("ws_a"));
@@ -5653,16 +5659,34 @@ async fn a_restored_record_without_a_workspace_opens_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_workspace_no_longer_open_gives_way_to_one_that_is() {
+async fn a_person_leaves_a_suspended_workspace_and_comes_back_to_it_later() {
     for gone in [&[("ws_acme", "suspended")][..], &[]] {
         let h = Harness::new(Browser::Approve).await;
         h.sign_in().await;
         let list: Vec<_> = gone.iter().copied().chain([("ws_b", "active")]).collect();
         h.server.with(|s| s.workspaces = listed(&list));
-        h.manager.open_workspace("ws_b").await.unwrap();
+        // Without naming the workspace left, as when the app opens a first one, nothing moves.
+        let refused = h.manager.open_workspace("ws_b", None).await.unwrap_err();
+        assert_eq!(refused.code, "FAILED_PRECONDITION");
+        assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_acme"));
+        h.manager
+            .open_workspace("ws_b", Some("ws_acme"))
+            .await
+            .unwrap();
         let next = h.restart();
         next.manager.restore().await;
         assert_eq!(opened(&next.manager.session()).as_deref(), Some("ws_b"));
+
+        // Active again: the way back is open although the other one is still open too.
+        h.server
+            .with(|s| s.workspaces = listed(&[("ws_acme", "active"), ("ws_b", "active")]));
+        next.manager
+            .open_workspace("ws_acme", Some("ws_b"))
+            .await
+            .unwrap();
+        let third = h.restart();
+        third.manager.restore().await;
+        assert_eq!(opened(&third.manager.session()).as_deref(), Some("ws_acme"));
     }
 }
 
@@ -5680,7 +5704,7 @@ async fn only_a_listed_open_workspace_is_opened() {
     });
     let before = h.manager.snapshot();
     for id in ["ws_off", "ws_new", "ws_odd", "ws_unknown"] {
-        let refused = h.manager.open_workspace(id).await.unwrap_err();
+        let refused = h.manager.open_workspace(id, None).await.unwrap_err();
         assert_eq!(refused.code, "NOT_FOUND", "{id}");
         assert_eq!(
             refused.details,
@@ -5691,7 +5715,7 @@ async fn only_a_listed_open_workspace_is_opened() {
     let asked = ran_as(&h, "/api/client/v1/workspaces").len();
     let long = "a".repeat(65);
     for id in ["", "..", "ws/x", "ws_ok/..", "ws ok", long.as_str()] {
-        let refused = h.manager.open_workspace(id).await.unwrap_err();
+        let refused = h.manager.open_workspace(id, None).await.unwrap_err();
         assert_eq!(refused.code, "INVALID_REQUEST", "{id}");
     }
     // A malformed id is refused before the server is asked.
@@ -5713,7 +5737,7 @@ async fn a_workspace_answer_after_a_sign_out_opens_nothing() {
         s.hold_once = Some(200);
     });
     let manager = h.manager.clone();
-    let call = tokio::spawn(async move { manager.open_workspace("ws_new").await });
+    let call = tokio::spawn(async move { manager.open_workspace("ws_new", None).await });
     h.server.arrived.notified().await;
     h.manager.sign_out(&account.id).await.unwrap();
     h.server.proceed.notify_one();
@@ -5741,7 +5765,8 @@ async fn a_workspace_answer_after_a_switch_or_a_new_sign_in_opens_nothing() {
             s.hold_once = Some(200);
         });
         let manager = h.manager.clone();
-        let call = tokio::spawn(async move { manager.open_workspace("ws_new").await });
+        let call =
+            tokio::spawn(async move { manager.open_workspace("ws_new", Some("ws_acme")).await });
         h.server.arrived.notified().await;
         h.manager.switch_to(&minh.id).await.unwrap();
         if again {
@@ -5766,7 +5791,7 @@ async fn a_switch_that_ends_first_wins_over_an_answer_that_waited_for_it() {
         s.hold_once = Some(200);
     });
     let manager = h.manager.clone();
-    let call = tokio::spawn(async move { manager.open_workspace("ws_new").await });
+    let call = tokio::spawn(async move { manager.open_workspace("ws_new", Some("ws_acme")).await });
     h.server.arrived.notified().await;
     // The switch holds the session while its refresh is out; the list is answered meanwhile.
     h.server.with(|s| s.hold_refresh = true);
@@ -5788,11 +5813,29 @@ async fn a_store_that_refuses_the_opened_workspace_keeps_it_for_this_run() {
     h.server
         .with(|s| s.workspaces = listed(&[("ws_new", "active")]));
     h.store.broken.store(true, Ordering::SeqCst);
-    h.manager.open_workspace("ws_new").await.unwrap();
+    h.manager.open_workspace("ws_new", None).await.unwrap();
     assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_new"));
     h.store.broken.store(false, Ordering::SeqCst);
     // The next start has none again and asks for one the same way.
     let next = h.restart();
     next.manager.restore().await;
     assert_eq!(opened(&next.manager.session()), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_refuses_a_replacement_starts_with_the_earlier_workspace_again() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server
+        .with(|s| s.workspaces = listed(&[("ws_acme", "suspended"), ("ws_b", "active")]));
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager
+        .open_workspace("ws_b", Some("ws_acme"))
+        .await
+        .unwrap();
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_b"));
+    h.store.broken.store(false, Ordering::SeqCst);
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(opened(&next.manager.session()).as_deref(), Some("ws_acme"));
 }

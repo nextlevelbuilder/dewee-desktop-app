@@ -1,6 +1,7 @@
 import {
   type SecureStoreKind,
   type ServerInfo,
+  type SessionWorkspace,
   type SignedInAccount,
   type SignedOutNotice,
   type SignInAdapter,
@@ -9,6 +10,8 @@ import {
   type SignInHint,
   type SignInSession,
   type WorkspaceListSource,
+  type WorkspaceSource,
+  WorkspaceSwitchRefused,
 } from "@dewee/app-core";
 import {
   appViewOrigin,
@@ -316,6 +319,8 @@ export interface DesktopSession {
   relay: ClientRelay;
   /** The workspace the signed-in account works in, opening the first open one when it has none. */
   workspace(signal?: AbortSignal): Promise<string>;
+  /** The workspaces a person can choose between, for the shell's menu and offers. */
+  workspaces: WorkspaceSource;
 }
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
@@ -353,7 +358,7 @@ const messages = defineMessages({
 
 /** A workspace id the host accepts: one path segment. */
 const HOST_WORKSPACE_ID = /^[A-Za-z0-9_-]{1,64}$/;
-/** The host's answers when its own list or session no longer lets that workspace open. */
+/** The host's answers when its own list or the account's workspace no longer lets that one open. */
 const OPEN_REFUSED: ReadonlySet<string> = new Set(["workspace_not_open", "workspace_in_use"]);
 
 /** Whether both are sessions of one signed-in account. */
@@ -738,23 +743,22 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   };
 
   /**
-   * One read of the workspace list for the session that asked. When the account has no workspace,
-   * or one the list says cannot be used, the host opens the first open one (`auth_open_workspace`)
-   * and keeps it with the account, so it is the same one at the next start. The host decides from
-   * its own read and announces the session; nothing is assumed here.
+   * One read of the workspace list for the session that asked. Only when the account has no
+   * workspace at all does the host open the first open one (`auth_open_workspace`); it keeps it with
+   * the account, so it is the same one at the next start. A workspace that cannot be used now is
+   * never replaced here: only the person leaves it (`switchWorkspace`). The host decides from its
+   * own read and announces the session; nothing is assumed here.
    */
   const readList = async (signal: AbortSignal): Promise<void> => {
     const before = current.session;
     if (before.status !== "signed-in") return;
     const next = readWorkspaceListing(await clientRelay.workspaces({ signal }));
     if (current.session !== before) return;
-    const own = before.account.workspace?.id;
-    const first =
-      own === undefined || next.waiting.some((w) => w.id === own) ? next.open.find((w) => HOST_WORKSPACE_ID.test(w.id)) : undefined;
+    const first = before.account.workspace ? undefined : next.open.find((w) => HOST_WORKSPACE_ID.test(w.id));
     if (!first) return setListing(next);
     opening = next;
     try {
-      await relay<void>("auth_open_workspace", { workspaceId: first.id });
+      await relay<void>("auth_open_workspace", { workspaceId: first.id, from: null });
       await sync();
     } catch (error) {
       if (!OPEN_REFUSED.has(relayCodeOf(error) ?? "")) throw error;
@@ -807,7 +811,16 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       return session.status === "signed-in" ? JSON.stringify([session.account.id, usableWorkspace()]) : null;
     },
     // The workspace the chat requests go to, which the app shows as open.
-    read: async (signal) => clientRelay.capabilities(await conversation.workspace(signal), { signal }),
+    async read(signal) {
+      const id = await conversation.workspace(signal);
+      try {
+        return await clientRelay.capabilities(id, { signal });
+      } catch (error) {
+        // The list says which workspace that is and what else is open; then this map has no workspace.
+        if (relayCodeOf(error) === "workspace_inactive") await refreshList(signal);
+        throw error;
+      }
+    },
   });
   capabilities = map;
   const workspaceList: WorkspaceListSource = {
@@ -825,6 +838,39 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     },
   };
   map.sync();
+
+  /** The workspace the host names for the account now signed in. */
+  const named = (): SessionWorkspace | null =>
+    current.session.status === "signed-in" ? (current.session.account.workspace ?? null) : null;
+  const workspaces: WorkspaceSource = {
+    getSession: () => current.session,
+    subscribe: adapter.subscribe,
+    listWorkspaces: () => listing?.open ?? [],
+    onWorkspacesChanged: workspaceList.subscribe,
+    /**
+     * The person's own choice, so it names the workspace they leave. The host changes nothing when
+     * it fails, so every failure leaves the person where they are.
+     */
+    async switchWorkspace(id) {
+      try {
+        await relay<void>("auth_open_workspace", { workspaceId: id, from: named()?.id ?? null });
+      } catch (error) {
+        console.warn("The host did not open the workspace", error);
+        await sync();
+        // What can be opened now; the refusal is what the person hears of either way.
+        if (OPEN_REFUSED.has(relayCodeOf(error) ?? "")) await refreshList().catch(() => undefined);
+        throw new WorkspaceSwitchRefused();
+      }
+      await sync();
+      const now = named();
+      if (now?.id !== id) throw new Error("The host names another workspace than the one it opened");
+      return now;
+    },
+    async confirmWorkspace() {
+      await sync();
+      return named();
+    },
+  };
 
   const relayTransport: Transport = {
     kind: "desktop",
@@ -854,5 +900,6 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     capabilities: map,
     relay: clientRelay,
     workspace: (signal) => conversation.workspace(signal),
+    workspaces,
   };
 }
