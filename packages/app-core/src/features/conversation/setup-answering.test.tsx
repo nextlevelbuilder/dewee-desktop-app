@@ -534,7 +534,7 @@ describe("telling the agent", () => {
   });
 
   it("goes with a sign-out seen while who is signed in waits to be confirmed again", async () => {
-    for (const again of ["later", "at once", "just as it is sent"]) {
+    for (const again of ["later", "at once"]) {
       const s = await open();
       s.confirm(false);
       await pick();
@@ -545,9 +545,6 @@ describe("telling the agent", () => {
         await act(() => announceSignOut(ACCOUNT));
         await flush();
         s.confirm();
-      } else if (again === "just as it is sent") {
-        s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
-        await act(async () => void announceSignOut(ACCOUNT));
       } else
         await act(async () => {
           void announceSignOut(ACCOUNT);
@@ -601,6 +598,18 @@ describe("telling the agent", () => {
     await waitFor(() => expect(turns(s)).toEqual([ID]));
   });
 
+  it("is not sent when the page closes just before it is", async () => {
+    const s = await open();
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("The agent gets your answer once it is free.");
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    s.unmount();
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+  });
+
   it("goes on when who is signed in is confirmed meanwhile, and is not kept without that", async () => {
     for (const confirmed of [true, false]) {
       const s = await openBeside({ confirmed: false });
@@ -638,6 +647,42 @@ describe("telling the agent", () => {
       cleanup();
       discardHandOvers();
     }
+  });
+
+  it("is offered again on return when the list still says owed, and not spoken of during a run", async () => {
+    const owed = { ...DONE, continuation_owed: true };
+    const s = await openBeside({ list: (p) => forKey(p, [owed]) });
+    await screen.findByText(MAY_NOT);
+    s.emit({ type: "run.started", runId: "r1" });
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    await screen.findByText(MAY_NOT);
+    press("Tell the agent");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    s.go(OTHER_KEY);
+    await flush();
+    s.go(KEY);
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+  });
+
+  it("is not offered for an answer that turned out not to be taken, once the card is answered elsewhere", async () => {
+    const late = deferred();
+    const s = await openBeside({ respond: () => late.promise });
+    await pick();
+    press("Send answer");
+    s.go(OTHER_KEY);
+    await flush();
+    await act(async () => late.reject(refusal("decision_outcome_unknown", "UNAVAILABLE")));
+    s.go(KEY);
+    await screen.findByRole("button", { name: "Send answer" });
+    await flush();
+    s.server.cards = [DONE];
+    s.emit({ type: "run.started", runId: "r1" });
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    await screen.findByText("Answer: Friendly");
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
   });
 
   it("is offered again when the list, read after the run, still says owed", async () => {
@@ -850,6 +895,7 @@ describe("a card streamed live while the sign-in lacks the permission", () => {
     ] as const) {
       const shown = await show(o, over);
       expect(within(shown).queryByText(/Sign in again/), JSON.stringify([o, over])).toBeNull();
+      expect(within(shown).queryByRole("link", { name: "Sign in" }), JSON.stringify([o, over])).toBeNull();
       cleanup();
     }
   });

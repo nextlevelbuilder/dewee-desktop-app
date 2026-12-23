@@ -272,7 +272,7 @@ export function useSetupActions(c: {
 
   const respond = useCallback(
     async (id: string, response: SetupResponse) => {
-      if (!live || !owner || signedOut() || busy.current.has(id) || handOversOf(owner)[id]?.state === "answering") return;
+      if (!live || !owner || signedOut() || busy.current.has(id)) return;
       const at = visit.current;
       const here = () => visit.current === at;
       busy.current.add(id);
@@ -313,7 +313,6 @@ export function useSetupActions(c: {
         if (!taken || !read) return await settleUnknown(id, at, offered);
         // A list read that began before the answer must not bring the open card back.
         await queryClient.cancelQueries({ queryKey, exact: true });
-        if (!here()) return;
         queryClient.setQueryData<ListedCard[]>(queryKey, (held) => held?.map((l) => (l.card.id === id ? taken : l)));
         say(id, undefined);
         void reread();

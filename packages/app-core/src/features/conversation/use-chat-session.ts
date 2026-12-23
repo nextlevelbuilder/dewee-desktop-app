@@ -753,9 +753,10 @@ export function useChatSession(target: ChatTarget | null) {
     const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
     if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
     if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
-    const { owner: from, verified, signOuts } = state;
-    const here = () => mounted.current && ownerNow.current === from && !signedOutSince(verified, signOuts);
-    if (handOvers && current && handOverNext(from, { free: !sending, here, send: sendHandOver })) return;
+    const from = state.owner;
+    const here = () => mounted.current && ownerNow.current === from;
+    // First, so that the messages after it wait (`dispatchSend`).
+    if (handOvers && current) handOverNext(from, { free: !sending, here, send: sendHandOver });
     for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(from, m.id, m.text, m.toAgentId, m.media);
   }, [
     state.owner,

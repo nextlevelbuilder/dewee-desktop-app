@@ -149,18 +149,17 @@ function afterRefusal(error: unknown, refused = 0): KeptHandOver {
 }
 
 /**
- * Hands the next waiting answer of `owner` over with `send`. True while one is on its way or waits
- * for its turn, so that messages waiting on this device go after it and never beside it.
+ * Hands the next waiting answer of `owner` over with `send`, one at a time. It counts as being
+ * handed over (`isHandingOver`) at once.
  * `free`: no message is being sent. `here`: this conversation is still the one on screen.
  */
 export function handOverNext(
   owner: string,
   { free, here, send }: { free: boolean; here: () => boolean; send: (id: string) => Promise<unknown> },
-): boolean {
-  if (isHandingOver(owner)) return true;
+): void {
+  if (!free || isHandingOver(owner)) return;
   const [id, waiting] = Object.entries(handOversOf(owner)).find(([, c]) => c.state === "queued") ?? [];
-  if (!id || !waiting) return false;
-  if (!free) return true;
+  if (!id || !waiting) return;
   const sending = keepHandOver(owner, id, { ...waiting, state: "sending" });
   void (async () => {
     // A sign-out being confirmed now may discard it: let that finish first.
@@ -174,5 +173,4 @@ export function handOverNext(
       settleHandOver(sending, afterRefusal(error, waiting.refused));
     }
   })();
-  return true;
 }
