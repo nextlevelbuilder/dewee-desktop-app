@@ -87,6 +87,8 @@ export interface ChatState {
    * history copy still opens its steps (`visibleMessages`). Memory only; a reset forgets them.
    */
   replyRuns?: ReplyRun[];
+  /** The history rows that took over an own message of this device, both by `copyKey`, oldest first. Memory only. */
+  taken?: { row: string; local: string }[];
   /** Setup cards streamed here, oldest first. History lists none; a verified owner's are kept across resets (`kept-cards.ts`). */
   cards?: PlacedCard[];
 }
@@ -114,6 +116,8 @@ export interface PlacedCard {
  */
 export interface ReplyRun {
   words: string;
+  /** The streamed reply (`copyKey`). */
+  local: string;
   runId?: string;
   files?: HistoryAttachment[];
   /** The agent rows with these words history held when the reply was streamed (`copyKey`). */
@@ -290,7 +294,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         return kept ? [kept] : [];
       });
       const read = settleCards({ ...state, history: action.messages, historyRead: true, local }, true);
-      return withReplyRuns(withSentFiles(read, retired), retired);
+      return withReplyRuns(withTaken(withSentFiles(read, retired), retired), retired);
     }
     case "pin":
       return state.older ? state : { ...state, older: { messages: [], before: action.floor, floor: action.floor } };
@@ -299,7 +303,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (!older || older.before === undefined || older.before !== action.from) return state;
       const seen = new Set(older.messages.map((m) => m.id));
       const added = action.messages.filter((m) => !seen.has(m.id));
-      return { ...state, older: { ...older, messages: [...added, ...older.messages], before: action.before } };
+      return { ...state, older: { ...older, messages: [...markTaken(added, state.taken), ...older.messages], before: action.before } };
     }
     case "dropOlder":
       return state.older ? { ...state, older: undefined } : state;
@@ -316,6 +320,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
             delivery: action.queued ? "queued" : "sending",
             toAgentId: action.toAgentId,
             ...(action.media?.length ? { media: action.media } : {}),
+            ...(state.historyRead ? { ownHeld: ownCopies(state.history, action.text).map(copyKey) } : {}),
             // Earlier identical messages still on their way (queued included) will land first;
             // one already counted in history is not counted twice.
             ownBefore:
@@ -342,16 +347,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         if (!kept) retired.push(m);
         return kept ? [kept] : [];
       });
-      return withSentFiles(settleCards({ ...state, local }), retired);
+      return withTaken(withSentFiles(settleCards({ ...state, local }), retired), retired);
     }
     case "serverIdle":
       return isRunActive(state.run) ? { ...state, run: null } : state;
-    case "remove":
+    case "remove": {
       // A check found the message in history: its files are listed there from now on.
-      return withSentFiles(
-        settleCards({ ...state, local: state.local.filter((m) => m.id !== action.id) }),
-        state.local.filter((m) => m.id === action.id),
-      );
+      const gone = state.local.filter((m) => m.id === action.id);
+      const left = settleCards({ ...state, local: state.local.filter((m) => m.id !== action.id) });
+      return withTaken(withSentFiles(left, gone), gone);
+    }
     case "event":
       return onEvent(state, action);
     case "stopRequested":
@@ -500,6 +505,41 @@ function withSentFiles(state: ChatState, retired: ChatMessage[]): ChatState {
   return added.length ? { ...state, sentFiles: [...(state.sentFiles ?? []), ...added] } : state;
 }
 
+/**
+ * The history row that is the copy of own message `m`, or undefined when that is a guess. Words
+ * alone never decide: it must be the only own row with them that is new since `m` was sent, and
+ * no other message of this device with the same words may be waiting for a copy.
+ */
+function copyOf(m: ChatMessage, history: ChatMessage[], waiting: ChatMessage[], taken: ChatState["taken"]): string | undefined {
+  if (!m.ownHeld || m.delivery === "queued" || m.delivery === "failed") return undefined;
+  const words = sameWords(m.text);
+  if (waiting.some((x) => x.id !== m.id && x.author.kind !== "agent" && sameWords(x.text) === words)) return undefined;
+  const known = new Set([...m.ownHeld, ...(taken ?? []).map((x) => x.row)]);
+  const fresh = ownCopies(history, m.text).filter((h) => !known.has(copyKey(h)));
+  const only = fresh.length === 1 ? fresh[0] : undefined;
+  return only?.author.kind === "me" ? copyKey(only) : undefined;
+}
+
+/** `rows`, those that took over a message of this device naming it. Rows already right stay the same objects. */
+function markTaken(rows: ChatMessage[], taken: ChatState["taken"]): ChatMessage[] {
+  if (!taken?.length) return rows;
+  const by = new Map(taken.map((x) => [x.row, x.local]));
+  return rows.map((h) => {
+    const tookOver = by.get(copyKey(h));
+    return tookOver === undefined || tookOver === h.tookOver ? h : { ...h, tookOver };
+  });
+}
+
+/** `state` with the history rows that took over `retired` own messages naming them, now and after later reads. */
+function withTaken(state: ChatState, retired: ChatMessage[]): ChatState {
+  const added = retired.flatMap((m) => {
+    const row = m.author.kind === "agent" ? undefined : copyOf(m, state.history, [...state.local, ...retired], state.taken);
+    return row === undefined ? [] : [{ row, local: copyKey(m) }];
+  });
+  const taken = added.length ? [...(state.taken ?? []), ...added] : state.taken;
+  return taken ? { ...state, taken, history: markTaken(state.history, taken) } : state;
+}
+
 /** The files each of `messages` sent from this device, by its words. */
 function filesOf(messages: ChatMessage[]): SentFiles[] {
   return messages.flatMap((m) =>
@@ -521,7 +561,15 @@ function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
     // Files go to a copy even when history was not read before the reply (a new conversation):
     // counted from nothing, any earlier reply with the same words makes the copies outnumber the
     // replies, and then no copy gets them.
-    return [{ words: sameWords(m.text), held: m.heldCopies ?? [], ...(runId ? { runId } : {}), ...(files?.length ? { files } : {}) }];
+    return [
+      {
+        words: sameWords(m.text),
+        local: copyKey(m),
+        held: m.heldCopies ?? [],
+        ...(runId ? { runId } : {}),
+        ...(files?.length ? { files } : {}),
+      },
+    ];
   });
   return added.length ? { ...state, replyRuns: [...(state.replyRuns ?? []), ...added] } : state;
 }
@@ -530,7 +578,7 @@ function withReplyRuns(state: ChatState, retired: ChatMessage[]): ChatState {
  * A history row as one stored message: its id (its position in the conversation's log) and its
  * stored time, so a row at the same position after the log started over is not taken for it.
  */
-function copyKey(m: ChatMessage): string {
+export function copyKey(m: ChatMessage): string {
   return `${m.id}@${m.at ?? ""}`;
 }
 
@@ -582,7 +630,7 @@ function withRunIds(history: ChatMessage[], runs: ReplyRun[] | undefined): ChatM
       if (fresh.length < same.length && same.some((r) => r !== run && !r.held.includes(key))) continue;
       // A copy whose history row lists the files itself keeps that list.
       const files = run.files?.length && !deliveredPaths(h).length ? { attachments: [...(h.attachments ?? []), ...run.files] } : {};
-      out[i] = { ...h, ...(run.runId ? { runId: run.runId } : {}), ...files };
+      out[i] = { ...h, tookOver: run.local, ...(run.runId ? { runId: run.runId } : {}), ...files };
       claimed.add(i);
       break;
     }
@@ -624,7 +672,12 @@ function messageRows(state: ChatState): ChatMessage[] {
   // image's preview never blinks out while the send settles.
   const landed = filesOf(state.local.filter((m) => m.landed));
   const sent = landed.length ? [...(state.sentFiles ?? []), ...landed] : state.sentFiles;
-  const history = withRunIds(withFileNames(state.history, sent), state.replyRuns);
+  // So it does for whatever else the person did to it; if the send is refused, that goes back with it.
+  const hidden = state.local.flatMap((m) => {
+    const row = m.landed ? copyOf(m, state.history, state.local, state.taken) : undefined;
+    return row === undefined ? [] : [{ row, local: copyKey(m) }];
+  });
+  const history = withRunIds(withFileNames(markTaken(state.history, hidden), sent), state.replyRuns);
   const recent = shown.length ? [...history, ...shown] : history;
   if (!state.older?.messages.length) return recent;
   // A message the newest read also returned is shown once, where that read puts it.

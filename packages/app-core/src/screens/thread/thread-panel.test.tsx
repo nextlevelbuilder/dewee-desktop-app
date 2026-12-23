@@ -29,3 +29,16 @@ it("closes on Escape, but not on the one that cancels a word in an input method"
   fireEvent.keyDown(box, { key: "Escape" });
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it("uses the Escape it closes on, and leaves one that something else has used", () => {
+  const onClose = vi.fn();
+  const thread = { id: "t-1", title: "Orders", replies: [] };
+  renderScreen(<ThreadPanel thread={thread} names={[]} onClose={onClose} onAlsoSend={() => {}} />, { handlers: {} });
+  const used = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  used.preventDefault();
+  document.body.dispatchEvent(used);
+  expect(onClose).not.toHaveBeenCalled();
+  // `fireEvent` answers false once the key was used.
+  expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(false);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

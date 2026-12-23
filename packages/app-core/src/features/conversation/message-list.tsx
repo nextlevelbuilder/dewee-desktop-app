@@ -7,6 +7,7 @@ import { useFindInLog } from "./find-in-conversation";
 import { MarkdownText, spokenText } from "./markdown-text";
 import { type MessageHandlers, MessageItem } from "./message-item";
 import { convMessages } from "./messages";
+import { useMessageSelection } from "./select-messages";
 import { setupCardMessages } from "./setup-card-messages";
 import type { ChatMessage } from "./types";
 import { type LogRow, useMessageWindow } from "./use-message-window";
@@ -290,6 +291,15 @@ export function MessageList({
   // History rows may come without an author name: show the same person or agent the rest of
   // the conversation names, so an avatar never falls back to "?".
   const meName = useMemo(() => messages.find((x) => x.author.kind === "me" && x.author.name)?.author.name, [messages]);
+  const fallbackName = (m: ChatMessage) => (m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined);
+  const select = useMessageSelection({
+    messages,
+    nameOf: (m) =>
+      m.author.name || fallbackName(m) || t(m.author.kind === "me" ? "you" : m.author.kind === "agent" ? "agentFallback" : "unknownMember"),
+    list,
+    scroller,
+    lastInView: () => reading().rows.at(-1)?.key,
+  });
   /** The first message as of the last render, to say how many arrived above it. */
   const firstShown = useRef<string>(undefined);
   /** Focus is in the earlier-messages control, so it moves to the log when the control goes away. */
@@ -389,10 +399,12 @@ export function MessageList({
           names={names}
           compact={compact}
           handlers={handlers}
-          fallbackName={m.author.kind === "agent" ? agentName : m.author.kind === "me" ? meName : undefined}
+          fallbackName={fallbackName(m)}
           position={position}
           total={total}
           found={find.current === key}
+          picked={select.picked(m)}
+          onPick={select.pick}
         />
       ),
     );
@@ -400,53 +412,59 @@ export function MessageList({
   if (mounted) skip(next, rows.length);
 
   return (
-    <div className="cv-list-wrap">
-      {find.bar}
-      <section
-        ref={scroller}
-        className="cv-list"
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable log must be keyboard-scrollable
-        tabIndex={0}
-        aria-label={label}
-        onScroll={() => {
-          if (scrolled()) noteAway(false);
-        }}
-      >
-        {older && (
-          <OlderControl
-            older={older}
-            onFocusChange={(focused) => {
-              olderFocused.current = focused;
-            }}
-          />
-        )}
-        {messages.length === 0 && !run && empty}
-        <ol
-          ref={list}
-          className="col"
-          style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? "var(--space-message-tight)" : "var(--space-message)" }}
+    <>
+      <div className="cv-list-wrap">
+        {find.bar}
+        <section
+          ref={scroller}
+          className="cv-list"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable log must be keyboard-scrollable
+          tabIndex={0}
+          aria-label={label}
+          onScroll={() => {
+            if (scrolled()) noteAway(false);
+          }}
+          onKeyDown={select.onKeyDown}
         >
-          {body}
-          {run && active && (
-            <StreamingItem
-              run={run}
-              agentName={run.agentName || agentName}
-              names={names}
-              compact={compact}
-              position={mounted ? rows.length + 1 : undefined}
+          {older && (
+            <OlderControl
+              older={older}
+              onFocusChange={(focused) => {
+                olderFocused.current = focused;
+              }}
             />
           )}
-          {run && !active && <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />}
-        </ol>
-      </section>
-      {(unseen || away) && (
-        <button type="button" className="btn btn-sm lift cv-jump" onClick={jump}>
-          {t("jumpLatest")} ↓
-        </button>
-      )}
-      <div className="sr" aria-live="polite" aria-atomic="true">
-        {announce}
+          {messages.length === 0 && !run && empty}
+          <ol
+            ref={list}
+            className="col"
+            style={{ listStyle: "none", margin: 0, padding: 0, gap: compact ? "var(--space-message-tight)" : "var(--space-message)" }}
+          >
+            {body}
+            {run && active && (
+              <StreamingItem
+                run={run}
+                agentName={run.agentName || agentName}
+                names={names}
+                compact={compact}
+                position={mounted ? rows.length + 1 : undefined}
+              />
+            )}
+            {run && !active && (
+              <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />
+            )}
+          </ol>
+        </section>
+        {(unseen || away) && (
+          <button type="button" className="btn btn-sm lift cv-jump" onClick={jump}>
+            {t("jumpLatest")} ↓
+          </button>
+        )}
+        <div className="sr" aria-live="polite" aria-atomic="true">
+          {announce}
+        </div>
       </div>
-    </div>
+      {select.bar}
+    </>
   );
 }

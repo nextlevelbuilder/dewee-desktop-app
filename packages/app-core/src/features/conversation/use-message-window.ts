@@ -283,6 +283,8 @@ export function useMessageWindow({
     const keyOf = (target: EventTarget | null) => rowOf(target as Node | null)?.dataset.row;
     const onUse = (e: Event) => {
       const key = keyOf(e.target);
+      // A message's selection box keeps its state outside the row (select-messages.tsx).
+      if ((e.target as Element).closest?.("[data-pick]")) return;
       if (key !== undefined && (e.target as Element).closest?.(CONTROLS)) setUsed((s) => (s.has(key) ? s : new Set(s).add(key)));
     };
     const onFocusIn = (e: FocusEvent) => setFocused(keyOf(e.target));

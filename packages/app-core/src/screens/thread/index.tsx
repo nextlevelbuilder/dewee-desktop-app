@@ -9,6 +9,7 @@ import { AuthorAvatar } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
 import { useNewConversationLink } from "../../features/conversation/new-conversation-link";
 import { useConversationSamples } from "../../features/conversation/samples";
+import { SelectButton } from "../../features/conversation/select-messages";
 import type { ChatMessage } from "../../features/conversation/types";
 import { COMPACT_QUERY, SamplesNotice, useMediaQuery } from "../../features/conversation/ui-helpers";
 import { useChatSession } from "../../features/conversation/use-chat-session";
@@ -184,6 +185,7 @@ export default function ThreadScreen() {
         <div className="small muted">{status}</div>
       </div>
       <FindButton compact />
+      <SelectButton compact />
       <DemoBadge label={ts("demo")} title={ts("demoTitle")} />
     </div>
   );
