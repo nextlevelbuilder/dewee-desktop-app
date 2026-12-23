@@ -363,11 +363,13 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
     }
 
     /// How long until the grant the host shows may change by time alone; `None` with no
-    /// live grant.
+    /// grant held.
     pub fn until_grant_check(&self) -> Option<Duration> {
-        self.broker
-            .until_grant_expiry()
-            .map(|wait| wait.min(GRANT_POLL))
+        self.broker.holds_grants().then(|| {
+            self.broker
+                .until_grant_expiry()
+                .map_or(GRANT_POLL, |wait| wait.min(GRANT_POLL))
+        })
     }
 
     /// Tells the host when the active grant is no longer the one it was last told: one

@@ -1481,6 +1481,77 @@ fn a_grant_that_expires_is_reported_without_waiting_for_anything_else() {
     broker.finish();
 }
 
+/// How soon a message must come to have come from its own timer, not the grant poll's.
+const PROMPTLY: Duration = Duration::from_secs(3);
+
+#[test]
+fn while_offline_time_alone_still_changes_the_shown_grant() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    // The relay is not retried during the test, so nothing but the grants wakes the broker.
+    let backoff = Duration::from_secs(600);
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        backoff,
+        backoff,
+        Clock::new(move || now() + offset.load(Ordering::SeqCst)),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    let control = grant_lasting(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+        120_000,
+    );
+    let control_ends = now() + 120_000;
+    let observe = grant(
+        &mut broker,
+        &mut peer,
+        2,
+        "observe",
+        json!(["displays.list"]),
+        GENERATION,
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["active_grant"]["live_grants"] == 2
+    });
+    drop(peer);
+    let offline = broker.expect(&mut None, is_state("offline"));
+    assert_eq!(offline["active_grant"]["grant_id"], json!(control));
+
+    // Half a second before it ends, the broker looks at the time once and waits.
+    ahead.store(control_ends - 500 - now(), Ordering::SeqCst);
+    broker.public_key();
+    let asked = Instant::now();
+    broker.expect(&mut None, |l| {
+        l["type"] == "state" && l["active_grant"]["grant_id"] == json!(observe)
+    });
+    assert!(asked.elapsed() < PROMPTLY, "{:?}", asked.elapsed());
+
+    // The clock jumps, as over a sleep, during a wait of minutes.
+    ahead.store(1_000_000, Ordering::SeqCst);
+    broker.expect(&mut None, |l| {
+        l["type"] == "state" && l.get("active_grant").is_none()
+    });
+    // It is corrected: what may run again shows again, though nothing was live before.
+    ahead.store(0, Ordering::SeqCst);
+    let back = broker.expect(&mut None, |l| {
+        l["type"] == "state" && l.get("active_grant").is_some()
+    });
+    assert_eq!(back["active_grant"]["grant_id"], json!(control));
+    assert_eq!(back["relay"], "offline");
+    broker.finish();
+}
+
 #[test]
 fn a_refused_approval_names_its_request_however_many_are_waiting() {
     // The broker's clock runs ahead of the system's by `ahead` ms.

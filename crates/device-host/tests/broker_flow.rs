@@ -7,7 +7,7 @@ use dewee_device_broker::{
 };
 use dewee_device_host::broker::{
     Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
-    CONSENT_REQUEST_TTL_MS,
+    CONSENT_REQUEST_TTL_MS, MAX_HELD_GRANTS,
 };
 use dewee_device_host::ipc::{Answer, ConsentAnswer};
 use dewee_device_protocol::{
@@ -33,6 +33,8 @@ struct Env {
     switch: StopSwitch,
     next_command: u32,
     next_grant: u32,
+    /// The policy epoch the Gateway issues grants under.
+    epoch: u64,
     _dir: tempfile::TempDir,
 }
 
@@ -92,6 +94,7 @@ impl Env {
             switch,
             next_command: 0,
             next_grant: 0,
+            epoch: 3,
             _dir: dir,
         }
     }
@@ -192,7 +195,7 @@ impl Env {
             actions: create.actions.iter().cloned().collect(),
             issued_at_ms: now,
             expires_at_ms: now + create.ttl_seconds * 1000,
-            policy_epoch: 3,
+            policy_epoch: self.epoch,
             lease_generation: self.generation(),
         };
         self.broker.accept_grant(grant, &create.consent_id).unwrap();
@@ -760,5 +763,71 @@ fn the_consent_prompt_says_what_the_provider_can_tell_about_the_person() {
             .consent_request(&Env::request_bytes("req-1", "dev-1"))
             .unwrap();
         assert_eq!(prompt.takeover, takeover);
+    }
+}
+
+#[test]
+fn a_control_grant_hidden_by_a_clock_jump_is_shown_again_once_the_clock_is_corrected() {
+    let mut env = Env::new(ON);
+    let control = env.desktop_grant(BILLING, "control", 600);
+    // The clock jumps past its expiry, and another agent gets a grant meanwhile.
+    env.now.fetch_add(700_000, Ordering::SeqCst);
+    let observe = env.desktop_grant(NOTES, "observe", 1200);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!((shown.grant_id.as_str(), shown.live_grants), (&*observe, 1));
+
+    env.now.fetch_sub(700_000, Ordering::SeqCst);
+    // The store checks only the current time, so the first agent can type again.
+    let bytes = env.command_bytes(&control, "keyboard.type", json!({"text": "hi"}));
+    assert_eq!(failure(&env.run_bytes(&bytes)), None);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.grant_id.as_str(), control);
+    assert_eq!(shown.agent_name.as_deref(), Some(BILLING.1));
+    assert_eq!((shown.live_grants, shown.live_agents), (2, 2));
+}
+
+#[test]
+fn an_expired_grant_let_go_to_keep_the_list_short_can_never_run_again() {
+    let mut env = Env::new(ON);
+    let first = env.desktop_grant(BILLING, "control", 600);
+    let start = env.now.load(Ordering::SeqCst);
+    for _ in 0..MAX_HELD_GRANTS {
+        env.now.fetch_add(700_000, Ordering::SeqCst);
+        env.desktop_grant(NOTES, "observe", 600);
+    }
+    env.now.store(start, Ordering::SeqCst);
+    let bytes = env.command_bytes(&first, "keyboard.type", json!({"text": "hi"}));
+    assert_eq!(
+        failure(&env.run_bytes(&bytes)).as_deref(),
+        Some("grant_revoked")
+    );
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.agent_id.as_str(), NOTES.0);
+    assert_eq!(shown.live_grants, MAX_HELD_GRANTS);
+}
+
+#[test]
+fn a_grant_from_an_earlier_policy_epoch_stays_hidden_after_the_socket_drops() {
+    let moved = || {
+        let mut moved = connection();
+        moved.policy.epoch = 4;
+        Some(moved)
+    };
+    let mut env = Env::new(ON);
+    env.desktop_grant(BILLING, "control", 600);
+    env.broker.set_connection(moved());
+    env.broker.set_connection(None);
+    assert_eq!(env.broker.active_grant(), None);
+
+    // Another agent's grant under the new policy is the one shown, connected or not.
+    env.broker.set_connection(moved());
+    env.epoch = 4;
+    let observe = env.desktop_grant(NOTES, "observe", 600);
+    for connection in [moved(), None] {
+        env.broker.set_connection(connection);
+        let shown = env.broker.active_grant().unwrap();
+        assert_eq!(shown.grant_id.as_str(), observe);
+        assert_eq!(shown.agent_name.as_deref(), Some(NOTES.1));
+        assert_eq!((shown.live_grants, shown.live_agents), (1, 1));
     }
 }

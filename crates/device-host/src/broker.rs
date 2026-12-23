@@ -131,6 +131,10 @@ fn strength(grant: &Grant) -> (u8, bool, bool, u64) {
     (kind, control, whole_desktop, grant.expires_at_ms)
 }
 
+/// The most grants kept to show, unless more are live. The expired ones past it are revoked
+/// in the store as well, longest expired first.
+pub const MAX_HELD_GRANTS: usize = 64;
+
 /// How many answered control commands are remembered, so one sent again is answered with
 /// its first outcome instead of acting twice. Observe commands are not remembered: they
 /// have no effect, so one sent again runs again, and no capture is kept in memory.
@@ -320,6 +324,8 @@ pub struct Broker<P: DesktopProvider> {
     switch: StopSwitch,
     device_id: Option<DeviceId>,
     connection: Option<Connection>,
+    /// The policy epoch of the last connection, kept while there is none.
+    policy_epoch: Option<u64>,
     /// While any is pending, no input action runs: an agent must never answer the consent
     /// prompt itself by clicking or typing into it.
     pending: VecDeque<PendingConsent>,
@@ -427,6 +433,7 @@ impl<P: DesktopProvider> Broker<P> {
             switch,
             device_id: None,
             connection: None,
+            policy_epoch: None,
             pending: VecDeque::new(),
             approvals: VecDeque::new(),
             given: VecDeque::new(),
@@ -473,6 +480,9 @@ impl<P: DesktopProvider> Broker<P> {
 
     /// Sets or clears the verified connection. Clearing it refuses every later command.
     pub fn set_connection(&mut self, connection: Option<Connection>) {
+        if let Some(c) = &connection {
+            self.policy_epoch = Some(c.policy.epoch);
+        }
         self.connection = connection;
     }
 
@@ -540,13 +550,18 @@ impl<P: DesktopProvider> Broker<P> {
     }
 
     /// The grants that can still authorize a command: not expired, and issued under the
-    /// connection's policy epoch while there is a connection.
+    /// policy epoch last known, connected or not.
     fn live_grants(&self) -> impl Iterator<Item = &HeldGrant> {
         let now = self.clock.now_ms();
-        let epoch = self.connection.as_ref().map(|c| c.policy.epoch);
         self.grants.iter().filter(move |g| {
-            g.grant.expires_at_ms > now && epoch.map_or(true, |e| g.grant.policy_epoch == e)
+            g.grant.expires_at_ms > now && Some(g.grant.policy_epoch) == self.policy_epoch
         })
+    }
+
+    /// Whether any grant is held, expired ones included: a clock set back makes those live
+    /// again.
+    pub fn holds_grants(&self) -> bool {
+        !self.grants.is_empty()
     }
 
     /// The strongest live grant (see [`strength`]), with its own agent, scope and expiry,
@@ -1033,9 +1048,28 @@ impl<P: DesktopProvider> Broker<P> {
             grant,
             agent_name: approved.or(held),
         });
-        let now = self.clock.now_ms();
-        self.grants.retain(|g| g.grant.expires_at_ms > now);
+        self.let_go_of_expired_grants();
         Ok(())
+    }
+
+    /// Keeps at most [`MAX_HELD_GRANTS`] when any have expired. The store checks only the
+    /// current time, so an expired grant runs again if the clock is set back: one that is no
+    /// longer shown is revoked there first.
+    fn let_go_of_expired_grants(&mut self) {
+        let now = self.clock.now_ms();
+        while self.grants.len() > MAX_HELD_GRANTS {
+            let Some(id) = self
+                .grants
+                .iter()
+                .map(|g| &g.grant)
+                .filter(|g| g.expires_at_ms <= now)
+                .min_by_key(|g| g.expires_at_ms)
+                .map(|g| g.grant_id.clone())
+            else {
+                return;
+            };
+            self.revoke_grant(&id);
+        }
     }
 
     /// The current lease generation of `resource`. A device stop advances it for every
