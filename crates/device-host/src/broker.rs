@@ -210,10 +210,14 @@ impl StopSwitch {
 
     /// One such line was handled. A line that did not come through the reader was not counted.
     fn indicator_gone_handled(&self) {
-        let _ = self
-            .0
-            .indicator_gone
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let waiting = &self.0.indicator_gone;
+        let mut n = waiting.load(Ordering::SeqCst);
+        while n > 0 {
+            match waiting.compare_exchange_weak(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
     }
 
     fn device_lane(&self) -> Arc<StopLane> {
