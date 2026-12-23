@@ -36,6 +36,7 @@ export type StatusArea =
   | "approvals"
   | "usage"
   | "devices"
+  | "devboxes"
   | "knowledge"
   | "audit"
   | "connectors"
@@ -150,6 +151,8 @@ const READ_METHODS = new Set<ClientMethod>([
   "quota.usage",
   "browser.device.list",
   "devices.grants.list",
+  "devboxes.list",
+  "devboxes.tasks",
   "run.timeline.get",
   "knowledge.documents.list",
   "knowledge.documents.get",
@@ -198,6 +201,7 @@ const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["quota.", "usage"],
   ["browser.device.", "devices"],
   ["devices.", "devices"],
+  ["devboxes.", "devboxes"],
   ["knowledge.", "knowledge"],
   ["activity.", "audit"],
   ["connectors.", "connectors"],

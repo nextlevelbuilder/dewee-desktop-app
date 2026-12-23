@@ -517,6 +517,12 @@ describe("desktop session", () => {
       (relay, signal) => relay.setupActions({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal }),
     ],
     ["device grant list", "client_device_grants", (relay, signal) => relay.deviceGrants("ws_acme", { signal })],
+    ["DevBox list", "client_devboxes", (relay, signal) => relay.devboxes("ws_acme", { signal })],
+    [
+      "DevBox task list",
+      "client_devbox_tasks",
+      (relay, signal) => relay.devboxTasks("ws_acme", "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b", { signal }),
+    ],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -1517,6 +1523,18 @@ describe("desktop chat over the relay", () => {
       await expect(transport.request("interaction.get", { caseId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
       expect(host.calls.length).toBe(before);
     });
+  });
+
+  it("reads the DevBoxes and one box's tasks, and refuses a malformed id before the host is asked", async () => {
+    const devboxes = { devboxes: [{ id: DOC, name: "build", state: "sleeping", preset: "small" }], truncated: false };
+    const host = fakeHost({ auth_session: ready(), client_devboxes: () => devboxes, client_devbox_tasks: () => ({ tasks: [] }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("devboxes.list", {})).toEqual(devboxes);
+    expect(await transport.request("devboxes.tasks", { devboxId: DOC })).toEqual({ tasks: [] });
+    const before = host.calls.length;
+    for (const devboxId of [undefined, "build", `${DOC}/tasks`])
+      await expect(transport.request("devboxes.tasks", { devboxId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
   });
 
   it("reads devices and their grants, and revokes each as one keyed host side effect with no request id", async () => {

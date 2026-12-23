@@ -429,6 +429,27 @@ describe("sign-in", () => {
   });
 
   it.each([
+    ["served", { workspace_search: true, devbox: true }, "", " devices search devbox"],
+    [
+      "served, with a page that proved its controls",
+      { workspace_search: true, devbox: true },
+      "?controls=1",
+      " devices search workspace_controls devbox",
+    ],
+    ["served by a server without workspace search", { devbox: true }, "", " devbox"],
+    ["switched off", { workspace_search: true, devbox: false }, "", " devices search"],
+    ["not a boolean", { workspace_search: true, devbox: "true" }, "", " devices search"],
+    ["not named", { workspace_search: true }, "", " devices search"],
+  ])("asks for the devbox scope only from a server whose check says exactly true: %s", async (_label, supports, query, added) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports }));
+    const res = await handle(req(`/bff/auth/login${query}`), h.deps);
+    expect(res.status).toBe(302);
+    const scope = new URL(res.headers.get("location")!).searchParams.get("scope");
+    expect(scope).toBe(`workspaces chat work usage knowledge activity connectors${added}`);
+  });
+
+  it.each([
     ["the page says so and the check knows workspace search", "?controls=1", true, true],
     ["the page says so but the check does not know workspace search", "?controls=1", false, false],
     ["the page says something else", "?controls=yes", true, false],
@@ -445,6 +466,13 @@ describe("sign-in", () => {
   it.each([
     ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions"],
     ["the check says so, without workspace search", { setup_actions: true }, " actions"],
+    [
+      "the check says so, with DevBoxes too",
+      { workspace_search: true, devbox: true, setup_actions: true },
+      " devices search devbox actions",
+    ],
+    ["the check says so for both, without workspace search", { devbox: true, setup_actions: true }, " devbox actions"],
+    ["the check says they are off, with DevBoxes on", { devbox: true, setup_actions: false }, " devbox"],
     ["the check says they are off", { workspace_search: true, setup_actions: false }, " devices search"],
     ["the check says something else", { workspace_search: true, setup_actions: "true" }, " devices search"],
     ["an older server", { workspace_search: true }, " devices search"],
@@ -3192,6 +3220,51 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect((await handle(decide(c, "approvals", "{}"), h.deps)).status).toBe(405);
     const forged = decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" }), { [CSRF_HEADER]: "wrong" });
     expect((await handle(forged, h.deps)).status).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("DevBox relay (the boxes this person may read and their recent tasks)", () => {
+  const W = "/api/client/v1/workspaces/ws_1/devboxes";
+  const ID = "00000000-0000-4000-8000-0000000000b1";
+  const send = (c: { session: string; csrf: string }, path: string, method = "GET") =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method,
+      ...(method === "GET"
+        ? {}
+        : { headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT }, body: "{}" }),
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it.each([
+    ["devboxes", W],
+    [`devboxes/${ID}/tasks`, `${W}/${ID}/tasks`],
+  ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ ok: true }));
+    const c = await signIn(h);
+    const res = await handle(send(c, path), h.deps);
+    expect([res.status, await res.json()]).toEqual([200, { ok: true }]);
+    expect(h.upstream.calls.at(-1)?.path).toBe(upstream);
+  });
+
+  it.each([
+    ["devboxes?limit=5", "GET", 400],
+    [`devboxes/${ID}/tasks?limit=5`, "GET", 400],
+    ["devboxes/build/tasks", "GET", 400],
+    [`devboxes/%20${ID}/tasks`, "GET", 400],
+    ["devboxes/..%2Fx/tasks", "GET", 400],
+    [`devboxes/${ID}`, "GET", 404],
+    [`devboxes/${ID}/terminal`, "GET", 404],
+    [`devboxes/${ID}/tasks/1`, "GET", 404],
+    ["devboxes", "POST", 405],
+    [`devboxes/${ID}/tasks`, "POST", 405],
+    [`devboxes/${ID}/wake`, "POST", 404],
+  ])("refuses %s (%s) with %i before the upstream is asked", async (path, method, expected) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(send(c, path, method), h.deps)).status).toBe(expected);
     expect(h.upstream.calls.length).toBe(before);
   });
 });

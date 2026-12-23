@@ -1620,6 +1620,21 @@ describe("transport", () => {
     expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });
 
+  it("reads the DevBoxes and one box's tasks, and refuses a malformed id before a request", async () => {
+    const devboxes = { devboxes: [{ id: DOC, name: "build", state: "sleeping", preset: "small" }], truncated: false };
+    const { bff, parts } = await boot({
+      [`GET ${WS}/devboxes`]: () => Response.json(devboxes),
+      [`GET ${WS}/devboxes/${DOC}/tasks`]: () => Response.json({ tasks: [] }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("devboxes.list", {})).toEqual(devboxes);
+    expect(await t.request("devboxes.tasks", { devboxId: DOC })).toEqual({ tasks: [] });
+    const asked = bff.calls.length;
+    for (const devboxId of [undefined, "build", `${DOC}/tasks`])
+      await expect(t.request("devboxes.tasks", { devboxId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls).toHaveLength(asked);
+  });
+
   it("reads devices and their grants, and revokes each as one keyed POST that is never sent again", async () => {
     const devices = { devices: [{ kind: "browser", id: DOC, name: "Chrome", state: "online" }] };
     const { parts, bff } = await boot({

@@ -27,6 +27,7 @@ import {
   chatTurnOf,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
+  devboxIdOf,
   deviceGrantRevokeOf,
   deviceRevokeOf,
   dispositionFileName,
@@ -504,6 +505,13 @@ export class BffTransport implements Transport {
         const { grantId, idempotencyKey } = deviceGrantRevokeOf(raw);
         const path = `${await this.workspacePath()}/devices/grants/${grantId}/revoke`;
         return (await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      // The DevBoxes this person may read and one box's recent tasks. Neither read wakes a box.
+      case "devboxes.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes`, undefined, signal)) as T;
+      case "devboxes.tasks": {
+        const id = devboxIdOf(raw);
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes/${id}/tasks`, undefined, signal)) as T;
       }
       // The setup cards of one conversation, and answering one: a side effect, so no signal. The
       // screen reads the list again after anything but a clear answer; nothing is sent again here.

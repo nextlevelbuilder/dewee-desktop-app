@@ -36,7 +36,10 @@ use super::managed::{ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
-use super::search::{server_knows_search_scope, workspace_search_body, WorkspaceSearchRequest};
+use super::search::{
+    server_knows_devbox_scope, server_knows_search_scope, workspace_search_body,
+    WorkspaceSearchRequest,
+};
 use super::secret::{random_token, Pkce, Secret};
 use super::setup_actions::server_knows_actions_scope;
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
@@ -1070,13 +1073,18 @@ impl SessionManager {
         // search read "sign in again" until a later sign-in on a server that knows them.
         let meta = self.host.api.meta(&issuer).await.ok().flatten();
         let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
-        // `actions` (setup cards) is asked for only when the check says the server has them.
         let mut scope = match (knows_search, workspace_controls) {
             (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,
             (true, false) => SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH,
             (false, _) => SIGN_IN_SCOPE,
         }
         .to_string();
+        // `devbox` has its own word in the check. An earlier sign-in without it reads "sign in
+        // again".
+        if meta.as_ref().is_some_and(server_knows_devbox_scope) {
+            scope.push_str(" devbox");
+        }
+        // `actions` (setup cards) is asked for only when the check says the server has them.
         if meta.as_ref().is_some_and(server_knows_actions_scope) {
             scope.push_str(" actions");
         }
@@ -2458,6 +2466,31 @@ impl SessionManager {
             }
         })
         .await
+    }
+
+    /// The DevBoxes this person may read (`GET …/devboxes`). No query.
+    pub async fn devboxes(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "devboxes")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The recent tasks of one DevBox (`GET …/devboxes/{uuid}/tasks`). No query; an id that is not
+    /// a UUID is refused before a request.
+    pub async fn devbox_tasks(
+        &self,
+        workspace_id: &str,
+        devbox_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(devbox_id) {
+            return Err(ClientError::invalid("invalid DevBox id"));
+        }
+        let path = workspace_path(workspace_id, &format!("devboxes/{devbox_id}/tasks"))?;
+        self.get_read(path, Vec::new(), id).await
     }
 
     /// The signed-in person's own devices (`GET …/devices`). No query.

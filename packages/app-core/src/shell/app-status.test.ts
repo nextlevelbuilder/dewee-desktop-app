@@ -101,7 +101,14 @@ describe("method classification", () => {
     // A read: it goes out while the workspace is being confirmed, and its wait is bounded.
     expect(isReadMethod("knowledge.documents.search")).toBe(true);
     expect(isReadMethod("search.query")).toBe(true);
-    for (const m of ["activity.list", "connectors.list", "installed.list", "setup.actions.list"] as const)
+    for (const m of [
+      "activity.list",
+      "connectors.list",
+      "installed.list",
+      "devboxes.list",
+      "devboxes.tasks",
+      "setup.actions.list",
+    ] as const)
       expect(isReadMethod(m), m).toBe(true);
     for (const m of [
       "chat.send",
@@ -126,6 +133,7 @@ describe("method classification", () => {
     expect(areaForMethod("devices.grants.list")).toBe("devices");
     expect(areaForMethod("devices.grants.revoke")).toBe("devices");
     expect(areaForMethod("devices.revoke")).toBe("devices");
+    expect(areaForMethod("devboxes.tasks")).toBe("devboxes");
     expect(areaForMethod("knowledge.documents.get")).toBe("knowledge");
     expect(areaForMethod("activity.list")).toBe("audit");
     expect(areaForMethod("connectors.list")).toBe("connectors");

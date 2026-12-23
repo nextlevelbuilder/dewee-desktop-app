@@ -178,7 +178,18 @@ mod tests {
         ] {
             assert_eq!(response_of(&ok), Some(ok.clone()));
         }
+        let ids = |count: usize| (0..count).map(|i| format!("o{i}")).collect::<Vec<_>>();
+        assert!(response_of(&json!({ "selected": ids(OPTIONS_MAX) })).is_some());
+        assert!(response_of(&json!({ "files": ids(FILES_MAX) })).is_some());
+        assert!(response_of(&json!({ "files": ["x".repeat(FILE_REF_MAX)] })).is_some());
+        // Within every other bound, but more than the server reads.
+        let wide = |i: usize| format!("{i}{}", "\u{1ea1}".repeat(FILE_REF_MAX - 1));
+        let large = (0..FILES_MAX).map(wide).collect::<Vec<_>>();
         for bad in [
+            json!({ "selected": ids(OPTIONS_MAX + 1) }),
+            json!({ "files": ids(FILES_MAX + 1) }),
+            json!({ "files": ["x".repeat(FILE_REF_MAX + 1)] }),
+            json!({ "files": large }),
             json!(null),
             json!([]),
             json!({ "secret": "x" }),

@@ -16,6 +16,7 @@ import {
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
+import { isDevboxId } from "@dewee/core/devbox-routes";
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
@@ -577,6 +578,9 @@ export async function resolveOperation(request: Request, path: string, search: U
   // The devices group: the person's own devices and the grants on them.
   const devices = await deviceOperation(request, parts, base, search);
   if (devices) return devices;
+  // The DevBox reads: the boxes this person may read and one box's recent tasks.
+  const devboxes = devboxOperation(method, parts, base, search);
+  if (devboxes) return devboxes;
   // The setup action cards of one conversation, and answering one of them.
   const actions = await setupActionOperation(request, parts, base, search);
   if (actions) return actions;
@@ -812,6 +816,23 @@ async function deviceOperation(
     idempotencyKey: key,
     stream: false,
   };
+}
+
+/**
+ * The two DevBox reads (`@dewee/core/devbox-routes`), or undefined when `parts` names neither. Both
+ * are GET only and take no query. The id is decoded once, checked as a UUID (never trimmed) and
+ * encoded again as one upstream path segment.
+ */
+function devboxOperation(method: string, parts: string[], base: string, search: URLSearchParams): RelayOperation | Response | undefined {
+  if (parts[2] !== "devboxes") return undefined;
+  const [raw, child, ...more] = parts.slice(3);
+  if (raw !== undefined && (child !== "tasks" || more.length)) return undefined;
+  if (method !== "GET") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  if (raw === undefined) return { name: "devboxes", method: "GET", upstreamPath: `${base}/devboxes`, stream: false };
+  const id = segment(raw, isDevboxId);
+  if (id === null) return badRequest();
+  return { name: "devbox.tasks", method: "GET", upstreamPath: `${base}/devboxes/${encodeURIComponent(id)}/tasks`, stream: false };
 }
 
 /**

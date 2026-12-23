@@ -1259,6 +1259,85 @@ connection: close
     }
 
     #[tokio::test]
+    async fn a_refused_setup_answer_keeps_its_code_and_only_a_console_link_that_is_text() {
+        for (answer, code, kept) in [
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"console_required\",\"details\":{\"console_url\":\"https://console.example/a\"}}}"[..],
+                "console_required",
+                Some("console_url"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"console_required\",\"details\":{\"console_url\":{\"href\":\"https://console.example/a\"}}}}"[..],
+                "console_required",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"console_required\"}}"[..],
+                "console_required",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"response_conflict\",\"details\":{\"console_url\":\"https://console.example/a\"}}}"[..],
+                "response_conflict",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"action_in_progress\"}}"[..],
+                "action_in_progress",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"action_closed\",\"details\":{\"task\":\"text\"}}}"[..],
+                "action_closed",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"interaction_conflict\"},\"case\":\"text\"}"[..],
+                "interaction_conflict",
+                None,
+            ),
+        ] {
+            let mapped = crate::auth::session::map_api_error(&error_of(answer).await, true);
+            // The server refused it, so it is not an unknown outcome.
+            assert_eq!(mapped.code, "FAILED_PRECONDITION", "{code}");
+            let details = mapped.details.unwrap();
+            assert_eq!(details["relay_code"], serde_json::json!(code));
+            for field in ["console_url", "task", "case"] {
+                let is = details.get(field).is_some();
+                assert_eq!(is, kept == Some(field), "{code}: {field}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_pinned_origin_whose_clients_could_not_be_built_is_refused_without_connecting() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let issuer = Issuer::local_for_tests(listener.local_addr().unwrap().port());

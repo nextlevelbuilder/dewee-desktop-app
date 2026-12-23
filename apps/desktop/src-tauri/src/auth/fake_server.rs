@@ -407,6 +407,7 @@ impl FakeServer {
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").is_some_and(|scope| {
                 let scope = scope.strip_suffix(" actions").unwrap_or(scope);
+                let scope = scope.strip_suffix(" devbox").unwrap_or(scope);
                 scope == "workspaces chat computer work usage knowledge activity connectors"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls"
@@ -809,6 +810,19 @@ impl FakeServer {
                     ticket["ws_url"] = json!(url);
                 }
                 respond(stream, 200, &ticket).await
+            }
+            // The DevBox reads. Neither takes a query.
+            ("GET", Some("devboxes")) if query.is_empty() => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                let devbox = json!({ "id": FAKE_DEVBOX, "name": "build", "state": "sleeping", "preset": "small" });
+                let list = json!({ "devboxes": [devbox], "truncated": false });
+                respond(stream, 200, &list).await
+            }
+            ("GET", Some(t))
+                if query.is_empty() && t.starts_with("devboxes/") && t.ends_with("/tasks") =>
+            {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                respond(stream, 200, &json!({ "tasks": [] })).await
             }
             // The setup cards of one conversation, and an answer to one, which this server always
             // sends to the console.
@@ -1315,6 +1329,9 @@ impl FakeServer {
         let _ = stream.shutdown().await;
     }
 }
+
+/// The one DevBox the fake server holds.
+pub const FAKE_DEVBOX: &str = "00000000-0000-4000-8000-0000000000b1";
 
 /// The device id the fake server enrols every installation as.
 pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";

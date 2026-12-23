@@ -200,6 +200,7 @@ const AREA_KEY: Record<StatusArea, ShellKey> = {
   approvals: "areaApprovals",
   usage: "areaUsage",
   devices: "areaDevices",
+  devboxes: "areaDevboxes",
   knowledge: "areaKnowledge",
   audit: "areaAudit",
   connectors: "areaConnectors",

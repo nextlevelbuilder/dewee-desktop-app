@@ -27,6 +27,20 @@ describe("setup action routes", () => {
       expect(serverKnowsActionsScope(meta), JSON.stringify(meta)).toBe(false);
   });
 
+  it("is on its own server entry, whatever the DevBoxes' entry says", () => {
+    const read = (devbox?: string, actions?: string) => {
+      const entry = (name: string, state?: string) => (state ? { [name]: { state } } : {});
+      const features = { chat: { state: "on" }, ...entry("devbox", devbox), ...entry("actions", actions) };
+      const map = parseCapabilityRead({ contract_version: "2026-12-15", features }) ?? {};
+      return (["workbench", "setup-actions"] as const).map((id) => resolveFeature(id, map).availability);
+    };
+    expect(read("on", "on")).toEqual(["live", "live"]);
+    expect(read("on")).toEqual(["live", "gated"]);
+    expect(read(undefined, "on")).toEqual(["gated", "live"]);
+    expect(read("on", "scope_required")).toEqual(["live", "gated"]);
+    expect(read("scope_required", "on")).toEqual(["gated", "live"]);
+  });
+
   it("is live only while the server reports the group on, and never from the demo map", () => {
     expect(DEMO_CAPABILITIES["setup-actions"]).toBe("dark");
     const group = (state?: string) =>

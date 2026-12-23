@@ -80,7 +80,7 @@ export const ROUTES: ScreenRoute[] = [
   s("compact", "/compact", () => import("./screens/compact"), { feature: "chat" }),
   s("control-modes", "/devices/modes", () => import("./screens/control-modes"), { feature: "computer-use" }),
   s("devices", "/devices", () => import("./screens/devices"), { feature: "devices" }),
-  s("diff-review", "/review/:runId?", () => import("./screens/diff-review"), { feature: "workbench" }),
+  s("diff-review", "/review/:runId?", () => import("./screens/diff-review"), { feature: "workbench-session" }),
   s("settings", "/settings", () => import("./screens/settings")),
   // Design reference pages exist only in development and beta builds. The condition is
   // inline so stable builds drop these imports: no chunk is emitted or precached.
@@ -93,7 +93,7 @@ export const ROUTES: ScreenRoute[] = [
     : []),
   s("usage", "/usage", () => import("./screens/usage"), { feature: "usage" }),
   s("workbench", "/workbench", () => import("./screens/workbench"), { feature: "workbench" }),
-  s("workbench-chat", "/workbench/chat", () => import("./screens/workbench-chat"), { feature: "workbench" }),
+  s("workbench-chat", "/workbench/chat", () => import("./screens/workbench-chat"), { feature: "workbench-session" }),
   s("login", "/login", () => import("./screens/login"), { bare: true }),
   s("onboarding", "/onboarding", () => import("./screens/onboarding"), { bare: true, feature: "onboarding" }),
 ];
