@@ -553,7 +553,9 @@ impl<P: DesktopProvider> Broker<P> {
     /// Resumes after a takeover pause or a stop. A stopped device lane never runs again,
     /// so after a stop the store is closed and opened afresh on the same journal, with no
     /// grants and a new consent window: work continues only under new consent. If the
-    /// store cannot be opened again, the broker stays stopped.
+    /// store cannot be opened again, the broker stays stopped. What the person did with the
+    /// mouse or keyboard before the agent's next input pauses nothing: see
+    /// [`ControlSession::hand_over`].
     pub fn resume(&mut self) -> Result<(), JournalError> {
         self.sync_stop();
         match self.store.device_lane().state() {
@@ -575,6 +577,7 @@ impl<P: DesktopProvider> Broker<P> {
             }
             LaneState::Running => {}
         }
+        self.session.hand_over();
         self.switch.0.interrupt.resume();
         Ok(())
     }
@@ -843,6 +846,13 @@ impl<P: DesktopProvider> Broker<P> {
             consent_id: consent.as_str().to_owned(),
         };
         create.check().map_err(ConsentAnswerError::Invalid)?;
+        // Allowing input is the person's word on what they did until now. Allowing an agent
+        // to look, or into a folder, says nothing about another agent's input.
+        if create.mode.access == Access::Control
+            && !is_folder_resource(create.resource.as_str(), false)
+        {
+            self.session.hand_over();
+        }
         // The store holds at most this many unused consents, so the oldest entry beyond it
         // belongs to one that can no longer open a grant.
         if self.approved.len() >= MAX_CONSENTS {
@@ -894,18 +904,15 @@ impl<P: DesktopProvider> Broker<P> {
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
     }
 
-    /// Whether `cmd` is input under a grant whose prompt said the person can take over at
-    /// any time, while the provider can no longer tell reliably that they do.
-    fn takeover_promise_broken(&self, cmd: &CommandEnvelope) -> bool {
-        let promised = self.live_grants().any(|g| {
+    /// Whether the prompt of the command's grant said that the person using the mouse or
+    /// keyboard pauses the agent. A grant whose prompt is not known counts as if it did.
+    fn takeover_promised(&self, cmd: &CommandEnvelope) -> bool {
+        !self.grants.iter().any(|g| {
             g.grant.grant_id == cmd.grant_id
                 && g.shown
                     .as_ref()
-                    .is_some_and(|s| s.takeover == TakeoverSupport::Reliable)
-        });
-        promised
-            && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
-            && self.session.provider().info().takeover != TakeoverSupport::Reliable
+                    .is_some_and(|s| s.takeover != TakeoverSupport::Reliable)
+        })
     }
 
     /// The Gateway asks the person to approve one command before it sends it: the prompt
@@ -1278,16 +1285,6 @@ impl<P: DesktopProvider> Broker<P> {
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
                 Err(RunError::Refused(FailureCode::ApprovalMismatch))
             }
-            // The person may be using the computer unseen, so it pauses as if they were. A
-            // new grant's prompt then says what the provider can tell.
-            (Some(_), Some(_))
-                if self.store.device_lane().state() == LaneState::Running
-                    && self.takeover_promise_broken(parsed.command()) =>
-            {
-                self.store.device_lane().pause();
-                self.session.halt();
-                Err(RunError::Refused(FailureCode::TakenOver))
-            }
             (Some(connection), Some(device_id)) => 'run: {
                 let ctx = self.context(&connection, &device_id);
                 // An approval counts only when this device's own prompt gave it. An action
@@ -1299,6 +1296,7 @@ impl<P: DesktopProvider> Broker<P> {
                 let approval = local.as_ref().or(inputs.approval);
                 let approved_here = is_high_risk(parsed.action.as_str());
                 let within_session_grant = inputs.within_session_grant && !approved_here;
+                let takeover_promised = self.takeover_promised(parsed.command());
                 let connection = &connection;
                 // A folder is open only while one of its commands runs, so nothing holds
                 // it open between commands; the run checks the grant and the folder.
@@ -1312,6 +1310,7 @@ impl<P: DesktopProvider> Broker<P> {
                     approval,
                     gateway_risk: inputs.gateway_risk,
                     within_session_grant,
+                    takeover_promised,
                 });
                 if let (Some(id), Some(folders)) = (opened, self.session.folders_mut()) {
                     folders.close(&id);

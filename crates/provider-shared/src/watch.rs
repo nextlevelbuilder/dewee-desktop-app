@@ -1,6 +1,6 @@
-//! The part of takeover detection that needs no macOS call: when the person last used the
+//! The part of takeover detection that needs no OS call: when the person last used the
 //! mouse or keyboard, what a watch that was turned off means, and starting a watch that
-//! ended again. The `mac` module feeds it from an event tap; tests feed it on every OS.
+//! ended again. macOS feeds the log from an event tap; the keeper also serves X11.
 
 use dewee_desktop_control::TakeoverSupport;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -10,7 +10,7 @@ use std::time::Instant;
 /// What one watch has seen. Time counts from its start, so whatever happened before it
 /// watched, or while it was off, counts as the person's input: it may have been.
 #[derive(Debug)]
-pub(crate) struct InputLog {
+pub struct InputLog {
     /// The user data of the events this backend posts.
     own_tag: i64,
     origin: Instant,
@@ -83,7 +83,7 @@ impl InputLog {
 }
 
 /// A running watch for the person's input.
-pub(crate) trait InputWatch {
+pub trait InputWatch {
     /// True while it sees input.
     fn running(&self) -> bool;
     /// See [`InputLog::seconds_since_human_input`].
@@ -94,9 +94,15 @@ type Start<W> = Box<dyn Fn() -> Option<W> + Send + Sync>;
 
 /// Keeps a watch running: each question to it first starts a new one when the last ended or
 /// never started.
-pub(crate) struct Keeper<W> {
+pub struct Keeper<W> {
     watch: Mutex<Option<W>>,
     start: Start<W>,
+}
+
+impl<W> std::fmt::Debug for Keeper<W> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Keeper").finish_non_exhaustive()
+    }
 }
 
 impl<W: InputWatch> Keeper<W> {

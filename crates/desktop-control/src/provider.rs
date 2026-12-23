@@ -506,8 +506,9 @@ pub trait DesktopProvider {
     fn release_all(&mut self);
 
     /// Milliseconds since the person last used the mouse or keyboard, not counting the
-    /// provider's own input; `None` when the provider cannot tell (see
-    /// [`ProviderInfo::takeover`]).
+    /// provider's own input. Time in which it could not see their input counts as input.
+    /// `None` whenever it cannot tell now (see [`ProviderInfo::takeover`]): it is asked
+    /// immediately before input is sent, and input under a promised takeover is then refused.
     fn ms_since_human_input(&mut self) -> Option<u64>;
 
     /// What `target` (`screen`, `display:<id>` or `window:<id>`) is on the desktop right

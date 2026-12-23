@@ -26,9 +26,6 @@
 mod backend;
 mod keys;
 mod provider;
-// Used by the `mac` module, and tested on every OS.
-#[cfg(any(target_os = "macos", test))]
-mod watch;
 
 #[cfg(target_os = "macos")]
 pub mod mac;

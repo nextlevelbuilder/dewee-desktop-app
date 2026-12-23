@@ -247,8 +247,8 @@ pub fn words(
             };
             if paused {
                 let why = pick(
-                    "Paused because you used the mouse or keyboard.",
-                    "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím.",
+                    "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that.",
+                    "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím, hoặc vì Dewee không kiểm tra được việc đó.",
                 );
                 format!("{why} {keys}")
             } else {
@@ -545,7 +545,9 @@ mod tests {
             KEYS,
         );
         assert!(paused.line.contains("can use this computer until"));
-        assert!(paused.note.starts_with("Paused because"));
+        assert!(paused
+            .note
+            .starts_with("Paused because you used the mouse or keyboard, or because"));
         assert!(paused.note.contains(KEYS) && paused.can_stop);
     }
 }

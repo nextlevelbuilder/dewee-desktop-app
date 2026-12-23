@@ -17,12 +17,12 @@ pub use hotkey::{HotkeyError, StopHotkey, STOP_HOTKEY};
 
 use crate::backend::{Backend, CaptureRequest, InputEvent, KeyboardFocus, StackedWindow};
 use crate::provider::{app_id, is_unbundled, pick_window};
-use crate::watch::Keeper;
 use block2::RcBlock;
 use dewee_desktop_control::{
     AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
     WindowId, WindowInfo,
 };
+use dewee_provider_shared::Keeper;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{

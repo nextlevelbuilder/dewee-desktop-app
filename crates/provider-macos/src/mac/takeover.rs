@@ -11,8 +11,11 @@
 //! (`kCGEventTapDisabledByTimeout`) or because the person asked for it
 //! (`kCGEventTapDisabledByUserInput`), and tells the callback. `CGEventTapEnable` turns it
 //! on again in both cases. Without it no event arrives, although the thread still runs.
+//!
+//! When the person takes Accessibility back, the tap may still say it is on although no
+//! event arrives, so the watch asks for the permission too, and ends without it.
 
-use crate::watch::{InputLog, InputWatch};
+use dewee_provider_shared::{InputLog, InputWatch};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_foundation::{
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFMachPort, CFRetained, CFRunLoop,
@@ -65,11 +68,16 @@ struct State {
     port: AtomicPtr<CFMachPort>,
 }
 
+/// Whether the person lets this process use Accessibility now.
+fn trusted() -> bool {
+    // SAFETY: a query with no arguments and no precondition; it never prompts.
+    unsafe { AXIsProcessTrusted() }
+}
+
 /// Turns a tap the system turned off on again, and returns whether it is on. Never without
 /// Accessibility, which the person may have taken back.
 fn turn_on(port: &CFMachPort) -> bool {
-    // SAFETY: a query with no arguments and no precondition; it never prompts.
-    if !unsafe { AXIsProcessTrusted() } {
+    if !trusted() {
         return false;
     }
     CGEvent::tap_enable(port, true);
@@ -139,8 +147,7 @@ impl Watch {
     /// Accessibility is not granted or the event tap could not be created. Never prompts
     /// for a permission.
     pub fn start(own_tag: i64) -> Option<Self> {
-        // SAFETY: a query with no arguments and no precondition; it never prompts.
-        if !unsafe { AXIsProcessTrusted() } {
+        if !trusted() {
             return None;
         }
         let state = Arc::new(State {
@@ -207,6 +214,9 @@ impl Watch {
                     {
                         break;
                     }
+                    if !trusted() {
+                        break;
+                    }
                     // In case the tap was turned off and the callback was not told.
                     if !CGEvent::tap_is_enabled(&port) {
                         thread_state.log.turned_off(|| turn_on(&port));
@@ -238,7 +248,8 @@ impl Watch {
 
 impl InputWatch for Watch {
     /// True while the tap is on and its thread is alive. A tap turned off without a word to
-    /// the callback is found within one run loop slice (0.25 s).
+    /// the callback, and Accessibility taken back, are found once a run loop slice ends
+    /// (0.25 s).
     fn running(&self) -> bool {
         self.state.log.is_watching() && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
