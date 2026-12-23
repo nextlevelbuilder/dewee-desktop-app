@@ -8,6 +8,7 @@
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
+import { isDevboxId } from "./devbox-routes";
 import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
@@ -1148,6 +1149,13 @@ export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
   if (typeof connectorId !== "string" || !CONNECTOR_ID.test(connectorId)) throw invalidRead("A connector is required.");
   if (typeof idempotencyKey !== "string" || !RECONNECT_KEY.test(idempotencyKey)) throw invalidRead("A reconnect key is required.");
   return { connectorId, idempotencyKey };
+}
+
+/** `devboxes.tasks` params (`{devboxId}`): the DevBox's id, checked before any request. */
+export function devboxIdOf(raw: unknown): string {
+  const id = isRec(raw) ? raw.devboxId : undefined;
+  if (!isDevboxId(id)) throw invalidRead("A DevBox is required.");
+  return id;
 }
 
 /** `idempotencyKey` and the one id a device revoke names (`device-routes.ts`), or a refusal before any request. */

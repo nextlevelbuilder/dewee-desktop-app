@@ -61,6 +61,8 @@
     "allow-client-device-revoke",
     "allow-client-device-grants",
     "allow-client-device-grant-revoke",
+    "allow-client-devboxes",
+    "allow-client-devbox-tasks",
     "allow-client-trace",
     "allow-client-cancel",
     "allow-client-abort",

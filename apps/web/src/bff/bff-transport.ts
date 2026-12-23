@@ -26,6 +26,7 @@ import {
   chatImageType,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
+  devboxIdOf,
   deviceGrantRevokeOf,
   deviceRevokeOf,
   dispositionFileName,
@@ -503,6 +504,13 @@ export class BffTransport implements Transport {
         const { grantId, idempotencyKey } = deviceGrantRevokeOf(raw);
         const path = `${await this.workspacePath()}/devices/grants/${grantId}/revoke`;
         return (await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      // The DevBoxes this person may read and one box's recent tasks. Neither read wakes a box.
+      case "devboxes.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes`, undefined, signal)) as T;
+      case "devboxes.tasks": {
+        const id = devboxIdOf(raw);
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes/${id}/tasks`, undefined, signal)) as T;
       }
       // Interaction cases: the pending questions and approvals an agent asked this person, one
       // read per kind shown (a takeover is answered in the console), and one decision.

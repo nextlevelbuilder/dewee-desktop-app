@@ -27,6 +27,11 @@ export const SCOPE_WITH_DEVICES_AND_SEARCH = `${SCOPE} devices search`;
  * server knows workspace search, which every server with this scope does.
  */
 export const SCOPE_WITH_WORKSPACE_CONTROLS = `${SCOPE_WITH_DEVICES_AND_SEARCH} workspace_controls`;
+/**
+ * The DevBox reads' scope, added to whichever scope is asked for, only on a server whose check says
+ * it knows it (`serverKnowsDevboxScope`).
+ */
+export const DEVBOX_SCOPE = "devbox";
 /** The login query flag (`1`) a page sends when the server it was signed in to takes `workspace_controls`. */
 export const WORKSPACE_CONTROLS_PARAM = "controls";
 export const CALLBACK_PATH = "/bff/auth/callback";

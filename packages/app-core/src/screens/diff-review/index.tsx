@@ -20,7 +20,7 @@ const loadSamples = () => (import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEM
 
 export default function DiffReviewScreen() {
   const t = useT(reviewMessages);
-  const dark = useAvailability("workbench") === "dark";
+  const dark = useAvailability("workbench-session") === "dark";
   const samples = useSampleState("diff-review", loadSamples);
   const r = samples.data?.DEMO_REVIEW;
 

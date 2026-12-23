@@ -189,6 +189,103 @@ describe("switchWorkspace", () => {
     expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: true });
   });
 
+  describe("a switch refused only after it timed out", () => {
+    const refusal = { switchFailed: { target: w2, reason: "refused" }, workspace: w1, workspaceUnconfirmed: false };
+    const refuse = async (answer: ReturnType<typeof deferred>, error: unknown = new WorkspaceSwitchRefused()) => {
+      answer.reject(error);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it("is told once the workspace is confirmed, whichever comes first, and only once", async () => {
+      const early = await timedOutSwitch();
+      await refuse(early.answer);
+      // Still being checked: nothing says yet which workspace is active.
+      expect(useSession.getState()).toMatchObject({ switchFailed: { reason: "timeout" }, workspaceUnconfirmed: true });
+      confirmActiveWorkspace(w1);
+      expect(useSession.getState()).toMatchObject(refusal);
+      useSession.setState({ switchFailed: null });
+      confirmActiveWorkspace(w1);
+      expect(useSession.getState().switchFailed).toBeNull();
+
+      const late = await timedOutSwitch();
+      confirmActiveWorkspace(w1);
+      expect(useSession.getState().switchFailed).toBeNull();
+      await refuse(late.answer);
+      expect(useSession.getState()).toMatchObject(refusal);
+      useSession.setState({ switchFailed: null });
+      confirmActiveWorkspace(w1);
+      expect(useSession.getState().switchFailed).toBeNull();
+    });
+
+    it("is not claimed for any other failure, whose outcome is unknown", async () => {
+      for (const confirmFirst of [true, false]) {
+        const { answer } = await timedOutSwitch();
+        if (confirmFirst) confirmActiveWorkspace(w1);
+        await refuse(answer, new Error("network"));
+        if (!confirmFirst) confirmActiveWorkspace(w1);
+        expect(useSession.getState()).toMatchObject({ workspace: w1, switchFailed: null });
+      }
+    });
+
+    it("is not told when another workspace turned out to be active", async () => {
+      const { answer } = await timedOutSwitch();
+      await refuse(answer);
+      confirmActiveWorkspace({ id: "w3", name: "Acme" });
+      confirmActiveWorkspace({ id: "w3", name: "Acme" });
+      expect(useSession.getState()).toMatchObject({ workspace: { id: "w3" }, switchFailed: null });
+    });
+
+    it.each([
+      ["signed out", () => signOut(() => {})],
+      ["signed in as another person", () => resetSessionState({ user: { id: "u2", name: "Lan" }, workspace: w1 })],
+      ["came to another workspace", () => useSession.getState().setSession(duy, { id: "w3", name: "Acme" })],
+      ["came to another workspace by the host's word", () => resetSessionState({ user: duy, workspace: { id: "w3", name: "Acme" } })],
+    ])("is not told after the person %s", async (_name, leave) => {
+      for (const leaveFirst of [true, false]) {
+        const { answer } = await timedOutSwitch();
+        if (leaveFirst) leave();
+        await refuse(answer);
+        if (!leaveFirst) leave();
+        const { workspace } = useSession.getState();
+        if (workspace) confirmActiveWorkspace(workspace);
+        expect(useSession.getState().switchFailed).toBeNull();
+      }
+    });
+
+    it("neither replaces nor removes what is said about a later choice that is over", async () => {
+      const w3 = { id: "w3", name: "Acme" };
+      // Refused in time: that notice stays when the earlier choice is refused too.
+      const first = await timedOutSwitch();
+      useSession.setState({ switcher: async () => Promise.reject(new WorkspaceSwitchRefused()) });
+      await switchWorkspace(w3, () => {});
+      await refuse(first.answer);
+      expect(useSession.getState().switchFailed).toEqual({ target: w3, reason: "refused" });
+      // Outcome unknown: the earlier refusal is not told in its place.
+      const again = await timedOutSwitch();
+      await refuse(again.answer);
+      useSession.setState({ switcher: async () => Promise.reject(new Error("network")) });
+      await switchWorkspace(w3, () => {});
+      confirmActiveWorkspace(w1);
+      expect(useSession.getState().switchFailed).toBeNull();
+    });
+
+    it("is told for the last choice only", async () => {
+      const first = await timedOutSwitch();
+      const w3 = { id: "w3", name: "Acme" };
+      const second = deferred();
+      useSession.setState({ switcher: () => second.promise });
+      const result = switchWorkspace(w3, () => {}, 1_000);
+      await refuse(first.answer);
+      expect(useSession.getState()).toMatchObject({ switchingTo: w3, switchFailed: null });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(result).resolves.toBe("failed");
+      confirmActiveWorkspace(w1);
+      expect(useSession.getState().switchFailed).toBeNull();
+      await refuse(second);
+      expect(useSession.getState()).toMatchObject({ workspace: w1, switchFailed: { target: w3, reason: "refused" } });
+    });
+  });
+
   it("ignores a late answer that arrives after sign-out", async () => {
     const { answer } = await timedOutSwitch();
     signOut(() => {});

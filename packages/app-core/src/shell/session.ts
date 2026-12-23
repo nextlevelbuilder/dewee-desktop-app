@@ -131,6 +131,21 @@ let generation = 0;
 const overdue = new Set<{ readonly id: string }>();
 
 /**
+ * The person's last choice, while it is a switch that timed out and they have not been told how it
+ * ended. `refused` once the server definitely refused it. Forgotten with the next choice, and when
+ * the person or the workspace changes.
+ */
+let lastTimedOut: { readonly target: SessionWorkspace; refused: boolean } | null = null;
+
+/** The refusal of the last timed-out choice, for the one time it is shown; null when none is known. */
+function takeLateRefusal(): SessionState["switchFailed"] {
+  if (!lastTimedOut?.refused) return null;
+  const { target } = lastTimedOut;
+  lastTimedOut = null;
+  return { target, reason: "refused" };
+}
+
+/**
  * Current signed-in identity as reported by the server. Display only: it grants
  * nothing, and is cleared on sign-out or workspace switch before new data loads.
  */
@@ -146,7 +161,10 @@ export const useSession = create<SessionState>((set, get) => ({
       return;
     }
     const changed = s.user?.id !== user?.id || s.workspace?.id !== workspace?.id;
-    if (changed) generation++;
+    if (changed) {
+      generation++;
+      lastTimedOut = null;
+    }
     set({
       user,
       workspace,
@@ -204,6 +222,7 @@ export function resetSessionState(
   generation++;
   const workspace = nextUser ? (next?.workspace ?? null) : null;
   if (principalChanged || !nextUser) overdue.clear();
+  lastTimedOut = null;
   // Not when the person is waiting for this very workspace again.
   const late = workspace && s.switchingTo?.id !== workspace.id && [...overdue].some((w) => w.id === workspace.id);
   useSession.setState({
@@ -231,9 +250,11 @@ export function confirmActiveWorkspace(active: SessionWorkspace, clearScopedData
   const s = useSession.getState();
   generation++;
   if (s.workspace?.id === active.id) {
-    useSession.setState({ ...switchState, workspace: active });
+    // A timed-out switch refused meanwhile: only now is it known that the person is still here.
+    useSession.setState({ ...switchState, workspace: active, switchFailed: takeLateRefusal() });
     return;
   }
+  lastTimedOut = null;
   useSession.setState({ ...switchState, workspace: active, inboxCount: 0 });
   clearScopedData();
   clearDock();
@@ -269,8 +290,9 @@ const isWorkspace = (a: Answer): a is SessionWorkspace => typeof a === "object" 
  * - a definite refusal says the user is still in the current workspace;
  * - any other outcome (error, different answer, no answer within `timeoutMs`) marks the
  *   active workspace unconfirmed until the session layer confirms it. A late answer naming
- *   the target is applied with a notice.
- * A result that arrives after sign-out, an account change or a confirmation is discarded.
+ *   the target is applied with a notice, and a late refusal is told once the active workspace
+ *   is confirmed.
+ * Any other result that arrives after sign-out, an account change or a confirmation is discarded.
  * While unconfirmed, choosing the current workspace again re-runs the switch to settle it.
  */
 export async function switchWorkspace(
@@ -283,6 +305,7 @@ export async function switchWorkspace(
   const switcher = before.switcher;
   if (!switcher) return "failed";
   const mine = ++generation;
+  lastTimedOut = null;
   const { apps, activeId, installed } = useDock.getState();
   useSession.setState({ switchingTo: target, switchFailed: null, lateSwitch: null, inboxCount: 0 });
   clearScopedData();
@@ -312,6 +335,8 @@ export async function switchWorkspace(
     workspaceUnconfirmed: reason !== "refused",
   });
   if (reason === "timeout") {
+    const choice = { target, refused: false };
+    lastTimedOut = choice;
     const waited = { id: target.id };
     overdue.add(waited);
     const answered = () => overdue.delete(waited);
@@ -322,7 +347,12 @@ export async function switchWorkspace(
         confirmActiveWorkspace(late, clearScopedData);
         useSession.setState({ lateSwitch: late });
       },
-      () => {},
+      (error: unknown) => {
+        // Any other error leaves the outcome unknown, and so nothing to tell.
+        if (lastTimedOut !== choice || !(error instanceof WorkspaceSwitchRefused)) return;
+        choice.refused = true;
+        if (!useSession.getState().workspaceUnconfirmed) useSession.setState({ switchFailed: takeLateRefusal() });
+      },
     );
   }
   return "failed";

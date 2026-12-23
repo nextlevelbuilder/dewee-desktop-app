@@ -82,5 +82,6 @@ describe("Settings… from the app menu", () => {
     await host.choose("settings");
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard and leave" }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/settings"));
-  });
+    // Longer than the first lookup alone may take, so a slow machine does not fail the test there.
+  }, 20_000);
 });

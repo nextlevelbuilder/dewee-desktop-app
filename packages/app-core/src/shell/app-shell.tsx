@@ -301,6 +301,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const screen = useCurrentScreen();
   const dock = showsDock(screen);
+  const workbench = useAvailability("workbench");
   useDockPersistence();
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
@@ -330,7 +331,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     // Scoped override: the Workbench board draws the whole shell dark. Tokens resolve from
     // this attribute inside the shell only; <html> and the saved preference stay untouched.
-    <div className="shell" data-theme={shellThemeFor(screen)}>
+    <div className="shell" data-theme={shellThemeFor(screen, workbench)}>
       <Topbar onOpenPalette={() => setPaletteOpen(true)} onShowShortcuts={showShortcuts} onInstall={install} />
       <div className="body">
         <Rail />
