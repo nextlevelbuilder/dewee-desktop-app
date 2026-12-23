@@ -125,6 +125,12 @@ const signedOutState = {
 let generation = 0;
 
 /**
+ * Targets of switches that timed out and have no answer yet. A host may announce the new workspace
+ * as a session change before the switch itself answers; the person is told about that one too.
+ */
+const overdue = new Set<{ readonly id: string }>();
+
+/**
  * Current signed-in identity as reported by the server. Display only: it grants
  * nothing, and is cleared on sign-out or workspace switch before new data loads.
  */
@@ -177,7 +183,7 @@ function clearRegistered(): void {
  * - stops device control when the principal ends or changes, and hides that session's
  *   details (see `stopForSessionEnd`);
  * - invalidates any switch in flight and clears the switch banners and the
- *   unconfirmed-workspace marker;
+ *   unconfirmed-workspace marker, but says so when `next` is where a timed-out switch led;
  * - shows `next` (or nobody), clears the inbox count, then the dock with its installed
  *   catalog (session first, so saved pins are never overwritten);
  * - resets workspace-scoped status (rate limit, degraded areas).
@@ -197,8 +203,12 @@ export function resetSessionState(
   if (s.user && principalChanged) stopForSessionEnd();
   generation++;
   const workspace = nextUser ? (next?.workspace ?? null) : null;
+  if (principalChanged || !nextUser) overdue.clear();
+  // Not when the person is waiting for this very workspace again.
+  const late = workspace && s.switchingTo?.id !== workspace.id && [...overdue].some((w) => w.id === workspace.id);
   useSession.setState({
     ...switchState,
+    lateSwitch: late ? workspace : null,
     user: nextUser,
     workspace,
     inboxCount: 0,
@@ -302,6 +312,10 @@ export async function switchWorkspace(
     workspaceUnconfirmed: reason !== "refused",
   });
   if (reason === "timeout") {
+    const waited = { id: target.id };
+    overdue.add(waited);
+    const answered = () => overdue.delete(waited);
+    call.then(answered, answered);
     call.then(
       (late) => {
         if (mine !== generation || late.id !== target.id) return;

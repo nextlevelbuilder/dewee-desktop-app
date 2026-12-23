@@ -20,4 +20,5 @@ export * from "./sources";
 export * from "./transport";
 export * from "./work-relay";
 export * from "./work-routes";
+export * from "./workspace-list";
 export * from "./workspace-search";

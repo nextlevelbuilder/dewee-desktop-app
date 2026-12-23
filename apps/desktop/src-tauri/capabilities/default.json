@@ -20,6 +20,7 @@
     "allow-auth-accounts",
     "allow-auth-switch",
     "allow-auth-sign-out",
+    "allow-auth-open-workspace",
     "allow-client-workspaces",
     "allow-client-agents",
     "allow-client-capabilities",
