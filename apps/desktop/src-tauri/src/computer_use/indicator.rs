@@ -14,6 +14,8 @@ use super::consent::{quoted_agent, Locale};
 use super::wire::ActiveGrant;
 
 /// Whether the person can see the indicator, as far as the system tells.
+// Only the windows of macOS and Linux report it.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
     Yes,
@@ -23,6 +25,8 @@ pub enum Seen {
 }
 
 /// What the indicator's window tells the supervisor.
+// Only the windows of macOS and Linux report it.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The person pressed Stop.
