@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useId, useLayoutEffect, useRef, useState }
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
+import { AGENT_SLOT, AgentLine } from "./agent-name";
 import { useLaneStopShortcut } from "./controls";
 import { type ComputerUseGrant, type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
 import { computerUseMessages } from "./messages";
@@ -100,9 +101,6 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
   );
 }
 
-/** Holds the agent's place in a translated line, where its name then goes as an element. */
-const AGENT_SLOT = "\u0000";
-
 /**
  * What the agent holding the strongest access can do, and until when, then how many
  * permissions are live when it is not the only one. Only this agent is named, and only with
@@ -125,19 +123,10 @@ function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): ReactNode {
     scope: t(grant.resource.startsWith("app:") ? "barScopeApp" : "barScopeComputer"),
     time: formatDateTime(new Date(grant.expiresAtMs), locale),
   });
-  const [before, after] = line.split(AGENT_SLOT);
   const more = grant.liveAgents > 1 ? "barMoreAgents" : "barMoreGrants";
   return (
     <>
-      {before}
-      {grant.agentName ? (
-        <>
-          “<bdi dir="auto">{grant.agentName}</bdi>”
-        </>
-      ) : (
-        t("barAnAgent")
-      )}
-      {after}
+      <AgentLine line={line} name={grant.agentName} />
       {grant.liveGrants > 1 && ` ${t(more, { count: grant.liveGrants, agents: grant.liveAgents })}`}
     </>
   );

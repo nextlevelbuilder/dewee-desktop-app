@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { VISIBLE } from "./agent-name";
 
 /**
  * What the desktop host shows of Computer Use (`apps/desktop/src-tauri/src/computer_use`).
@@ -169,12 +170,6 @@ const GRANT_FAILED: ReadonlySet<string> = new Set<ComputerUseGrantFailed>(["not-
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
-
-/**
- * A character that shows as something: not a space, a control or format character, one drawn as
- * nothing (such as U+3164) or the blank braille cell.
- */
-const VISIBLE = /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
 
 /** A count that includes the grant shown, so never below one. */
 const countOf = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 1 ? v : 1);
