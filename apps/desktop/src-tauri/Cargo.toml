@@ -71,22 +71,27 @@ zbus = "5"
 # Linux: the Computer Use consent prompt is a GTK dialog the host can close
 # (src/computer_use/native_prompt.rs). The version the runtime already uses.
 gtk = "0.19"
+# Linux: tells whether another window is over the access indicator, override-redirect ones
+# included, which only the display server lists (src/computer_use/native_indicator.rs). The
+# version of `gdkx11` the runtime already uses, and of `x11rb` the device broker uses.
+gdkx11 = "0.19"
+x11rb = { version = "0.13", default-features = false }
 
 # macOS: the sign-in address goes to the system's URL handler (NSWorkspace) directly,
 # not through a helper process's arguments. Same versions and features the opener
 # plugin already uses.
 # It also answers `applicationShouldTerminate:` (src/end_session.rs), with the objc2 runtime
-# tao already uses.
+# tao already uses, and shows the access indicator (src/computer_use/native_indicator.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 # Marks a file an agent supplied with `com.apple.quarantine` (auth/files.rs), so Gatekeeper
 # checks it. The version the Linux build already uses.
 libc = "0.2"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSApplication", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSURL", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSApplication", "NSResponder", "NSAccessibilityProtocols", "NSButton", "NSButtonCell", "NSActionCell", "NSCell", "NSColor", "NSControl", "NSFont", "NSGraphics", "NSPanel", "NSScreen", "NSText", "NSTextField", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSURL", "NSString", "objc2-core-foundation"] }
 # The Computer Use consent prompt is a system alert (CFUserNotification) the host can close
 # (src/computer_use/native_prompt.rs). The version the objc2 crates above already use.
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFUserNotification", "CFDate", "CFDictionary", "CFString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFUserNotification", "CFDate", "CFDictionary", "CFString"] }
 
 # Windows: answers `WM_QUERYENDSESSION` before logging off or shutting down
 # (src/end_session.rs). Same version the runtime already uses.
@@ -109,6 +114,8 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws
 # (src/end_session.rs).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", features = ["p2p"] }
+# Changes the display's monitors under the access indicator's test.
+x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 
 # AppKit menus can only be built on the main thread, where a test without the standard
 # harness runs its own `main`.

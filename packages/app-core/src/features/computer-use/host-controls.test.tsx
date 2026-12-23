@@ -461,6 +461,23 @@ describe("the stop bar", () => {
     expect(screen.getByRole("alert").textContent).toBe("Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại.");
     expect(screen.getByRole("button", { name: "Đóng" })).toBeTruthy();
   });
+
+  it("says when the window that shows who has access is not on screen, or may be covered", () => {
+    const said = (locale: Locale, change: Partial<ComputerUseView>) => {
+      const host = new TestHost({ ...RUNNING, ...change });
+      const { unmount } = mount(<ComputerUseBar host={host} />, { host, locale });
+      const text = screen.getByRole("status").textContent ?? "";
+      unmount();
+      return text;
+    };
+    expect(said("en", { indicator: "not-shown" })).toContain("so the agent can’t do anything");
+    expect(said("vi", { indicator: "not-shown" })).toContain("nên agent chưa thể thao tác");
+    expect(said("en", { indicator: "may-be-covered" })).toContain("can be hidden behind other windows on this system");
+    expect(said("vi", { indicator: "may-be-covered" })).toContain("có thể bị cửa sổ khác che");
+    expect(said("en", {})).not.toContain("small window");
+    // Nothing can run, so there is no access to miss.
+    expect(said("en", { indicator: "not-shown", stopped: true })).not.toContain("small window");
+  });
 });
 
 describe("reading the host's view", () => {
@@ -512,6 +529,15 @@ describe("reading the host's view", () => {
       parseComputerUseView({ optIn: true, status: "running", activeGrant: { ...grant, ...extra } })?.activeGrant;
     expect(read({ agentName: "Bot", liveGrants: 3, liveAgents: 2 })).toEqual({ ...grant, agentName: "Bot", liveGrants: 3, liveAgents: 2 });
     expect(read({ agentName: " ", liveGrants: 0, liveAgents: "2" })).toEqual({ ...grant, liveGrants: 1, liveAgents: 1 });
+  });
+
+  it("keeps only the indicator notices it knows", () => {
+    const raw = { ...COMPUTER_USE_OFF, ...RUNNING };
+    expect(parseComputerUseView({ ...raw, indicator: "not-shown" })?.indicator).toBe("not-shown");
+    expect(parseComputerUseView({ ...raw, indicator: "may-be-covered" })?.indicator).toBe("may-be-covered");
+    for (const other of ["shown", 1, null, undefined]) {
+      expect(parseComputerUseView({ ...raw, indicator: other })).not.toHaveProperty("indicator");
+    }
   });
 
   it("keeps only the approval failures it knows", () => {
