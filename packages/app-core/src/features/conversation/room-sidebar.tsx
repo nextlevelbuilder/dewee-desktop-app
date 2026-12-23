@@ -209,9 +209,12 @@ export function RoomSidebar({
   const peopleListed = query ? people.filter((p) => filterMatches(p.name, query)) : people;
   const agentsListed = query ? agents.filter((a) => filterMatches(a.name, query)) : agents;
   // Only what is loaded was looked at: say so while the list goes on, or could not be read whole.
-  const none = query && listed.length === 0 ? t(more || status !== "success" ? "filterNoneLoaded" : "filterNone", { q: query }) : "";
+  const partly = !!more || status !== "success";
+  const none = query && listed.length === 0 ? t(partly ? "filterNoneLoaded" : "filterNone", { q: query }) : "";
+  // Said without what was typed, so that typing on does not say it again with every key.
+  const noneSaid = none && t(partly ? "filterNoneLoadedSaid" : "filterNoneSaid");
   const found = listed.length + peopleListed.length + agentsListed.length;
-  const said = query ? [none, found > 0 && t(found === 1 ? "filterOne" : "filterCount", { n: found })].filter(Boolean).join(" ") : "";
+  const said = query ? [noneSaid, found > 0 && t(found === 1 ? "filterOne" : "filterCount", { n: found })].filter(Boolean).join(" ") : "";
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title} onKeyDown={onKeyDown}>
       {field}

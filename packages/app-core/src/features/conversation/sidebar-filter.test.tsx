@@ -88,7 +88,8 @@ describe("the conversation list's filter", () => {
     expect(status()).toBe("1 match");
     type("dat hang");
     expect(within(screen.getByRole("navigation", { name: "Agents" })).getByRole("link", { name: /Trợ lý Đặt hàng/ })).toBeTruthy();
-    expect(status()).toBe("No conversation matches “dat hang”. 1 match");
+    // Said without the query, so typing on does not read it out again with every key.
+    expect(status()).toBe("No conversation matches. 1 match");
     type("  ");
     expect(shown()).toEqual(NAMES);
     expect(status()).toBe("");
@@ -197,7 +198,7 @@ describe("the conversation list's filter", () => {
   it("reads in Vietnamese", () => {
     render(sidebar({ more }, "vi"));
     fireEvent.change(screen.getByRole("searchbox", { name: "Lọc cuộc trò chuyện và agent" }), { target: { value: "zalo" } });
-    expect(status()).toBe("Không có cuộc trò chuyện đã tải nào khớp với “zalo”. Chỉ tìm trong các cuộc trò chuyện đã tải.");
+    expect(status()).toBe("Không có cuộc trò chuyện đã tải nào khớp. Chỉ tìm trong các cuộc trò chuyện đã tải.");
   });
 
   it("is absent while there is nothing to filter", () => {
