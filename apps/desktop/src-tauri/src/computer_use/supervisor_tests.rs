@@ -1105,7 +1105,7 @@ async fn each_consent_request_gets_a_native_prompt_and_its_answer() {
     assert_eq!(h.prompter.shown.lock().unwrap().len(), 1);
     assert!(h.prompter.shown.lock().unwrap()[0]
         .message
-        .starts_with("Billing Bot asks to use this computer."));
+        .starts_with("“\u{2068}Billing Bot\u{2069}” asks to use this computer."));
 
     h.prompter.answer_first(true);
     assert_eq!(
