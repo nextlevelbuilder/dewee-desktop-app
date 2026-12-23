@@ -254,6 +254,16 @@ export function useChatSession(target: ChatTarget | null) {
     };
   }, [base]);
 
+  // Keep the store in step with this conversation, under the owner the state belongs to.
+  // This runs before the effect below: when one commit brings both a change here and a new owner,
+  // that effect clears the old owner last, and nothing is left under both.
+  useEffect(() => {
+    if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
+  }, [state.owner, state.keep, state.local]);
+  useEffect(() => {
+    if (state.owner && state.keep && state.cards) keepCards(state.owner, state.cards);
+  }, [state.owner, state.keep, state.cards]);
+
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   // When only verification changed (the sign-in adapter finished loading, say), the same
   // conversation under the same account keeps what it shows and moves to the new owner.
@@ -298,14 +308,6 @@ export function useChatSession(target: ChatTarget | null) {
     },
     [],
   );
-
-  // Keep the store in step with this conversation, under the owner the state belongs to.
-  useEffect(() => {
-    if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
-  }, [state.owner, state.keep, state.local]);
-  useEffect(() => {
-    if (state.owner && state.keep && state.cards) keepCards(state.owner, state.cards);
-  }, [state.owner, state.keep, state.cards]);
 
   // A send or check outcome reaches the conversation it belongs to, even after a switch and back.
   useEffect(
