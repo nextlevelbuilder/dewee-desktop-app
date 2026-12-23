@@ -1176,6 +1176,23 @@ describe("workspace menu", () => {
     expect(close !== null).toBe(known);
   });
 
+  it.each([
+    ["en", "The switch to Xưởng In was not completed. You're still in Nhà Sách Mây.", "Close"],
+    ["vi", "Việc chuyển sang Xưởng In chưa hoàn tất. Bạn vẫn đang ở Nhà Sách Mây.", "Đóng"],
+  ] as const)(
+    "says in %s which workspace is current after a switch that was not completed, until it is closed",
+    async (locale, text, close) => {
+      const rt = runtime({});
+      rt.preferences.getState().setLocale(locale);
+      shell(rt);
+      act(() => useSession.setState({ switchFailed: { target: { id: "w2", name: "Xưởng In" }, reason: "incomplete" } }));
+      expect(document.querySelector("[aria-live=polite]")?.textContent).toContain(text);
+      expect(document.querySelector(".sysbanner")?.textContent).toContain(text);
+      fireEvent.click(screen.getByRole("button", { name: close }));
+      expect(screen.queryByText(text)).toBeNull();
+    },
+  );
+
   it("says so when a timed-out switch finishes after all", async () => {
     let finish: (ws: { id: string; name: string }) => void = () => {};
     useSession.getState().setWorkspaces(

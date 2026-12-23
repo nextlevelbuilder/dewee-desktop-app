@@ -10,6 +10,7 @@ import {
   switchWorkspace,
   useSession,
   type WorkspaceSwitcher,
+  WorkspaceSwitchIncomplete,
   WorkspaceSwitchRefused,
 } from "./session";
 
@@ -189,6 +190,12 @@ describe("switchWorkspace", () => {
     expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: true });
   });
 
+  it("does not know which workspace is active after a switch that failed in time, whatever the host says of it", async () => {
+    start(async () => Promise.reject(new WorkspaceSwitchIncomplete()));
+    await expect(switchWorkspace(w2, () => {})).resolves.toBe("failed");
+    expect(useSession.getState()).toMatchObject({ workspace: w1, workspaceUnconfirmed: true, switchFailed: { reason: "failed" } });
+  });
+
   describe("a switch refused only after it timed out", () => {
     const refusal = { switchFailed: { target: w2, reason: "refused" }, workspace: w1, workspaceUnconfirmed: false };
     const refuse = async (answer: ReturnType<typeof deferred>, error: unknown = new WorkspaceSwitchRefused()) => {
@@ -215,6 +222,23 @@ describe("switchWorkspace", () => {
       useSession.setState({ switchFailed: null });
       confirmActiveWorkspace(w1);
       expect(useSession.getState().switchFailed).toBeNull();
+    });
+
+    it("is told as not completed when the host gave the switch up without a refusal", async () => {
+      const notCompleted = { ...refusal, switchFailed: { target: w2, reason: "incomplete" } };
+      for (const confirmFirst of [true, false]) {
+        const { answer } = await timedOutSwitch();
+        if (confirmFirst) confirmActiveWorkspace(w1);
+        await refuse(answer, new WorkspaceSwitchIncomplete());
+        if (!confirmFirst) {
+          expect(useSession.getState()).toMatchObject({ switchFailed: { reason: "timeout" }, workspaceUnconfirmed: true });
+          confirmActiveWorkspace(w1);
+        }
+        expect(useSession.getState()).toMatchObject(notCompleted);
+        useSession.setState({ switchFailed: null });
+        confirmActiveWorkspace(w1);
+        expect(useSession.getState().switchFailed).toBeNull();
+      }
     });
 
     it("is not claimed for any other failure, whose outcome is unknown", async () => {

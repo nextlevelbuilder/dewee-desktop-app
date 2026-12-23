@@ -451,6 +451,22 @@ describe("Check and retry when the user switches away during the check", () => {
     expect(unsettledCount()).toBe(0);
     expect(result.current.messages.some((m) => m.text === "kiểm tra đơn")).toBe(false);
   });
+
+  it("leave nothing under the old key when a message is sent as the verified key changes", async () => {
+    const { result, verify } = setup({}, { initial: "offline" });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    const moved = { ...ACC_A, where: "sg-2" };
+    // One commit brings both: the new key and the message.
+    act(() => {
+      result.current.send("chưa gửi");
+      verify(moved);
+    });
+    const keyOf = (account: SignedInAccount) => verifiedKey(account, JSON.stringify([ROOM_1.agentId, ROOM_1.sessionKey]));
+    expect(keptUnsettled(keyOf(moved)).map((m) => m.text)).toEqual(["chưa gửi"]);
+    expect(keptUnsettled(keyOf(ACC_A))).toEqual([]);
+    expect(unsettledCount()).toBe(1);
+  });
+
   it("brings a message whose check was lost back as checkable, not stuck on Sending", () => {
     const key = JSON.stringify([ACC_A.server, ACC_A.where, ACC_A.id, ACC_A.user.id, ACC_A.workspace?.id ?? null, "c"]);
     recordUnsettled(key, [{ id: "m1", author: { kind: "me", name: "Duy" }, text: "x", delivery: "sending" }], true);
@@ -482,10 +498,12 @@ describe("setup cards for the app session", () => {
   /** A conversation whose turn showed a card, and whose answer is in history. */
   async function withCard(opts: { adapterSignedIn?: boolean } = {}) {
     let stored: unknown[] = [];
+    let emitAgent: (payload: unknown) => void = () => {};
     const view = setup(
       {
         "chat.history": (params) => ({ messages: (params as { sessionKey: string }).sessionKey === ROOM_1.sessionKey ? stored : [] }),
         "chat.send": (_params, emit) => {
+          emitAgent = (payload) => emit("agent", payload);
           const event = (type: string, payload?: unknown) => emit("agent", { type, sessionKey: ROOM_1.sessionKey, runId: "r1", payload });
           event("run.started");
           event("tool.result", { id: "t1", ui_action });
@@ -503,7 +521,7 @@ describe("setup cards for the app session", () => {
     act(() => view.result.current.send("set up"));
     const rows = () => view.result.current.messages.map((m) => (m.setupCard ? "card" : m.text));
     await waitFor(() => expect(rows()).toEqual(["set up", "card", "See the card"]));
-    return { ...view, rows };
+    return { ...view, rows, emitAgent: (payload: unknown) => emitAgent(payload) };
   }
 
   it("come back in place after another conversation or workspace was open", async () => {
@@ -531,6 +549,22 @@ describe("setup cards for the app session", () => {
     await waitFor(() => expect(keptCards(keyOf(moved))).toHaveLength(1));
     expect(keptCards(keyOf(ACC_A))).toBeUndefined();
     expect(rows()).toEqual(["set up", "card", "See the card"]);
+    await act(async () => void (await announceSignOut(moved)));
+  });
+
+  it("leave none under the old key when they change as the verified key does", async () => {
+    const { verify, emitAgent, rows } = await withCard();
+    const moved = { ...ACC_A, where: "sg-2" };
+    const event = (type: string, payload?: unknown) => ({ type, sessionKey: ROOM_1.sessionKey, runId: "r2", payload });
+    act(() => emitAgent(event("run.started")));
+    // One commit brings both: the new key and another card.
+    act(() => {
+      emitAgent(event("tool.result", { id: "t2", ui_action: { ...ui_action, id: CARD_ID.replace("0b7c1f0e", "1b7c1f0e") } }));
+      verify(moved);
+    });
+    expect(rows().filter((row) => row === "card")).toHaveLength(2);
+    expect(keptCards(keyOf(moved))).toHaveLength(2);
+    expect(keptCards(keyOf(ACC_A))).toBeUndefined();
     await act(async () => void (await announceSignOut(moved)));
   });
 
