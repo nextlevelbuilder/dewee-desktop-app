@@ -641,3 +641,75 @@ describe("landing in the conversation just started", () => {
     expect(screen.queryByText("Orphan answer")).toBeNull();
   });
 });
+
+describe("opened to write to one agent", () => {
+  afterEach(cleanup);
+
+  it("waits for an agent the earlier list lacks, never picking another in its place", async () => {
+    let list = AGENTS.agents.slice(0, 1);
+    let answer = () => {};
+    let reads = 0;
+    const into: { client: QueryClient | null } = { client: null };
+    const router = renderAt(
+      "/chat/new",
+      <>
+        <ClientProbe into={into} />
+        <NewConversationScreen />
+      </>,
+      {
+        "agents.list": () => {
+          reads += 1;
+          if (reads === 1) return { agents: list };
+          return new Promise((resolve) => {
+            answer = () => resolve({ agents: list });
+          });
+        },
+      },
+    );
+    const agent = await screen.findByLabelText<HTMLSelectElement>("Agent");
+    expect(agent.value).toBe("super-agent");
+    list = AGENTS.agents;
+    await act(() => router.navigate("/chat/new", { state: { conversationWith: "writer" } }));
+    expect(agent.value).toBe("");
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+    await act(async () => answer());
+    expect(agent.value).toBe("writer");
+    expect(reads).toBe(2);
+  });
+
+  it.each(["gone", "unreadable"])("leaves the choice to the person when the list read again is %s", async (kind) => {
+    let reads = 0;
+    const sent: unknown[] = [];
+    const into: { client: QueryClient | null } = { client: null };
+    const router = renderAt(
+      "/chat/new",
+      <>
+        <ClientProbe into={into} />
+        <NewConversationScreen />
+      </>,
+      {
+        "agents.list": () => {
+          reads += 1;
+          if (reads > 1 && kind === "unreadable") throw new Error("unreadable");
+          return { agents: AGENTS.agents };
+        },
+        "chat.send": (p) => {
+          sent.push(p);
+          return { sessionKey: "agent:writer:app:direct:me-1-new" };
+        },
+      },
+    );
+    const agent = await screen.findByLabelText<HTMLSelectElement>("Agent");
+    await act(() => router.navigate("/chat/new", { state: { conversationWith: "departed" } }));
+    await screen.findByText(/Choose who gets this message/, {}, { timeout: 8000 });
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    expect(agent.value).toBe("");
+    expect(send.disabled).toBe(true);
+    fireEvent.change(agent, { target: { value: "writer" } });
+    expect(screen.queryByText(/Choose who gets this message/)).toBeNull();
+    await act(async () => send.click());
+    expect(sent).toEqual([{ agentId: "writer", message: "hello", stream: true }]);
+  });
+});

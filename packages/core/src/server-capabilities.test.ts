@@ -508,6 +508,8 @@ describe("the server capability map", () => {
     ["a suspended membership", webError("TENANT_ACCESS_REVOKED", "membership_suspended"), "forbidden"],
     ["a lost membership (web)", webError("NOT_FOUND", "not_found"), "no-access"],
     ["a lost membership (desktop)", hostError("NOT_FOUND", "not_found", 404), "no-access"],
+    ["an inactive workspace (web)", webError("PERMISSION_DENIED", "workspace_inactive"), "workspace-inactive"],
+    ["an inactive workspace (desktop)", hostError("PERMISSION_DENIED", "workspace_inactive", 403), "workspace-inactive"],
     ["a plain 403", new RpcError({ code: "PERMISSION_DENIED", message: "" }), "forbidden"],
     ["a 401 on the read itself", new RpcError({ code: "UNAUTHENTICATED", message: "" }), "scope-required"],
     ["the surface switched off, said with a 404", webError("NOT_FOUND", "client_unavailable"), "off"],
