@@ -945,6 +945,13 @@ describe("the run that takes an answer", () => {
     expect(await screen.findByText(MAY_NOT)).toBeTruthy();
   });
 
+  it("is offered again when the list read after its run still says owed", async () => {
+    const s = await handedOver();
+    s.server.cards = [{ ...DONE, continuation_owed: true }];
+    s.emit(end("run.completed", { content: "ok" }));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+  });
+
   it("is followed while another conversation is open", async () => {
     for (const [event, offered] of [
       [end("run.cancelled"), true],
