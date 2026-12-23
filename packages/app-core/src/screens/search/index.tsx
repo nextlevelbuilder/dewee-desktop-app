@@ -18,7 +18,6 @@ import { goBack } from "../../features/conversation/ui-helpers";
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
 import { useReadFailure } from "../../shared/read-failure";
-import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { highlight } from "./match";
@@ -204,6 +203,10 @@ function ServerSection({
         />
       )}
       {section.unreadable > 0 && <SectionNote icon="close" text={t("sectionUnreadable")} />}
+      {/* Always in the page, so what a recheck writes into it is announced. */}
+      <div role="status" aria-live="polite">
+        {section.removed && <SectionNote icon="close" text={t("sectionRemoved")} />}
+      </div>
       {section.hits.length > 0 && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {section.hits.map((hit) => (
@@ -332,7 +335,8 @@ export default function SearchScreen() {
   const waiting = serverScoped && wanted !== null && text !== wanted;
   const serverPending = (found.enabled && found.isPending) || (waiting && !found.sections);
   const serverFailed = found.enabled && found.isError && !found.sections;
-  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0);
+  // A section whose results went away while they were on screen stays, to say so.
+  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0 && !s.removed);
 
   useEffect(() => {
     input.current?.focus();
@@ -457,7 +461,7 @@ export default function SearchScreen() {
   } else if (serverFailed) {
     body = (
       <div style={{ padding: 10 }}>
-        <LoadError error={found.error} onRetry={() => void refetchPressed(found)} />
+        <LoadError error={found.error} onRetry={found.tryAgain} />
       </div>
     );
   } else if (typed && !serverPending && !waiting && !tooShort && serverEmpty && local.length === 0) {
@@ -629,7 +633,14 @@ export default function SearchScreen() {
               {formatShortcut("Up")}
               {formatShortcut("Down")}
             </Kbd>{" "}
-            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")} <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
+            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")}
+            {/* Only a mini-app has a side panel here; every other result opens as its own page. */}
+            {rows[active]?.panelHref && (
+              <>
+                {" "}
+                <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
+              </>
+            )}
           </span>
         </div>
       </div>

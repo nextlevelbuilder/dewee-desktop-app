@@ -41,6 +41,7 @@ export const searchMessages = defineMessages({
     sectionFailed: "Couldn't search this right now",
     sectionPartial: "Some results couldn't be loaded",
     sectionUnreadable: "Some results couldn't be read",
+    sectionRemoved: "Some results are no longer in this list: they changed, were removed, or you no longer have access.",
     showMore: "Show more",
     loadingMore: "Loading more…",
     moreFailed: "More results couldn't be loaded",
@@ -64,7 +65,7 @@ export const searchMessages = defineMessages({
     recentCleared: "Recent searches cleared",
     emptyHint: "Type to search. Accents are optional: “bao gia” finds “báo giá”.",
     filesOff: "Files are off in this pilot",
-    filesOffBody: "File search arrives with attachments. Search messages for links and file names meanwhile.",
+    filesOffBody: "File search arrives with attachments. Until then, open the conversation where the file was shared.",
   },
   vi: {
     title: "Tìm kiếm",
@@ -106,6 +107,7 @@ export const searchMessages = defineMessages({
     sectionFailed: "Chưa tìm được trong mục này lúc này",
     sectionPartial: "Chưa tải được một số kết quả",
     sectionUnreadable: "Không đọc được một số kết quả",
+    sectionRemoved: "Một số kết quả không còn trong danh sách: chúng đã thay đổi, đã bị xoá, hoặc bạn không còn quyền truy cập.",
     showMore: "Xem thêm",
     loadingMore: "Đang tải thêm…",
     moreFailed: "Chưa tải được thêm kết quả",
@@ -129,6 +131,6 @@ export const searchMessages = defineMessages({
     recentCleared: "Đã xoá tìm kiếm gần đây",
     emptyHint: "Gõ để tìm. Không cần dấu: “bao gia” vẫn tìm thấy “báo giá”.",
     filesOff: "Tệp đang tắt trong bản thử",
-    filesOffBody: "Tìm tệp sẽ có cùng tính năng đính kèm. Tạm thời hãy tìm tên tệp hoặc liên kết trong tin nhắn.",
+    filesOffBody: "Tìm tệp sẽ có cùng tính năng đính kèm. Tạm thời hãy mở cuộc trò chuyện đã chia sẻ tệp đó.",
   },
 });
