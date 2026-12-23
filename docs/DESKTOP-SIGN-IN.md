@@ -537,7 +537,8 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
   commands run one at a time, and `confirmWorkspace` reads the host's session only once none runs
   any more, so changes stay paused until the real answer. A switch that finishes late is announced
   ("The switch to X finished after all"); a second choice made meanwhile is then refused, because
-  it named the workspace before that one. The wait ends with a sign-out or an account change, and
+  it named the workspace before that one. When the last choice is refused after those 15 s, the
+  person is told so once the workspace is confirmed, as after a refusal in time. The wait ends with a sign-out or an account change, and
   after 150 s for a command whose answer was lost; then the host's session decides.
 - A `chat.send` without `sessionKey` starts a new conversation: the stream request omits
   `session_key`, the server makes the conversation and names it in `chat.started`, and the send

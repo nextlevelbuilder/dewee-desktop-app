@@ -70,7 +70,8 @@ export function connectWorkspaces(adapter: WorkspaceSource, opts: BridgeOptions 
     adapter
       .confirmWorkspace()
       .then((active) => {
-        if (stopped) return;
+        // A switch begun meanwhile answers for itself; confirming now would discard its answer.
+        if (stopped || store.getState().switchingTo) return;
         if (active && store.getState().workspaceUnconfirmed) confirm(active);
         if (store.getState().workspaceUnconfirmed) throw new Error("Workspace still unconfirmed");
         attempt = 0;
@@ -87,6 +88,8 @@ export function connectWorkspaces(adapter: WorkspaceSource, opts: BridgeOptions 
       })
       .finally(() => {
         confirming = false;
+        // That switch may have ended by now, and left the workspace unknown again.
+        if (!stopped) settle();
       });
   };
 
