@@ -327,6 +327,19 @@ describe("resolving an id from a read", () => {
     }
   });
 
+  it("opens the Workbench on the devbox entry alone, and never the coding session boards", () => {
+    const read = (states: Record<string, string>) => parseCapabilityRead(answer(states)) ?? {};
+    expect(resolveFeature("workbench", read({ devbox: "on" }))).toEqual({ availability: "live" });
+    expect(resolveFeature("workbench", read({ devbox: "scope_required" }))).toEqual({ availability: "gated", reason: "scope-required" });
+    expect(resolveFeature("workbench", read({ devbox: "forbidden" }))).toEqual({ availability: "gated", reason: "forbidden" });
+    // A server with DevBoxes off, or without them, leaves the entry out.
+    expect(resolveFeature("workbench", read({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    expect(resolveFeature("workbench", LEGACY_FEATURES).availability).toBe("gated");
+    expect(resolveFeature("workbench-session", read({ chat: "on", devbox: "on" })).availability).toBe("gated");
+    expect(DEMO_CAPABILITIES.workbench).toBe("dark");
+    expect(DEMO_CAPABILITIES["workbench-session"]).toBe("dark");
+  });
+
   it("explains what the person cannot change before what they can", () => {
     const pins = (group: string, child: string) => resolveFeature("room-pins", features({ chat: group, "chat.pins": child })).reason;
     expect(pins("scope_required", "off")).toBe("off");

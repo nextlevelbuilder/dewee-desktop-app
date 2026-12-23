@@ -841,6 +841,33 @@ pub async fn client_team_task_review(
     session.relay()?.team_task_review(&request).await
 }
 
+/// The DevBoxes this person may read. Reading never wakes one.
+#[tauri::command]
+pub async fn client_devboxes(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .devboxes(&workspace_id, request_id.as_deref())
+        .await
+}
+
+/// The recent tasks of one DevBox.
+#[tauri::command]
+pub async fn client_devbox_tasks(
+    session: State<'_, Session>,
+    workspace_id: String,
+    devbox_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .devbox_tasks(&workspace_id, &devbox_id, request_id.as_deref())
+        .await
+}
+
 /// The signed-in person's own devices.
 #[tauri::command]
 pub async fn client_devices(
