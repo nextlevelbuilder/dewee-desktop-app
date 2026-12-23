@@ -69,6 +69,7 @@ import {
   readDecidedApprovals,
   readHistory,
   readUsageSummary,
+  readWorkspaceListing,
   relayFrame,
   relayPosition,
   runTimelineOf,
@@ -81,6 +82,7 @@ import {
   translate,
   uploadOfParams,
   usageSummaryQuery,
+  type WorkspaceListing,
   workspaceSearchOf,
   workTaskIdOf,
   workTeamIdOf,
@@ -233,20 +235,12 @@ function params(v: unknown): Params {
   };
 }
 
-/**
- * The first workspace in a relay list this member can open now (active or ready), as the
- * host picks at sign-in and the web app does. One still being set up is not used.
- */
-function pickWorkspace(raw: unknown): string | null {
-  const list = isRec(raw) && Array.isArray(raw.workspaces) ? raw.workspaces.filter(isRec) : [];
-  const pick = list.find((w) => (w.status === "active" || w.status === "ready") && str(w.id));
-  return str(pick?.id) ?? null;
-}
-
 export interface DesktopChat {
   request<T>(method: ClientMethod, params: unknown, options: RequestOptions): Promise<T>;
   /** The workspace requests go to, as `request` resolves it; rejects when none is open. */
   workspace(signal?: AbortSignal): Promise<string>;
+  /** Whether `workspace` already found one for this session, so requests may be using it. */
+  hasListedWorkspace(): boolean;
   /** Follow the `agent` channel. */
   onAgent(listener: (payload: unknown) => void): () => void;
   /** The session changed: every running turn stops delivering, and says nothing more. */
@@ -257,13 +251,15 @@ export interface DesktopChat {
 /**
  * `session` is the session the WebView last saw; `refresh` asks the host for it again,
  * applying any change (and so cutting running turns) before it resolves. `locale` is the
- * app's language, for the messages this module writes itself.
+ * app's language, for the messages this module writes itself. `onList` receives each workspace
+ * list read for the session that is still current.
  */
 export function createDesktopChat(
   relay: ClientRelay,
   session: () => SignInSession,
   refresh: () => Promise<void>,
   locale: () => Locale = () => "en",
+  onList: (listing: WorkspaceListing) => void = () => {},
 ): DesktopChat {
   const agentEvents = new Emitter<unknown>();
   const turns = new Set<{ cut: boolean }>();
@@ -271,7 +267,8 @@ export function createDesktopChat(
   let listed: { session: SignInSession; id: string } | null = null;
 
   /**
-   * The workspace requests go to: the account's, else the first ready one the relay lists.
+   * The workspace requests go to: the account's, else the first one the relay lists that can be
+   * opened now, as the host picks at sign-in and the web app does.
    * A side effect passes no signal.
    */
   const workspace = async (signal?: AbortSignal): Promise<string> => {
@@ -280,9 +277,13 @@ export function createDesktopChat(
     const own = current.account.workspace?.id;
     if (own) return own;
     if (listed?.session === current) return listed.id;
-    const id = pickWorkspace(await relay.workspaces({ signal }));
+    const listing = readWorkspaceListing(await relay.workspaces({ signal }));
+    const id = listing.open[0]?.id;
+    if (session() === current) {
+      if (id) listed = { session: current, id };
+      onList(listing);
+    }
     if (!id) throw noWorkspace();
-    if (session() === current) listed = { session: current, id };
     return id;
   };
 
@@ -630,6 +631,7 @@ export function createDesktopChat(
       }
     },
     workspace,
+    hasListedWorkspace: () => listed?.session === session(),
     onAgent: (listener) => agentEvents.on(listener),
     cut,
     dispose() {

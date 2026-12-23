@@ -8,6 +8,7 @@ import {
   SignInFailure,
   type SignInHint,
   type SignInSession,
+  type WorkspaceListSource,
 } from "@dewee/app-core";
 import {
   appViewOrigin,
@@ -22,10 +23,13 @@ import {
   NoAnswerError,
   type RequestOptions,
   RpcError,
+  readWorkspaceListing,
   recheckOnRefusal,
   type ServerCapabilities,
+  sameWorkspaceListing,
   type Transport,
   translate,
+  type WorkspaceListing,
 } from "@dewee/core";
 import { createDesktopChat, type DesktopChat } from "./desktop-chat";
 import type { HostSourcesRequest, SourcesOp } from "./desktop-sources";
@@ -446,16 +450,44 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   /** Set with the relay; a session change before that has no map to drop. */
   let capabilities: ServerCapabilities | null = null;
 
+  /** The last workspace list read for the signed-in account. */
+  let listing: WorkspaceListing | null = null;
+  const listingListeners = new Set<() => void>();
+  const setListing = (next: WorkspaceListing | null) => {
+    if (sameWorkspaceListing(next, listing)) return;
+    listing = next;
+    for (const listener of [...listingListeners]) listener();
+  };
+
+  /**
+   * The workspace a recheck opened for an account the host signed in without one. The host picks a
+   * workspace only at sign-in, so it keeps reporting none; this fills that gap for as long as the
+   * same account stays signed in, and never replaces a workspace the host names.
+   */
+  let opened: { accountId: string; workspace: { id: string; name: string } } | null = null;
+  const withOpened = (session: SignInSession): SignInSession =>
+    session.status === "signed-in" && !session.account.workspace && opened?.accountId === session.account.id
+      ? { status: "signed-in", account: { ...session.account, workspace: opened.workspace } }
+      : session;
+
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
     if (!isSnapshot(next) || next.generation <= current.generation) return;
     if (typeof next.secureStore === "string" && STORES.has(next.secureStore)) secureStore = next.secureStore as SecureStoreKind;
     if (typeof next.secureStoreEntry === "string" && STORE_ENTRY.test(next.secureStoreEntry)) secureStoreEntry = next.secureStoreEntry;
-    const session = sessionOf(next.session);
+    const reported = sessionOf(next.session);
+    if (reported.status !== "signed-in" || reported.account.id !== opened?.accountId) opened = null;
+    show(next.generation, withOpened(reported));
+  };
+  /** Make `session` the current one and tell everything that follows it. */
+  const show = (generation: number, session: SignInSession) => {
     const changed = JSON.stringify(session) !== JSON.stringify(current.session);
     // Same content keeps the same object: it is a useSyncExternalStore snapshot.
-    current = { generation: next.generation, session: changed ? session : current.session };
+    const before = current.session;
+    current = { generation, session: changed ? session : before };
     if (!changed) return;
+    // The list belongs to one account: another one, or none, never sees it.
+    if (session.status !== "signed-in" || before.status !== "signed-in" || session.account.id !== before.account.id) setListing(null);
     // A running turn belongs to the session it was sent in: it delivers nothing more.
     chat?.cut();
     // Nor is the previous account's or workspace's capability map shown any longer.
@@ -565,6 +597,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       } finally {
         await sync().catch(() => undefined);
       }
+    },
+    get workspaceList() {
+      return workspaceList;
     },
   };
 
@@ -690,7 +725,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     sources: (request, options) =>
       SOURCES_READS.has(request.op) ? read("client_sources_read", { request }, options?.signal) : relay("client_sources_step", { request }),
   };
-  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale, setListing);
   chat = conversation;
   const map = createServerCapabilities({
     scope() {
@@ -701,6 +736,25 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     read: async (signal) => clientRelay.capabilities(await conversation.workspace(signal), { signal }),
   });
   capabilities = map;
+  const workspaceList: WorkspaceListSource = {
+    get: () => listing,
+    subscribe(listener) {
+      listingListeners.add(listener);
+      return () => listingListeners.delete(listener);
+    },
+    async recheck(signal) {
+      const before = current.session;
+      if (before.status !== "signed-in") return;
+      const next = readWorkspaceListing(await clientRelay.workspaces({ signal }));
+      if (current.session !== before) return;
+      setListing(next);
+      const first = next.open[0];
+      // Requests may already be using the first open workspace: opening it again would restart the screens.
+      if (!first || before.account.workspace || conversation.hasListedWorkspace()) return;
+      opened = { accountId: before.account.id, workspace: first };
+      show(current.generation, withOpened(before));
+    },
+  };
   map.sync();
 
   const relayTransport: Transport = {
@@ -718,6 +772,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       map.dispose();
       states.clear();
       listeners.clear();
+      listingListeners.clear();
     },
   };
 

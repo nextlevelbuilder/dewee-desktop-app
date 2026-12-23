@@ -512,6 +512,12 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
   is used for that session; one still being set up is not. With none open, a read fails as
   `no-workspace` and can be retried. A send or stop whose session changed while that list was
   read sends nothing and fails as `ACCOUNT_CHANGED`.
+- The host passes the list on unchanged, so the app can name a workspace that cannot be opened
+  (the no-workspace notice in [Architecture](ARCHITECTURE.md)). When a recheck finds one that
+  opened while none was in use, the app puts it on the signed-in account itself and keeps it while
+  that account stays signed in: the host picks a workspace only at sign-in and keeps reporting
+  none. A workspace the host names always wins. The desktop app has no workspace switcher, so one
+  that becomes ready next to another in use is not offered.
 - A `chat.send` without `sessionKey` starts a new conversation: the stream request omits
   `session_key`, the server makes the conversation and names it in `chat.started`, and the send
   resolves with that `sessionKey`. The web transport does the same.

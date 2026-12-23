@@ -4242,6 +4242,32 @@ fn opens_the_first_workspace_open_now_and_none_still_being_set_up() {
         Some("ws_1")
     );
     assert_eq!(pick(&["suspended", "ready"]).as_deref(), Some("ws_1"));
+    assert_eq!(
+        pick(&["not_ready", "suspended", "active"]).as_deref(),
+        Some("ws_2")
+    );
+    assert_eq!(pick(&["not_ready", "suspended", "ACTIVE", ""]), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_in_with_no_workspace_while_none_is_open_and_passes_the_list_on_unchanged() {
+    let h = Harness::new(Browser::Approve).await;
+    let waiting = json!({ "workspaces": [
+        { "id": "ws_new", "name": "Nhà Sách Mây", "role": "owner", "status": "not_ready" },
+        { "id": "ws_old", "name": "Old", "role": "member", "status": "suspended" },
+    ]});
+    h.server.with(|s| s.workspaces = Some(waiting.clone()));
+    let account = h.sign_in().await;
+    assert_eq!(account.workspace, None);
+    // The page names these and says why neither can be opened.
+    assert_eq!(h.manager.workspaces(None).await.unwrap(), waiting);
+    // One that opened later is in the next read, without another sign-in.
+    let opened = json!({ "workspaces": [
+        { "id": "ws_new", "name": "Nhà Sách Mây", "role": "owner", "status": "active" },
+    ]});
+    h.server.with(|s| s.workspaces = Some(opened.clone()));
+    assert_eq!(h.manager.workspaces(None).await.unwrap(), opened);
+    assert_eq!(h.manager.session(), SessionView::SignedIn { account });
 }
 
 /// A policy that pins `server`, as an organization sets one.
