@@ -128,4 +128,40 @@ describe("workspace list of the web sign-in", () => {
     await list.recheck(signal());
     expect(asked).toHaveLength(before);
   });
+
+  it("drops an answer that arrives after the session ended", async () => {
+    const { adapter, server, list } = await boot([ws("ws_1", "active"), ws("ws_s", "not_ready")]);
+    let release = () => {};
+    server.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const late = list.recheck(signal());
+    await adapter.signOut("u_1", signal());
+    expect(list.get()).toBeNull();
+    const heard = vi.fn();
+    list.subscribe(heard);
+    adapter.onWorkspacesChanged(heard);
+    release();
+    await late;
+    expect(list.get()).toBeNull();
+    expect(adapter.listWorkspaces()).toEqual([]);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it("drops an older answer that arrives after a refused switch read the list again", async () => {
+    const { adapter, server, list } = await boot([ws("ws_1", "active"), ws("ws_s", "not_ready")]);
+    let release = () => {};
+    server.hold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const late = list.recheck(signal());
+    server.hold = null;
+    server.workspaces = [ws("ws_1", "active"), ws("ws_s", "suspended")];
+    await expect(adapter.switchWorkspace("ws_s")).rejects.toThrow();
+    const known = list.get();
+    expect(known?.waiting[0]?.status).toBe("suspended");
+    release();
+    await late;
+    expect(list.get()).toBe(known);
+  });
 });
