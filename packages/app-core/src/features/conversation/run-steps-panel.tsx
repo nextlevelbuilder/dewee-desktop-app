@@ -6,6 +6,7 @@ import { RunTimeline } from "../../screens/mcp-task/run-timeline";
 import { isComposingKey } from "../../shared/composing-key";
 import { focusedControl } from "../../shared/focused-control";
 import { useRetryInPlace } from "../../shared/retry-action";
+import { shellMessages } from "../../shell/messages";
 import { laneMessages } from "../agents/messages";
 import { canQuery, useRunTimeline } from "../work/hooks";
 import { workMessages } from "../work/messages";
@@ -37,6 +38,7 @@ function GatedSteps({ reason }: { reason: GateReason | undefined }) {
   const t = useT(runStepsMessages);
   const tl = useT(laneMessages);
   const tw = useT(workMessages);
+  const ts = useT(shellMessages);
   const { capabilities } = useRuntime();
   switch (reason) {
     case "pending":
@@ -62,6 +64,8 @@ function GatedSteps({ reason }: { reason: GateReason | undefined }) {
       );
     case "forbidden":
       return <StateNotice title={tw("noAccess")} body={tw("noAccessBody")} />;
+    case "workspace-inactive":
+      return <StateNotice title={ts("capInactiveTitle")} body={ts("capInactiveBody")} />;
     case "no-access":
       return <StateNotice tone="bad" title={tl("notMemberTitle")} body={tl("notMemberBody")} />;
     default:

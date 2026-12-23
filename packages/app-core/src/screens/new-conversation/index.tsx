@@ -58,8 +58,8 @@ export default function NewConversationScreen() {
   const setText = (v: string) => {
     setTextState(v);
     writeDraft(verified, scopedKey, v);
-    // Written for the agent shown, chosen or preset.
-    patchFirstMessage(verified, scopedKey, { agentId });
+    // Written for the agent shown, chosen or preset; one still being looked up stays the choice.
+    patchFirstMessage(verified, scopedKey, { agentId: agentId || first.agentId });
   };
   const firstNow = useCallback(() => peekFirstMessage(verified, scopedKey), [verified, scopedKey]);
   const first = useSyncExternalStore(onFirstMessageChange, firstNow, firstNow);
@@ -67,8 +67,11 @@ export default function NewConversationScreen() {
   const busy = first.sending !== null;
   const messageRef = useRef<HTMLTextAreaElement>(null);
   const ids = { title: useId(), agent: useId(), message: useId(), hint: useId(), problem: useId() };
-  // The first agent listed is the preset, also when the one chosen is no longer listed.
-  const agentId = (agents.find((a) => a.id === first.agentId) ?? agents[0])?.id ?? "";
+  // The first agent listed is the preset, also when the one chosen is no longer listed. A choice
+  // the list may not have caught up with yet waits for the read in flight, never turning into another agent.
+  const chosen = agents.find((a) => a.id === first.agentId);
+  const lookingUp = !chosen && first.agentId !== "" && agentsQ.isFetching;
+  const agentId = lookingUp ? "" : ((chosen ?? agents[0])?.id ?? "");
   const close = () => {
     setText("");
     forgetFirstMessage(verified, scopedKey);
@@ -83,11 +86,16 @@ export default function NewConversationScreen() {
   // once, so a later choice outlives a reload; a message still being sent keeps its own agent.
   const { state } = useLocation();
   const asked = conversationWith(state);
+  const { refetch } = agentsQ;
+  const listed = useRef(agents);
+  listed.current = agents;
   useEffect(() => {
     if (!asked) return;
     if (!firstNow().sending) patchFirstMessage(verified, scopedKey, { agentId: asked });
+    // The agent may be newer than the list read for the conversations.
+    if (!listed.current.some((a) => a.id === asked)) void refetch();
     navigate(".", { replace: true, state: null });
-  }, [asked, firstNow, verified, scopedKey, navigate]);
+  }, [asked, firstNow, verified, scopedKey, navigate, refetch]);
   // Signed out on purpose (in another window, say) while this is open: its text goes too.
   useEffect(
     () =>
@@ -176,6 +184,7 @@ export default function NewConversationScreen() {
                   disabled={busy}
                   onChange={(e) => patchFirstMessage(verified, scopedKey, { agentId: e.target.value })}
                 >
+                  {lookingUp && <option value="">{t("agentsLoading")}</option>}
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -219,7 +228,7 @@ export default function NewConversationScreen() {
           <button type="button" className="btn-g" onClick={close}>
             {t("cancel")}
           </button>
-          <button type="submit" className="btn-p" disabled={!ready || !text.trim() || busy}>
+          <button type="submit" className="btn-p" disabled={!agentId || !text.trim() || busy}>
             {busy ? t("starting") : t("start")}
           </button>
         </div>

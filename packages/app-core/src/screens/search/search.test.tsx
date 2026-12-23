@@ -204,12 +204,13 @@ describe("Search screen with the workspace search", () => {
    * Keys as a browser sends them: each one edits what the box holds at that moment, and nothing
    * waits for the app between two of them (`act` would, and so hide a box that falls behind).
    */
-  const burst = async (keys: string) => {
+  const burst = async (keys: string, first?: () => void) => {
     const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
     const before = env.IS_REACT_ACT_ENVIRONMENT;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     env.IS_REACT_ACT_ENVIRONMENT = false;
     try {
+      first?.();
       for (const key of keys) {
         setValue?.call(box(), box().value + key);
         box().dispatchEvent(new Event("input", { bubbles: true }));
@@ -234,6 +235,14 @@ describe("Search screen with the workspace search", () => {
     await burst("sale");
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
     await flush(0);
+    expect(box().value).toBe("sale");
+    expect(at()).toBe("/search?q=sale&scope=tasks");
+  });
+
+  it("keeps a chip chosen right before the next letters", async () => {
+    show({}, "/search", { live: false });
+    await burst("sa", () => screen.getByRole("button", { name: "Tasks" }).click());
+    await burst("le");
     expect(box().value).toBe("sale");
     expect(at()).toBe("/search?q=sale&scope=tasks");
   });

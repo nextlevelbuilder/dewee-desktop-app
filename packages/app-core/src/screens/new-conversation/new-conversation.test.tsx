@@ -641,3 +641,40 @@ describe("landing in the conversation just started", () => {
     expect(screen.queryByText("Orphan answer")).toBeNull();
   });
 });
+
+describe("opened to write to one agent", () => {
+  afterEach(cleanup);
+
+  it("waits for an agent the earlier list lacks, never picking another in its place", async () => {
+    let list = AGENTS.agents.slice(0, 1);
+    let answer = () => {};
+    let reads = 0;
+    const into: { client: QueryClient | null } = { client: null };
+    const router = renderAt(
+      "/chat/new",
+      <>
+        <ClientProbe into={into} />
+        <NewConversationScreen />
+      </>,
+      {
+        "agents.list": () => {
+          reads += 1;
+          if (reads === 1) return { agents: list };
+          return new Promise((resolve) => {
+            answer = () => resolve({ agents: list });
+          });
+        },
+      },
+    );
+    const agent = await screen.findByLabelText<HTMLSelectElement>("Agent");
+    expect(agent.value).toBe("super-agent");
+    list = AGENTS.agents;
+    await act(() => router.navigate("/chat/new", { state: { conversationWith: "writer" } }));
+    expect(agent.value).toBe("");
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "hello" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+    await act(async () => answer());
+    expect(agent.value).toBe("writer");
+    expect(reads).toBe(2);
+  });
+});
