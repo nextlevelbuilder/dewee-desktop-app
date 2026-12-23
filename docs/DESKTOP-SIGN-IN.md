@@ -522,7 +522,8 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
 - When the list says the account's workspace is suspended or not set up, also at the start, the
   app stays in it and asks nothing for it. The no-workspace notice names it and offers each open
   one; only the person's choice leaves it, and once it is active again the person is back in it. A
-  capability read refused as `workspace_inactive` has the list read at once. A send made in one
+  capability read refused as `workspace_inactive` has the list read at once; if that fails too, the
+  refusal stays the reason shown. A send made in one
   workspace never goes to another. A workspace the list leaves out, or lists with a status this app
   does not know, stays in use, and the server decides.
 - The host passes the list on unchanged, so the app can name a workspace that cannot be opened
@@ -532,6 +533,12 @@ transport returns (`@dewee/core` `client-relay`), so the shared screens read bot
   `auth_open_workspace` that names the workspace they leave, so they can also go back to one they
   left while it was suspended. The host changes nothing when that command fails, so every failure
   reads as a refusal and the person stays where they are.
+- The host may take longer to open a workspace than the shell waits for a switch (15 s). The open
+  commands run one at a time, and `confirmWorkspace` reads the host's session only once none runs
+  any more, so changes stay paused until the real answer. A switch that finishes late is announced
+  ("The switch to X finished after all"); a second choice made meanwhile is then refused, because
+  it named the workspace before that one. The wait ends with a sign-out or an account change, and
+  after 150 s for a command whose answer was lost; then the host's session decides.
 - A `chat.send` without `sessionKey` starts a new conversation: the stream request omits
   `session_key`, the server makes the conversation and names it in `chat.started`, and the send
   resolves with that `sessionKey`. The web transport does the same.

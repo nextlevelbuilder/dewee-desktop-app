@@ -2,9 +2,9 @@
 import { App, connectWorkspaces, createRouter, type Runtime, SignInAdapterProvider, useSession } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeAll, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { createDesktopSession } from "./desktop-session";
-import { createHost, LAN, signal, ws } from "./workspace-host.test-utils";
+import { createHost, hold, LAN, signal, ws } from "./workspace-host.test-utils";
 
 beforeAll(() => {
   // jsdom has no matchMedia; the shell reads it for the theme and narrow layouts.
@@ -85,3 +85,40 @@ it("keeps a draft through a suspension, whether the person waits or works elsewh
   await waitFor(() => expect(openIn()).toBe("ws_1"));
   expect((await box()).value).toBe("bản nháp chưa gửi");
 }, 30_000);
+
+/** The shell's switch time limit (`LOAD_TIMEOUT_MS` in the app-core shell). */
+const SHELL_SWITCH_TIMEOUT_MS = 15_000;
+
+it.each([
+  ["opens it", "ws_2", [ws("ws_1", "active"), ws("ws_2", "active")]],
+  ["refuses it", "ws_1", [ws("ws_1", "active"), ws("ws_2", "suspended")]],
+] as const)(
+  "holds changes after a switch the shell gave up on until the host %s, and says where the person is",
+  async (_name, end, late) => {
+    const { host, list } = await startApp();
+    await list([ws("ws_1", "active"), ws("ws_2", "active")]);
+    fireEvent.change(await box(), { target: { value: "bản nháp chưa gửi" } });
+    const release = hold(host, "auth_open_workspace");
+    fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /ws_2/ }));
+      await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
+      // The host's session still names the old one, but that is not its answer.
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(useSession.getState()).toMatchObject({ workspace: { id: "ws_1" }, workspaceUnconfirmed: true, lateSwitch: null });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.getAllByText(/Switching to Name ws_2 is taking longer than expected/)).not.toHaveLength(0);
+
+    host.workspaces = [...late];
+    release();
+    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
+    expect(openIn()).toBe(end);
+    if (end === "ws_2") expect(await screen.findAllByText("The switch to Name ws_2 finished after all.")).not.toHaveLength(0);
+    else expect(screen.queryByText(/finished after all/)).toBeNull();
+    expect((await box()).value).toBe(end === "ws_1" ? "bản nháp chưa gửi" : "");
+  },
+  30_000,
+);

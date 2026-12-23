@@ -25,6 +25,8 @@ export function createHost(workspaces: unknown[], account: Account | null = LAN)
     fail: false,
     /** Whether the host's own read of the list, for the open command, fails. */
     failOpen: false,
+    /** Opens this workspace instead of the one asked for. */
+    openInstead: null as string | null,
     /** Answers held until the test releases them, by command. */
     hold: {} as Record<string, Promise<void> | undefined>,
     calls: [] as { command: string; args?: Record<string, unknown> }[],
@@ -81,7 +83,8 @@ export function createHost(workspaces: unknown[], account: Account | null = LAN)
           if (current?.id === target.id) return null as T;
           if ((current?.id ?? null) !== args?.from)
             throw { code: "FAILED_PRECONDITION", message: "x", details: { relay_code: "workspace_in_use" } };
-          host.become({ ...host.account, workspace: { id: target.id, name: `Name ${target.id}` } });
+          const opened = host.openInstead ?? target.id;
+          host.become({ ...host.account, workspace: { id: opened, name: `Name ${opened}` } });
           return null as T;
         }
         default:

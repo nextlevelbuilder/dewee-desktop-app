@@ -78,6 +78,15 @@ export const STREAM_END = "dewee-host.stream-end";
 export const STREAM_END_GRACE_MS = 1000;
 
 /**
+ * How long the app counts an open command as running. The host's requests for one (the list, once
+ * more after a refused token, and a token before each) end within 30 s each, so a command without an
+ * answer by now lost it, and only the host's session can tell what became of it.
+ */
+export const OPEN_COMMAND_LIMIT_MS = 150_000;
+/** How long the host may take to say which workspace is active before it is asked again. */
+export const CONFIRM_LIMIT_MS = 10_000;
+
+/**
  * The origin mini-app views are served from (the host's `dewee-app` scheme), or null on
  * platforms where the host serves none. Panels open only with an origin; without one
  * they show their "off" notice. Anything the shared origin rules refuse, the app's own
@@ -365,6 +374,20 @@ const OPEN_REFUSED: ReadonlySet<string> = new Set(["workspace_not_open", "worksp
 const sameAccount = (a: SignInSession, b: SignInSession): boolean =>
   a.status === "signed-in" && b.status === "signed-in" && a.account.id === b.account.id;
 
+/** Settles as `work` does, or as `late` says when that takes longer than `ms`. */
+function within<T>(work: Promise<T>, ms: number, late: () => T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        resolve(late());
+      } catch (error) {
+        reject(error);
+      }
+    }, ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 const abortError = () => new DOMException("Aborted", "AbortError");
 
 /** A hint the host sends while the browser step is pending; anything unknown is ignored. */
@@ -489,6 +512,16 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     return id === undefined || listing?.waiting.some((w) => w.id === id) ? null : id;
   };
 
+  /** The signed-in account's open commands: one runs at a time, and `last` settles after the newest. */
+  const newOpenings = () => {
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    return { last: Promise.resolve(), ended, end };
+  };
+  let openings = newOpenings();
+
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
     if (!isSnapshot(next) || next.generation <= current.generation) return;
@@ -503,7 +536,12 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     // A running turn belongs to the session it was sent in: it delivers nothing more.
     chat?.cut();
     // The list belongs to one account: another one, or none, never sees it.
-    if (!sameAccount(session, before)) opening = null;
+    if (!sameAccount(session, before)) {
+      opening = null;
+      // The host opens nothing for an account that is no longer the active one.
+      openings.end();
+      openings = newOpenings();
+    }
     if (opening || !sameAccount(session, before)) setListing(opening);
     opening = null;
     // Nor is the previous account's or workspace's capability map shown any longer.
@@ -743,6 +781,33 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   };
 
   /**
+   * Has the host open a workspace in place of `from`, after any earlier such command: while one
+   * runs, nobody knows which workspace is next. The host refuses when the account works in another
+   * one than `from` by then.
+   */
+  const openWorkspace = (workspaceId: string, from: string | null): Promise<void> => {
+    const mine = openings;
+    const answer = mine.last.then(() => {
+      if (mine !== openings) throw new Error("The account changed before the workspace was opened");
+      return relay<void>("auth_open_workspace", { workspaceId, from });
+    });
+    const settled = answer.then(
+      () => undefined,
+      () => undefined,
+    );
+    mine.last = mine.last.then(() => Promise.race([mine.ended, within(settled, OPEN_COMMAND_LIMIT_MS, () => undefined)]));
+    return answer;
+  };
+  /** Waits until no open command runs for the account signed in now. */
+  const openingsSettled = async (): Promise<void> => {
+    let seen: Promise<void>;
+    do {
+      seen = openings.last;
+      await seen;
+    } while (seen !== openings.last);
+  };
+
+  /**
    * One read of the workspace list for the session that asked. Only when the account has no
    * workspace at all does the host open the first open one (`auth_open_workspace`); it keeps it with
    * the account, so it is the same one at the next start. A workspace that cannot be used now is
@@ -758,7 +823,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     if (!first) return setListing(next);
     opening = next;
     try {
-      await relay<void>("auth_open_workspace", { workspaceId: first.id, from: null });
+      await openWorkspace(first.id, null);
       await sync();
     } catch (error) {
       if (!OPEN_REFUSED.has(relayCodeOf(error) ?? "")) throw error;
@@ -817,7 +882,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
         return await clientRelay.capabilities(id, { signal });
       } catch (error) {
         // The list says which workspace that is and what else is open; then this map has no workspace.
-        if (relayCodeOf(error) === "workspace_inactive") await refreshList(signal);
+        // When the list cannot be read either, the server's own words are still the reason.
+        if (relayCodeOf(error) === "workspace_inactive") await refreshList(signal).catch(() => undefined);
         throw error;
       }
     },
@@ -853,7 +919,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
      */
     async switchWorkspace(id) {
       try {
-        await relay<void>("auth_open_workspace", { workspaceId: id, from: named()?.id ?? null });
+        await openWorkspace(id, named()?.id ?? null);
       } catch (error) {
         console.warn("The host did not open the workspace", error);
         await sync();
@@ -866,8 +932,15 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       if (now?.id !== id) throw new Error("The host names another workspace than the one it opened");
       return now;
     },
+    /**
+     * The host's session only says which workspace is active once no open command runs any more:
+     * one the shell stopped waiting for can still move the person.
+     */
     async confirmWorkspace() {
-      await sync();
+      await openingsSettled();
+      await within(sync(), CONFIRM_LIMIT_MS, () => {
+        throw new Error("The host did not say which workspace is active");
+      });
       return named();
     },
   };

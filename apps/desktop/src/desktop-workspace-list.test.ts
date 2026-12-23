@@ -1,7 +1,7 @@
 import { WorkspaceSwitchRefused } from "@dewee/app-core";
 import { relayCodeOf } from "@dewee/core";
-import { describe, expect, it, vi } from "vitest";
-import { createDesktopSession } from "./desktop-session";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONFIRM_LIMIT_MS, createDesktopSession, OPEN_COMMAND_LIMIT_MS } from "./desktop-session";
 import { type Account, createHost, hold, LAN, MINH, signal, ws } from "./workspace-host.test-utils";
 
 /** The page over `host`; calling it again is the app started again on the same device. */
@@ -26,6 +26,131 @@ const asked = (host: ReturnType<typeof createHost>) =>
     .filter((c) => c.command !== "auth_open_workspace")
     .flatMap((c) => (c.args && "workspaceId" in c.args ? [c.args.workspaceId] : []));
 const count = (host: ReturnType<typeof createHost>, command: string) => host.calls.filter((c) => c.command === command).length;
+
+const OWN = { ...LAN, workspace: { id: "ws_1", name: "One" } };
+const OPEN = [ws("ws_1", "active"), ws("ws_2", "active"), ws("ws_3", "active")];
+const flush = () => vi.advanceTimersByTimeAsync(0);
+/** What a promise came to so far. */
+const outcome = <T>(promise: Promise<T>) => {
+  const seen: { value?: T; error?: unknown; done: boolean } = { done: false };
+  promise.then(
+    (value) => Object.assign(seen, { value, done: true }),
+    (error: unknown) => Object.assign(seen, { error, done: true }),
+  );
+  return seen;
+};
+const opened = (host: ReturnType<typeof createHost>) => host.calls.filter((c) => c.command === "auth_open_workspace").map((c) => c.args);
+
+describe("confirming the workspace while the host still opens one", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ["the workspace it opened", OPEN, "ws_2"],
+    ["the one still in use after a refusal", [ws("ws_1", "active")], "ws_1"],
+  ])("waits for the command, then names %s", async (_name, list, active) => {
+    vi.useFakeTimers();
+    const { host, workspaces } = await boot(OPEN, OWN);
+    const release = hold(host, "auth_open_workspace");
+    const choice = outcome(workspaces.switchWorkspace("ws_2"));
+    const confirmed = outcome(workspaces.confirmWorkspace());
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(confirmed.done).toBe(false);
+    host.workspaces = list;
+    release();
+    await flush();
+    expect(choice.done).toBe(true);
+    expect(confirmed.value?.id).toBe(active);
+  });
+
+  it("sends a second choice only after the first is answered, and never past a move the person did not see", async () => {
+    vi.useFakeTimers();
+    for (const [list, sent, active] of [
+      [[ws("ws_1", "active"), ws("ws_3", "active")], ["ws_2", "ws_3"], "ws_3"],
+      [OPEN, ["ws_2", "ws_3"], "ws_2"],
+    ] as const) {
+      const { host, workspaces, workspace } = await boot(OPEN, OWN);
+      const release = hold(host, "auth_open_workspace");
+      outcome(workspaces.switchWorkspace("ws_2"));
+      const second = outcome(workspaces.switchWorkspace("ws_3"));
+      const confirmed = outcome(workspaces.confirmWorkspace());
+      await flush();
+      expect(opened(host)).toHaveLength(1);
+      host.workspaces = [...list];
+      release();
+      await flush();
+      expect(opened(host)).toEqual(sent.map((workspaceId) => ({ workspaceId, from: "ws_1" })));
+      expect(workspace()?.id).toBe(active);
+      expect(confirmed.value?.id).toBe(active);
+      if (active === "ws_3") expect(second.value?.id).toBe("ws_3");
+      else expect(second.error).toBeInstanceOf(WorkspaceSwitchRefused);
+    }
+  });
+
+  it("opens the same workspace once more without harm when the person tries again", async () => {
+    vi.useFakeTimers();
+    const { host, workspaces } = await boot(OPEN, OWN);
+    const release = hold(host, "auth_open_workspace");
+    const tries = [outcome(workspaces.switchWorkspace("ws_2")), outcome(workspaces.switchWorkspace("ws_2"))];
+    await flush();
+    release();
+    await flush();
+    expect(tries.map((t) => t.value?.id)).toEqual(["ws_2", "ws_2"]);
+  });
+
+  it("stops waiting for a command whose answer was lost, and then goes by the host's session", async () => {
+    vi.useFakeTimers();
+    const { host, workspaces } = await boot(OPEN, OWN);
+    hold(host, "auth_open_workspace");
+    outcome(workspaces.switchWorkspace("ws_2"));
+    const confirmed = outcome(workspaces.confirmWorkspace());
+    await vi.advanceTimersByTimeAsync(OPEN_COMMAND_LIMIT_MS - 1);
+    expect(confirmed.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(confirmed.value?.id).toBe("ws_1");
+  });
+
+  it("fails, to be asked again, when the host does not say which one is active", async () => {
+    vi.useFakeTimers();
+    const { host, workspaces } = await boot(OPEN, OWN);
+    const release = hold(host, "auth_session");
+    const confirmed = outcome(workspaces.confirmWorkspace());
+    await vi.advanceTimersByTimeAsync(CONFIRM_LIMIT_MS);
+    expect(confirmed.error).toBeInstanceOf(Error);
+    release();
+    await expect(workspaces.confirmWorkspace()).resolves.toMatchObject({ id: "ws_1" });
+  });
+
+  it.each([
+    ["a sign-out", null, null],
+    ["another account", { ...MINH, workspace: { id: "ws_m", name: "M" } }, "ws_m"],
+  ] as const)("waits no longer after %s, and sends nothing chosen before it", async (_name, next, active) => {
+    vi.useFakeTimers();
+    const { host, workspaces } = await boot(OPEN, OWN);
+    hold(host, "auth_open_workspace");
+    outcome(workspaces.switchWorkspace("ws_2"));
+    const second = outcome(workspaces.switchWorkspace("ws_3"));
+    const confirmed = outcome(workspaces.confirmWorkspace());
+    await flush();
+    host.become(next);
+    await flush();
+    expect(confirmed.done).toBe(true);
+    expect(confirmed.value?.id ?? null).toBe(active);
+    expect(second.error).toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(opened(host)).toHaveLength(1);
+  });
+
+  it("does not take a workspace for the chosen one when the host names another", async () => {
+    const { host, workspaces, workspace } = await boot(OPEN, OWN);
+    host.openInstead = "ws_3";
+    const error = await workspaces.switchWorkspace("ws_2").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    // Not a refusal: the person is no longer where they were.
+    expect(error).not.toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(workspace()?.id).toBe("ws_3");
+  });
+});
 
 describe("workspace list of the desktop sign-in", () => {
   it("names workspaces that cannot be opened, and never opens or asks one for data", async () => {
@@ -155,11 +280,25 @@ describe("workspace list of the desktop sign-in", () => {
     expect(asked(host)).toEqual(["ws_1"]);
   });
 
-  it("offers to read again when neither the workspace nor the list can be read", async () => {
+  it("sends no message to a workspace that took the place of the one it was written in", async () => {
+    const { host, transport, list, workspace } = await boot([ws("ws_1", "suspended"), ws("ws_2", "active")], OWN);
+    await list.recheck(signal());
+    const reads = count(host, "client_workspaces");
+    const release = hold(host, "client_workspaces");
+    const send = transport.request("chat.send", { agentId: "quote", sessionKey: "s-1", message: "Xin chào" }).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(count(host, "client_workspaces")).toBe(reads + 1));
+    host.become({ ...LAN, workspace: { id: "ws_2", name: "Two" } });
+    release();
+    expect(relayCodeOf(await send)).toBe("no_workspace");
+    expect(workspace()?.id).toBe("ws_2");
+    expect(count(host, "client_stream")).toBe(0);
+  });
+
+  it("keeps the server's reason when the list cannot be read either, until it can", async () => {
     const host = createHost([ws("ws_1", "suspended")], { ...LAN, workspace: { id: "ws_1", name: "One" } });
     host.fail = true;
     const { capabilities } = await start(host);
-    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("workspace-inactive"));
     host.fail = false;
     capabilities.refresh();
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
