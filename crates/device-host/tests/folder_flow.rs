@@ -1064,3 +1064,30 @@ fn an_approval_is_bound_to_the_agent_session_and_grant_that_asked() {
     assert_eq!(env.run_bytes(&cmd)["outcome"]["code"], "approval_required");
     assert!(!env.granted.join("draft.md").exists());
 }
+
+#[test]
+fn a_folder_grant_never_hides_what_an_agent_can_do_on_the_desktop() {
+    let mut env = Env::new(true);
+    let observe = env.request(
+        "req-see",
+        "desktop:dev-1",
+        "observe",
+        &["displays.list", "screen.capture"],
+    );
+    env.broker.consent_request(&observe).unwrap();
+    let create = env.answer("req-see", Answer::Allow, None).unwrap().unwrap();
+    env.accept(&create, "g-see");
+    env.now.fetch_add(1_000, Ordering::SeqCst);
+    // The folder grant may write, comes later and lasts longer.
+    let folder = env.picked_grant();
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!((shown.grant_id.as_str(), shown.live_grants), ("g-see", 2));
+
+    env.broker.revoke_grant(&GrantId::new("g-see").unwrap());
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(
+        (shown.grant_id.as_str(), shown.live_grants),
+        ("g-folder", 1)
+    );
+    assert_eq!(shown.resource, folder);
+}

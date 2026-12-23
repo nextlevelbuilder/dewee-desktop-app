@@ -11,7 +11,7 @@ export const controlModesMessages = defineMessages({
     /** {agent}: the requesting agent’s name, or `previewAgent` in a static preview. */
     consentTitle: "{agent} asks to control your mouse and keyboard",
     previewAgent: "An agent",
-    consentBody: "To finish an order form in Chrome. Other apps stay off limits. Your typing pauses the agent.",
+    consentBody: "To finish an order form in Chrome. Other apps stay off limits. On some computers, your typing pauses the agent.",
     chipApp: "Chrome only",
     chipTime: "10 min",
     chipNo: "no passwords, no payments",
@@ -21,7 +21,8 @@ export const controlModesMessages = defineMessages({
     activeCaption: "What you see while an agent has control",
     activeTitle: "Agent has control",
     activeLeft: "{time} left",
-    activeBody: "Move the mouse or press any key to take back control. Held keys are released.",
+    activeBody:
+      "Press Stop to take back control. On some computers, using the mouse or keyboard pauses the agent too. Held keys are released.",
     pause: "Pause",
     stop: "Stop {keys}",
     autoStop: "Screen locks, network drops or a window change stop the agent and it asks again.",
@@ -53,7 +54,8 @@ export const controlModesMessages = defineMessages({
     consentLabel: "Xem trước yêu cầu giao quyền",
     consentTitle: "{agent} xin điều khiển chuột và bàn phím của bạn",
     previewAgent: "Một agent",
-    consentBody: "Để hoàn tất biểu mẫu đơn hàng trong Chrome. Các ứng dụng khác vẫn bị chặn. Khi bạn gõ phím, agent sẽ tạm dừng.",
+    consentBody:
+      "Để hoàn tất biểu mẫu đơn hàng trong Chrome. Các ứng dụng khác vẫn bị chặn. Trên một số máy, agent sẽ tạm dừng khi bạn gõ phím.",
     chipApp: "Chỉ Chrome",
     chipTime: "10 phút",
     chipNo: "không mật khẩu, không thanh toán",
@@ -63,7 +65,8 @@ export const controlModesMessages = defineMessages({
     activeCaption: "Bạn sẽ thấy gì khi agent đang điều khiển",
     activeTitle: "Agent đang điều khiển",
     activeLeft: "còn {time}",
-    activeBody: "Di chuột hoặc nhấn phím bất kỳ để lấy lại quyền điều khiển. Các phím đang giữ sẽ được nhả ra.",
+    activeBody:
+      "Bấm Dừng để lấy lại quyền điều khiển. Trên một số máy, dùng chuột hoặc bàn phím cũng làm agent tạm dừng. Các phím đang giữ sẽ được nhả ra.",
     pause: "Tạm dừng",
     stop: "Dừng {keys}",
     autoStop: "Khi màn hình khóa, mất mạng hoặc đổi cửa sổ, agent sẽ dừng và hỏi lại.",
