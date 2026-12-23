@@ -129,6 +129,8 @@ async function open({ verified = true, handlers = {} as Record<string, FixtureHa
   return {
     /** The adapter names the same person's account by another id. */
     rename: () => act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT, id: "renamed" } })),
+    /** The session ends, in the way it also does before a deliberate sign-out is announced. */
+    leave: () => act(() => fake.setSession({ status: "signed-out" })),
     verify: () => act(() => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT })),
     connection(next: ConnectionState) {
       act(() => {
@@ -568,6 +570,31 @@ describe("a later turn of the same page", () => {
     expect(sent.mock.calls.at(-1)).toEqual(["q2"]);
   });
 
+  it("asks its own question again when history held it before its place was read", async () => {
+    rows = rows.slice(0, 2);
+    status = IDLE;
+    await open();
+    await act(async () => chat.send("q1"));
+    act(() => emit({ type: "run.completed", runId: "r1", payload: { content: "a1" } }));
+    rows = [...rows, turn(3, "user", "q1"), turn(4, "assistant", "a1"), turn(5, "user", "q2")];
+    await act(async () => chat.send("q2"));
+    await advance(0);
+    status = ended("failed", "r2");
+    await open();
+    fireEvent.click(again() as HTMLElement);
+    await advance(0);
+    expect(sent.mock.calls.at(-1)).toEqual(["q2"]);
+  });
+
+  it("offers no earlier question when it is not known where its turn began", async () => {
+    await secondTurn();
+    rows = [...rows, turn(5, "assistant", "Let me check."), turn(6, "tool", "[redacted]")];
+    followRun(OWNER, { runId: "r2" });
+    await open();
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
   it("offers no Ask again for a turn history does not show, although the agent spoke in it", async () => {
     await secondTurn();
     rows = [...rows, turn(6, "assistant", "Let me check."), turn(7, "tool", "[redacted]")];
@@ -593,6 +620,21 @@ describe("a later turn of the same page", () => {
     await advance(0);
     expect(failure()).not.toBeNull();
   });
+});
+
+it("waits for the read that took the place of its own", async () => {
+  await open();
+  status = ended("failed");
+  let reads = 0;
+  const waiting: ((v: unknown) => void)[] = [];
+  await open({ handlers: { "chat.history": () => (reads++ ? new Promise((resolve) => waiting.push(resolve)) : history()) } });
+  await act(async () => void chat.reloadHistory());
+  await advance(0);
+  expect(waiting).toHaveLength(2);
+  expect(failure()).toBeNull();
+  await act(async () => waiting[1]?.(history()));
+  await advance(0);
+  expect(failure()).not.toBeNull();
 });
 
 describe("a question asked elsewhere meanwhile", () => {
@@ -630,6 +672,72 @@ describe("what is remembered of a run", () => {
     );
   });
 
+  it("moves along while its outcome waits for history", async () => {
+    let works = true;
+    await open();
+    works = false;
+    status = ended("failed");
+    const { rename } = await open({ handlers: { "chat.history": () => (works ? history() : down()) } });
+    rename();
+    await advance(0);
+    expect(failure()).toBeNull();
+    works = true;
+    await advance(60_000);
+    expect(failure()).not.toBeNull();
+  });
+
+  it("is gone for good once its account signed out on purpose, though the page stays", async () => {
+    const { leave, verify } = await open();
+    expect(sessionStorage).toHaveLength(1);
+    status = ended("failed");
+    leave();
+    await act(async () => announceSignOut(TEST_ACCOUNT));
+    expect(sessionStorage).toHaveLength(0);
+    verify();
+    await advance(40_000);
+    expect(chat.run).toBeNull();
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  it.each(["history", "the place of its turn"])("is not written back when %s arrives after such a sign-out", async (what) => {
+    const waiting: ((v: unknown) => void)[] = [];
+    let slow = what === "history";
+    status = slow ? RUNNING : IDLE;
+    const slowly = () => (slow ? new Promise((resolve) => waiting.push(resolve)) : history());
+    await open({ handlers: { "chat.history": slowly } });
+    if (!slow) {
+      await act(async () => chat.send("q1"));
+      act(() => emit({ type: "run.completed", runId: "r1", payload: { content: "a1" } }));
+      slow = true;
+      await act(async () => chat.send("q2"));
+    }
+    expect(waiting.length).toBeGreaterThan(0);
+    expect(sessionStorage).toHaveLength(1);
+    status = null;
+    const signedOut = announceSignOut(TEST_ACCOUNT);
+    await act(async () => {
+      for (const resolve of waiting) resolve(history());
+      await signedOut;
+    });
+    await advance(0);
+    expect(sessionStorage).toHaveLength(0);
+  });
+
+  it("is not kept again when its turn ended before the place of that turn was read", async () => {
+    status = IDLE;
+    let slow = false;
+    const waiting: ((v: unknown) => void)[] = [];
+    await open({ handlers: { "chat.history": () => (slow ? new Promise((resolve) => waiting.push(resolve)) : history()) } });
+    await act(async () => chat.send("q1"));
+    act(() => emit({ type: "run.completed", runId: "r1", payload: { content: "a1" } }));
+    slow = true;
+    await act(async () => chat.send("q2"));
+    act(() => emit({ type: "run.completed", runId: "r2", payload: { content: "a2" } }));
+    expect(waiting).toHaveLength(1);
+    await act(async () => waiting[0]?.(history()));
+    expect(followedRun(OWNER)).toBeUndefined();
+  });
+
   it("is forgotten once its outcome was told", async () => {
     await open();
     status = ended("failed");
@@ -656,6 +764,26 @@ describe("what is remembered of a run", () => {
   });
 });
 
+it("is not told in another conversation opened while history is read", async () => {
+  const other = "agent:a1:app:direct:u_1-2";
+  let slow = false;
+  await open({ handlers: { "chat.history": () => (slow ? new Promise(() => {}) : history()) } });
+  act(() => visit(other));
+  await advance(0);
+  status = RUNNING;
+  act(() => visit(target.sessionKey));
+  await advance(0);
+  expect(chat.run).toMatchObject({ runId: "r1", status: "running" });
+  slow = true;
+  status = ended("failed");
+  await advance(5000);
+  act(() => visit(other));
+  await advance(0);
+  expect(chat.messages.length).toBeGreaterThan(0);
+  expect(failure()).toBeNull();
+  expect(followedRun(OWNER)).toMatchObject({ runId: "r1" });
+});
+
 describe("what a cut stream left of an answer", () => {
   it.each([
     ["is not called incomplete while the server still answers", "r1", false],
@@ -672,6 +800,22 @@ describe("what a cut stream left of an answer", () => {
     expect(chat.run).toMatchObject({ runId: running, status: "running" });
     expect(chat.messages.some((m) => m.interrupted === "failed")).toBe(incomplete);
   });
+});
+
+it("leaves an earlier answer that failed marked incomplete when a later cut one goes on", async () => {
+  status = IDLE;
+  await open();
+  await act(async () => chat.send("q1"));
+  act(() => emit({ type: "chunk", runId: "r1", payload: { content: "first half" } }));
+  act(() => emit({ type: "run.failed", runId: "r1", payload: { message: "No." } }));
+  await act(async () => chat.send("q2"));
+  act(() => emit({ type: "chunk", runId: "r2", payload: { content: "second half" } }));
+  status = { running: true, run_id: "r2" };
+  act(() => emit(cut("r2")));
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  const marked = chat.messages.filter((m) => m.interrupted).map((m) => m.text);
+  expect(chat.run).toMatchObject({ runId: "r2", status: "running" });
+  expect(marked).toEqual(["first half"]);
 });
 
 it.each(["Ask again", "Dismiss"])("%s leaves focus on the conversation, not on the page", async (name) => {

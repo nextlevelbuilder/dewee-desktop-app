@@ -247,6 +247,13 @@ export function useChatSession(target: ChatTarget | null) {
   const loaded = useRef<Pick<ChatState, "owner" | "verified" | "signOuts">>({});
   /** Earlier owners of the conversation on screen, so a send outcome under one still reaches it. */
   const aliases = useRef(new Set<string>());
+  // The run in flight here, remembered so its outcome can be told from another run's after its
+  // events stop reaching this page. Under a verified key it is remembered across a reload too.
+  const following = useRef<{ owner: string; run: FollowedRun } | null>(null);
+  const followedBy = useCallback((from: string): FollowedRun | undefined => {
+    if (following.current?.owner === from) return following.current.run;
+    return stateRef.current.keep && stateRef.current.owner === from ? followedRun(from) : undefined;
+  }, []);
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
   const current = state.owner === owner;
 
@@ -318,6 +325,7 @@ export function useChatSession(target: ChatTarget | null) {
     const noted = { owner, verified, signOuts: verified ? signOuts : 0 };
     loaded.current = noted;
     const signedOut = signedOutSince(prev.verified, prev.signOuts);
+    const followed = prev.owner && prev.owner !== owner ? followedBy(prev.owner) : undefined;
     if (prev.owner && prev.owner !== owner) {
       // Without a verified key nothing is kept: leaving the conversation ends its messages
       // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
@@ -330,10 +338,9 @@ export function useChatSession(target: ChatTarget | null) {
     }
     if (base === lastBase.current && !signedOut) {
       if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
-      const followed = following.current;
-      if (followed && followed.owner === prev.owner && prev.owner !== owner) {
-        following.current = { ...followed, owner };
-        if (keep) followRun(owner, followed.run);
+      if (followed) {
+        following.current = { owner, run: followed };
+        if (keep) followRun(owner, followed);
       }
       dispatch({ type: "retag", ...noted, keep, local, cards });
     } else {
@@ -345,11 +352,12 @@ export function useChatSession(target: ChatTarget | null) {
       dispatch({ type: "reset", ...noted, keep, local, cards });
       // The run on screen went too, so the server is asked again whether one is in flight.
       openedFor.current = null;
+      if (signedOut) following.current = null;
       setStopError(false);
       lastAsk.current = null;
     }
     lastBase.current = base;
-  }, [owner, keepKey, base, signOuts]);
+  }, [owner, keepKey, base, signOuts, followedBy]);
 
   // Closing the screen ends a conversation without a verified key; a kept one stays.
   useEffect(
@@ -443,13 +451,6 @@ export function useChatSession(target: ChatTarget | null) {
   }, []);
   useEffect(() => () => clearTimeout(readsFailingTimer.current), []);
 
-  // The run in flight here, remembered so its outcome can be told from another run's after its
-  // events stop reaching this page. Under a verified key it is remembered across a reload too.
-  const following = useRef<{ owner: string; run: FollowedRun } | null>(null);
-  const followedBy = useCallback((from: string): FollowedRun | undefined => {
-    if (following.current?.owner === from) return following.current.run;
-    return stateRef.current.keep && stateRef.current.owner === from ? followedRun(from) : undefined;
-  }, []);
   const forgetFollowed = useCallback(() => {
     following.current = null;
     if (stateRef.current.owner && stateRef.current.keep) followRun(stateRef.current.owner, undefined);
@@ -460,10 +461,11 @@ export function useChatSession(target: ChatTarget | null) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: history only counts as it was when the run was first seen
   useEffect(() => {
     if (!state.owner || !inFlightId) return;
-    const { owner: from, keep } = state;
+    const { owner: from, keep, verified, signOuts } = state;
     const known = followedBy(from);
     const run: FollowedRun = known?.runId === inFlightId ? { ...known } : { runId: inFlightId };
     const follow = (messages?: ChatMessage[]) => {
+      if (signedOutSince(verified, signOuts)) return;
       const now = stateRef.current.run;
       if (messages && now) run.after = rowBeforeRun(messages, now);
       following.current = { owner: from, run };
@@ -498,8 +500,8 @@ export function useChatSession(target: ChatTarget | null) {
       // A refetch joins a first read still out, which may have begun before the run ended.
       if (!headRef.current) await history.refetch();
       const read = await history.refetch();
-      // A failed read still carries what was read before, and so does one a newer read replaced.
-      const messages = read.isError || read.isFetching ? undefined : read.data?.messages;
+      // A failed read still carries what was read before.
+      const messages = read.isError ? undefined : read.data?.messages;
       const run = ownerNow.current === from ? followedBy(from) : undefined;
       if (run?.runId !== last.runId) return true;
       const shown = stateRef.current.run;
