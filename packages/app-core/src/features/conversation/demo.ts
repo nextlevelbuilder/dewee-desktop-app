@@ -144,7 +144,7 @@ export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
   "chat.session.status": (params) => {
     const { sessionKey } = requireTarget(params);
     const run = runs.get(sessionKey);
-    return run ? { status: "running", runId: run.runId } : { status: "idle" };
+    return run ? { status: "running", runId: run.runId } : { running: false };
   },
   "chat.send": async (params, emit) => {
     const { agentId, sessionKey } = requireTarget(params);

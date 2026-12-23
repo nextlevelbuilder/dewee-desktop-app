@@ -327,6 +327,11 @@ a {
   background: var(--paper-3);
   color: var(--ink-2);
 }
+.chip-wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: 13px;
+}
 .av {
   width: 32px;
   height: 32px;
