@@ -294,6 +294,10 @@ mod imp {
         Dialog,
         /// It is not all on a monitor's work area.
         OffScreen,
+        /// The display did not answer what else is above it. It can say, so this holds the
+        /// agent until it does.
+        Unread,
+        /// This system cannot say.
         Unknown,
     }
 
@@ -351,7 +355,7 @@ mod imp {
             return found;
         }
         let Some(others) = unmanaged_above(own, &stack) else {
-            return Over::Unknown;
+            return Over::Unread;
         };
         if area(here).hidden_by(stop_area(shown, own), &others) {
             return Over::Window;
@@ -531,7 +535,7 @@ mod imp {
                     match over(shown) {
                         Over::Nothing => Seen::Yes,
                         Over::Unknown => Seen::MayBeCovered,
-                        Over::Dialog => Seen::No,
+                        Over::Dialog | Over::Unread => Seen::No,
                         Over::OffScreen => {
                             // Its monitor went away or shrank, or it was moved past the edge.
                             if fix {
@@ -992,6 +996,20 @@ mod imp {
             assert!(!has(Event::Seen(Seen::Yes)));
             app.close(popup);
             looks("Stop free again", Seen::Yes);
+
+            // A display that takes no more connections does not say what is above, though
+            // it still lists the windows of the window manager.
+            DISPLAY.with(|d| *d.borrow_mut() = None);
+            let mut others = Vec::new();
+            while let Ok(other) = RustConnection::connect(None) {
+                others.push(other);
+                assert!(others.len() < 5000, "the display takes any number");
+            }
+            assert!(matches!(over(&shown), Over::Unread));
+            looks("the display does not answer", Seen::No);
+            assert!(!has(Event::Seen(Seen::MayBeCovered)));
+            drop(others);
+            looks("the display answers again", Seen::Yes);
             let popup = app.window(at(here.x(), here.y() - 20, 150, 60), None);
             until("a tooltip at its edge", || is_above(popup));
             looks("seen beside a tooltip", Seen::Yes);
