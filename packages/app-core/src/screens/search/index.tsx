@@ -204,6 +204,10 @@ function ServerSection({
         />
       )}
       {section.unreadable > 0 && <SectionNote icon="close" text={t("sectionUnreadable")} />}
+      {/* Always in the page, so what a recheck writes into it is announced. */}
+      <div role="status" aria-live="polite">
+        {section.removed && <SectionNote icon="close" text={t("sectionRemoved")} />}
+      </div>
       {section.hits.length > 0 && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {section.hits.map((hit) => (
@@ -332,7 +336,8 @@ export default function SearchScreen() {
   const waiting = serverScoped && wanted !== null && text !== wanted;
   const serverPending = (found.enabled && found.isPending) || (waiting && !found.sections);
   const serverFailed = found.enabled && found.isError && !found.sections;
-  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0);
+  // A section whose results went away while they were on screen stays, to say so.
+  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0 && !s.removed);
 
   useEffect(() => {
     input.current?.focus();

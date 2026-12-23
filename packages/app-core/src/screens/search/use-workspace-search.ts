@@ -1,6 +1,7 @@
 import {
   mapWorkspaceSearch,
   RpcError,
+  SEARCH_LIMIT_MAX,
   type SearchHit,
   type SearchScope,
   type SearchSection,
@@ -25,21 +26,68 @@ import { useSession } from "../../shell/session";
 /** How long typing pauses before a search is sent: each search spends the person's search budget. */
 export const SEARCH_DEBOUNCE_MS = 350;
 
+/**
+ * The most further reads one recheck spends on one section, each of up to `SEARCH_LIMIT_MAX`
+ * results, to list again what Show more added. The server allows 120 searches a minute, 20 at once.
+ */
+export const RECHECK_FURTHER_READS = 4;
+
 export class UnreadableSearchError extends UnreadableReplyError {
   constructor() {
     super("The search answer could not be read.");
   }
 }
 
-/** The answer of one search: its sections, in the server's order. */
-export interface SearchAnswer {
-  sections: SearchSection[];
+/** One section as a search answered it, with what Show more had added read again. */
+interface AnsweredSection extends SearchSection {
+  /** Why what Show more had added could not be read again; what it added is then not listed. */
+  moreError?: unknown;
+  /** Results this search listed earlier and this answer does not, by `hitKey`. */
+  gone: string[];
 }
 
-function parseAnswer(raw: unknown): SearchAnswer {
+/** The answer of one search: its sections, in the server's order. */
+export interface SearchAnswer {
+  sections: AnsweredSection[];
+  /** When this answer was asked for, on the hook's own count: anything older is not shown beside it. */
+  began: number;
+}
+
+function parseSections(raw: unknown): SearchSection[] {
   const mapped = mapWorkspaceSearch(raw);
   if (!mapped.sections) throw new UnreadableSearchError();
-  return { sections: mapped.sections };
+  return mapped.sections;
+}
+
+const hitKey = (h: SearchHit) => `${h.kind}:${h.id}`;
+const isHit = (h: SearchHit | null): h is SearchHit => h !== null;
+/** Whether a section came with results, all or some of them. */
+const answered = (s: Pick<SearchSection, "status">) => s.status === "ok" || s.status === "partial";
+/** Whether a section is listed whole: nothing is behind Show more, unread or unreadable. */
+const isWhole = (s: AnsweredSection) => s.status === "ok" && !s.nextCursor && s.moreError === undefined && s.results.every(isHit);
+
+/**
+ * The one section a request for `scope` alone answered. A section that timed out or failed inside
+ * a good answer is a failure too; one that is refused or off is an answer.
+ */
+function onlySection(raw: unknown, scope: SearchScope): SearchSection {
+  const section = parseSections(raw).find((s) => s.scope === scope);
+  if (!section) throw new UnreadableSearchError();
+  return section;
+}
+
+/** `section` with its next page; a page that says the section is refused or off replaces it. */
+function withPage(section: SearchSection, page: SearchSection): SearchSection {
+  if (!answered(page)) return page;
+  const status = page.status === "partial" ? "partial" : section.status;
+  return { ...section, status, results: [...section.results, ...page.results], nextCursor: page.nextCursor };
+}
+
+/** Thrown when a section's next page timed out or failed inside a good answer. */
+class PageFailedError extends Error {
+  constructor() {
+    super("The next results could not be read.");
+  }
 }
 
 /**
@@ -71,18 +119,24 @@ function refocusWhileHeld(query: Query<SearchAnswer>): boolean {
   return Date.now() >= query.state.errorUpdatedAt + wait;
 }
 
-/** What a section shows beyond the first answer: a Try again's answer, further pages, their state. */
-interface SectionExtra {
-  /** The answer of a Try again of this section alone, in place of the first answer's. */
-  replaced?: SearchSection;
-  /** Results of further pages, in order. */
-  more: SearchHit[];
-  /** The cursor for the next page once a further page was read; null: no further page. */
-  cursor?: string | null;
-  busy?: boolean;
-  /** The failure of the last Show more or Try again of this section. */
-  error?: unknown;
+/** One further page of a section, and when it arrived. */
+interface FurtherPage {
+  at: number;
+  section: SearchSection;
 }
+
+/** What a person's Show more or Try again added to one section since the search was last read. */
+interface SectionExtra {
+  /** The answer of a Try again of this section alone, in place of the search's own. */
+  replaced?: { at: number; section: SearchSection };
+  /** Further pages, in order. */
+  pages: FurtherPage[];
+  busy?: boolean;
+  /** How the last Show more or Try again ended, and when. `done`: the server took no further cursor. */
+  last?: { at: number; error?: unknown; done?: boolean };
+}
+
+type Extras = Partial<Record<SearchScope, SectionExtra>>;
 
 /** One section as the screen shows it. */
 export interface ShownSection extends SearchSection {
@@ -91,6 +145,11 @@ export interface ShownSection extends SearchSection {
   hits: SearchHit[];
   busy: boolean;
   error?: unknown;
+  /**
+   * Results listed earlier are missing from a section listed whole, so none of them only moved
+   * behind Show more. The server does not say why: changed, removed, or no longer allowed.
+   */
+  removed: boolean;
   /** Reads the next page of this section alone; undefined when there is none. */
   loadMore?: () => void;
   /** Asks this section alone again, from its first page. */
@@ -110,8 +169,12 @@ export interface ShownSection extends SearchSection {
  * online, and no timed read once nothing is held; a person's Try again sends exactly one.
  *
  * Show more reads one section at a time with that section's cursor and the same `q`, as the server
- * requires. A Try again of a section asks that section alone. Both are dropped when the search, the
- * workspace or the person changes, and when a recheck no longer answers that section.
+ * requires. A Try again of a section asks that section alone. A recheck starts from the first page
+ * and then lists each section again as far as the person had it, following the fresh cursor, before
+ * anything on screen changes: nothing stays listed that the server did not return again, and the
+ * list keeps its length. That costs one request for each `SEARCH_LIMIT_MAX` added results, at most
+ * `RECHECK_FURTHER_READS` a section; what is beyond that, or could not be read, goes back behind
+ * Show more. All of it is dropped when the search, the workspace or the person changes.
  */
 export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScope[]) {
   const { transport } = useRuntime();
@@ -119,6 +182,13 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
   const ws = useSession((s) => s.workspace?.id ?? "none");
   const enabled = q !== null && scopes.length > 0;
   const queryKey = [principal, ws, "search.query", q, scopes.join(",")];
+  const keyText = JSON.stringify(queryKey);
+  /** Counts requests started and answers taken, so an older one is told from a newer one. */
+  const moment = useRef(0);
+  /** How many results of each section the person has listed with Show more or Try again. */
+  const depth = useRef<{ key: string; by: Partial<Record<SearchScope, number>> }>({ key: keyText, by: {} });
+  /** The results on screen, by section. */
+  const listed = useRef<{ key: string; by: Partial<Record<SearchScope, string[]>> }>({ key: keyText, by: {} });
   const query = useQuery<SearchAnswer>({
     queryKey,
     enabled,
@@ -128,14 +198,46 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
     refetchOnWindowFocus: refocusWhileHeld,
     refetchOnReconnect: false,
     networkMode: "always",
-    queryFn: async (ctx) => parseAnswer(await transport.request("search.query", { q, scopes: [...scopes] }, readRequest(ctx))),
+    queryFn: async (ctx) => {
+      const began = ++moment.current;
+      const first = parseSections(await transport.request("search.query", { q, scopes: [...scopes] }, readRequest(ctx)));
+      /** Lists a section again as far as the person had it. */
+      const again = async (start: SearchSection): Promise<Omit<AnsweredSection, "gone">> => {
+        let section = start;
+        for (let reads = 0; reads < RECHECK_FURTHER_READS && answered(section) && section.nextCursor; reads++) {
+          // Read each time: a Show more may land meanwhile.
+          const wanted = depth.current.key === keyText ? (depth.current.by[section.scope] ?? 0) : 0;
+          const missing = wanted - section.results.length;
+          if (missing <= 0) break;
+          try {
+            const limit = Math.min(SEARCH_LIMIT_MAX, missing);
+            const body = workspaceSearchOf({ q, scopes: [section.scope], limit, cursor: section.nextCursor });
+            const page = onlySection(await transport.request("search.query", body, { signal: ctx.signal }), section.scope);
+            if (page.status === "timeout" || page.status === "error") throw new PageFailedError();
+            section = withPage(section, page);
+          } catch (moreError) {
+            if (ctx.signal.aborted) throw moreError;
+            return { ...section, moreError };
+          }
+        }
+        return section;
+      };
+      const sections = await Promise.all(first.map(again));
+      const before = listed.current.key === keyText ? listed.current.by : {};
+      return {
+        began,
+        sections: sections.map((s) => {
+          const now = new Set(s.results.filter(isHit).map(hitKey));
+          return { ...s, gone: (before[s.scope] ?? []).filter((key) => !now.has(key)) };
+        }),
+      };
+    },
   });
   const failure = useWithdrawal(query, queryKey);
   const withdrawn = query.isError && withdraws(failure);
   const data = withdrawn ? undefined : query.data;
 
-  const [extras, setExtras] = useState<Partial<Record<SearchScope, SectionExtra>>>({});
-  const keyText = JSON.stringify(queryKey);
+  const [extras, setExtras] = useState<Extras>({});
   const controllers = useRef(new Set<AbortController>());
   // A new search, workspace or person: earlier pages and Try again answers belong to the old one.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `keyText` is the trigger.
@@ -150,50 +252,51 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
       for (const c of live) c.abort();
     };
   }, []);
-  // A recheck answered: a section it no longer answers with results drops what was added to it,
-  // and every section shows the recheck's own answer.
-  const answeredAt = query.dataUpdatedAt;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `answeredAt` is the trigger.
+  // A newer answer lists again what was added, so the older copies leave memory too.
+  const began = data?.began;
   useEffect(() => {
     setExtras((current) => {
-      const next: Partial<Record<SearchScope, SectionExtra>> = {};
-      for (const s of query.data?.sections ?? []) {
-        const kept = current[s.scope];
-        if (kept && (s.status === "ok" || s.status === "partial") && !kept.replaced) next[s.scope] = kept;
-      }
+      const next: Extras = {};
+      for (const [scope, extra] of Object.entries(current) as [SearchScope, SectionExtra][]) next[scope] = since(extra, began);
       return next;
     });
-  }, [answeredAt]);
+  }, [began]);
 
   const keyNow = useRef(keyText);
   keyNow.current = keyText;
+  /** Reads one section alone: its next page after `listedCount` results, or its first page again. */
   const ask = useCallback(
-    async (scope: SearchScope, cursor: string | undefined) => {
+    async (scope: SearchScope, next?: { cursor: string; listedCount: number }) => {
       if (q === null) return;
       const asked = keyNow.current;
       const controller = new AbortController();
       controllers.current.add(controller);
-      setExtras((e) => ({ ...e, [scope]: { more: [], ...e[scope], busy: true, error: undefined } }));
+      const settle = (change: (was: SectionExtra) => SectionExtra) =>
+        setExtras((e) => ({ ...e, [scope]: change(e[scope] ?? { pages: [] }) }));
+      const reach = (count: number) => {
+        const by = depth.current.key === asked ? depth.current.by : {};
+        depth.current = { key: asked, by: { ...by, [scope]: count } };
+      };
+      settle((was) => ({ ...was, busy: true }));
       try {
-        const body = workspaceSearchOf({ q, scopes: [scope], ...(cursor ? { cursor } : {}) });
-        const answer = parseAnswer(await transport.request("search.query", body, { signal: controller.signal }));
+        const body = workspaceSearchOf({ q, scopes: [scope], ...(next ? { cursor: next.cursor } : {}) });
+        const section = onlySection(await transport.request("search.query", body, { signal: controller.signal }), scope);
         if (keyNow.current !== asked) return;
-        const section = answer.sections.find((s) => s.scope === scope);
-        setExtras((e) => {
-          const was = e[scope] ?? { more: [] };
-          if (!section) return { ...e, [scope]: { ...was, busy: false, error: new UnreadableSearchError() } };
-          if (!cursor) return { ...e, [scope]: { replaced: section, more: [], busy: false } };
-          const hits = section.results.filter((h): h is SearchHit => h !== null);
-          return { ...e, [scope]: { ...was, more: [...was.more, ...hits], cursor: section.nextCursor ?? null, busy: false } };
-        });
+        if (next && (section.status === "timeout" || section.status === "error")) throw new PageFailedError();
+        const at = ++moment.current;
+        if (!next || !answered(section)) {
+          reach(section.results.length);
+          settle(() => ({ replaced: { at, section }, pages: [], last: { at } }));
+          return;
+        }
+        reach(next.listedCount + section.results.length);
+        settle((was) => ({ ...was, pages: [...was.pages, { at, section }], busy: false, last: { at } }));
       } catch (error) {
         if (controller.signal.aborted || keyNow.current !== asked) return;
+        const at = ++moment.current;
         // A cursor the server no longer takes ends paging for this section; anything else is shown.
-        const badCursor = cursor && error instanceof RpcError && error.code === "INVALID_REQUEST";
-        setExtras((e) => ({
-          ...e,
-          [scope]: { more: [], ...e[scope], busy: false, ...(badCursor ? { cursor: null } : { error }) },
-        }));
+        const badCursor = next && error instanceof RpcError && error.code === "INVALID_REQUEST";
+        settle((was) => ({ ...was, busy: false, last: badCursor ? { at, done: true } : { at, error } }));
       } finally {
         controllers.current.delete(controller);
       }
@@ -201,29 +304,45 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
     [q, transport],
   );
 
-  const sections: ShownSection[] = (data?.sections ?? []).map((first) => {
-    const extra = extras[first.scope];
-    const base = extra?.replaced ?? first;
-    const hits = base.results.filter((h): h is SearchHit => h !== null);
-    const cursor = extra?.cursor !== undefined ? extra.cursor : base.nextCursor;
-    const shownHits = [...hits, ...(extra?.more ?? [])];
-    const seen = new Set<string>();
+  const sections = data?.sections.map((first): ShownSection => {
+    const extra = since(extras[first.scope] ?? { pages: [] }, data.began);
+    const own = extra.replaced?.section ?? first;
+    const pages = answered(own) ? extra.pages : [];
+    const base = pages.reduce((s, p) => withPage(s, p.section), own);
+    // Each result once, where it was first listed: a further page may repeat one as results move.
+    const hits = [...new Map(base.results.filter(isHit).map((h) => [hitKey(h), h])).values()];
+    const { nextCursor: cursor } = base;
+    const more = cursor && answered(base) && !extra.last?.done ? { cursor, listedCount: base.results.length } : undefined;
+    const shown = new Set(hits.map(hitKey));
     return {
       ...base,
-      // Each result once, where it was first listed: a further page may repeat one as results move.
-      hits: shownHits.filter((h) => {
-        const key = `${h.kind}:${h.id}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      }),
-      unreadable: base.results.length - hits.length,
-      busy: extra?.busy === true,
-      error: extra?.error,
-      loadMore: cursor && (base.status === "ok" || base.status === "partial") ? () => void ask(base.scope, cursor) : undefined,
-      retry: () => void ask(base.scope, undefined),
+      hits,
+      unreadable: base.results.filter((h) => !isHit(h)).length,
+      busy: extra.busy === true,
+      error: extra.busy ? undefined : extra.last ? extra.last.error : first.moreError,
+      removed: isWhole(first) && own === first && first.gone.some((key) => !shown.has(key)),
+      loadMore: more && (() => void ask(base.scope, more)),
+      retry: () => void ask(base.scope),
     };
   });
+  // What a recheck compares its answer with: the results on screen, and those already missing.
+  useEffect(() => {
+    const by: Partial<Record<SearchScope, string[]>> = {};
+    for (const s of data?.sections ?? []) by[s.scope] = [...s.gone];
+    for (const s of sections ?? []) by[s.scope] = [...new Set([...(by[s.scope] ?? []), ...s.hits.map(hitKey)])];
+    listed.current = { key: keyText, by };
+  });
 
-  return { ...query, queryKey, enabled, failure, withdrawn, sections: data ? sections : undefined };
+  return { ...query, queryKey, enabled, failure, withdrawn, sections };
+}
+
+/** What of `extra` is newer than an answer asked for at `began`; a request still running stays. */
+function since(extra: SectionExtra, began = Number.POSITIVE_INFINITY): SectionExtra {
+  const { replaced, last } = extra;
+  return {
+    ...(replaced && replaced.at > began ? { replaced } : {}),
+    pages: extra.pages.filter((p) => p.at > began),
+    busy: extra.busy,
+    ...(last && last.at > began ? { last } : {}),
+  };
 }
