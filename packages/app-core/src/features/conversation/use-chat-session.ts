@@ -1,7 +1,7 @@
 import { classifyError, type MediaRef, type RequestOptions, RpcError, relayCodeOf, routeMissing, type Transport } from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useAvailability, useConnectionState, useRuntime } from "../../runtime";
+import { useAvailability, useConnectionState, useGateReason, useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { clampRetryAfter } from "../../shell/app-status";
@@ -18,6 +18,7 @@ import {
 } from "./chat-reducer";
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
+import { forgetHandOvers, handOverNext, isHandingOver, moveHandOvers } from "./hand-overs";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
@@ -290,8 +291,12 @@ export function useChatSession(target: ChatTarget | null) {
     if (prev.owner && prev.owner !== owner) {
       // Without a verified key nothing is kept: leaving the conversation ends its messages
       // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
-      if (!prev.keep) forgetUnkept(prev.owner);
-      else if (base === lastBase.current) {
+      // What is left to hand over follows the same rule, and a kept one waits under its own key.
+      if (!prev.keep) {
+        forgetUnkept(prev.owner);
+        if (base === lastBase.current) moveHandOvers(prev.owner, owner);
+        else forgetHandOvers(prev.owner);
+      } else if (base === lastBase.current) {
         recordUnsettled(prev.owner, [], true);
         keepCards(prev.owner, undefined);
       }
@@ -314,13 +319,17 @@ export function useChatSession(target: ChatTarget | null) {
   }, [owner, keepKey, base]);
 
   // Closing the screen ends a conversation without a verified key; a kept one stays.
-  useEffect(
-    () => () => {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       const s = stateRef.current;
-      if (s.owner && !s.keep) forgetUnkept(s.owner);
-    },
-    [],
-  );
+      if (!s.owner || s.keep) return;
+      forgetUnkept(s.owner);
+      forgetHandOvers(s.owner);
+    };
+  }, []);
 
   // A send or check outcome reaches the conversation it belongs to, even after a switch and back.
   useEffect(
@@ -581,6 +590,8 @@ export function useChatSession(target: ChatTarget | null) {
     async (from: string | undefined, id: string, text: string, toAgentId?: string, media?: MediaRef[], afterUnknown = false) => {
       const to = (routing && toAgentId) || agentId;
       if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
+      // A card's answer is being handed over: the message goes after it.
+      if (isHandingOver(from)) return settleSend(from, id, { delivery: "queued" });
       sendsInFlight.add(id);
       lastAsk.current = { text, to };
       setHandedOver(false);
@@ -636,7 +647,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (!text || !agentId) return;
       const id = newClientId();
       const to = routing ? toAgentId : undefined;
-      const queued = transport.state() !== "connected";
+      const queued = transport.state() !== "connected" || isHandingOver(stateRef.current.owner);
       const files = media?.length ? media : undefined;
       dispatch({
         type: "send",
@@ -676,14 +687,48 @@ export function useChatSession(target: ChatTarget | null) {
   // read of it has failed for `OUTBOX_RUN_UNKNOWN_MS`. Only the current identity's messages ever
   // reach this transport; a message already being sent is never sent twice (`dispatchSend`).
   const runInFlight = isRunActive(state.run);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends
+  const setup = useSetupActions({
+    scope,
+    owner,
+    agentId,
+    sessionKey: ownSession ? sessionKey : undefined,
+    connected: connection === "connected",
+    // Until this conversation's own state is on screen, whether a run is in flight is not known.
+    running: !current || runInFlight,
+    streamed: current ? (state.cards?.length ?? 0) : 0,
+  });
+  const handOvers = setup?.handOvers;
+  // Refused for a run in flight, which another window may have started: it is followed to its end.
+  const refusals = Object.values(handOvers ?? {})
+    .filter((h) => h.state === "busy")
+    .map((h) => h.until)
+    .join();
+  useEffect(() => {
+    if (refusals) void checkRun();
+  }, [refusals, checkRun]);
+  const sending = state.local.some((m) => m.delivery === "sending");
+  /** Hands a card's stored answer to the agent: a turn without words that names the card. */
+  const sendHandOver = useCallback(
+    async (id: string) => {
+      setHandedOver(true);
+      await transport.request("chat.send", { agentId, sessionKey, message: "", stream: true, setupActionId: id });
+      refreshTitles();
+    },
+    [transport, agentId, sessionKey, refreshTitles],
+  );
+  // Answers waiting to be handed over go in the same queue, first and one at a time: never beside
+  // a message being sent, and the waiting messages follow once each is through.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends, handOvers once one is queued or through
   useEffect(() => {
     if (!runInFlight) readAnswered(false);
     const failingSince = readsFailingSince.current;
     const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
     if (!state.owner || connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
+    const from = state.owner;
+    const here = () => mounted.current && ownerNow.current === from;
+    if (handOvers && current && handOverNext(from, { free: !sending, here, send: sendHandOver })) return;
     for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
-  }, [state.owner, connection, runInFlight, outboxTick, dispatchSend]);
+  }, [state.owner, current, connection, runInFlight, outboxTick, dispatchSend, handOvers, sending, sendHandOver]);
 
   /**
    * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.
@@ -805,17 +850,7 @@ export function useChatSession(target: ChatTarget | null) {
 
   const hasOlder = current && (state.older ? state.older.before !== undefined : !!history.data?.before);
 
-  const onHandOver = useCallback(() => setHandedOver(true), []);
-  const setup = useSetupActions({
-    scope,
-    agentId,
-    sessionKey: ownSession ? sessionKey : undefined,
-    connected: connection === "connected",
-    // Until this conversation's own state is on screen, whether a run is in flight is not known.
-    running: !current || runInFlight,
-    streamed: current ? (state.cards?.length ?? 0) : 0,
-    onHandOver,
-  });
+  const signInForSetup = useGateReason("setup-actions") === "scope-required" && ownSession;
   const agentName = target?.agentName ?? "";
   const messages = useMemo(
     () => (current ? visibleMessages(withListedCards(state, setup?.cards ?? [], agentName, hasOlder)) : NO_MESSAGES),
@@ -859,6 +894,7 @@ export function useChatSession(target: ChatTarget | null) {
     retryRun: handedOver ? undefined : retryRun,
     dismissRun,
     setup,
+    signInForSetup,
   };
 }
 

@@ -55,6 +55,8 @@ export interface ConversationModel {
   ownSessionKey?: string;
   /** Answering the setup cards of the person's own conversation; absent, they are only shown. */
   setup?: SetupAnswering;
+  /** Cards here take answers once the person signs in again, which asks for the permission. */
+  signInForSetup?: boolean;
 }
 
 /** Person-to-person conversation from demo samples; there is no client RPC method for it yet. */
@@ -287,7 +289,9 @@ export function ConversationView({
       </WidgetActionsContext.Provider>
     </AgentFileOpening.Provider>
   );
-  const answering = <SetupAnsweringContext.Provider value={model.setup ?? null}>{view}</SetupAnsweringContext.Provider>;
+  const answering = (
+    <SetupAnsweringContext.Provider value={model.setup ?? (model.signInForSetup ? "sign-in" : null)}>{view}</SetupAnsweringContext.Provider>
+  );
   const available = listShown && model.messages.length > 0;
   return (
     <FindProvider available={available}>

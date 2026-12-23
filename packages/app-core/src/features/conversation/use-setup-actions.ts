@@ -6,6 +6,7 @@ import { classifyEffect } from "../../shared/effect-failure";
 import { HELD_RECHECK_MS, useWithdrawal, withdraws } from "../../shared/held-read";
 import { readFailure } from "../../shared/read-failure";
 import { clampRetryAfter } from "../../shell/app-status";
+import { forgetDone, handOversOf, type KeptHandOver, keepHandOver, settleHandOver, useHandOvers } from "./hand-overs";
 import { isOpenCard, type ListedCard, parseListedCard, parseSetupList } from "./setup-card";
 
 /** How often the cards are read again while one waits for an answer that may come from elsewhere. */
@@ -42,22 +43,14 @@ export type AnswerState =
   /** The server says this one is finished in the console; `url` is its word, checked before use. */
   | { phase: "console"; url: unknown };
 
-/** Handing a stored answer to the agent, in a turn of its own. */
-export type HandOver =
-  /** Waiting for the run in flight, or for the connection. */
-  | "queued"
-  | "sending"
-  /** The agent may not have it yet; a person can hand it over again. */
-  | "offered"
-  /** The agent has it, but its reply did not finish. */
-  | "unanswered";
-
 export interface SetupAnswering {
   cards: ListedCard[];
   /** The conversation's cards are being read and no read has answered yet. */
   loading: boolean;
   answers: Readonly<Record<string, AnswerState>>;
-  handOvers: Readonly<Record<string, HandOver>>;
+  handOvers: Readonly<Record<string, KeptHandOver>>;
+  /** A run is in flight. */
+  running: boolean;
   respond(id: string, response: SetupResponse): void;
   /** Reads the cards again after an answer whose outcome is not known. */
   check(id: string): void;
@@ -67,7 +60,10 @@ export interface SetupAnswering {
 const NO_CARDS: ListedCard[] = [];
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Every card of the conversation; when the server cuts the list, open ones are asked for by themselves. */
+/** How many cards the server's list holds at most, the newest ones; it does not always say it left some out. */
+const LIST_PAGE = 50;
+
+/** Every card of the conversation; when the server may have left some out, open ones are asked for by themselves. */
 async function readCards(transport: Transport, sessionKey: string, signal: AbortSignal): Promise<ListedCard[]> {
   const read = async (status?: "pending") =>
     parseSetupList(
@@ -75,7 +71,7 @@ async function readCards(transport: Transport, sessionKey: string, signal: Abort
       sessionKey,
     );
   const newest = await read();
-  if (!newest.truncated) return newest.cards;
+  if (!newest.truncated && newest.size < LIST_PAGE) return newest.cards;
   const cards = new Map((await read("pending")).cards.map((c) => [c.card.id, c]));
   for (const c of newest.cards) if (!cards.has(c.card.id)) cards.set(c.card.id, c);
   return [...cards.values()];
@@ -127,21 +123,23 @@ function problemOf(error: unknown, transport: Transport): { problem: AnswerProbl
  * shows a card, on reconnecting, when the page comes back, after every answer, and on a timer
  * (sooner while a card waits), never while hidden and never within a rate limit's wait. Nothing of
  * it, nor any answer, is stored. An answer is sent once per press and never again on its own: when
- * its outcome is not known the card is read again before the person may decide.
+ * its outcome is not known the card is read again before the person may decide. What an answer
+ * leaves to hand over is kept outside the screen (`hand-overs.ts`), and nothing else is.
  */
 export function useSetupActions(c: {
   scope: string;
+  /** The key what is left to hand over is kept under. */
+  owner?: string;
   agentId?: string;
   /** The person's own conversation; undefined for any other. */
   sessionKey?: string;
   connected: boolean;
-  /** A run is in flight, so an answer waits for its end to be handed over. */
+  /** A run is in flight: the agent may be taking an answer right now. */
   running: boolean;
   /** How many cards were streamed here. */
   streamed: number;
-  onHandOver(): void;
 }): SetupAnswering | undefined {
-  const { agentId, sessionKey, connected, running, onHandOver } = c;
+  const { owner, agentId, sessionKey, connected, running } = c;
   const { transport } = useRuntime();
   const queryClient = useQueryClient();
   const live = useAvailability("setup-actions") === "live" && !!sessionKey && !!agentId;
@@ -166,28 +164,35 @@ export function useSetupActions(c: {
   const withdrawn = withdraws(useWithdrawal(query, queryKey)) && query.isError;
 
   const [answers, setAnswers] = useState<Record<string, AnswerState>>({});
-  const [handOvers, setHandOvers] = useState<Record<string, HandOver>>({});
+  const handOvers = useHandOvers(owner);
   /** Cards with an answer on its way or being checked, so a second press sends nothing. */
   const busy = useRef(new Set<string>());
-  const handing = useRef(false);
   /** Changes with the account, workspace or conversation, so a late reply finds another one and is dropped. */
   const visit = useRef(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another conversation, account or workspace is exactly what starts over
   useEffect(() => {
     setAnswers({});
-    setHandOvers({});
     return () => {
       visit.current += 1;
       busy.current.clear();
-      handing.current = false;
     };
   }, [queryKey, agentId, transport, live]);
+  // What was handed over before this opening is the coming list's to tell.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only an opening, not the key that verification changes
+  useEffect(() => {
+    if (owner) forgetDone(owner);
+  }, [queryKey]);
+  // An answer of unknown outcome whose card is read again as still open left nothing to hand over.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new read says so, not one from before the answer
+  useEffect(() => {
+    for (const { card } of query.data ?? []) {
+      const held = handOvers[card.id];
+      if (held?.state === "offered" && isOpenCard(card) && !busy.current.has(card.id)) settleHandOver(held, undefined);
+    }
+  }, [query.dataUpdatedAt]);
 
   const say = useCallback((id: string, state: AnswerState | undefined) => {
     setAnswers(({ [id]: _, ...rest }) => (state ? { ...rest, [id]: state } : rest));
-  }, []);
-  const hand = useCallback((id: string, state: HandOver | undefined) => {
-    setHandOvers(({ [id]: _, ...rest }) => (state ? { ...rest, [id]: state } : rest));
   }, []);
 
   const { refetch } = query;
@@ -211,71 +216,105 @@ export function useSetupActions(c: {
     wasStreamed.current = c.streamed;
     wasConnected.current = connected;
     // The first read, still out, answers for the opening itself.
-    if (live && connected && (ended || shown || back) && queryClient.getQueryState(queryKey)?.fetchStatus !== "fetching") void reread();
-  }, [live, running, c.streamed, connected, reread, queryClient, queryKey]);
+    if (!live || !connected || !(ended || shown || back) || queryClient.getQueryState(queryKey)?.fetchStatus === "fetching") return;
+    const at = visit.current;
+    void reread().then((cards) => {
+      // Read after the run that took an answer: the list now says whether the agent has it.
+      if (cards && ended && owner && visit.current === at && !wasRunning.current) forgetDone(owner);
+    });
+  }, [live, running, c.streamed, connected, reread, queryClient, queryKey, owner]);
+
+  // An answer sent before this opening was settled meanwhile: only a new read shows the card as it is.
+  const answering = Object.keys(handOvers)
+    .filter((id) => handOvers[id]?.state === "answering")
+    .join();
+  const wasAnswering = useRef({ owner, ids: answering });
+  useEffect(() => {
+    const was = wasAnswering.current;
+    wasAnswering.current = { owner, ids: answering };
+    const settled = was.owner === owner && was.ids.split(",").some((id) => id && !busy.current.has(id) && !answering.includes(id));
+    if (live && settled) void queryClient.cancelQueries({ queryKey, exact: true }).then(reread);
+  }, [live, owner, answering, queryClient, queryKey, reread]);
+
+  // One refused for a run in flight waits for its next try.
+  useEffect(() => {
+    const timers = Object.values(handOvers)
+      .filter((h) => h.state === "busy")
+      .map((h) => setTimeout(() => settleHandOver(h, { ...h, state: "queued" }), Math.max(0, (h.until ?? 0) - Date.now())));
+    return () => timers.forEach(clearTimeout);
+  }, [handOvers]);
 
   /** Says what became of an answer whose outcome is not known, from a fresh read. */
   const settleUnknown = useCallback(
-    async (id: string, at: number) => {
+    async (id: string, at: number, asked: KeptHandOver | undefined) => {
       say(id, { phase: "checking" });
       const cards = await reread();
       if (visit.current !== at) return;
       const card = cards?.find((l) => l.card.id === id)?.card;
       if (!card) return say(id, { phase: "unverified" });
-      if (isOpenCard(card)) return say(id, { phase: "unknown" });
-      // It closed, by this answer or another: the card says how. Whether the agent heard is not known.
+      if (isOpenCard(card)) {
+        if (asked) settleHandOver(asked, undefined);
+        return say(id, { phase: "unknown" });
+      }
+      // It closed, by this answer or another: the card says how. Whether the agent heard is not
+      // known, so the hand-over stays offered.
       say(id, undefined);
-      if (card.supported && card.status === "resolved") hand(id, "offered");
     },
-    [reread, say, hand],
+    [reread, say],
   );
 
   const respond = useCallback(
     async (id: string, response: SetupResponse) => {
-      if (!live || busy.current.has(id)) return;
+      if (!live || !owner || busy.current.has(id) || handOversOf(owner)[id]?.state === "answering") return;
       const at = visit.current;
       const here = () => visit.current === at;
       busy.current.add(id);
       say(id, { phase: "sending" });
+      // Kept from here on, so that what the reply leaves to hand over is not lost with the screen.
+      const answering = keepHandOver(owner, id, { state: "answering" });
+      const offered: KeptHandOver = { state: "offered" };
       try {
         let raw: unknown;
         try {
           raw = await transport.request("setup.actions.respond", { actionId: id, response });
         } catch (error) {
+          const failed = relayCodeOf(error) === CONSOLE_REQUIRED ? undefined : problemOf(error, transport);
+          settleHandOver(answering, failed === "unknown" ? offered : undefined);
           if (!here()) return;
-          if (relayCodeOf(error) === CONSOLE_REQUIRED) {
+          if (!failed) {
             const details = error instanceof RpcError ? error.details : undefined;
             say(id, { phase: "console", url: isRec(details) ? details.console_url : undefined });
             return;
           }
-          const failed = problemOf(error, transport);
-          if (failed === "unknown") return await settleUnknown(id, at);
+          if (failed === "unknown") return await settleUnknown(id, at, offered);
           say(id, { phase: "problem", ...failed });
           if (failed.problem !== "held" && failed.problem !== "signed-out") void reread();
           return;
         }
-        if (!here()) return;
         const taken = isRec(raw) ? parseListedCard(raw.action, sessionKey ?? "") : null;
-        if (!isRec(raw) || !taken?.card.supported || taken.card.id !== id) return await settleUnknown(id, at);
-        // A list read that began before the answer must not bring the open card back.
-        await queryClient.cancelQueries({ queryKey, exact: true });
-        if (!here()) return;
-        queryClient.setQueryData<ListedCard[]>(queryKey, (held) => held?.map((l) => (l.card.id === id ? taken : l)));
-        say(id, undefined);
-        const next = raw.continuation;
+        const read = isRec(raw) && !!taken?.card.supported && taken.card.id === id;
+        const next = isRec(raw) ? raw.continuation : undefined;
         const mine =
           isRec(next) &&
           next.session_key === sessionKey &&
           next.agent_key === agentId &&
           isSetupActionId(next.setup_action_id) &&
           next.setup_action_id.toLowerCase() === id;
-        if (mine) hand(id, "queued");
+        settleHandOver(answering, !read ? offered : mine ? { state: "queued" } : undefined);
+        // Another conversation, or this one opened anew: its answers and its read are left alone.
+        if (!here()) return;
+        if (!taken || !read) return await settleUnknown(id, at, offered);
+        // A list read that began before the answer must not bring the open card back.
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (!here()) return;
+        queryClient.setQueryData<ListedCard[]>(queryKey, (held) => held?.map((l) => (l.card.id === id ? taken : l)));
+        say(id, undefined);
         void reread();
       } finally {
         if (here()) busy.current.delete(id);
       }
     },
-    [live, transport, sessionKey, agentId, queryClient, queryKey, say, hand, reread, settleUnknown],
+    [live, owner, transport, sessionKey, agentId, queryClient, queryKey, say, reread, settleUnknown],
   );
 
   const check = useCallback(
@@ -284,48 +323,41 @@ export function useSetupActions(c: {
       const at = visit.current;
       busy.current.add(id);
       try {
-        await settleUnknown(id, at);
+        await settleUnknown(id, at, handOversOf(owner)[id]);
       } finally {
         if (visit.current === at) busy.current.delete(id);
       }
     },
-    [settleUnknown],
+    [settleUnknown, owner],
   );
 
-  // An answer is handed to the agent once no run is in flight, in one turn of its own. The server
-  // takes each card's answer once, so a second hand-over is refused there too.
-  const queued = Object.keys(handOvers).find((id) => handOvers[id] === "queued");
-  useEffect(() => {
-    if (!live || !queued || !connected || running || handing.current) return;
-    const at = visit.current;
-    handing.current = true;
-    hand(queued, "sending");
-    onHandOver();
-    transport.request("chat.send", { agentId, sessionKey, message: "", stream: true, setupActionId: queued }).then(
-      () => {
-        if (visit.current !== at) return;
-        handing.current = false;
-        hand(queued, undefined);
-      },
-      (error: unknown) => {
-        if (visit.current !== at) return;
-        handing.current = false;
-        const code = relayCodeOf(error);
-        // Already handed over, here or in another window.
-        if (code === "conflict" || code === "action_closed") hand(queued, undefined);
-        else hand(queued, code === "setup_result_delivered" ? "unanswered" : "offered");
-      },
-    );
-  }, [live, queued, connected, running, transport, agentId, sessionKey, hand, onHandOver]);
-
-  const handOver = useCallback((id: string) => hand(id, "queued"), [hand]);
+  const handOver = useCallback(
+    (id: string) => {
+      if (owner) keepHandOver(owner, id, { state: "queued" });
+    },
+    [owner],
+  );
+  // An answer sent before this opening is still on its way.
+  const shown = useMemo(() => {
+    const sent = answering.split(",").filter((id) => id && !answers[id]);
+    return sent.length ? { ...answers, ...Object.fromEntries(sent.map((id) => [id, { phase: "sending" } as const])) } : answers;
+  }, [answers, answering]);
   const cards = live && !withdrawn ? (query.data ?? NO_CARDS) : NO_CARDS;
   const loading = query.isLoading;
   return useMemo(
     () =>
       live
-        ? { cards, loading, answers, handOvers, respond: (id, r) => void respond(id, r), check: (id) => void check(id), handOver }
+        ? {
+            cards,
+            loading,
+            answers: shown,
+            handOvers,
+            running,
+            respond: (id, r) => void respond(id, r),
+            check: (id) => void check(id),
+            handOver,
+          }
         : undefined,
-    [live, cards, loading, answers, handOvers, respond, check, handOver],
+    [live, cards, loading, shown, handOvers, running, respond, check, handOver],
   );
 }

@@ -7,6 +7,7 @@ import {
   createPreferences,
   Emitter,
   type FixtureHandler,
+  type GateReason,
   type Locale,
   memoryStorage,
   RpcError,
@@ -18,13 +19,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { type SignInAdapter, SignInAdapterProvider } from "../start/sign-in-adapter";
+import type { SignedInAccount } from "../start/sign-in-flow";
 import { ConversationView } from "./conversation-view";
+import { discardHandOvers } from "./hand-overs";
 import { parseHistoryPage } from "./parse";
 import { parseListedCard, parseSetupList, trustedConsoleUrl } from "./setup-card";
 import { fileAccepted } from "./setup-card-form";
 import { setupCardMessages } from "./setup-card-messages";
 import { discardUnsettled } from "./unsettled";
 import { useChatSession } from "./use-chat-session";
+import { announceSignOut, discardIfSignedOut } from "./verified-key";
 
 const KEY = "agent:helper:app:direct:usr-1-0001";
 const OTHER_KEY = "agent:helper:app:direct:usr-1-0002";
@@ -74,6 +78,17 @@ function Conversation({ sessionKey, own = true }: { sessionKey: string; own?: bo
 }
 
 /** A server holding `cards`; `respond` answers one. */
+const ACCOUNT = {
+  id: "acc-1",
+  server: CLOUD,
+  where: "cloud",
+  origin: CLOUD,
+  user: { id: "me", name: "Duy" },
+  workspace: { id: "ws1", name: "Acme" },
+} as unknown as SignedInAccount;
+
+const SIGNED_IN = { status: "signed-in", account: ACCOUNT };
+
 async function open(
   options: {
     cards?: Card[];
@@ -82,9 +97,14 @@ async function open(
     send?: FixtureHandler;
     upload?: FixtureHandler;
     history?: unknown[];
+    status?: FixtureHandler;
     feature?: Availability;
+    /** Why the feature is not live, as a map read from the server says. */
+    reason?: GateReason;
     locale?: Locale;
     own?: boolean;
+    /** False: who is signed in is not confirmed until `confirm()`. */
+    confirmed?: boolean;
   } = {},
 ) {
   const server = { cards: options.cards ?? [CARD as Card] };
@@ -103,7 +123,7 @@ async function open(
       emit = e;
       return { messages: options.history ?? [] };
     },
-    "chat.session.status": () => ({ running: false }),
+    "chat.session.status": options.status ?? (() => ({ running: false })),
     "setup.actions.list": list,
     "setup.actions.respond": respond,
     "chat.send": send,
@@ -112,17 +132,16 @@ async function open(
   const states = new Emitter<ConnectionState>();
   let state: ConnectionState = "connected";
   const transport: Transport = { ...base, state: () => state, onState: (l) => states.on(l) };
-  const session = {
-    status: "signed-in",
-    account: { origin: CLOUD, user: { id: "me", name: "Duy" }, workspace: { id: "ws1", name: "Acme" } },
-  };
-  const adapter = { getSession: () => session, subscribe: () => () => {} } as unknown as SignInAdapter;
+  let session = options.confirmed === false ? { status: "signed-out" } : SIGNED_IN;
+  const sessions = new Emitter<void>();
+  const adapter = { getSession: () => session, subscribe: (l: () => void) => sessions.on(l) } as unknown as SignInAdapter;
   const capabilities = createCapabilities({
     chat: "live",
     "run-status": "live",
     "setup-actions": options.feature ?? "live",
     ...(options.upload ? { attachments: "live" as const } : {}),
   });
+  if (options.reason) capabilities.reason = (id) => (id === "setup-actions" ? options.reason : undefined);
   const preferences = createPreferences(memoryStorage(), options.locale ?? "en");
   const tree = (sessionKey: string) => (
     <MemoryRouter>
@@ -141,6 +160,11 @@ async function open(
     respond,
     send,
     emit: (payload: object) => act(() => emit("agent", { sessionKey: KEY, agentId: "helper", ...payload })),
+    confirm: () =>
+      act(() => {
+        session = SIGNED_IN;
+        sessions.emit();
+      }),
     go: (sessionKey: string) => view.rerender(tree(sessionKey)),
     connection: (s: ConnectionState) =>
       act(() => {
@@ -154,6 +178,16 @@ const region = () => screen.findByRole("region", { name: CARD.title });
 const press = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const pick = async (name = "Friendly") => fireEvent.click(await screen.findByRole("radio", { name }));
 const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+/** Writes a message and sends it. */
+const say = (text: string) => {
+  const box = screen.getByRole("textbox", { name: /Message/ });
+  fireEvent.change(box, { target: { value: text } });
+  fireEvent.keyDown(box, { key: "Enter" });
+};
+/** What each turn sent to the agent was: a message's words, or the card it hands over. */
+const turns = (s: { send: { mock: { calls: unknown[][] } } }) =>
+  s.send.mock.calls.map(([p]) => (p as Card).message || (p as Card).setupActionId);
+const MAY_NOT = "The agent may not have this answer yet.";
 /** A handler's promise the test settles itself. */
 function deferred<T = unknown>() {
   let resolve: (v: T) => void = () => {};
@@ -169,9 +203,12 @@ beforeEach(() => {
   openExternal = vi.fn();
   useSession.getState().setSession({ id: "me", name: "Duy" }, { id: "ws1", name: "Acme" });
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   discardUnsettled();
+  discardHandOvers();
+  // Streamed cards are kept too, until a deliberate sign-out.
+  await announceSignOut(ACCOUNT);
   vi.useRealTimers();
   useSession.setState({ workspace: null } as never);
 });
@@ -284,7 +321,7 @@ describe("answering a question", () => {
   });
 
   it("offers the hand-over again when it failed, and is calm when the agent already has the answer", async () => {
-    let fail: unknown = refusal("run_in_progress", "UNAVAILABLE");
+    let fail: unknown = refusal("continuation_failed", "UNAVAILABLE");
     const s = await open({
       send: () => {
         if (fail) throw fail;
@@ -311,6 +348,397 @@ describe("answering a question", () => {
     s.emit({ type: "run.failed", runId: "r9", payload: { message: "x", code: "setup_result_delivered" } });
     expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Ask again/ })).toBeNull();
+  });
+});
+
+describe("telling the agent", () => {
+  const continuation = { session_key: KEY, agent_key: "helper", setup_action_id: ID };
+  const two = card({ id: ID.replace("a1", "b2"), title: "Which language?" });
+  const forKey = (p: unknown, cards: Card[]) => ({ actions: (p as Card).sessionKey === KEY ? cards : [] });
+  /** Opens a conversation beside another one, which has no cards. */
+  const openBeside = async (options: Parameters<typeof open>[0] = {}) => {
+    const held = { cards: [CARD as Card] };
+    const s = await open({
+      respond: () => {
+        held.cards = [DONE];
+        return { action: DONE, replayed: false, continuation };
+      },
+      list: (p) => forKey(p, held.cards),
+      ...options,
+    });
+    return { ...s, server: held };
+  };
+
+  it("is finished on return when the person left before the agent was free", async () => {
+    const s = await openBeside();
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("Answer: Friendly");
+    s.go(OTHER_KEY);
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+    s.go(KEY);
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+    expect(s.send.mock.calls[0]?.[0]).toEqual({ agentId: "helper", sessionKey: KEY, message: "", stream: true, setupActionId: ID });
+    await flush();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("is finished on return when the person left before the answer was taken, and shows that answer as under way", async () => {
+    const late = deferred();
+    const s = await openBeside({ respond: () => late.promise });
+    await pick();
+    press("Send answer");
+    s.go(OTHER_KEY);
+    await flush();
+    s.go(KEY);
+    expect(await screen.findByText("Sending your answer…")).toBeTruthy();
+    await pick();
+    press("Send answer");
+    await flush();
+    expect(s.respond).toHaveBeenCalledTimes(1);
+    s.server.cards = [DONE];
+    await act(async () => late.resolve({ action: DONE, replayed: false, continuation }));
+    expect(await screen.findByText("Answer: Friendly")).toBeTruthy();
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+  });
+
+  it("keeps a late reply away from what is read again on return", async () => {
+    const late = deferred();
+    const again = deferred();
+    let reads = 0;
+    const s = await open({
+      respond: () => late.promise,
+      list: (p) => ((p as Card).sessionKey === KEY && ++reads > 1 ? again.promise : forKey(p, [CARD])),
+    });
+    await pick();
+    press("Send answer");
+    s.go(OTHER_KEY);
+    await flush();
+    s.go(KEY);
+    await flush();
+    await act(async () => late.resolve({ nothing: "readable" }));
+    await flush();
+    await act(async () => again.resolve({ actions: [CARD] }));
+    expect(await screen.findByRole("button", { name: "Send answer" })).toBeTruthy();
+    expect(screen.queryByText(/Checking whether/)).toBeNull();
+  });
+
+  it("is offered on return when the hand-over failed while another conversation was open", async () => {
+    const sent = deferred();
+    const s = await openBeside({ send: () => sent.promise });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    s.go(OTHER_KEY);
+    await act(async () => sent.reject(new RpcError({ code: "UNAVAILABLE", message: "x" })));
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    s.go(KEY);
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not finished under another account, nor after that account signed out on purpose", async () => {
+    const s = await open();
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("The agent gets your answer once it is free.");
+    await act(() => announceSignOut(ACCOUNT));
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps nothing of an answer whose reply comes after its account signed out on purpose", async () => {
+    const late = deferred();
+    const s = await open({ respond: () => late.promise });
+    await pick();
+    press("Send answer");
+    await act(() => announceSignOut(ACCOUNT));
+    await act(async () => late.resolve({ action: DONE, replayed: false, continuation }));
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+  });
+
+  it("waits for a sign-out being confirmed, and is not sent once that sign-out is", async () => {
+    for (const [stored, sent] of [
+      [[], 0],
+      [[ACCOUNT], 1],
+    ] as const) {
+      const accounts = deferred<readonly SignedInAccount[]>();
+      const other = { ...ACCOUNT, id: "acc-2" };
+      const switched = {
+        getSession: () => ({ status: "signed-in", account: other }),
+        listAccounts: () => accounts.promise,
+      } as unknown as SignInAdapter;
+      const s = await open();
+      await pick();
+      const confirming = discardIfSignedOut(switched, ACCOUNT);
+      press("Send answer");
+      expect(await screen.findByText("Answer: Friendly")).toBeTruthy();
+      await flush();
+      expect(s.send).not.toHaveBeenCalled();
+      await act(async () => {
+        accounts.resolve(stored);
+        await confirming;
+      });
+      await flush();
+      expect(s.send).toHaveBeenCalledTimes(sent);
+      cleanup();
+      discardHandOvers();
+    }
+  });
+
+  it("goes back to waiting when the person leaves just before it is sent", async () => {
+    const accounts = deferred<readonly SignedInAccount[]>();
+    const switched = {
+      getSession: () => ({ status: "signed-in", account: { ...ACCOUNT, id: "acc-2" } }),
+      listAccounts: () => accounts.promise,
+    } as unknown as SignInAdapter;
+    const s = await openBeside();
+    await pick();
+    void discardIfSignedOut(switched, ACCOUNT);
+    press("Send answer");
+    await screen.findByText("Answer: Friendly");
+    await flush();
+    s.go(OTHER_KEY);
+    await act(async () => accounts.resolve([ACCOUNT]));
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+    s.go(KEY);
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+  });
+
+  it("goes on when who is signed in is confirmed meanwhile, and is not kept without that", async () => {
+    for (const confirmed of [true, false]) {
+      const s = await openBeside({ confirmed: false });
+      await pick();
+      s.emit({ type: "run.started", runId: "r1" });
+      press("Send answer");
+      await screen.findByText("The agent gets your answer once it is free.");
+      if (confirmed) s.confirm();
+      s.go(OTHER_KEY);
+      await flush();
+      s.go(KEY);
+      expect(await screen.findByText("Answer: Friendly")).toBeTruthy();
+      await flush();
+      expect(s.send).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+      cleanup();
+      discardHandOvers();
+    }
+  });
+
+  it("is offered after a reload for a card of any kind the server says is still owed", async () => {
+    const kinds = [
+      DONE,
+      card({ kind: "command_preview", payload: { command: ["ls"] }, status: "resolved" }),
+      card({ kind: "secret_request", payload: {}, status: "resolved" }),
+    ];
+    for (const owed of kinds) {
+      const s = await open({ cards: [{ ...owed, continuation_owed: true }] });
+      expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+      expect(s.send).not.toHaveBeenCalled();
+      press("Tell the agent");
+      await waitFor(() => expect(turns(s)).toEqual([ID]));
+      // The list still says owed until it is read again.
+      await waitFor(() => expect(screen.queryByText(/Giving your answer/)).toBeNull());
+      expect(screen.queryByText(MAY_NOT)).toBeNull();
+      cleanup();
+      discardHandOvers();
+    }
+  });
+
+  it("is offered again when the list, read after the run, still says owed", async () => {
+    const s = await open({ cards: [{ ...DONE, continuation_owed: true }] });
+    await screen.findByText(MAY_NOT);
+    press("Tell the agent");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    await flush();
+    s.emit({ type: "run.started", runId: "r1" });
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    s.emit({ type: "run.failed", runId: "r1", payload: { message: "x" } });
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes before the messages that waited for the connection, one turn at a time", async () => {
+    const first = deferred();
+    const s = await open({ send: (p) => ((p as Card).setupActionId ? first.promise : {}) });
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("The agent gets your answer once it is free.");
+    s.connection("connecting");
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    say("hello");
+    s.connection("connected");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(turns(s)).toEqual([ID]);
+    await act(async () => first.resolve({}));
+    await waitFor(() => expect(turns(s)).toEqual([ID, "hello"]));
+  });
+
+  it("waits for the status read asked on reconnecting", async () => {
+    const status = deferred();
+    let asks = 0;
+    const s = await open({ status: () => (++asks > 1 ? status.promise : { running: false }) });
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("The agent gets your answer once it is free.");
+    s.connection("connecting");
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    s.connection("connected");
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+    await act(async () => status.resolve({ running: false }));
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+  });
+
+  it("waits while a message is being sent", async () => {
+    const message = deferred();
+    const s = await open({ send: (p) => ((p as Card).message ? message.promise : {}) });
+    await pick();
+    say("hello");
+    await waitFor(() => expect(turns(s)).toEqual(["hello"]));
+    press("Send answer");
+    await screen.findByText("Answer: Friendly");
+    await flush();
+    expect(turns(s)).toEqual(["hello"]);
+    await act(async () => message.resolve({}));
+    await waitFor(() => expect(turns(s)).toEqual(["hello", ID]));
+  });
+
+  it("makes a message written meanwhile wait, and says why", async () => {
+    const first = deferred();
+    const s = await open({ send: (p) => ((p as Card).setupActionId ? first.promise : {}) });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+    say("hello");
+    expect(await screen.findByText("Waiting on this device · sends once the agent is free")).toBeTruthy();
+    await flush();
+    expect(turns(s)).toEqual([ID]);
+    await act(async () => first.resolve({}));
+    await waitFor(() => expect(turns(s)).toEqual([ID, "hello"]));
+  });
+
+  it("hands two answers over one after the other", async () => {
+    const sent = [deferred(), deferred()];
+    let n = 0;
+    const owed = { continuation_owed: true, status: "resolved" };
+    const s = await open({ cards: [card(owed), { ...two, ...owed }], send: () => sent[n++]?.promise });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Tell the agent" })).toHaveLength(2));
+    for (const b of screen.getAllByRole("button", { name: "Tell the agent" })) fireEvent.click(b);
+    await flush();
+    expect(s.send).toHaveBeenCalledTimes(1);
+    await act(async () => sent[0]?.resolve({}));
+    await waitFor(() => expect(turns(s)).toEqual([ID, two.id]));
+  });
+
+  it("keeps focus on the card once its button is pressed", async () => {
+    await open({ cards: [{ ...DONE, continuation_owed: true }] });
+    const button = await screen.findByRole("button", { name: "Tell the agent" });
+    button.focus();
+    fireEvent.click(button);
+    await flush();
+    expect(screen.queryByRole("button", { name: "Tell the agent" })).toBeNull();
+    expect(document.activeElement).toBe(await region());
+  });
+
+  it("is over only when the server says the agent has the answer", async () => {
+    for (const [code, over] of [
+      ["continuation_sent", true],
+      ["conflict", false],
+      ["action_closed", false],
+      ["not_found", false],
+    ] as const) {
+      const s = await open({
+        send: () => {
+          throw refusal(code, "FAILED_PRECONDITION");
+        },
+      });
+      await pick();
+      press("Send answer");
+      await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+      await flush();
+      expect(!screen.queryByText(MAY_NOT), code).toBe(over);
+      cleanup();
+      discardHandOvers();
+    }
+  });
+
+  it("waits out a run another window started with the same answer, and says nothing false", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let running = false;
+    const s = await open({
+      status: () => ({ running, ...(running ? { run_id: "r7" } : {}) }),
+      send: () => {
+        if (!running) throw refusal("continuation_sent", "FAILED_PRECONDITION");
+        throw refusal("run_in_progress", "SESSION_CONFLICT");
+      },
+    });
+    await pick();
+    running = true;
+    press("Send answer");
+    expect(await screen.findByText(/The agent is working/)).toBeTruthy();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(s.send).toHaveBeenCalledTimes(1);
+    running = false;
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(s.send).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/The agent is working/)).toBeNull();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+  });
+
+  it("stops trying by itself after a few refusals and offers it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = await open({
+      send: () => {
+        throw refusal("continuation_in_progress", "FAILED_PRECONDITION");
+      },
+    });
+    await pick();
+    press("Send answer");
+    await screen.findByText(/The agent is working/);
+    await act(() => vi.advanceTimersByTimeAsync(300_000));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(s.send).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("a card streamed live while the sign-in lacks the permission", () => {
+  const show = async (o: { reason?: GateReason; own?: boolean }, over: Card = {}) => {
+    const s = await open({ feature: "gated", ...o });
+    await flush();
+    s.emit({ type: "run.started", runId: "r1" });
+    s.emit({ type: "tool.result", runId: "r1", payload: { id: "t1", name: "ask", ui_action: card(over) } });
+    return region();
+  };
+
+  it("says to sign in again", async () => {
+    const shown = await show({ reason: "scope-required" });
+    expect(within(shown).getByText("Sign in again to answer setup cards in this app.")).toBeTruthy();
+    expect(within(shown).getByRole("link", { name: "Sign in" })).toBeTruthy();
+    expect(within(shown).getByRole("link", { name: "Continue in the Dewee console" })).toBeTruthy();
+  });
+
+  it("says nothing of it when signing in would not help", async () => {
+    for (const [o, over] of [
+      [{ reason: "off" }, {}],
+      [{}, {}],
+      [{ reason: "scope-required", own: false }, {}],
+      [{ reason: "scope-required" }, { kind: "secret_request" }],
+      [{ reason: "scope-required" }, { status: "resolved" }],
+    ] as const) {
+      const shown = await show(o, over);
+      expect(within(shown).queryByText(/Sign in again/), JSON.stringify([o, over])).toBeNull();
+      cleanup();
+    }
   });
 });
 
@@ -569,6 +997,15 @@ describe("the conversation's cards", () => {
     expect(screen.getByText("Answer: Friendly")).toBeTruthy();
     expect(s.list.mock.calls.map(([p]) => p)).toEqual([{ sessionKey: KEY }, { sessionKey: KEY, status: "pending" }]);
   });
+
+  it("ask for the open ones by themselves when a full page comes back, whether or not it is marked cut", async () => {
+    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const page = Array.from({ length: 50 }, (_, n) => card({ id: id(n), status: "resolved", title: `Done ${n}` }));
+    const older = card({ id: id(99), title: "Older question" });
+    const s = await open({ list: (p) => ({ actions: (p as Card).status === "pending" ? [older] : page }) });
+    expect(await screen.findByRole("region", { name: "Older question" })).toBeTruthy();
+    expect(s.list).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("the other kinds", () => {
@@ -587,6 +1024,20 @@ describe("the other kinds", () => {
     press("Cancel");
     await waitFor(() => expect(s.respond.mock.calls[0]?.[0]).toEqual({ actionId: ID, response: { decision: "cancel" } }));
     expect(await screen.findByText("Cancelled")).toBeTruthy();
+  });
+
+  it("spells out what cannot be seen in a command so that it reads one way only", async () => {
+    const shown = async (...command: string[]) => {
+      await open({ cards: [card({ kind: "command_preview", payload: { command } })] });
+      const words = (await screen.findByRole("region", { name: "Command" })).textContent;
+      cleanup();
+      return words;
+    };
+    // A backslash of the argument's own is not taken for one of the escapes.
+    expect(await shown("a\\u202eb\u202e'")).toBe("$'a\\\\u202eb\\u202e\\''");
+    expect(await shown("a\\b")).toBe("'a\\b'");
+    for (const c of ["\u3164", "\u2800", "\u115f", "\uffa0", "\u200b"])
+      expect(await shown(`a${c}`)).toBe(`$'a\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}'`);
   });
 
   it("never offers to confirm a command that is blocked or not shown in full", async () => {

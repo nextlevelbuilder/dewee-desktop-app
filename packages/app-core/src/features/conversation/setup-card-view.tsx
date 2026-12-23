@@ -5,7 +5,7 @@ import { useSession } from "../../shell/session";
 import { useConsoleOrigin } from "../start/sign-in-adapter";
 import { useSecondsUntil } from "./composer";
 import { SetupAnsweringContext } from "./setup-answering";
-import { consoleChatUrl, INFO_KINDS, type SetupCard, type SetupCardStatus, trustedConsoleUrl } from "./setup-card";
+import { ANSWERED_KINDS, consoleChatUrl, INFO_KINDS, type SetupCard, type SetupCardStatus, trustedConsoleUrl } from "./setup-card";
 import { SetupCardForm, useAnswerable } from "./setup-card-form";
 import { setupCardMessages } from "./setup-card-messages";
 import { SignInLink } from "./sign-in-link";
@@ -51,10 +51,18 @@ function AnswerNote({ state, wait }: { state: AnswerState | undefined; wait: num
   );
 }
 
+/**
+ * How handing the card's stored answer to the agent stands; undefined when nothing is to be said.
+ * An answer the server says is owed is not spoken of during a run: that run may be the one taking it.
+ */
+function shownHandOver(card: SetupCard, setup: SetupAnswering) {
+  const state = setup.handOvers[card.id]?.state ?? (card.supported && card.owed && !setup.running ? "offered" : undefined);
+  return state === "answering" || state === "done" ? undefined : state;
+}
+
 /** Whether the agent has a stored answer, and handing it over again when it may not. */
-function HandOverNote({ card, setup }: { card: SetupCard; setup: SetupAnswering }) {
+function HandOverNote({ card, setup, state }: { card: SetupCard; setup: SetupAnswering; state: ReturnType<typeof shownHandOver> }) {
   const t = useT(setupCardMessages);
-  const state = setup.handOvers[card.id] ?? (card.supported && card.owed ? "offered" : undefined);
   if (!state) return null;
   return (
     <div className="row wrap small">
@@ -77,7 +85,8 @@ export function SetupCardView({ card }: { card: SetupCard }) {
   const t = useT(setupCardMessages);
   const { openExternal } = useRuntime();
   const titleId = useId();
-  const setup = useContext(SetupAnsweringContext);
+  const answering = useContext(SetupAnsweringContext);
+  const setup = answering === "sign-in" ? null : answering;
   const origin = useConsoleOrigin();
   const state = setup?.answers[card.id];
   const conversation = consoleChatUrl(
@@ -98,19 +107,24 @@ export function SetupCardView({ card }: { card: SetupCard }) {
   const listed = !!setup?.cards.some((l) => l.card.id === card.id);
   const busy = state?.phase === "sending" || state?.phase === "checking" || wait > 0;
 
-  // When the form goes (answered here or elsewhere) while focus was in it, focus stays on the card.
+  const handOver = setup && status === "resolved" ? shownHandOver(card, setup) : undefined;
+  const signIn = answering === "sign-in" && open && card.supported && ANSWERED_KINDS.has(card.kind);
+  /** The card has controls of its own that go once used: its fields, or the button that tells the agent. */
+  const usable = asking || handOver === "offered";
+
+  // When they go (used here, or answered elsewhere) while focus was in them, focus stays on the card.
   const section = useRef<HTMLElement>(null);
   const focused = useRef(false);
-  const wasAsking = useRef(asking);
+  const wasUsable = useRef(usable);
   useLayoutEffect(() => {
-    if (wasAsking.current && !asking && focused.current) section.current?.focus();
-    wasAsking.current = asking;
-  }, [asking]);
+    if (wasUsable.current && !usable && focused.current) section.current?.focus();
+    wasUsable.current = usable;
+  }, [usable]);
 
   const note = !card.supported
     ? t("unsupportedBody")
     : !setup
-      ? t("note")
+      ? t(signIn ? "problem.scope" : "note")
       : state?.phase === "console" || ended
         ? null
         : !listed && setup.loading
@@ -167,9 +181,9 @@ export function SetupCardView({ card }: { card: SetupCard }) {
           {t("closedElsewhere")}
         </div>
       )}
-      {setup && status === "resolved" && <HandOverNote card={card} setup={setup} />}
+      {setup && <HandOverNote card={card} setup={setup} state={handOver} />}
       {open && !asking && note && <div className="small sub">{note}</div>}
-      {ended && state?.phase === "problem" && (state.problem === "scope" || state.problem === "signed-out") && open && (
+      {(signIn || (open && ended && state?.phase === "problem" && (state.problem === "scope" || state.problem === "signed-out"))) && (
         <div>
           <SignInLink />
         </div>

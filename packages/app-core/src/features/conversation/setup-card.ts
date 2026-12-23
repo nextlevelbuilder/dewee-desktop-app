@@ -139,17 +139,21 @@ function readChoice(p: Rec): SetupAsk | undefined {
   };
 }
 
-/** Control and format characters (bidi, zero-width) and the separators that break a line. */
-const UNSEEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+/**
+ * Control and format characters (bidi, zero-width), the separators that break a line, and the
+ * characters drawn as nothing or as a blank (fillers such as U+3164, the empty Braille pattern).
+ */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]/gu;
 
 /** One argument as a shell would take it, with every character a person could not see spelled out. */
 function shellWord(arg: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg;
-  const shown = arg.replace(UNSEEN, (c) =>
-    Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""),
-  );
-  if (shown !== arg) return `$'${shown.replaceAll("'", "\\'")}'`;
-  return `'${arg.replaceAll("'", "'\\''")}'`;
+  if (arg.search(UNSEEN) < 0) return `'${arg.replaceAll("'", "'\\''")}'`;
+  // The argument's own backslashes first, so that none of them reads as one of the escapes.
+  const shown = arg
+    .replaceAll("\\", "\\\\")
+    .replace(UNSEEN, (c) => Array.from({ length: c.length }, (_, i) => `\\u${c.charCodeAt(i).toString(16).padStart(4, "0")}`).join(""));
+  return `$'${shown.replaceAll("'", "\\'")}'`;
 }
 
 function readCommand(p: Rec): SetupAsk | undefined {
@@ -245,8 +249,8 @@ export function parseListedCard(raw: unknown, sessionKey: string): ListedCard | 
   };
 }
 
-/** The cards of `setup.actions.list`, each once, and whether the server left older ones out. */
-export function parseSetupList(raw: unknown, sessionKey: string): { cards: ListedCard[]; truncated: boolean } {
+/** The cards of `setup.actions.list`, each once, how many the server listed, and whether it says it left older ones out. */
+export function parseSetupList(raw: unknown, sessionKey: string): { cards: ListedCard[]; size: number; truncated: boolean } {
   if (!isRec(raw) || !Array.isArray(raw.actions)) throw new WireShapeError("setup.actions.list");
   const cards = new Map<string, ListedCard>();
   for (const item of raw.actions) {
@@ -254,11 +258,19 @@ export function parseSetupList(raw: unknown, sessionKey: string): { cards: Liste
     // A closed card this app cannot read has nothing to say.
     if (listed && (listed.card.supported || listed.open)) cards.set(listed.card.id, listed);
   }
-  return { cards: [...cards.values()], truncated: raw.truncated === true };
+  return { cards: [...cards.values()], size: raw.actions.length, truncated: raw.truncated === true };
 }
 
 /** Whether a card still takes an answer: a closed one never opens again. */
 export const isOpenCard = (card: SetupCard) => card.supported && card.status === "pending" && card.expiresAt > Date.now();
+
+/** Kinds that can be answered in this app. */
+export const ANSWERED_KINDS: ReadonlySet<SetupCardKind> = new Set<SetupCardKind>([
+  "choice_request",
+  "command_preview",
+  "connection_test",
+  "upload_request",
+]);
 
 /** Kinds that only show progress or a next step: while open, nothing in them waits for the person. */
 export const INFO_KINDS: ReadonlySet<SetupCardKind> = new Set<SetupCardKind>(["setup_progress", "handoff"]);
