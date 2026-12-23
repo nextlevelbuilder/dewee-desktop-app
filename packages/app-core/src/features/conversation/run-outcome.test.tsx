@@ -19,8 +19,9 @@ import { type AppStatusEvent, withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { followedRun, followRun } from "./followed-run";
+import { askedSince, followedRun, followRun, rowBeforeRun } from "./followed-run";
 import { MessageList } from "./message-list";
+import { parseHistoryPage } from "./parse";
 import { discardUnsettled } from "./unsettled";
 import { type ChatSession, RUN_RECHECK_FIRST_MS, useChatSession } from "./use-chat-session";
 import { announceSignOut, verifiedKey } from "./verified-key";
@@ -656,6 +657,20 @@ describe("a run that took a setup card's answer", () => {
     fireEvent.click(again() as HTMLElement);
     await advance(0);
     expect(sent.mock.calls.at(-1)).toEqual(["next"]);
+  });
+
+  it("begins at that answer when it was handed over here, also below a question typed here", () => {
+    const read = (messages: unknown[]) => parseHistoryPage(mapHistory({ messages })).messages;
+    const stored = read([...asked(), cardTurn(4)]);
+    const later = read([...asked(), cardTurn(4), turn(5, "user", "next")]);
+    for (const [question, handedOver] of [
+      [undefined, true],
+      [{ id: "m1", words: "Q", before: 0 }, false],
+    ] as const) {
+      const after = rowBeforeRun(stored, { question, resumed: false }, handedOver);
+      expect(askedSince(stored, { runId: "r1", after })).toBe(false);
+      expect(askedSince(later, { runId: "r1", after })).toBe(true);
+    }
   });
 
   it("says nothing of its failure once a newer question was asked elsewhere", async () => {

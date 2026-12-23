@@ -1039,9 +1039,10 @@ describe("the run that takes an answer", () => {
     expect(s.send).toHaveBeenCalledTimes(1);
   });
 
-  it("is given up on when the server never answers the request, and lets the messages go", async () => {
+  it("is given up on when the server does not answer the request, and lets the messages go", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const s = await handedOver({ send: (p) => ((p as Card).setupActionId ? new Promise(() => {}) : {}) });
+    const answer = deferred();
+    const s = await handedOver({ send: (p) => ((p as Card).setupActionId ? answer.promise : {}) });
     say("hello");
     await act(() => vi.advanceTimersByTimeAsync(HAND_OVER_WAIT_MS - 5_000));
     expect(turns(s)).toEqual([ID]);
@@ -1054,6 +1055,11 @@ describe("the run that takes an answer", () => {
     s.emit({ type: "run.completed", runId: "r2", payload: { content: "hi" } });
     await flush();
     expect(screen.getByText(MAY_NOT)).toBeTruthy();
+    // Accepted after all: its own run decides, not the one that ended meanwhile.
+    await act(async () => answer.resolve({ runId: "r1" }));
+    expect(screen.getByText(GIVING)).toBeTruthy();
+    s.emit(end("run.cancelled"));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
   });
 });
 
