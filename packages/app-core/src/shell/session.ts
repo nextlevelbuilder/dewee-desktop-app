@@ -148,7 +148,11 @@ const overdue = new Set<{ readonly id: string }>();
  * ended. `ended` is set once it is certain that it will not happen. Forgotten with the next choice,
  * and when the person or the workspace changes.
  */
-let lastTimedOut: { readonly target: SessionWorkspace; ended: "refused" | "incomplete" | null } | null = null;
+let lastTimedOut: TimedOutChoice | null = null;
+interface TimedOutChoice {
+  readonly target: SessionWorkspace;
+  ended: "refused" | "incomplete" | null;
+}
 
 /** How the last timed-out choice ended without a move, for the one time it is shown; null when not known. */
 function takeLateEnding(): SessionState["switchFailed"] {
@@ -348,7 +352,7 @@ export async function switchWorkspace(
     workspaceUnconfirmed: reason !== "refused",
   });
   if (reason === "timeout") {
-    const choice: NonNullable<typeof lastTimedOut> = { target, ended: null };
+    const choice: TimedOutChoice = { target, ended: null };
     lastTimedOut = choice;
     const waited = { id: target.id };
     overdue.add(waited);
