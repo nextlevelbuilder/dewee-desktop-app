@@ -580,8 +580,8 @@ mod imp {
 
         use x11rb::protocol::randr::{ConnectionExt as _, ModeInfo, Rotation, SetConfig};
         use x11rb::protocol::xproto::{
-            AtomEnum, ClientMessageEvent, ConfigureWindowAux, CreateWindowAux, EventMask, PropMode,
-            StackMode, WindowClass,
+            AtomEnum, ClientMessageEvent, ConfigureWindowAux, CreateWindowAux, EventMask,
+            ImageFormat, PropMode, StackMode, WindowClass,
         };
         use x11rb::wrapper::ConnectionExt as _;
 
@@ -722,12 +722,33 @@ mod imp {
             }
         }
 
-        /// The contrast of the text `label` shows with what is behind it, as drawn.
-        fn contrast(shown: &Shown, label: &gtk::Label) -> f64 {
-            let own = shown.window.window().unwrap();
+        /// The contrast of the text `label` shows with what is behind it, as drawn. Asks the
+        /// display: reading GDK's own surface back aborts with the cairo of Ubuntu 22.04.
+        fn contrast(app: &App, shown: &Shown, label: &gtk::Label) -> f64 {
+            let own = app.id(&shown.window.window().unwrap());
             let (x, y) = label.translate_coordinates(&shown.window, 0, 0).unwrap();
             let size = label.allocation();
-            let picture = own.pixbuf(x, y, size.width(), size.height()).unwrap();
+            let (width, height) = (size.width() as u16, size.height() as u16);
+            let picture = app
+                .x
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    own,
+                    x as i16,
+                    y as i16,
+                    width,
+                    height,
+                    !0,
+                )
+                .unwrap()
+                .reply()
+                .unwrap();
+            // Four bytes a pixel, blue first: what Xvfb has at a depth of 24.
+            assert!(picture.depth >= 24);
+            assert_eq!(
+                picture.data.len(),
+                usize::from(width) * usize::from(height) * 4
+            );
             let channel = |c: u8| {
                 let c = f64::from(c) / 255.0;
                 match c <= 0.040_45 {
@@ -735,15 +756,10 @@ mod imp {
                     false => ((c + 0.055) / 1.055).powf(2.4),
                 }
             };
-            let bytes = picture.read_pixel_bytes();
-            let (row, pixel) = (picture.rowstride(), picture.n_channels());
-            let light = (0..picture.height()).flat_map(|y| {
-                let bytes = bytes.clone();
-                (0..picture.width()).map(move |x| {
-                    let p = &bytes[(y * row + x * pixel) as usize..];
-                    0.2126 * channel(p[0]) + 0.7152 * channel(p[1]) + 0.0722 * channel(p[2])
-                })
-            });
+            let light = picture
+                .data
+                .chunks_exact(4)
+                .map(|p| 0.2126 * channel(p[2]) + 0.7152 * channel(p[1]) + 0.0722 * channel(p[0]));
             let (low, high) = light.fold((1.0_f64, 0.0_f64), |(l, h), v| (l.min(v), h.max(v)));
             (high + 0.05) / (low + 0.05)
         }
@@ -819,7 +835,7 @@ mod imp {
                 let end = Instant::now() + Duration::from_millis(400);
                 until("the theme", || Instant::now() > end);
                 for label in [&shown.title, &shown.line, &shown.note] {
-                    let ratio = contrast(&shown, label);
+                    let ratio = contrast(&app, &shown, label);
                     assert!(ratio >= 4.5, "{} has {ratio:.1}", label.text());
                 }
             }
