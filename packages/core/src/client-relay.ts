@@ -128,11 +128,13 @@ export function mapSessionsPage(
  * turn without text (an agent turn that only used tools, say) is dropped here, as the screen
  * would drop it, so a page counts as showing something only when it does. A row without an id
  * gets one from its log position (`start` is the position of the page's first row), which
- * stays the same on every read, so pages never collide.
+ * stays the same on every read, so pages never collide. Words an agent wrote before using a tool
+ * carry `midTurn`, as the tool's own row is not shown: they are not the reply its turn ended with.
  */
 export function mapHistory(raw: unknown, start?: number): { messages: Record<string, unknown>[] } {
+  const rows = list(raw, "messages");
   return {
-    messages: list(raw, "messages").flatMap((m, i) => {
+    messages: rows.flatMap((m, i) => {
       if (!isRec(m) || m.injected === true) return [];
       // Only an agent's own turn delivered its files, so only its files keep a path to open them by.
       // A person's turn lists what it carried in `attachments` (display data only); that list
@@ -145,7 +147,9 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
       const content = m.role === "tool" ? "" : withoutFileTokens(str(m.content) ?? "");
       if (!content && !attachments.length) return [];
       const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
-      return [{ id, role, content, createdAt: str(m.created_at), ...(attachments.length ? { attachments } : {}) }];
+      const next = rows[i + 1];
+      const midTurn = m.role === "assistant" && isRec(next) && next.role === "tool" ? { midTurn: true } : {};
+      return [{ id, role, content, createdAt: str(m.created_at), ...midTurn, ...(attachments.length ? { attachments } : {}) }];
     }),
   };
 }

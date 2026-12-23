@@ -1,5 +1,5 @@
 import { formatDate, mayBeChatImage } from "@dewee/core";
-import { Avatar, Chip } from "@dewee/ui";
+import { Avatar } from "@dewee/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isRunActive, type RunState } from "./chat-reducer";
@@ -152,13 +152,16 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
     return (
       <li className="card pad col" role="alert" data-row={RUN_ROW} style={{ maxWidth: 560, borderColor: "var(--danger)" }}>
         <div className="row">
-          <Chip tone="bad">{t("runFailed", { agent: agentName })}</Chip>
+          {/* A whole sentence: unlike other chips it wraps, so its end stays readable on a phone. */}
+          <span className="chip chip-bad chip-wrap">{t("runFailed", { agent: agentName })}</span>
         </div>
         {run.error && <div className="small sub">{t("runFailedReason", { reason: run.error })}</div>}
         <div className="row wrap">
-          <button type="button" className="btn-p btn-sm" onClick={onRetry}>
-            {t("askAgain")}
-          </button>
+          {run.ask !== null && (
+            <button type="button" className="btn-p btn-sm" onClick={onRetry}>
+              {t("askAgain")}
+            </button>
+          )}
           <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
             {t("dismiss")}
           </button>
@@ -333,6 +336,12 @@ export function MessageList({
     scroller.current?.focus();
   }, [hasOlder, scroller]);
 
+  /** A press that takes its own button away leaves focus on the log, not the page. */
+  const leave = (press: () => void) => {
+    scroller.current?.focus();
+    press();
+  };
+
   // The log follows its end unless the reader scrolled up; then offer a jump to what is new.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
   useLayoutEffect(() => {
@@ -451,7 +460,12 @@ export function MessageList({
               />
             )}
             {run && !active && (
-              <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />
+              <RunOutcome
+                run={run}
+                agentName={run.agentName || agentName}
+                onRetry={onRetryRun && (() => leave(onRetryRun))}
+                onDismiss={() => leave(onDismissRun)}
+              />
             )}
           </ol>
         </section>

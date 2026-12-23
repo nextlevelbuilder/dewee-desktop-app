@@ -554,8 +554,8 @@ impl<P: DesktopProvider> Broker<P> {
     /// so after a stop the store is closed and opened afresh on the same journal, with no
     /// grants and a new consent window: work continues only under new consent. If the
     /// store cannot be opened again, the broker stays stopped. What the person did with the
-    /// mouse or keyboard before the agent's next input pauses nothing: see
-    /// [`ControlSession::hand_over`].
+    /// mouse or keyboard before the agent's next input pauses nothing, and that input waits
+    /// until they are still: see [`ControlSession::hand_over`].
     pub fn resume(&mut self) -> Result<(), JournalError> {
         self.sync_stop();
         match self.store.device_lane().state() {

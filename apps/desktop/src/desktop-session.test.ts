@@ -2468,7 +2468,11 @@ describe("desktop chat over the relay", () => {
     await turn;
     cut.fail({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } });
     await vi.waitFor(() =>
-      expect(events.at(-1)).toMatchObject({ type: "run.failed", runId: "r2", payload: { message: "The answer was interrupted." } }),
+      expect(events.at(-1)).toMatchObject({
+        type: "run.failed",
+        runId: "r2",
+        payload: { message: "The answer was interrupted.", interrupted: true },
+      }),
     );
     expect(seen).toEqual([]);
   });
