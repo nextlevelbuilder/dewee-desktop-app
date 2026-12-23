@@ -91,6 +91,8 @@ impl Area {
 
     /// Whether `over` hides half of Stop, or more than half of the whole window: a tooltip
     /// at its edge does not take it away from the person.
+    // macOS answers this itself (`occlusionState`), so only the X11 window asks.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn hidden_by(self, stop: Area, over: &[Area]) -> bool {
         (stop.size() > 0 && stop.within(over) * 2 >= stop.size())
             || self.within(over) * 2 > self.size()
