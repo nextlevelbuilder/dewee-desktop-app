@@ -341,7 +341,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   state-changing route, so nothing ran. The page reads the session once (one read for all requests
   refused meanwhile, given up after 10 seconds) and, while it is still the page's own account's,
   sends the refused request once more with the same body and `Idempotency-Key`, and never a third
-  time. A file goes out twice at most, whatever refused it. Nothing is sent again:
+  time. A file goes out twice at most, whatever refused it. The refused request is not sent again (the
+  app may still repeat a plain read, as it does after any brief failure):
   - when another account or nobody is signed in: the page then ends its session or shows the account
     change, as described in this list;
   - when the account signed out here, or another tab announced a sign-out, after the request was

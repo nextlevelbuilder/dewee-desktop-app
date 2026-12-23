@@ -126,6 +126,7 @@ export default function NewConversationScreen() {
     const message = text.trim();
     if (!message || !agentId || firstNow().sending || signedOut()) return;
     const send = Symbol("first message");
+    const mayHaveStarted = firstNow().problem?.kind === "unknown";
     patchFirstMessage(verified, scopedKey, { agentId, problem: null, sending: send });
     try {
       // No key: the server starts a new conversation and answers its key once the run started.
@@ -140,7 +141,10 @@ export default function NewConversationScreen() {
       else navigate("/chat", { replace: true });
     } catch (err) {
       const f = sendFailure(err, transport.state());
-      if (f.delivery === "failed") settleFirstMessage(send, { kind: "refused", clientReason: f.clientReason, refused: f.refused });
+      // Held back without a reason to act on, it says nothing of an earlier send that may have started one.
+      const held = f.delivery === "failed" && !f.clientReason && !f.refused;
+      if (f.delivery === "failed" && !(held && mayHaveStarted))
+        settleFirstMessage(send, { kind: "refused", clientReason: f.clientReason, refused: f.refused });
       else {
         // It may have started: the list is read again and the person checks before resending.
         void queryClient.invalidateQueries({ queryKey: listKey });
