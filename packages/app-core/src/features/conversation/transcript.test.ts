@@ -83,14 +83,19 @@ describe("transcript", () => {
   });
 
   it.each([
-    ["curl https://x.example/a?token=abc;ls -la", "curl https://x.example/a;ls -la"],
-    ["curl https://x.example/a?token=abc&&ls", "curl https://x.example/a&&ls"],
-    ["curl https://x.example/a?token=abc|grep b", "curl https://x.example/a|grep b"],
+    ["curl https://x.example/a?token=abc;ls -la", "curl https://x.example/a -la"],
+    ["curl https://x.example/a?token=abc&&ls", "curl https://x.example/a"],
+    ["curl https://x.example/a?token=abc|grep b", "curl https://x.example/a b"],
     ["curl https://x.example/a?x=1;token=abc", "curl https://x.example/a"],
+    ["curl https://x.example/a?page=2&&access_token=abc", "curl https://x.example/a"],
+    ["https://x.example/a?x=1;;token=abc", "https://x.example/a"],
+    ["https://x.example/a?x=1|token=abc", "https://x.example/a"],
+    ["GET https://x.example/a?input_token=ab&access_token=123|abc9f8", "GET https://x.example/a"],
+    ["curl https://x.example/a?page=2|grep b && ls", "curl https://x.example/a?page=2|grep b && ls"],
     ["curl 'https://x.example/a?token=ab;cd'", "curl 'https://x.example/a'"],
-  ])("keeps the command after a cleaned link in code: %s", (code, wanted) => {
+  ])("never ends a signed link in code at a shell separator: %s", (code, wanted) => {
     for (const text of [`\`\`\`\n${code}\n\`\`\``, `\`${code}\``])
-      expect(transcript([msg(text, { at: undefined })], words)).toEqual({ text: `Quote Agent: ${wanted}`, cleaned: true });
+      expect(transcript([msg(text, { at: undefined })], words)).toEqual({ text: `Quote Agent: ${wanted}`, cleaned: wanted !== code });
   });
 
   it("names the files and cards a message holds, and none of their paths or ids", () => {
@@ -246,5 +251,13 @@ describe("withoutLinkSecrets", () => {
       withoutLinkSecrets(text);
       expect(performance.now() - start, text.slice(0, 12)).toBeLessThan(2000);
     }
+  });
+
+  it("copies backtick runs of growing length quickly", () => {
+    let text = "";
+    for (let n = 1; text.length < 64_000; n++) text += `${"`".repeat(n)}a`;
+    const start = performance.now();
+    copied(text);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 });

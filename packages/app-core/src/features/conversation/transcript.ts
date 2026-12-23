@@ -32,9 +32,8 @@ const BUILT_PATH = /\$\{|\/\{\w*\}(?:[/.?#]|$)/;
 /** Text without the server's file tokens, wherever it put them. */
 const withoutTokens = (text: string) => withoutFileTokens(text).replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
 
-/** An inline code span, or what `pattern` matches outside one. */
-const orCode = (pattern: RegExp) => new RegExp(`(?<code>(\`+)(?:[^\`]|[^\`][\\s\\S]*?[^\`])\\2(?!\`))|(?<other>${pattern.source})`, "g");
-const CODE = /(`+)(?:[^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
+/** An inline code span, read as the screen reads one (`INLINE`), or what `pattern` matches outside it. */
+const orCode = (pattern: RegExp) => new RegExp(`(?<code>(\`+)(?:[^\`]|[^\`][\\s\\S]*?[^\`])\\2)|(?<other>${pattern.source})`, "g");
 const CODE_OR_LINK = orCode(LINKS);
 const CODE_OR_FILE = orCode(FILE_URL);
 const ONE_LINK = new RegExp(`^${LINKS.source}$`);
@@ -86,20 +85,16 @@ const PLACEHOLDER = /^(?:\{\w*\}|\$[A-Z_][A-Z0-9_]*|YOUR_[A-Z0-9_]+)\W*$/;
 const SCHEME = "[a-zA-Z][a-zA-Z0-9+.-]{0,30}://";
 const LINK_START = new RegExp(`${SCHEME}|/v1/(?:files|media)/`, "g");
 const SCHEME_HERE = new RegExp(SCHEME, "y");
-/** A separator with no `name=value` after it: what follows is a command, not more of a query. */
-const COMMAND = /[;|&]{1,2}(?![^\s=;|&]{1,100}=)/y;
 
 /**
  * Where the link that starts at `start` ends: at white space, at what closes it in code (a
  * backtick, a quote, an angle bracket, `${`, an escape such as `\n`), at a bracket it did not
  * open, and before a further link after a separator. An apostrophe ends it when one opened it or
- * nothing of a link follows; it can also be part of a query or a password. In `code`, a link
- * outside quotes also ends where a shell ends the command: at `;`, `|` or `&&`, unless a further
- * parameter follows, which may be the secret one.
+ * nothing of a link follows; it can also be part of a query or a password. `;`, `|` and `&&` never
+ * end it, though a shell would end the command there: a secret may hold them or follow them.
  */
-function linkEnd(text: string, start: number, code: boolean): number {
+function linkEnd(text: string, start: number): number {
   const quoted = text[start - 1] === "'";
-  const shell = code && !/["'`]/.test(text[start - 1] ?? "");
   const opened = { ")": 0, "]": 0, "}": 0 };
   const path = text.startsWith("/", start);
   /** Before the path and query, where a password may hold any mark. */
@@ -113,10 +108,6 @@ function linkEnd(text: string, start: number, code: boolean): number {
     if (c === "'" && (quoted || (!host && !goesOn))) return i;
     if (c === "\\" && (!next || /[\snrt"'`]/.test(next))) return i;
     if (/[/?#]/.test(c)) host = false;
-    if (shell && !host && (c === ";" || c === "|" || (c === "&" && next === "&"))) {
-      COMMAND.lastIndex = i;
-      if (COMMAND.test(text)) return i;
-    }
     if (c === "(") opened[")"]++;
     else if (c === "[") opened["]"]++;
     else if (c === "{") opened["}"]++;
@@ -137,7 +128,7 @@ const decoded = (s: string) => s.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) 
 
 /** Whether a query or fragment holds something that lets its holder in, also inside a link nested in it. */
 function signed(query: string, depth = 0): boolean {
-  const found = query.split(/[?&;#]/).some((pair) => {
+  const found = query.split(/[?&;#|]/).some((pair) => {
     const eq = pair.indexOf("=");
     const value = pair.slice(eq + 1);
     return eq > 0 && value !== "" && !PLACEHOLDER.test(value) && (SIGNING.test(pair.slice(0, eq)) || OPAQUE.test(value));
@@ -174,17 +165,18 @@ function cleanLink(link: string): string {
 /**
  * Text whose links hold no login and no signed query. Only what is written as a link is read
  * (`scheme://…`, or a path on this server's file routes), in prose and code alike; everything
- * around it stays as written. An ordinary query stays too. What cannot be told from an ordinary
+ * around it stays as written, except that a command joined to a signed query without a space
+ * (`?token=abc|sh`) goes with it. An ordinary query stays too. What cannot be told from an ordinary
  * address is not found: a secret in the path, a parameter with a harmless name and a short value, a
  * link with no scheme, and what follows a `${…}` in a link that code builds.
  */
-export function withoutLinkSecrets(text: string, code = false): string {
+export function withoutLinkSecrets(text: string): string {
   const starts = LINK_START;
   let out = "";
   let from = 0;
   starts.lastIndex = 0;
   for (let m = starts.exec(text); m; m = starts.exec(text)) {
-    const end = Math.max(linkEnd(text, m.index, code), starts.lastIndex);
+    const end = Math.max(linkEnd(text, m.index), starts.lastIndex);
     out += text.slice(from, m.index) + cleanLink(text.slice(m.index, end));
     from = end;
     starts.lastIndex = end;
@@ -229,13 +221,12 @@ export interface Transcript {
 /** What one message says: its text, its files by name and its card's words. */
 function body(m: ChatMessage, words: TranscriptWords): Transcript {
   let cleaned = false;
-  const clean: Read = (s, code) => {
-    const out = withoutLinkSecrets(s, code);
+  const clean = (s: string) => {
+    const out = withoutLinkSecrets(s);
     cleaned ||= out !== s;
     return out;
   };
-  const read: Read = (s, code) =>
-    code ? clean(s, true) : clean(shownInline(withFileNames(s, words).replace(CODE, (span) => clean(span, true))));
+  const read: Read = (s, code) => clean(code ? s : shownInline(withFileNames(s, words)));
   const text = lines(parseBlocks(withoutTokens(m.text)), read).join("\n");
   // A delivered file its text already links is named there.
   const files =
