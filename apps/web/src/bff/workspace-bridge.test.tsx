@@ -123,51 +123,95 @@ describe("workspace menu on the web", () => {
   });
 });
 
+describe("a workspace answer without a list", () => {
+  const NO_WORKSPACE = /No workspace is open yet|You aren't in any workspace yet/;
+
+  it("claims no refusal for a switch, and keeps the menu's list", async () => {
+    let release: () => void = () => {};
+    const confirming = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await mount(async (n) => {
+      if (n === 2) return Response.json({});
+      if (n === 3) await confirming;
+      return Response.json({ workspaces: [ACME, BETA] });
+    });
+    await pick("Beta");
+    expect(await screen.findAllByText(/^Couldn't confirm the switch to Beta/)).not.toHaveLength(0);
+    expect(screen.queryByText(/Couldn't switch/)).toBeNull();
+    expect(useSession.getState().workspaces.map((w) => w.id)).toEqual(["ws_1", "ws_2"]);
+    release();
+    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+    expect(screen.queryByText(/Couldn't switch/)).toBeNull();
+  });
+
+  it.each([
+    ["{}", {}, false],
+    ["an empty list", { workspaces: [] }, true],
+  ])("says at a first sign-in that the person has no workspace only for a list: %s", async (_name, answer, none) => {
+    const { bff } = await mount(() => Response.json(answer));
+    await waitFor(() => expect(bff.parts.capabilities.reason?.("chat")).toBe(none ? "no-workspace" : "unreachable"));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(screen.queryAllByText(NO_WORKSPACE).length > 0).toBe(none);
+  });
+});
+
 describe("workspace menu timeout", () => {
   /** The shell's switch time limit (`LOAD_TIMEOUT_MS` in the app-core shell). */
   const SHELL_SWITCH_TIMEOUT_MS = 15_000;
+  const REFUSED = "Couldn't switch to Beta. You're still in Acme.";
+  const NOT_COMPLETED = "The switch to Beta was not completed. You're still in Acme.";
 
   it.each([
-    ["still names it: the app itself gave the switch up, so no refusal is claimed", [ACME, BETA], false],
-    ["no longer has it open: the switch was refused, and the person is told", [ACME], true],
-  ])("keeps the confirmed workspace when a switch the shell gave up on answers late, and the list %s", async (_name, late, refused) => {
-    let answerSwitch: () => void = () => {};
-    const { bff } = await mount((n) => {
-      if (n !== 2) return Response.json({ workspaces: [ACME, BETA] });
-      // The switch's membership read stalls until the test answers it.
-      return new Promise<Response>((resolve) => {
-        answerSwitch = () => resolve(Response.json({ workspaces: late }));
+    ["still names it: the app itself gave the switch up", [ACME, BETA], NOT_COMPLETED],
+    ["cannot be read: nobody refused the switch", undefined, NOT_COMPLETED],
+    ["no longer has it open: the switch was refused", [ACME], REFUSED],
+  ])(
+    "keeps the confirmed workspace when a switch the shell gave up on answers late, and says so when the list %s",
+    async (_name, late, said) => {
+      let answerSwitch: () => void = () => {};
+      const { bff } = await mount((n) => {
+        if (n !== 2) return Response.json({ workspaces: [ACME, BETA] });
+        // The switch's membership read stalls until the test answers it.
+        return new Promise<Response>((resolve) => {
+          answerSwitch = () => resolve(Response.json({ workspaces: late }));
+        });
       });
-    });
-    const held: boolean[] = [];
-    const unsubscribe = useSession.subscribe((s) => held.push(s.workspaceUnconfirmed));
-    fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
-    vi.useFakeTimers();
-    try {
-      fireEvent.click(screen.getByRole("menuitemradio", { name: /Beta/ }));
-      await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
-    } finally {
-      vi.useRealTimers();
-    }
-    // The bridge re-read the list and confirmed Acme: side effects are released.
-    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
-    expect(useSession.getState().workspace?.id).toBe("ws_1");
-    unsubscribe();
-    expect(held).toContain(true);
-    // The stalled switch answers now; it was overtaken and changes nothing.
-    await act(async () => {
-      answerSwitch();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(bff.adapter.workspaceId()).toBe("ws_1");
-    expect(useSession.getState().workspace?.id).toBe("ws_1");
-    expect(useSession.getState().lateSwitch).toBeNull();
-    // The menu keeps the newer list, which confirmed the workspace.
-    expect(bff.adapter.listWorkspaces().map((w) => w.id)).toEqual(["ws_1", "ws_2"]);
-    const told = screen.queryAllByText("Couldn't switch to Beta. You're still in Acme.");
-    if (refused) expect(told).not.toHaveLength(0);
-    else expect(told).toHaveLength(0);
-  });
+      const held: boolean[] = [];
+      const unsubscribe = useSession.subscribe((s) => held.push(s.workspaceUnconfirmed));
+      fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(screen.getByRole("menuitemradio", { name: /Beta/ }));
+        await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
+      } finally {
+        vi.useRealTimers();
+      }
+      // The bridge re-read the list and confirmed Acme: side effects are released.
+      await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
+      expect(useSession.getState().workspace?.id).toBe("ws_1");
+      unsubscribe();
+      expect(held).toContain(true);
+      // The stalled switch answers now; it was overtaken and changes nothing.
+      await act(async () => {
+        answerSwitch();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(bff.adapter.workspaceId()).toBe("ws_1");
+      expect(useSession.getState().workspace?.id).toBe("ws_1");
+      expect(useSession.getState().lateSwitch).toBeNull();
+      // The menu keeps the newer list, which confirmed the workspace.
+      expect(bff.adapter.listWorkspaces().map((w) => w.id)).toEqual(["ws_1", "ws_2"]);
+      for (const text of [REFUSED, NOT_COMPLETED]) {
+        const told = screen.queryAllByText(text);
+        if (text === said) expect(told).not.toHaveLength(0);
+        else expect(told).toHaveLength(0);
+      }
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryAllByText(said)).toHaveLength(0));
+    },
+  );
 });
 
 describe("workspace bridge", () => {

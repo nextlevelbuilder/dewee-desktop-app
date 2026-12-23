@@ -5,6 +5,7 @@
  * alike; `suspended` is switched off. A value this app does not know is left out of every list,
  * so an older or newer server never makes the app claim something about that workspace.
  */
+import { ClientError } from "./transport";
 
 export interface ListedWorkspace {
   id: string;
@@ -27,11 +28,16 @@ export interface WorkspaceListing {
   empty: boolean;
 }
 
+/**
+ * Reads a success answer. One without a list says nothing about the person's workspaces, least of
+ * all that none is open, so it throws `unexpected-answer`, as an answer that is not JSON does.
+ */
 export function readWorkspaceListing(raw: unknown): WorkspaceListing {
   const list = typeof raw === "object" && raw !== null ? (raw as { workspaces?: unknown }).workspaces : undefined;
+  if (!Array.isArray(list))
+    throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
   const open: ListedWorkspace[] = [];
   const waiting: WaitingWorkspace[] = [];
-  if (!Array.isArray(list)) return { open, waiting, empty: false };
   for (const entry of list as unknown[]) {
     if (typeof entry !== "object" || entry === null) continue;
     const { id, name: rawName, status } = entry as Record<string, unknown>;

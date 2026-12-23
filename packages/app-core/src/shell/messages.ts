@@ -53,6 +53,7 @@ export const shellMessages = defineMessages({
     switchMismatch: "The server's answer didn't match {name}. Checking which workspace is active… Changes are paused until it's confirmed.",
     switchTimeout:
       "Switching to {name} is taking longer than expected. Checking which workspace is active… Changes are paused until it's confirmed.",
+    switchIncomplete: "The switch to {name} was not completed. You're still in {current}.",
     switchLate: "The switch to {name} finished after all.",
     accountMenu: "Account",
     notSignedIn: "Not signed in",
@@ -286,6 +287,7 @@ export const shellMessages = defineMessages({
       "Phản hồi của máy chủ không khớp với {name}. Đang kiểm tra không gian làm việc nào đang hoạt động… Các thay đổi tạm dừng cho đến khi xác nhận xong.",
     switchTimeout:
       "Chuyển sang {name} lâu hơn dự kiến. Đang kiểm tra không gian làm việc nào đang hoạt động… Các thay đổi tạm dừng cho đến khi xác nhận xong.",
+    switchIncomplete: "Việc chuyển sang {name} chưa hoàn tất. Bạn vẫn đang ở {current}.",
     switchLate: "Việc chuyển sang {name} cuối cùng đã hoàn tất.",
     accountMenu: "Tài khoản",
     notSignedIn: "Chưa đăng nhập",

@@ -5726,6 +5726,52 @@ async fn only_a_listed_open_workspace_is_opened() {
     assert_eq!(opened(&next.manager.session()), None);
 }
 
+/// Success answers that do not say which workspaces there are.
+fn without_a_list() -> [Value; 4] {
+    [
+        json!({}),
+        json!({ "workspaces": null }),
+        json!({ "workspaces": {} }),
+        json!([]),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_without_a_list_opens_nothing_and_is_no_refusal() {
+    let h = without_workspace().await;
+    let before = h.manager.snapshot();
+    for answer in without_a_list() {
+        h.server.with(|s| s.workspaces = Some(answer.clone()));
+        let failed = h.manager.open_workspace("ws_new", None).await.unwrap_err();
+        assert_eq!(failed.code, "UNAVAILABLE", "{answer}");
+        assert_eq!(
+            failed.details,
+            Some(json!({ "relay_code": UNEXPECTED_ANSWER })),
+            "{answer}"
+        );
+    }
+    assert_eq!(h.manager.snapshot(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_whose_workspace_answer_has_no_list_fails_and_can_be_tried_again() {
+    let h = Harness::new(Browser::Approve).await;
+    for answer in without_a_list() {
+        h.server.with(|s| s.workspaces = Some(answer.clone()));
+        let failed = h
+            .manager
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(failed, AuthFailure::Failed, "{answer}");
+        assert!(matches!(h.manager.session(), SessionView::SignedOut { .. }));
+        assert!(h.manager.accounts().await.unwrap().is_empty());
+    }
+    // An empty list does say it: signed in, with no workspace.
+    h.server.with(|s| s.workspaces = listed(&[]));
+    assert_eq!(h.sign_in().await.workspace, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_answer_after_a_sign_out_opens_nothing() {
     let h = without_workspace().await;

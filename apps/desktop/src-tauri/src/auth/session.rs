@@ -1256,15 +1256,15 @@ impl SessionManager {
             .get_json(issuer, "/api/client/v1/workspaces", &[], access)
             .await
             .map_err(|_| AuthFailure::Failed)?;
+        // Without a list nothing says that no workspace is open, so the sign-in is not taken.
         let list = workspaces["workspaces"]
             .as_array()
-            .cloned()
-            .unwrap_or_default();
+            .ok_or(AuthFailure::Failed)?;
         Ok(AccountRecord::new(
             issuer.as_str(),
             user_id,
             name,
-            first_open(&list),
+            first_open(list),
         ))
     }
 
@@ -1664,9 +1664,10 @@ impl SessionManager {
         // Read before the request: a session that starts later, even of the same account, differs.
         let generation = self.generation.load(Ordering::SeqCst);
         let answer = self.workspaces(None).await?;
+        // An answer without a list refuses nothing: it could not be read.
         let list = answer["workspaces"]
             .as_array()
-            .map_or(&[][..], Vec::as_slice);
+            .ok_or_else(|| map_api_error(&ApiError::Unreadable, false))?;
         let target = list
             .iter()
             .filter_map(open_ref)

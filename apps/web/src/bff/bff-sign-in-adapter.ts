@@ -13,7 +13,7 @@ import type {
   SignInSession,
   WorkspaceListSource,
 } from "@dewee/app-core";
-import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
+import { SignInFailure, WorkspaceSwitchIncomplete, WorkspaceSwitchRefused } from "@dewee/app-core";
 import { RpcError, readWorkspaceListing, sameWorkspaceListing, type WorkspaceListing } from "@dewee/core";
 import type { BffClient, BffSessionInfo } from "./bff-client";
 import type { NoticeReason } from "./sign-in-notice";
@@ -309,20 +309,27 @@ export class BffSignInAdapter implements SignInAdapter {
    * unreadable, session changed meanwhile) throws without changing the workspace; the
    * shell then holds side effects until `confirmWorkspace` settles which one is active.
    * A switch overtaken by a later switch or confirmation (for example one the shell gave
-   * up on after its timeout) throws instead of changing the workspace afterwards; it is still a
-   * refusal when the server's answer no longer has the workspace open.
+   * up on after its timeout) never changes the workspace afterwards: it throws
+   * `WorkspaceSwitchIncomplete`, also when its answer could not be read, unless the server's
+   * answer no longer has the workspace open, which is still a refusal.
    */
   readonly switchWorkspace = async (id: string): Promise<SessionWorkspace> => {
     const before = this.session;
     const seq = ++this.switchSeq;
     if (before.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
-    const listing = readWorkspaceListing(await this.client.json("GET", FRESH_WORKSPACES));
+    let listing: WorkspaceListing;
+    try {
+      listing = readWorkspaceListing(await this.client.json("GET", FRESH_WORKSPACES));
+    } catch (cause) {
+      if (this.session === before && seq !== this.switchSeq) throw new WorkspaceSwitchIncomplete({ cause });
+      throw cause;
+    }
     if (this.session !== before) throw new Error("The session changed during the workspace switch");
     const target = listing.open.find((w) => w.id === id);
     const overtaken = seq !== this.switchSeq;
     if (!overtaken) this.setListing(listing);
     if (!target) throw new WorkspaceSwitchRefused();
-    if (overtaken) throw new Error("A later switch or confirmation took over");
+    if (overtaken) throw new WorkspaceSwitchIncomplete();
     this.remember(before.account.user.id, target.id);
     this.set({ status: "signed-in", account: { ...before.account, workspace: target } });
     return target;

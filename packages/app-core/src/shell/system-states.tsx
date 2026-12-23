@@ -263,6 +263,7 @@ const SWITCH_FAILURE_KEY: Record<SwitchFailure, ShellKey> = {
   failed: "switchFailed",
   mismatch: "switchMismatch",
   timeout: "switchTimeout",
+  incomplete: "switchIncomplete",
 };
 
 function switchFailedText(t: T, failed: { target: SessionWorkspace; reason: SwitchFailure }, current: SessionWorkspace | null): string {
@@ -270,8 +271,8 @@ function switchFailedText(t: T, failed: { target: SessionWorkspace; reason: Swit
 }
 
 /**
- * Why a switch did not happen. Only a definite refusal names the current workspace and can
- * be dismissed; otherwise the active workspace is unknown, and the banner stays until the
+ * Why a switch did not happen. Only a definite refusal, or a switch the host gave up, names the
+ * current workspace and can be dismissed; otherwise the active workspace is unknown, and the banner stays until the
  * session layer confirms it.
  */
 function SwitchFailedBanner() {
@@ -292,7 +293,7 @@ function SwitchFailedBanner() {
   return (
     <div className="sysbanner bad">
       <span className="grow">{switchFailedText(t, failed, current)}</span>
-      {failed.reason === "refused" && (
+      {(failed.reason === "refused" || failed.reason === "incomplete") && (
         <Button small onClick={() => useSession.setState({ switchFailed: null })}>
           {t("close")}
         </Button>

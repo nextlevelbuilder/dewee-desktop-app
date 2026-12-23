@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ClientError } from "./transport";
 import { consoleNewWorkspaceUrl, consoleWorkspaceUrl, readWorkspaceListing, sameWorkspaceListing } from "./workspace-list";
 
 const entry = (id: string, status: unknown, name: unknown = id) => ({ id, name, role: "owner", status });
@@ -35,8 +36,13 @@ describe("readWorkspaceListing", () => {
 
   it("is empty only when the server sent a list with nothing in it", () => {
     expect(readWorkspaceListing({ workspaces: [] }).empty).toBe(true);
-    for (const raw of [null, undefined, "", {}, { workspaces: null }, { workspaces: {} }, []]) {
-      expect(readWorkspaceListing(raw)).toEqual({ open: [], waiting: [], empty: false });
+  });
+
+  it("cannot read an answer without a list, which is not a list with nothing in it", () => {
+    for (const raw of [null, undefined, "", {}, { workspaces: null }, { workspaces: {} }, { workspaces: "" }, []]) {
+      const read = () => readWorkspaceListing(raw);
+      expect(read).toThrow(ClientError);
+      expect(read).toThrow(expect.objectContaining({ clientReason: "unexpected-answer", code: "UNAVAILABLE" }));
     }
   });
 });
