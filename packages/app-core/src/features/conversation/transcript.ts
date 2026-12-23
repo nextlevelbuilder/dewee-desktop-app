@@ -13,6 +13,8 @@ export interface TranscriptWords {
   file: string;
   /** Stands for a card that has no words of its own. */
   card: string;
+  /** The exact origin of the signed-in server, from the host's session: only its file links are files here. */
+  server: string | null;
 }
 
 /** A file name that is only a UUID, a ULID or a long hexadecimal id says nothing to a person. */
@@ -27,23 +29,50 @@ const FILE_TOKEN = /([?&])ft=[\w-]+\.\d+\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f
 /** A path that code or an example builds (`/v1/files/${id}`, `/v1/files/{id}`) names no file. */
 const BUILT_PATH = /\$\{|\/\{\w*\}(?:[/.?#]|$)/;
 
-/** Text with every server file URL or path in it, a link's target included, replaced by its file's name. */
+/** Text without the server's file tokens, wherever it put them. */
+const withoutTokens = (text: string) => withoutFileTokens(text).replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
+
+/** An inline code span, or what `pattern` matches outside one. */
+const orCode = (pattern: RegExp) => new RegExp(`(?<code>(\`+)(?:[^\`]|[^\`][\\s\\S]*?[^\`])\\2(?!\`))|(?<other>${pattern.source})`, "g");
+const CODE = /(`+)(?:[^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
+const CODE_OR_LINK = orCode(LINKS);
+const CODE_OR_FILE = orCode(FILE_URL);
+const ONE_LINK = new RegExp(`^${LINKS.source}$`);
+
+/**
+ * Prose with every link to this server's files replaced by its file's name, as the screen names
+ * them. The same path on another host is another service's address, and in code it is part of the
+ * code, so both stay as written.
+ */
 function withFileNames(text: string, words: TranscriptWords): string {
-  const nameOf = (url: string) => {
-    if (BUILT_PATH.test(url)) return url;
+  const isOurs = (url: string, before: string) => {
+    if (url.startsWith("/")) return !/[\p{L}\p{N}._~:/@%\\-]$/u.test(before);
+    try {
+      return new URL(url).origin === words.server;
+    } catch {
+      return false;
+    }
+  };
+  const nameOf = (url: string, before = "") => {
+    if (BUILT_PATH.test(url) || !isOurs(url, before)) return url;
     const end = TRAILING.exec(url)?.[0] ?? "";
     const path = url.slice(0, url.length - end.length).split(/[?#]/)[0] ?? "";
     return fileName(agentFileBaseName(path), words) + end;
   };
-  // The server's own tokens first, wherever it put them; then any other query of a file path.
-  const bare = withoutFileTokens(text).replace(FILE_TOKEN, (_, sep: string, amp: string) => (amp ? sep : ""));
-  return cleanLinks(bare, FILE_PATH_START)
-    .replace(LINKS, (link, label: string, target: string) => {
+  return text
+    .replace(CODE_OR_LINK, (link: string) => {
+      const [, label = "", target = ""] = link.startsWith("`") ? [] : (ONE_LINK.exec(link) ?? []);
+      const at = target.search(FILE_URL);
       const path = target.match(FILE_URL)?.[0];
       if (path === undefined) return link;
-      return label.trim() && !label.includes("/v1/") ? label : nameOf(path);
+      const name = nameOf(path, target.slice(0, at));
+      if (name === path) return link;
+      return label.trim() && !label.includes("/v1/") ? label : name;
     })
-    .replace(FILE_URL, nameOf);
+    .replace(CODE_OR_FILE, (url: string, ...rest) => {
+      const [at, whole] = rest.slice(-3) as [number, string];
+      return url.startsWith("`") ? url : nameOf(url, whole.slice(Math.max(0, at - 1), at));
+    });
 }
 
 /** Parameters that sign a link or let its holder in, by their whole name or a word in it. */
@@ -51,22 +80,26 @@ const SIGNING =
   /token|signature|secret|passw|credential|session|jwt|hmac|api[-_]?key|access[-_]?key|key[-_]?pair|auth(?!or)|(?:^|[-_.])(?:sig|sign|(?<!sort[-_])key|ft|code|otp|pass|pwd|sid|sas|ticket|hash)$/i;
 /** A long value of letters and digits is a key under any name. */
 const OPAQUE = /^(?=.*\d)(?=.*[a-z])[\w.~+/%=-]{40,}$/i;
-/** `{token}` or `$TOKEN` in an example stands for a secret and is none. */
-const PLACEHOLDER = /^(?:\{\w*\}|\$[A-Z_][A-Z0-9_]*)\W*$/;
+/** `{token}`, `$TOKEN` or `YOUR_TOKEN` in an example stands for a secret and is none. */
+const PLACEHOLDER = /^(?:\{\w*\}|\$[A-Z_][A-Z0-9_]*|YOUR_[A-Z0-9_]+)\W*$/;
 
 const SCHEME = "[a-zA-Z][a-zA-Z0-9+.-]{0,30}://";
 const LINK_START = new RegExp(`${SCHEME}|/v1/(?:files|media)/`, "g");
-const FILE_PATH_START = /\/v1\/(?:files|media)\//g;
 const SCHEME_HERE = new RegExp(SCHEME, "y");
+/** A separator with no `name=value` after it: what follows is a command, not more of a query. */
+const COMMAND = /[;|&]{1,2}(?![^\s=;|&]{1,100}=)/y;
 
 /**
  * Where the link that starts at `start` ends: at white space, at what closes it in code (a
  * backtick, a quote, an angle bracket, `${`, an escape such as `\n`), at a bracket it did not
  * open, and before a further link after a separator. An apostrophe ends it when one opened it or
- * nothing of a link follows; it can also be part of a query or a password.
+ * nothing of a link follows; it can also be part of a query or a password. In `code`, a link
+ * outside quotes also ends where a shell ends the command: at `;`, `|` or `&&`, unless a further
+ * parameter follows, which may be the secret one.
  */
-function linkEnd(text: string, start: number): number {
+function linkEnd(text: string, start: number, code: boolean): number {
   const quoted = text[start - 1] === "'";
+  const shell = code && !/["'`]/.test(text[start - 1] ?? "");
   const opened = { ")": 0, "]": 0, "}": 0 };
   const path = text.startsWith("/", start);
   /** Before the path and query, where a password may hold any mark. */
@@ -80,6 +113,10 @@ function linkEnd(text: string, start: number): number {
     if (c === "'" && (quoted || (!host && !goesOn))) return i;
     if (c === "\\" && (!next || /[\snrt"'`]/.test(next))) return i;
     if (/[/?#]/.test(c)) host = false;
+    if (shell && !host && (c === ";" || c === "|" || (c === "&" && next === "&"))) {
+      COMMAND.lastIndex = i;
+      if (COMMAND.test(text)) return i;
+    }
     if (c === "(") opened[")"]++;
     else if (c === "[") opened["]"]++;
     else if (c === "{") opened["}"]++;
@@ -141,14 +178,13 @@ function cleanLink(link: string): string {
  * address is not found: a secret in the path, a parameter with a harmless name and a short value, a
  * link with no scheme, and what follows a `${…}` in a link that code builds.
  */
-export const withoutLinkSecrets = (text: string) => cleanLinks(text, LINK_START);
-
-function cleanLinks(text: string, starts: RegExp): string {
+export function withoutLinkSecrets(text: string, code = false): string {
+  const starts = LINK_START;
   let out = "";
   let from = 0;
   starts.lastIndex = 0;
   for (let m = starts.exec(text); m; m = starts.exec(text)) {
-    const end = Math.max(linkEnd(text, m.index), starts.lastIndex);
+    const end = Math.max(linkEnd(text, m.index, code), starts.lastIndex);
     out += text.slice(from, m.index) + cleanLink(text.slice(m.index, end));
     from = end;
     starts.lastIndex = end;
@@ -156,25 +192,28 @@ function cleanLinks(text: string, starts: RegExp): string {
   return out + text.slice(from);
 }
 
+/** Reads a block's text: formatted text, or code. */
+type Read = (text: string, code?: boolean) => string;
+
 /** Blocks as plain lines: what the screen shows, with list, quote and table marks a person can read. */
-function lines(blocks: readonly Block[]): string[] {
+function lines(blocks: readonly Block[], read: Read): string[] {
   return blocks.flatMap((b): string[] => {
     switch (b.t) {
       case "p":
       case "h":
-        return shownInline(b.text).split("\n");
+        return read(b.text).split("\n");
       case "code":
-        return b.text.split("\n");
+        return read(b.text, true).split("\n");
       case "quote":
-        return lines(b.blocks).map((line) => `> ${line}`);
+        return lines(b.blocks, read).map((line) => `> ${line}`);
       case "list":
         return b.items.flatMap((item, i) => {
           const mark = (b.ordered ? `${b.start + i}. ` : "- ") + (item.task ? (item.task === "done" ? "[x] " : "[ ] ") : "");
-          const [first = "", ...rest] = lines(item.blocks);
+          const [first = "", ...rest] = lines(item.blocks, read);
           return [mark + first, ...rest.map((line) => `  ${line}`)];
         });
       case "table":
-        return [b.head, ...b.rows].map((row) => b.head.map((_, i) => shownInline(row[i] ?? "")).join(" | "));
+        return [b.head, ...b.rows].map((row) => b.head.map((_, i) => read(row[i] ?? "")).join(" | "));
       default:
         return ["---"];
     }
@@ -189,24 +228,32 @@ export interface Transcript {
 
 /** What one message says: its text, its files by name and its card's words. */
 function body(m: ChatMessage, words: TranscriptWords): Transcript {
-  const text = lines(parseBlocks(withFileNames(m.text, words))).join("\n");
+  let cleaned = false;
+  const clean: Read = (s, code) => {
+    const out = withoutLinkSecrets(s, code);
+    cleaned ||= out !== s;
+    return out;
+  };
+  const read: Read = (s, code) =>
+    code ? clean(s, true) : clean(shownInline(withFileNames(s, words).replace(CODE, (span) => clean(span, true))));
+  const text = lines(parseBlocks(withoutTokens(m.text)), read).join("\n");
   // A delivered file its text already links is named there.
   const files =
     m.author.kind === "agent" ? (m.attachments ?? []).filter((a) => !a.path || !withoutFileTokens(m.text).includes(a.path)) : sentFiles(m);
   const card = m.widget ? widgetText(m.widget).filter(Boolean) : m.setupCard?.supported ? [m.setupCard.title] : [];
-  const parts = [text, ...files.map((f) => `[${fileName(f.name, words)}]`), ...card.map((line) => withFileNames(line, words))].filter(
-    Boolean,
-  );
+  const parts = [
+    text,
+    ...files.map((f) => clean(`[${fileName(f.name, words)}]`)),
+    ...card.map((line) => clean(withFileNames(withoutTokens(line), words))),
+  ].filter(Boolean);
   if (parts.length === 0 && (m.widget || m.setupCard)) parts.push(`[${words.card}]`);
-  const all = parts.join("\n");
-  const said = withoutLinkSecrets(all);
-  return { text: said, cleaned: said !== all };
+  return { text: parts.join("\n"), cleaned };
 }
 
 /**
  * Messages as plain text to paste elsewhere, in the order given: `[30 Dec 2026, 02:08] Mai: …`,
  * one blank line apart. It holds what the screen shows and never more: no file token, no path of
- * a delivered file and no id, and no link's login or signed query (`withoutLinkSecrets`). A
+ * a delivered file and no id outside code the author wrote, and no link's login or signed query (`withoutLinkSecrets`). A
  * message the server gave no time for has none here either.
  */
 export function transcript(messages: readonly ChatMessage[], words: TranscriptWords): Transcript {

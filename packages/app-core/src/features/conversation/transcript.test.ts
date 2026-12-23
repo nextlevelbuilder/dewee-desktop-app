@@ -6,7 +6,13 @@ import type { ChatMessage } from "./types";
 const TOKEN = "eyJwIjoiYSJ9.1766460000.0f8fad5b-d9cb-469f-a165-70867728950e";
 const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const at = new Date(2026, 11, 21, 14, 5).getTime();
-const words: TranscriptWords = { locale: "en", nameOf: (m) => m.author.name || "Someone", file: "File", card: "Card" };
+const words: TranscriptWords = {
+  locale: "en",
+  nameOf: (m) => m.author.name || "Someone",
+  file: "File",
+  card: "Card",
+  server: "https://dewee.example",
+};
 const msg = (text: string, over: Partial<ChatMessage> = {}): ChatMessage => ({
   id: "msg-internal-1",
   author: { kind: "agent", name: "Quote Agent" },
@@ -47,13 +53,44 @@ describe("transcript", () => {
     ["an absolute link", `https://dewee.example/v1/media/ws-9/a.png?ft=${TOKEN}&dl=1`, "a.png"],
     ["a labelled link", `[Báo cáo](/v1/files/ws-9/bao-cao.pdf?ft=${TOKEN})`, "Báo cáo"],
     ["a link labelled by its path", `[/v1/files/ws-9/q.pdf](/v1/files/ws-9/q.pdf?ft=${TOKEN})`, "q.pdf"],
-    ["inline code with the token outside it", `\`/v1/files/ws-9/q.pdf\`?ft=${TOKEN}`, "q.pdf"],
-    ["a code block", `\`\`\`\ncurl https://dewee.example/v1/files/ws-9/q.pdf?ft=${TOKEN}\n\`\`\``, "curl q.pdf"],
     ["a file named by an id", `/v1/files/ws-9/${ID}.pdf?ft=${TOKEN}`, "File"],
   ])("names a server file in place of %s", (_, text, wanted) => {
     const out = copied(text);
     expect(out).toBe(`Quote Agent: ${wanted}`);
     expect(out).not.toMatch(/ft=|eyJ|ws-9|\/v1\//);
+  });
+
+  it.each([
+    [`\`/v1/files/ws-9/q.pdf\`?ft=${TOKEN}`, "/v1/files/ws-9/q.pdf"],
+    [`\`\`\`\ncurl https://dewee.example/v1/files/ws-9/q.pdf?ft=${TOKEN}\n\`\`\``, "curl https://dewee.example/v1/files/ws-9/q.pdf"],
+  ])("takes only the token off a server file in code: %s", (text, wanted) => {
+    expect(transcript([msg(text, { at: undefined })], words)).toEqual({ text: `Quote Agent: ${wanted}`, cleaned: false });
+  });
+
+  it.each([
+    "curl https://api.openai.com/v1/files/file-abc123/content -H 'Authorization: x'",
+    "client.get('https://api.anthropic.com/v1/files/file_011CN')",
+    "https://proxy.example/x/v1/files/a.pdf",
+    "https://dewee.example.evil.example/v1/files/a.pdf",
+  ])("copies another service's address as written, in code and in prose: %s", (code) => {
+    for (const text of [`\`\`\`\n${code}\n\`\`\``, `\`${code}\``, code])
+      expect(transcript([msg(text, { at: undefined })], words)).toEqual({ text: `Quote Agent: ${code}`, cleaned: false });
+  });
+
+  it("names no absolute link as a file while the server is unknown", () => {
+    const link = "https://dewee.example/v1/files/ws-9/a.pdf";
+    expect(transcript([msg(link, { at: undefined })], { ...words, server: null }).text).toBe(`Quote Agent: ${link}`);
+  });
+
+  it.each([
+    ["curl https://x.example/a?token=abc;ls -la", "curl https://x.example/a;ls -la"],
+    ["curl https://x.example/a?token=abc&&ls", "curl https://x.example/a&&ls"],
+    ["curl https://x.example/a?token=abc|grep b", "curl https://x.example/a|grep b"],
+    ["curl https://x.example/a?x=1;token=abc", "curl https://x.example/a"],
+    ["curl 'https://x.example/a?token=ab;cd'", "curl 'https://x.example/a'"],
+  ])("keeps the command after a cleaned link in code: %s", (code, wanted) => {
+    for (const text of [`\`\`\`\n${code}\n\`\`\``, `\`${code}\``])
+      expect(transcript([msg(text, { at: undefined })], words)).toEqual({ text: `Quote Agent: ${wanted}`, cleaned: true });
   });
 
   it("names the files and cards a message holds, and none of their paths or ids", () => {
@@ -130,6 +167,9 @@ describe("withoutLinkSecrets", () => {
     "(https://x.example/a),mai@example.com",
     "https://unpkg.com/@scope/pkg@1.2.3/index.js",
     "Is it? a=b, mai@example.com",
+    "app.get('/v1/files/:id', handler)",
+    "GET /v1/files/upload HTTP/1.1",
+    "https://x.example/a?token=YOUR_TOKEN",
   ];
   it.each(UNCHANGED)("leaves %s as it is", (text) => expect(withoutLinkSecrets(text)).toBe(text));
   it.each(UNCHANGED)("copies the code %s unchanged, in a block and inline", (code) => {

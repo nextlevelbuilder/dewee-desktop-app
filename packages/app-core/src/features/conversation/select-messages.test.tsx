@@ -278,10 +278,14 @@ describe("selecting messages", () => {
     await screen.findByText("Copied 1 message.");
     fireEvent.click(boxOf(1));
     copy();
-    expect(await screen.findByText(/^Copied 2 messages\. Logins and access keys in links were left out\.$/)).toBeTruthy();
+    expect(
+      await screen.findByText(
+        /^Copied 2 messages\. Some logins and access keys in links were left out\. Check the text before you share it\.$/,
+      ),
+    ).toBeTruthy();
     writeText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
     copy();
-    expect((await screen.findByRole("alert")).textContent).toContain("Logins and access keys in links were left out.");
+    expect((await screen.findByRole("alert")).textContent).toContain("Some logins and access keys in links were left out.");
   });
 
   it("does not take focus from the message field when the log mounts again", () => {

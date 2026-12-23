@@ -16,6 +16,7 @@ import {
 } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { useServerOrigin } from "../start/sign-in-adapter";
 import { copyKey } from "./chat-reducer";
 import { spokenText } from "./markdown-text";
 import { useConversationScope } from "./scope";
@@ -192,6 +193,7 @@ export function useMessageSelection({
 } {
   const t = useT(selectMessages);
   const locale = useLocale();
+  const server = useServerOrigin();
   const select = useContext(SelectContext);
   const selection = select?.selection ?? null;
   const change = select?.change;
@@ -260,7 +262,7 @@ export function useMessageSelection({
   // Only what is still in the conversation counts and is copied, in its order.
   const chosen = selection ? messages.filter((m) => holds(selection.ids, m)) : [];
   const n = chosen.length;
-  const write = () => transcript(chosen, { locale, nameOf, file: t("file"), card: t("card") });
+  const write = () => transcript(chosen, { locale, nameOf, file: t("file"), card: t("card"), server });
   // An outcome is about the text the chosen messages make now: once one of them is changed or gone,
   // neither "Copied" nor the text to copy by hand is true any more, and it is forgotten.
   const now = selection?.outcome && write();
