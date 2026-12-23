@@ -12,7 +12,7 @@ use dewee_device_broker::{
 use dewee_device_host::broker::{
     ApprovalAsk, Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
 };
-use dewee_device_host::ipc::{Answer, ApprovalAnswer, BrokerMessage, ConsentAnswer};
+use dewee_device_host::ipc::{Answer, ApprovalAnswer, BrokerMessage, ConsentAnswer, ShownAccess};
 use dewee_device_protocol::{
     params_digest, ApprovalId, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId,
     RequestId, ResourceRef, TenantId,
@@ -176,6 +176,17 @@ impl Env {
             lease_generation: self.broker.lease_generation(&create.resource),
         };
         self.broker.accept_grant(grant, &create.consent_id).unwrap();
+        self.indicate();
+    }
+
+    /// The host's indicator shows what the broker reports now.
+    fn indicate(&mut self) {
+        let shown = self.broker.active_grant().map(|g| ShownAccess {
+            grant_id: g.grant_id,
+            live_grants: g.live_grants,
+            live_agents: g.live_agents,
+        });
+        self.broker.set_indicator(shown);
     }
 
     /// Picks the folder for a fresh `folder:pick` request and accepts the grant.
@@ -619,6 +630,31 @@ fn a_write_runs_only_with_an_approval_given_here_once_for_those_parameters() {
     );
     assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"approved");
     env.assert_no_path_sent();
+}
+
+/// The refusal spends nothing: the approval still answers the same write under a new command
+/// id, as the Gateway sends a repeated call, without a second prompt.
+#[test]
+fn an_approval_is_kept_while_the_indicator_is_missing() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let held = env.approved("apr-1", &resource, draft(b"approved"), Answer::Allow);
+    env.broker.set_indicator(None);
+    assert_eq!(env.run_bytes(&held)["outcome"]["code"], "busy");
+    assert!(!env.granted.join("draft.md").exists());
+
+    env.indicate();
+    // The first command's answer stands; only a new one runs.
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"approved"));
+    assert!(matches!(
+        env.broker.approval_request(&request),
+        Ok(ApprovalAsk::AlreadyApproved(_))
+    ));
+    let mut again: Value = serde_json::from_slice(&held).unwrap();
+    again["command_id"] = json!("cmd-again");
+    let ran = env.run_bytes(&again.to_string().into_bytes());
+    assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
+    assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"approved");
 }
 
 /// A change to the preview the person sees.

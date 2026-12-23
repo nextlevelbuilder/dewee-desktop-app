@@ -160,9 +160,9 @@ async function open(
     respond,
     send,
     emit: (payload: object) => act(() => emit("agent", { sessionKey: KEY, agentId: "helper", ...payload })),
-    confirm: () =>
+    confirm: (known = true) =>
       act(() => {
-        session = SIGNED_IN;
+        session = known ? SIGNED_IN : { status: "signed-out" };
         sessions.emit();
       }),
     go: (sessionKey: string) => view.rerender(tree(sessionKey)),
@@ -489,6 +489,93 @@ describe("telling the agent", () => {
       cleanup();
       discardHandOvers();
     }
+  });
+
+  it("starts clean after a deliberate sign-out: nothing pressed before it is sent, a new answer is", async () => {
+    const late = deferred();
+    let asks = 0;
+    const s = await open({
+      respond: () => {
+        if (++asks === 1) return late.promise;
+        s.server.cards = [DONE];
+        return { action: DONE, replayed: false, continuation };
+      },
+    });
+    await pick();
+    press("Send answer");
+    await act(() => announceSignOut(ACCOUNT));
+    await act(async () => late.reject(new RpcError({ code: "INVALID_REQUEST", message: "x" })));
+    await flush();
+    expect(screen.queryByText(/couldn't take this answer|Sending your answer/)).toBeNull();
+    await pick();
+    // Pressed in the same moment as another sign-out.
+    const button = screen.getByRole("button", { name: "Send answer" });
+    await act(async () => {
+      void announceSignOut(ACCOUNT);
+      button.click();
+    });
+    await flush();
+    expect(s.respond).toHaveBeenCalledTimes(1);
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+    expect(s.respond).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not told by a press in the same moment as a deliberate sign-out", async () => {
+    const s = await open({ cards: [{ ...DONE, continuation_owed: true }] });
+    const button = await screen.findByRole("button", { name: "Tell the agent" });
+    await act(async () => {
+      void announceSignOut(ACCOUNT);
+      button.click();
+    });
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
+  });
+
+  it("goes with a sign-out seen while who is signed in waits to be confirmed again", async () => {
+    for (const again of ["later", "at once"]) {
+      const s = await open();
+      s.confirm(false);
+      await pick();
+      s.emit({ type: "run.started", runId: "r1" });
+      press("Send answer");
+      await screen.findByText("The agent gets your answer once it is free.");
+      if (again === "later") {
+        await act(() => announceSignOut(ACCOUNT));
+        await flush();
+        s.confirm();
+      } else
+        await act(async () => {
+          void announceSignOut(ACCOUNT);
+          s.confirm();
+        });
+      await flush();
+      expect(s.send, again).not.toHaveBeenCalled();
+      cleanup();
+      discardHandOvers();
+    }
+  });
+
+  it("is not sent when the sign-out comes just before it, while unconfirmed", async () => {
+    const accounts = deferred<readonly SignedInAccount[]>();
+    const switched = {
+      getSession: () => ({ status: "signed-in", account: { ...ACCOUNT, id: "acc-2" } }),
+      listAccounts: () => accounts.promise,
+    } as unknown as SignInAdapter;
+    const s = await open();
+    s.confirm(false);
+    await pick();
+    const confirming = discardIfSignedOut(switched, ACCOUNT);
+    press("Send answer");
+    await screen.findByText("Answer: Friendly");
+    await flush();
+    await act(async () => {
+      accounts.resolve([]);
+      await confirming;
+    });
+    await flush();
+    expect(s.send).not.toHaveBeenCalled();
   });
 
   it("goes back to waiting when the person leaves just before it is sent", async () => {

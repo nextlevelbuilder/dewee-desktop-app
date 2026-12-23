@@ -98,30 +98,50 @@ const MAX_LABEL_CHARS: usize = 64;
 /// control, format (bidi, zero-width) or line-separator characters, and at most `max`
 /// characters.
 fn plain(text: &str, max: usize) -> String {
+    let (mut kept, cut) = plain_part(text, max);
+    if cut {
+        kept.push('…');
+    }
+    kept
+}
+
+/// The part of `text` that [`plain`] keeps, and whether it leaves some out.
+fn plain_part(text: &str, max: usize) -> (String, bool) {
     let cleaned: String = text
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !c.is_control() && !is_format(*c))
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = collapsed.chars().take(max).collect();
-    if collapsed.chars().count() > max {
-        out.push('…');
-    }
-    out
+    let kept: String = collapsed.chars().take(max).collect();
+    let cut = kept.len() < collapsed.len();
+    (kept, cut)
 }
 
+/// Double quotes and characters drawn like them, which could pass for the end of the quotes
+/// an agent's name stands in.
+const DOUBLE_QUOTES: [char; 14] = [
+    '"', '“', '”', '„', '‟', '«', '»', '＂', '❝', '❞', '〝', '〞', '〟', '″',
+];
+
 /// An agent's own name, to be shown in quotes: plain, bounded, and with its double quotes
-/// made single, so it cannot end the quotes and go on as Dewee's words. `None` when it has
-/// no visible character.
+/// made single, so it cannot end the quotes and go on as Dewee's words. `None` when the part
+/// shown has no visible character; the `…` of a name cut short is not one.
 fn shown_name(name: &str) -> Option<String> {
-    let name = plain(name, MAX_NAME_CHARS).replace(['"', '“', '”', '„', '‟', '«', '»', '＂'], "'");
-    name.chars().any(is_visible).then_some(name)
+    let (kept, cut) = plain_part(name, MAX_NAME_CHARS);
+    if !kept.chars().any(is_visible) {
+        return None;
+    }
+    let mut shown = kept.replace(DOUBLE_QUOTES, "'");
+    if cut {
+        shown.push('…');
+    }
+    Some(shown)
 }
 
 /// The agent as a sentence of a prompt names it: its name in quotes and in its own
 /// direction isolate, so neither its words nor its letters change what the sentence says.
-fn quoted_agent(name: &str, locale: Locale) -> String {
+pub(super) fn quoted_agent(name: &str, locale: Locale) -> String {
     match (shown_name(name), locale) {
         (Some(name), _) => format!("“\u{2068}{name}\u{2069}”"),
         (None, Locale::En) => "An agent".to_string(),
@@ -437,10 +457,6 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
     }
 }
 
-/// The prompt for one command the Gateway asks the person to approve, in the app's
-/// language: who asks, on what, and for a write where it goes, how, how much and the start
-/// of what it writes, escaped and apart from the trusted text. The approval is for that one
-/// command, once.
 /// How long an approval prompt waits, as the person reads it: the broker's `wait_ms`, at
 /// most 5 minutes; whole minutes from 2 minutes up, seconds below.
 fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
@@ -454,16 +470,12 @@ fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
     }
 }
 
+/// The prompt for one command the Gateway asks the person to approve, in the app's
+/// language: who asks, on what, and for a write where it goes, how, how much and the start
+/// of what it writes, escaped and apart from the trusted text. The approval is for that one
+/// command, once.
 pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
-    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
-    let agent = if agent.is_empty() {
-        match locale {
-            Locale::En => "An agent".to_string(),
-            Locale::Vi => "Một agent".to_string(),
-        }
-    } else {
-        agent
-    };
+    let agent = quoted_agent(&request.agent_name, locale);
     let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
     let action = plain(&request.action, 64);
     let write = request.action == "files.write";
@@ -687,8 +699,22 @@ mod tests {
         );
         assert_eq!(shown(Some(" \u{200B}\n")), None);
         assert_eq!(shown(Some("\u{3164}")), None);
+        // The mark that a name was cut is Dewee's, so it does not make a blank name visible.
+        assert_eq!(shown(Some(&"\u{3164}".repeat(MAX_NAME_CHARS + 1))), None);
+        assert_eq!(
+            shown(Some(&format!("{}Bot", "\u{3164}".repeat(MAX_NAME_CHARS)))),
+            None
+        );
         // The bar puts it in quotes, which it cannot end.
         assert_eq!(shown(Some("A” «b» \"c\"")).as_deref(), Some("A' 'b' 'c'"));
+        for quote in ['“', '”', '„', '‟', '＂', '❝', '❞', '〝', '〞', '〟', '″'] {
+            assert_eq!(
+                shown(Some(&format!("A{quote} b"))).as_deref(),
+                Some("A' b"),
+                "U+{:04X}",
+                quote as u32
+            );
+        }
         assert_eq!(shown(None), None);
     }
 
@@ -895,9 +921,9 @@ mod tests {
         });
         let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
         assert_eq!(p.title, "Allow this change?");
-        assert!(p
-            .message
-            .starts_with("Bot asks to write a file in the folder “Meeting notes”."));
+        assert!(p.message.starts_with(
+            "“\u{2068}Bot\u{2069}” asks to write a file in the folder “Meeting notes”."
+        ));
         assert!(
             p.message
                 .contains("File: notes/draft⟨U+202E⟩.md (replaces the file there, 18 bytes)."),
@@ -911,9 +937,13 @@ mod tests {
             "{}",
             p.message
         );
-        // Nothing that could reorder, hide or overwrite text reaches the dialog.
+        // Nothing that could reorder, hide or overwrite text reaches the dialog. The only
+        // format characters are Dewee's own isolate around the agent's name, once, which
+        // keeps the name's letters from reordering the sentence.
+        assert_eq!(p.message.matches("\u{2068}Bot\u{2069}").count(), 1);
         assert!(!p
             .message
+            .replacen("\u{2068}Bot\u{2069}", "Bot", 1)
             .chars()
             .any(|c| (c.is_control() && c != '\n') || is_format(c)));
         assert!(p.message.contains("within 5 minutes"));
@@ -930,6 +960,21 @@ mod tests {
             .message
             .contains("trong 60 giây"));
         assert_eq!(p.allow, "Allow once");
+        // A name is quoted here as in the consent prompt, and no name is Dewee's own words.
+        let first_line = |name: &str, locale| {
+            let mut named = request.clone();
+            named.agent_name = name.into();
+            let message = approval_prompt(&named, locale, stop_keys(Os::Linux)).message;
+            message.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(
+            first_line("Nobody” \u{2069}x", Locale::En),
+            "“\u{2068}Nobody' x\u{2069}” asks to write a file in the folder “Meeting notes”."
+        );
+        assert_eq!(
+            first_line("\u{3164}", Locale::Vi),
+            "Một agent xin ghi một tệp trong thư mục “Meeting notes”."
+        );
         let vi = approval_prompt(&request, Locale::Vi, stop_keys(Os::Linux));
         assert!(vi
             .message

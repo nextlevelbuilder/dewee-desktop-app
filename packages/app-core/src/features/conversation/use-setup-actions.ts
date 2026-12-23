@@ -8,6 +8,7 @@ import { readFailure } from "../../shared/read-failure";
 import { clampRetryAfter } from "../../shell/app-status";
 import { forgetDone, handOversOf, type KeptHandOver, keepHandOver, settleHandOver, useHandOvers } from "./hand-overs";
 import { isOpenCard, type ListedCard, parseListedCard, parseSetupList } from "./setup-card";
+import { signOutCount } from "./verified-key";
 
 /** How often the cards are read again while one waits for an answer that may come from elsewhere. */
 export const OPEN_CARD_RECHECK_MS = 15_000;
@@ -130,6 +131,9 @@ export function useSetupActions(c: {
   scope: string;
   /** The key what is left to hand over is kept under. */
   owner?: string;
+  /** A key of the account whose view this is, and how often it had signed out on purpose at this render. */
+  account?: string;
+  signOuts: number;
   agentId?: string;
   /** The person's own conversation; undefined for any other. */
   sessionKey?: string;
@@ -139,7 +143,7 @@ export function useSetupActions(c: {
   /** How many cards were streamed here. */
   streamed: number;
 }): SetupAnswering | undefined {
-  const { owner, agentId, sessionKey, connected, running } = c;
+  const { owner, account, signOuts, agentId, sessionKey, connected, running } = c;
   const { transport } = useRuntime();
   const queryClient = useQueryClient();
   const live = useAvailability("setup-actions") === "live" && !!sessionKey && !!agentId;
@@ -167,16 +171,16 @@ export function useSetupActions(c: {
   const handOvers = useHandOvers(owner);
   /** Cards with an answer on its way or being checked, so a second press sends nothing. */
   const busy = useRef(new Set<string>());
-  /** Changes with the account, workspace or conversation, so a late reply finds another one and is dropped. */
+  /** Changes with the account, workspace or conversation, and once the account signs out on purpose, so a late reply finds another one and is dropped. */
   const visit = useRef(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another conversation, account or workspace is exactly what starts over
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another conversation, account or workspace, or a sign-out on purpose, is exactly what starts over
   useEffect(() => {
     setAnswers({});
     return () => {
       visit.current += 1;
       busy.current.clear();
     };
-  }, [queryKey, agentId, transport, live]);
+  }, [queryKey, agentId, transport, live, signOuts]);
   // What was handed over before this opening is the coming list's to tell.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only an opening, not the key that verification changes
   useEffect(() => {
@@ -263,9 +267,12 @@ export function useSetupActions(c: {
     [reread, say],
   );
 
+  /** The account signed out on purpose since this was rendered: nothing pressed there counts any more. */
+  const signedOut = useCallback(() => signOutCount(account) !== signOuts, [account, signOuts]);
+
   const respond = useCallback(
     async (id: string, response: SetupResponse) => {
-      if (!live || !owner || busy.current.has(id) || handOversOf(owner)[id]?.state === "answering") return;
+      if (!live || !owner || signedOut() || busy.current.has(id) || handOversOf(owner)[id]?.state === "answering") return;
       const at = visit.current;
       const here = () => visit.current === at;
       busy.current.add(id);
@@ -314,7 +321,7 @@ export function useSetupActions(c: {
         if (here()) busy.current.delete(id);
       }
     },
-    [live, owner, transport, sessionKey, agentId, queryClient, queryKey, say, reread, settleUnknown],
+    [live, owner, signedOut, transport, sessionKey, agentId, queryClient, queryKey, say, reread, settleUnknown],
   );
 
   const check = useCallback(
@@ -333,9 +340,9 @@ export function useSetupActions(c: {
 
   const handOver = useCallback(
     (id: string) => {
-      if (owner) keepHandOver(owner, id, { state: "queued" });
+      if (owner && !signedOut()) keepHandOver(owner, id, { state: "queued" });
     },
-    [owner],
+    [owner, signedOut],
   );
   // An answer sent before this opening is still on its way.
   const shown = useMemo(() => {
