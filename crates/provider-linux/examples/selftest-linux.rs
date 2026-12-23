@@ -853,6 +853,9 @@ mod linux {
             grant: INPUT_GRANT,
             sent: 0,
         };
+        // The start of the input watch counts as the person's input, and the first input
+        // is refused `busy` until they have been still for a second.
+        std::thread::sleep(Duration::from_millis(1_100));
 
         let focus = r.run("windows.focus", json!({ "window_id": window.as_str() }));
         std::thread::sleep(Duration::from_millis(300));

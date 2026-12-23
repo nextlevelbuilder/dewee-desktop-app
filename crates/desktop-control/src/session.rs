@@ -174,7 +174,9 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
 /// `args`; and then, immediately before the effect, the stop lanes again, that policy's
 /// pass and any approval are for these exact `args`, the full grant recheck, the target
 /// resolving inside the granted resource and, for input, takeover: only input that may run
-/// otherwise pauses the device for the person. Held input is released after every action, on every stop, pause,
+/// otherwise pauses the device for the person, and the first input since they handed over
+/// control is refused as the retryable `busy` while they still use the mouse or keyboard.
+/// Held input is released after every action, on every stop, pause,
 /// takeover and uncertain failure, when enablement turns off, and when the session is
 /// dropped.
 pub struct ControlSession<P: DesktopProvider> {
@@ -251,9 +253,12 @@ impl<P: DesktopProvider> ControlSession<P> {
 
     /// The person handed over control: they resumed, or allowed input anew. What they did
     /// with the mouse and keyboard until this session's next input is part of that (the
-    /// click, and the pointer coming to rest), so it takes nothing over; there is no work of
-    /// the agent's to interrupt yet, as before its very first input. Whatever they do after
-    /// that input does. Never call it without a fresh act of the person.
+    /// click, and the pointer coming to rest), so it takes nothing over; that input waits
+    /// until they have been still for a second, as the very first one does. Whatever they do
+    /// after it does take over. Mostly the agent has no work to interrupt here. The exception
+    /// is allowing one agent while another works: that also clears what the person did
+    /// since the other's last input, and the other's next input waits in the same way.
+    /// Never call it without a fresh act of the person.
     pub fn hand_over(&mut self) {
         self.last_input_ms = None;
     }
@@ -375,6 +380,9 @@ impl<P: DesktopProvider> ControlSession<P> {
                 store.device_lane().pause();
                 return Err(FailureCode::TakenOver.into());
             }
+            if still_active(idle, *last_input) {
+                return Err(FailureCode::Busy.into());
+            }
             let result = perform(provider, &action, &points, &focus, &keep_going);
             // Part of an input that failed may have been sent.
             if !matches!(result, Err(RunError::Refused(_))) {
@@ -491,6 +499,18 @@ fn taken_over(
         None => promised,
         Some(idle) => last_input_ms.is_some_and(|last| now_ms.saturating_sub(idle) > last),
     }
+}
+
+/// How long the person must have left the mouse and keyboard alone before the first input
+/// after they handed over control.
+const STILL_MS: u64 = 1_000;
+
+/// Whether the person is still using the mouse or keyboard before this session's first input
+/// since they handed over control, so that input could land in the middle of theirs. It is
+/// no takeover, since what they do then may still be part of handing over: the input is
+/// refused as retryable and nothing pauses.
+fn still_active(idle_ms: Option<u64>, last_input_ms: Option<u64>) -> bool {
+    last_input_ms.is_none() && idle_ms.is_some_and(|idle| idle < STILL_MS)
 }
 
 /// What a folder command's run carries from its admission to its effect.
