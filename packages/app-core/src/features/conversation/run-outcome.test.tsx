@@ -622,6 +622,97 @@ describe("a later turn of the same page", () => {
   });
 });
 
+describe("a turn after rows this page never read", () => {
+  /** Another device asked and was answered; this page then sends its own, first message. */
+  const behindOthers = async () => {
+    rows = rows.slice(0, 2);
+    status = IDLE;
+    await open();
+    rows = [...rows, turn(3, "user", "from my phone"), turn(4, "assistant", "phone reply")];
+    await act(async () => chat.send("mine"));
+    await advance(0);
+    status = ended("failed");
+  };
+
+  it.each(["its stream was cut", "a reload"])("still shows its failure after %s", async (what) => {
+    await behindOthers();
+    rows = [...rows, turn(5, "user", "mine")];
+    if (what === "a reload") await open();
+    else await act(async () => emit(cut("r1")));
+    await advance(0);
+    expect(failure()).not.toBeNull();
+    fireEvent.click(again() as HTMLElement);
+    await advance(0);
+    expect(sent.mock.calls.at(-1)).toEqual(["mine"]);
+  });
+
+  it("offers no Ask again for the answered question when its own was not stored", async () => {
+    await behindOthers();
+    rows = [...rows, turn(6, "assistant", "Let me check."), turn(7, "tool", "[redacted]")];
+    await open();
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+});
+
+describe("the place of a turn read late", () => {
+  /** Sends a message whose place is not read yet; the returned call answers what waits by now. */
+  const waitingForPlace = async () => {
+    rows = rows.slice(0, 2);
+    status = IDLE;
+    let slow = false;
+    const waiting: (() => void)[] = [];
+    const held = () => {
+      const page = history();
+      return slow ? new Promise((resolve) => waiting.push(() => resolve(page))) : page;
+    };
+    const page = await open({ handlers: { "chat.history": held } });
+    slow = true;
+    await act(async () => chat.send("q1"));
+    await advance(0);
+    expect(waiting).toHaveLength(1);
+    expect(followedRun(OWNER)).toEqual({ runId: "r1" });
+    const answer = async () => {
+      await act(async () => {
+        for (const resolve of waiting) resolve();
+      });
+      await advance(0);
+    };
+    return { ...page, answer };
+  };
+
+  it("does not replace a newer run once its page was closed", async () => {
+    const { answer } = await waitingForPlace();
+    status = { running: true, run_id: "r9" };
+    await open();
+    const now = followedRun(OWNER);
+    expect(now).toMatchObject({ runId: "r9" });
+    await answer();
+    expect(followedRun(OWNER)).toEqual(now);
+  });
+
+  it("does not bring back a failure put away since its page was closed", async () => {
+    const { answer } = await waitingForPlace();
+    status = ended("failed");
+    rows = [...rows, turn(3, "user", "q1")];
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await answer();
+    await open();
+    expect(failure()).toBeNull();
+  });
+
+  it.each(["more of the answer", "another key of its account"])("is still learnt when %s arrives meanwhile", async (what) => {
+    const { answer, rename } = await waitingForPlace();
+    if (what === "more of the answer") act(() => emit({ type: "chunk", runId: "r1", payload: { content: "half" } }));
+    else rename();
+    await advance(0);
+    await answer();
+    const [[, run]] = JSON.parse(sessionStorage.getItem("dewee:followed-runs") ?? "[]");
+    expect(run).toMatchObject({ runId: "r1", after: expect.any(String) });
+  });
+});
+
 it("waits for the read that took the place of its own", async () => {
   await open();
   status = ended("failed");

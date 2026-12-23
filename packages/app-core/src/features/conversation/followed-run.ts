@@ -10,7 +10,7 @@ export interface FollowedRun {
   runId: string;
   /**
    * The history row right before the run's turn (`copyKey`), null when the turn is the first;
-   * absent while history was not read since the turn before it ended.
+   * absent while history was not read since the run was first seen.
    */
   after?: string | null;
 }

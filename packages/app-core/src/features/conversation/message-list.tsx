@@ -463,7 +463,7 @@ export function MessageList({
               <RunOutcome
                 run={run}
                 agentName={run.agentName || agentName}
-                onRetry={() => leave(onRetryRun)}
+                onRetry={onRetryRun && (() => leave(onRetryRun))}
                 onDismiss={() => leave(onDismissRun)}
               />
             )}

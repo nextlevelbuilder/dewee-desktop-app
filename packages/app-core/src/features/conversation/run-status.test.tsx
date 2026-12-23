@@ -239,13 +239,14 @@ describe("re-attaching to a run in flight", () => {
     await advance(RUN_RECHECK_FIRST_MS);
     expect(status).toHaveBeenCalledTimes(2);
     // r1 ended: its answer is read now, not only once r2 ends, and the placeholder follows r2.
-    expect(history.mock.calls.length).toBe(reads + 1);
+    // The other read learns where r2's turn begins, as for every run first seen here.
+    expect(history.mock.calls.length).toBe(reads + 2);
     expect(result.current.run).toMatchObject({ runId: "r2", status: "running", resumed: true });
     // r2 is followed from a fresh backoff, and its end clears the run like any other.
     await advance(RUN_RECHECK_FIRST_MS);
     expect(status).toHaveBeenCalledTimes(3);
     expect(result.current.run).toBeNull();
-    expect(history.mock.calls.length).toBe(reads + 2);
+    expect(history.mock.calls.length).toBe(reads + 3);
     expect(send).not.toHaveBeenCalled();
   });
 

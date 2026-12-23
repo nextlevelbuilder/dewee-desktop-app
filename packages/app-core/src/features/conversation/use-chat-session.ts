@@ -455,10 +455,8 @@ export function useChatSession(target: ChatTarget | null) {
     following.current = null;
     if (stateRef.current.owner && stateRef.current.keep) followRun(stateRef.current.owner, undefined);
   }, []);
-  // Conversations where a turn ended here: what the next turn follows may not be in `state.history`.
-  const behind = useRef(new Set<string>());
   const inFlightId = isRunActive(state.run) ? state.run?.runId : undefined;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: history only counts as it was when the run was first seen
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a turn is placed once, as the run is first seen
   useEffect(() => {
     if (!state.owner || !inFlightId) return;
     const { owner: from, keep, verified, signOuts } = state;
@@ -472,19 +470,23 @@ export function useChatSession(target: ChatTarget | null) {
       if (keep) followRun(from, run);
     };
     if (run.after !== undefined || !state.historyRead) return follow();
-    if (!base || !behind.current.has(base)) return follow(state.history);
     follow();
     if (!agentId || !sessionKey) return;
-    // Read beside the screen's history, which keeps the replies streamed here as they are.
+    let over = false;
+    // The screen's history may lack rows stored before this turn: another device's, or a turn that
+    // just ended here. Read beside it, so that it keeps the replies streamed here as they are.
     const read = readHistory(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession, since }, { fresh: true });
     void read.then(
       ({ messages }) => {
-        const now = stateRef.current;
-        if (now.owner === from && isRunActive(now.run) && now.run?.runId === inFlightId) follow(messages);
+        if (!over) follow(messages);
       },
       // Where the turn begins stays unknown, and little is claimed about it.
       () => {},
     );
+    // The run ended, or its conversation or page was left. What only moves it to another owner reads again.
+    return () => {
+      over = true;
+    };
   }, [state.owner, state.keep, state.historyRead, inFlightId, followedBy]);
 
   /**
@@ -713,7 +715,6 @@ export function useChatSession(target: ChatTarget | null) {
         const known = ownerNow.current && followedBy(ownerNow.current);
         if (known && (!event.runId || event.runId === known.runId)) forgetFollowed();
       }
-      if (ends && base && event.sessionKey === sessionKey) behind.current.add(base);
       // A history read still out when the run ended (the first one, made as the conversation
       // opened) may predate the reply, and applying it retires the streamed reply. A refetch
       // joins a first read still out instead of replacing it, so once that one settles the
@@ -724,7 +725,7 @@ export function useChatSession(target: ChatTarget | null) {
         void refetch().then(() => refetch());
       }
     });
-  }, [transport, sessionKey, base, followedBy, forgetFollowed]);
+  }, [transport, sessionKey, followedBy, forgetFollowed]);
 
   /**
    * Sends one message of the conversation this callback was made for. `from` is the owner
