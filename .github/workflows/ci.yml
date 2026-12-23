@@ -228,7 +228,7 @@ jobs:
       - name: Access indicator on an X11 display
         if: runner.os == 'Linux'
         run: |
-          xvfb-run -a -s "-screen 0 1100x700x24" sh -c 'openbox & exec cargo test --lib -- --ignored --exact computer_use::native_indicator::imp::tests::on_a_real_x11_display' | tee "$RUNNER_TEMP/indicator.log"
+          xvfb-run -a -s "-screen 0 1100x700x24 -maxclients 256" sh -c 'openbox & exec cargo test --lib -- --ignored --exact computer_use::native_indicator::imp::tests::on_a_real_x11_display' | tee "$RUNNER_TEMP/indicator.log"
           grep -q 'test result: ok\. 1 passed' "$RUNNER_TEMP/indicator.log"
       # Certificate pinning is off in release builds until its security review passes;
       # build, lint and test it on every system so the switch never rots.
