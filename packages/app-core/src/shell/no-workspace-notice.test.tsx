@@ -10,7 +10,7 @@ import {
   stubMatchMedia,
   TEST_ACCOUNT,
 } from "../features/start/test-runtime.test-utils";
-import { CHECK_DELAYS_MS } from "../features/start/workspace-watcher";
+import { CHECK_DELAYS_MS, RETURN_GAP_MS } from "../features/start/workspace-watcher";
 import { NoWorkspaceNotice } from "./no-workspace-notice";
 import { useSession } from "./session";
 import { SystemBanners } from "./system-states";
@@ -227,6 +227,61 @@ describe("notice while no workspace is open", () => {
     expect(within(card).getByRole("link").textContent).toBe("Mở trong Dewee console");
     await press("Kiểm tra lại");
     expect(screen.getByRole("status").textContent).toContain("Vẫn chưa có không gian làm việc nào mở được.");
+  });
+});
+
+describe("notice while the workspace in use cannot be opened", () => {
+  const CURRENT = { id: "a", name: "Nhà Sách Mây" };
+  const others = [ws("b", "Acme", "active"), ws("c", "Beta", "active"), ws("d", "Old", "suspended")];
+
+  it("names it, moves nobody, and opens another one only when the person says so", async () => {
+    const { adapter, switcher } = mount([ws("a", "Nhà Sách Mây", "suspended"), ...others], { current: CURRENT, switcher: true });
+    const card = screen.getByRole("region", { name: "This workspace is inactive" });
+    expect(within(card).getAllByRole("listitem")).toHaveLength(1);
+    expect(card.textContent).toContain("Nhà Sách Mây");
+    expect(card.textContent).not.toContain("Old");
+    expect(card.textContent).toContain(`Any unsent draft stays in ${own("Nhà Sách Mây")}`);
+    await press("Check again");
+    expect(within(card).getByRole("status").textContent).toBe("Checked just now. This workspace still can't be opened.");
+    expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "a" } } });
+    expect(switcher).not.toHaveBeenCalled();
+    expect(within(card).getByRole("button", { name: `Open ${own("Beta")}` })).toBeTruthy();
+    screen.getByRole("button", { name: `Open ${own("Acme")}` }).focus();
+    await press(`Open ${own("Acme")}`);
+    expect(switcher).toHaveBeenCalledWith("b");
+    expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "b" } } });
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+
+  it("says so for one whose setup is not finished, and offers nothing without a switcher", () => {
+    mount([ws("a", "Nhà Sách Mây", "not_ready"), ...others], { current: CURRENT });
+    const card = screen.getByRole("region", { name: "Setup isn't finished" });
+    expect(card.textContent).not.toContain("draft");
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Check again"]);
+  });
+
+  it("says it is open again once the person comes back to the page and it is active", async () => {
+    const { state, adapter } = mount([ws("a", "Nhà Sách Mây", "suspended"), ...others], { current: CURRENT, switcher: true });
+    state.server = [ws("a", "Nhà Sách Mây", "active"), ...others];
+    await pass(RETURN_GAP_MS);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await pass(0);
+    expect(screen.queryByRole("region")).toBeNull();
+    expect(screen.getByText(`${own("Nhà Sách Mây")} is ready and now open.`)).toBeTruthy();
+    expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "a" } } });
+  });
+
+  it("reads in Vietnamese", async () => {
+    mount([ws("a", "Nhà Sách Mây", "suspended"), ...others], { current: CURRENT, switcher: true, locale: "vi" });
+    const card = screen.getByRole("region");
+    expect(within(card).getByRole("button", { name: `Mở ${own("Acme")}` })).toBeTruthy();
+    expect(card.textContent).toContain(`Bản nháp chưa gửi vẫn ở trong ${own("Nhà Sách Mây")}`);
+    await press("Kiểm tra lại");
+    expect(within(card).getByRole("status").textContent).toBe("Vừa kiểm tra xong. Không gian làm việc này vẫn chưa mở được.");
   });
 });
 

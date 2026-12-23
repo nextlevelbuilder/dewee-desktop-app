@@ -7,6 +7,7 @@ import { useRuntime, useT } from "../runtime";
 import { isolatedName } from "./isolated-name";
 import { useHeadingFocusAfter } from "./main-heading-focus";
 import { shellMessages } from "./messages";
+import { type SessionWorkspace, switchWorkspace, useClearWorkspaceData, useSession } from "./session";
 
 type ShellKey = keyof (typeof shellMessages)["en"];
 
@@ -49,8 +50,9 @@ function wordsFor(waiting: readonly WaitingWorkspace[]): readonly [ShellKey, She
 /**
  * Why no workspace is open, as far as the server's list says: each workspace whose setup is not
  * finished or that is inactive by name, with its console page, or that the person is in none, with
- * the page that creates one. The app checks again by itself while a setup is unfinished. Without
- * that knowledge (an older server, a status this app does not know) it shows `fallback`.
+ * the page that creates one. The app checks again by itself while a setup is unfinished. When the
+ * workspace in use is the one that cannot be opened, the person stays in it until they choose one
+ * of the open ones offered here. Without that knowledge (an older server, a status this app does not know) it shows `fallback`.
  *
  * The card has no live role: its automatic checks stay silent, and only the person's own check
  * says how it ended.
@@ -59,6 +61,11 @@ export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; bod
   const t = useT(shellMessages);
   const { capabilities } = useRuntime();
   const { listing } = useWorkspaceWatch();
+  const current = useSession((s) => s.workspace);
+  const canSwitch = useSession((s) => s.switcher !== null);
+  const stuck = listing?.waiting.find((w) => w.id === current?.id);
+  if (listing && stuck && listing.open.length > 0)
+    return <ListedNotice waiting={[stuck]} empty={false} stuck={stuck} offers={canSwitch ? listing.open : []} />;
   if (!listing || listing.open.length > 0 || (!listing.empty && listing.waiting.length === 0)) {
     const { refresh } = capabilities;
     return (
@@ -75,13 +82,21 @@ export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; bod
       />
     );
   }
-  return <ListedNotice listing={listing} />;
+  return <ListedNotice waiting={listing.waiting} empty={listing.empty} />;
 }
 
-function ListedNotice({ listing: { waiting, empty } }: { listing: WorkspaceListing }) {
+interface ListedNoticeProps extends Pick<WorkspaceListing, "waiting" | "empty"> {
+  /** The workspace in use, when it is the one that cannot be opened while others can. */
+  stuck?: WaitingWorkspace;
+  /** Open workspaces the person may go to instead. */
+  offers?: readonly SessionWorkspace[];
+}
+
+function ListedNotice({ waiting, empty, stuck, offers = [] }: ListedNoticeProps) {
   const t = useT(shellMessages);
   const { checking, result, over, check } = useWorkspaceWatch();
   const origin = useNamedConsoleOrigin();
+  const clearScopedData = useClearWorkspaceData();
   const titleId = useId();
   const card = useRef<HTMLElement>(null);
   useHeadingFocusAfter(card);
@@ -119,6 +134,23 @@ function ListedNotice({ listing: { waiting, empty } }: { listing: WorkspaceListi
       )}
       <div className="sub s13">{t(body)}</div>
       {automatic && <div className="sub small">{t(over ? "checksOver" : "checksItself")}</div>}
+      {stuck && offers.length > 0 && (
+        <>
+          <div className="row wrap">
+            {offers.map((w) => (
+              <Button
+                key={w.id}
+                small
+                style={{ maxWidth: "100%", whiteSpace: "normal", overflowWrap: "anywhere" }}
+                onClick={() => void switchWorkspace(w, clearScopedData)}
+              >
+                {t("openNamed", { name: isolatedName(w.name || t("workspaceUnnamed")) })}
+              </Button>
+            ))}
+          </div>
+          <div className="sub small">{t("draftStays", { name: isolatedName(stuck.name || t("workspaceUnnamed")) })}</div>
+        </>
+      )}
       <div className="row wrap">
         {create && (
           <ConsoleLink href={create} primary>
@@ -130,7 +162,7 @@ function ListedNotice({ listing: { waiting, empty } }: { listing: WorkspaceListi
           {t(empty ? "retry" : "checkAgain")}
         </Button>
         <span role="status" className="sub small">
-          {result && t(CHECK_END[result])}
+          {result && t(stuck && result === "same" ? "checkSameHere" : CHECK_END[result])}
         </span>
       </div>
     </section>

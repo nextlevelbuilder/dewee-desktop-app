@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { App, createRouter, type Runtime, SignInAdapterProvider, useSession } from "@dewee/app-core";
+import { App, CONFIRM_RETRY_MS, connectWorkspaces, createRouter, type Runtime, SignInAdapterProvider, useSession } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type BffParts, probeBff } from "./bff-runtime";
-import { CONFIRM_RETRY_MS, connectWorkspaces } from "./workspace-bridge";
 
 const SESSION = {
   signIn: "available",

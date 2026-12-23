@@ -129,11 +129,12 @@ describe("workspace watcher", () => {
     expect(recheck).toHaveBeenCalledTimes(2);
   });
 
-  it("coming back to the page also checks an empty or suspended list, but not one with a workspace to use", async () => {
+  it("coming back to the page also checks an empty list and one with a suspended workspace, but not one with only open ones", async () => {
     for (const [list, reads] of [
       [[], 1],
       [[ws("a", "suspended")], 1],
-      [[ws("a", "active"), ws("b", "suspended")], 0],
+      [[ws("a", "active"), ws("b", "suspended")], 1],
+      [[ws("a", "active")], 0],
       [[ws("a", "setting_up")], 0],
     ] as const) {
       const { watcher, recheck, focus } = setup([...list]);
@@ -329,10 +330,12 @@ describe("workspace watcher", () => {
     watcher.start();
     await watcher.check();
     expect(watcher.view().result).toBe("same");
+    // Another one that opens does not take its place; the first one does once it is active again.
     state.server = [ws("a", "suspended"), ws("b", "active")];
-    // The host opens the other one in its place.
-    state.current = null;
     await watcher.check();
-    expect(watcher.view()).toMatchObject({ opened: { id: "b" }, result: null });
+    expect(watcher.view()).toMatchObject({ opened: null, result: "same" });
+    state.server = [ws("a", "active"), ws("b", "active")];
+    await watcher.check();
+    expect(watcher.view()).toMatchObject({ opened: { id: "a" }, result: null });
   });
 });

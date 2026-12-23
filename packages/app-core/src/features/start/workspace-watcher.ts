@@ -58,8 +58,7 @@ type ReadEnd = "read" | "failed" | "busy";
 const unfinished = (listing: WorkspaceListing) => listing.waiting.filter((w) => w.status === "not_ready").map((w) => w.id);
 
 /** Whether coming back to the page is worth a check: something may have changed in the console. */
-const worthChecking = (listing: WorkspaceListing | null) =>
-  listing === null || unfinished(listing).length > 0 || (listing.open.length === 0 && (listing.empty || listing.waiting.length > 0));
+const worthChecking = (listing: WorkspaceListing | null) => listing === null || listing.empty || listing.waiting.length > 0;
 
 /**
  * Follows one signed-in account's workspace list. It asks again by itself only while a workspace's
