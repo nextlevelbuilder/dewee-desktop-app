@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useSession } from "../../shell/session";
 import { type SignInAdapter, useSignInSession } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
@@ -74,7 +74,35 @@ export function keepUntilSignOut(store: KeptPerIdentity): () => void {
   };
 }
 
+/** How often each account was signed out on purpose, by account tag. Counts only, for the app session. */
+const signOuts = new Map<string, number>();
+const signOutListeners = new Set<() => void>();
+
+/**
+ * How often the account of `key` has been signed out on purpose; 0 for a key without a verified
+ * identity. A view that reads what is kept notes this count with it: once the count differs, its
+ * copy is from before the sign-out and must not be kept again, whoever signs in next.
+ */
+export function signOutCount(key: string | null | undefined): number {
+  const tag = key ? accountOf(key) : null;
+  return (tag && signOuts.get(tag)) || 0;
+}
+
+/** `signOutCount(key)` for a component, which renders again when that account signs out. */
+export function useSignOutCount(key: string | null): number {
+  const now = useCallback(() => signOutCount(key), [key]);
+  return useSyncExternalStore(onSignOut, now, now);
+}
+
+function onSignOut(listener: () => void): () => void {
+  signOutListeners.add(listener);
+  return () => {
+    signOutListeners.delete(listener);
+  };
+}
+
 function discardAccount(tag: string): void {
+  signOuts.set(tag, (signOuts.get(tag) ?? 0) + 1);
   for (const store of stores) {
     try {
       const gone = [...store.keys()].filter((key) => accountOf(key) === tag);
@@ -84,6 +112,7 @@ function discardAccount(tag: string): void {
       console.error("Sign-out cleanup failed", error);
     }
   }
+  for (const listener of signOutListeners) listener();
 }
 
 /**

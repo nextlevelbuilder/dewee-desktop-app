@@ -10,7 +10,7 @@ import {
   type Transport,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, type ReactNode, StrictMode, useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
@@ -19,7 +19,7 @@ import type { SignedInAccount } from "../start/sign-in-flow";
 import { createFakeAdapter } from "../start/test-runtime.test-utils";
 import { ConversationView } from "./conversation-view";
 import { keepCards, keptCards } from "./kept-cards";
-import { discardUnsettled, keptUnsettled, recordUnsettled, unsettledCount } from "./unsettled";
+import { discardUnsettled, keptUnsettled, recordUnsettled, settleSend, unsettledCount } from "./unsettled";
 // The page-unload warning lives with the shared count; the app loads it at start.
 import "./unsent";
 import { type ChatTarget, useChatSession } from "./use-chat-session";
@@ -45,7 +45,7 @@ const ROOM_2: ChatTarget = { agentId: "a1", sessionKey: "s2", agentName: "Agent"
 
 function setup(
   handlers: Record<string, FixtureHandler>,
-  opts: { initial?: ConnectionState; verified?: boolean; adapterSignedIn?: boolean } = {},
+  opts: { initial?: ConnectionState; verified?: boolean; adapterSignedIn?: boolean; strict?: boolean } = {},
 ) {
   const base = createFixtureTransport({ "chat.history": () => ({ messages: [] }), ...handlers });
   const states = new Emitter<ConnectionState>();
@@ -59,6 +59,7 @@ function setup(
   useSession.getState().setSession(ACC_A.user, ACC_A.workspace);
   // Stands in for the shell's session-scoped remount: a new key remounts everything inside.
   let epoch = 0;
+  const Mode = opts.strict ? StrictMode : Fragment;
   const wrapper = ({ children }: { children: ReactNode }) => {
     const inner = (
       <RuntimeProvider
@@ -74,9 +75,27 @@ function setup(
         <Fragment key={epoch}>{children}</Fragment>
       </RuntimeProvider>
     );
-    return opts.verified === false ? inner : <SignInAdapterProvider adapter={fake.adapter}>{inner}</SignInAdapterProvider>;
+    return <Mode>{opts.verified === false ? inner : <SignInAdapterProvider adapter={fake.adapter}>{inner}</SignInAdapterProvider>}</Mode>;
   };
-  const hook = renderHook((t: ChatTarget) => useChatSession(t), { wrapper, initialProps: ROOM_1 });
+  let opening: (() => void) | undefined;
+  /** Runs `run` once, when the next conversation opens: it has read what is kept, and that is not committed yet. */
+  const whileOpening = (run: () => void) => {
+    opening = run;
+  };
+  const hook = renderHook(
+    (t: ChatTarget) => {
+      const chat = useChatSession(t);
+      // Declared after the hook, so it runs right after the hook's own effects, in the same pass.
+      // biome-ignore lint/correctness/useExhaustiveDependencies: the conversation is what opens
+      useEffect(() => {
+        const run = opening;
+        opening = undefined;
+        run?.();
+      }, [t.sessionKey]);
+      return chat;
+    },
+    { wrapper, initialProps: ROOM_1 },
+  );
   /** Switches identity the way the shell does: the adapter's account and the shell session together. */
   const switchTo = (account: SignedInAccount) =>
     act(() => {
@@ -90,7 +109,7 @@ function setup(
     epoch += 1;
     hook.rerender(target);
   };
-  return { ...hook, wrapper, setConnection, switchTo, verify, remount };
+  return { ...hook, wrapper, setConnection, switchTo, verify, remount, whileOpening };
 }
 
 const lastText = (messages: { text: string; delivery?: string }[]) => messages.at(-1);
@@ -496,7 +515,7 @@ describe("setup cards for the app session", () => {
     expires_at: "2099-01-01T00:00:00Z",
   };
   /** A conversation whose turn showed a card, and whose answer is in history. */
-  async function withCard(opts: { adapterSignedIn?: boolean } = {}) {
+  async function withCard(opts: { adapterSignedIn?: boolean; strict?: boolean } = {}) {
     let stored: unknown[] = [];
     let emitAgent: (payload: unknown) => void = () => {};
     const view = setup(
@@ -613,5 +632,207 @@ describe("setup cards for the app session", () => {
     switchTo(ACC_A);
     remount(ROOM_1);
     await waitFor(() => expect(rows()).toEqual(["set up", "See the card"]));
+  });
+});
+
+describe.each([
+  ["plain", false],
+  ["StrictMode", true],
+])("a sign-out on purpose (%s)", (_mode, strict) => {
+  afterEach(async () => {
+    await announceSignOut(ACC_A);
+    await announceSignOut(ACC_OTHER_USER);
+  });
+
+  const keyOf = (account: SignedInAccount, room = ROOM_1) => verifiedKey(account, JSON.stringify([room.agentId, room.sessionKey]));
+  const texts = (messages: { text: string; setupCard?: unknown }[]) => messages.map((m) => (m.setupCard ? "card" : m.text));
+  const cardEvent = (n: number) => ({
+    type: "tool.result",
+    sessionKey: ROOM_1.sessionKey,
+    runId: "r1",
+    payload: {
+      id: `t${n}`,
+      ui_action: {
+        schema: "dewee.ui-action.v1",
+        id: `${n}b7c1f0e-7f4a-4c55-9d53-0f6f8a1f2b11`,
+        kind: "permission_request",
+        status: "pending",
+        title: "Allow it",
+        expires_at: "2099-01-01T00:00:00Z",
+      },
+    },
+  });
+  /** An open conversation, offline unless told otherwise, whose agent can stream events. */
+  async function open(handlers: Record<string, FixtureHandler> = {}, initial: ConnectionState = "offline") {
+    let emit: (name: string, payload: unknown) => void = () => {};
+    const history = vi.fn((): unknown => ({ messages: [{ role: "assistant", content: "Chào bạn", agentId: "a1" }] }));
+    const view = setup(
+      {
+        "chat.history": (_params, send) => {
+          emit = send;
+          return history();
+        },
+        ...handlers,
+      },
+      { initial, strict },
+    );
+    await waitFor(() => expect(texts(view.result.current.messages)).toEqual(["Chào bạn"]));
+    /** A turn that shows one card and ends. */
+    const showCard = (n: number) => {
+      emit("agent", cardEvent(n));
+      emit("agent", { type: "run.completed", sessionKey: ROOM_1.sessionKey, runId: "r1" });
+    };
+    return { ...view, history, showCard };
+  }
+
+  it("wins over a conversation that is opening with an older copy of its messages and cards", async () => {
+    const { result, rerender, whileOpening, showCard } = await open();
+    act(() => {
+      result.current.send("chưa gửi");
+      showCard(1);
+    });
+    rerender(ROOM_2);
+    expect(keptUnsettled(keyOf(ACC_A))).toHaveLength(1);
+    expect(keptCards(keyOf(ACC_A))).toHaveLength(1);
+
+    whileOpening(() => void announceSignOut(ACC_A));
+    rerender(ROOM_1);
+    expect(keptUnsettled(keyOf(ACC_A))).toEqual([]);
+    expect(keptCards(keyOf(ACC_A))).toBeUndefined();
+    expect(unsettledCount()).toBe(0);
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+  });
+
+  it("wins over a conversation that is mounting with an older copy", async () => {
+    const { result, remount, whileOpening, showCard } = await open();
+    act(() => {
+      result.current.send("chưa gửi");
+      showCard(1);
+    });
+    whileOpening(() => void announceSignOut(ACC_A));
+    remount(ROOM_1);
+    expect(keptUnsettled(keyOf(ACC_A))).toEqual([]);
+    expect(keptCards(keyOf(ACC_A))).toBeUndefined();
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+  });
+
+  for (const order of ["before", "after"] as const) {
+    it(`drops a message sent just ${order} it in the same batch, and one sent later is kept`, async () => {
+      const send = vi.fn(() => ({ runId: "r1" }));
+      const { result, rerender, setConnection } = await open({ "chat.send": send });
+      act(() => {
+        if (order === "before") result.current.send("cùng lúc");
+        void announceSignOut(ACC_A);
+        if (order === "after") result.current.send("cùng lúc");
+        setConnection("connected");
+      });
+      expect(keptUnsettled(keyOf(ACC_A))).toEqual([]);
+      await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+      expect(send).not.toHaveBeenCalled();
+
+      act(() => setConnection("offline"));
+      act(() => result.current.send("sau đó"));
+      expect(keptUnsettled(keyOf(ACC_A)).map((m) => m.text)).toEqual(["sau đó"]);
+      rerender(ROOM_2);
+      rerender(ROOM_1);
+      await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn", "sau đó"]));
+    });
+  }
+
+  it("does not bring a dropped message back when the same person signs in again, and keeps new ones", async () => {
+    const { result, rerender, switchTo } = await open();
+    act(() => {
+      result.current.send("cùng lúc");
+      void announceSignOut(ACC_A);
+      useSession.getState().setSession(null, null);
+    });
+    switchTo(ACC_A);
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+    act(() => result.current.send("phiên mới"));
+    rerender(ROOM_2);
+    rerender(ROOM_1);
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn", "phiên mới"]));
+    expect(keptUnsettled(keyOf(ACC_A)).map((m) => m.text)).toEqual(["phiên mới"]);
+  });
+
+  it("lets a conversation left open with nothing to drop keep what is sent next", async () => {
+    const { result } = await open();
+    await act(() => announceSignOut(ACC_A));
+    act(() => result.current.send("sau đó"));
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn", "sau đó"]));
+    expect(keptUnsettled(keyOf(ACC_A)).map((m) => m.text)).toEqual(["sau đó"]);
+  });
+
+  it("is not undone by the next card of a conversation still open", async () => {
+    const { result, showCard } = await open();
+    act(() => showCard(1));
+    expect(keptCards(keyOf(ACC_A))).toHaveLength(1);
+    // The card arrives in the same batch as the sign-out.
+    act(() => {
+      void announceSignOut(ACC_A);
+      showCard(2);
+    });
+    expect(keptCards(keyOf(ACC_A))).toBeUndefined();
+    // A later one is kept alone: the cards from before stay gone.
+    act(() => showCard(3));
+    expect(keptCards(keyOf(ACC_A))).toHaveLength(1);
+    expect(texts(result.current.messages).filter((t) => t === "card")).toHaveLength(1);
+  });
+
+  it("leaves other accounts' messages and cards, kept or on screen, as they are", async () => {
+    const { result, rerender, switchTo, showCard } = await open();
+    act(() => result.current.send("của Duy"));
+    switchTo(ACC_OTHER_USER);
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+    act(() => {
+      result.current.send("của Lan");
+      showCard(1);
+      void announceSignOut(ACC_A);
+    });
+    expect(keptUnsettled(keyOf(ACC_A))).toEqual([]);
+    expect(keptUnsettled(keyOf(ACC_OTHER_USER)).map((m) => m.text)).toEqual(["của Lan"]);
+    expect(keptCards(keyOf(ACC_OTHER_USER))).toHaveLength(1);
+    expect(texts(result.current.messages).sort()).toEqual(["Chào bạn", "card", "của Lan"].sort());
+    rerender(ROOM_2);
+    rerender(ROOM_1);
+    await waitFor(() => expect(texts(result.current.messages).sort()).toEqual(["Chào bạn", "card", "của Lan"].sort()));
+  });
+
+  it("a send that settles while its conversation is opening keeps its outcome", async () => {
+    const { result, rerender, whileOpening } = await open({ "chat.send": () => new Promise(() => {}) }, "connected");
+    act(() => result.current.send("báo giá"));
+    const id = result.current.messages.at(-1)?.id ?? "";
+    rerender(ROOM_2);
+    whileOpening(() => settleSend(keyOf(ACC_A), id, { delivery: "failed", failure: { retryable: true } }));
+    rerender(ROOM_1);
+    expect(keptUnsettled(keyOf(ACC_A))[0]?.delivery).toBe("failed");
+    await waitFor(() => expect(lastText(result.current.messages)).toMatchObject({ text: "báo giá", delivery: "failed" }));
+  });
+
+  it("a message queued as the verified key changes is sent once, also after the first key returns", async () => {
+    const send = vi.fn(() => {
+      history.mockReturnValue({ messages: [{ role: "user", content: "một lần" }] });
+      return { runId: "r1" };
+    });
+    const { result, verify, setConnection, showCard, history } = await open({ "chat.send": send });
+    const moved = { ...ACC_A, where: "sg-2" };
+    // One commit brings the new key, the message and a card.
+    act(() => {
+      result.current.send("một lần");
+      showCard(1);
+      verify(moved);
+    });
+    expect(keptCards(keyOf(ACC_A))).toBeUndefined();
+    act(() => setConnection("connected"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    // History now holds it, so nothing on screen says it was sent from here.
+    await act(() => result.current.reloadHistory());
+    await waitFor(() => expect(result.current.messages.every((m) => m.delivery === undefined)).toBe(true));
+
+    verify(ACC_A);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(unsettledCount()).toBe(0);
+    await announceSignOut(moved);
   });
 });
