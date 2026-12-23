@@ -17,7 +17,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { draftCount } from "../../features/conversation/drafts";
 import { ChatRoom } from "../../features/conversation/room";
 import { RoomSidebar } from "../../features/conversation/room-sidebar";
-import { announceSignOut } from "../../features/conversation/verified-key";
+import { announceSignOut, verifiedKey } from "../../features/conversation/verified-key";
 import { SessionScoped } from "../../features/start/session-observer";
 import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import {
@@ -30,6 +30,7 @@ import {
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import NewConversationScreen from ".";
+import { peekFirstMessage } from "./first-message";
 
 const AGENTS = {
   agents: [
@@ -412,6 +413,30 @@ describe("a first message under a signed-in account", () => {
     expect((await field()).value).toBe("");
     expect(agent()).toBe("super-agent");
     expect(draftCount()).toBe(0);
+  });
+
+  it.each([
+    ["the text changes", () => fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "Mine too" } })],
+    ["an agent is picked", () => fireEvent.change(screen.getByRole("combobox", { name: "Agent" }), { target: { value: "super-agent" } })],
+    ["it is sent", () => fireEvent.submit(screen.getByRole("form"))],
+  ])("does not come back when %s in the same batch as the sign-out, and the next one is kept", async (_what, late) => {
+    const send = vi.fn(() => ({}));
+    const { router } = setup(true, send);
+    await writeForWriter("Mine");
+    const key = verifiedKey(TEST_ACCOUNT, "new-conversation");
+    await act(async () => {
+      void announceSignOut(TEST_ACCOUNT);
+      late();
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect((await field()).value).toBe("");
+    expect(peekFirstMessage(key, "")).toEqual({ agentId: "", problem: null, sending: null });
+    expect(draftCount()).toBe(0);
+    await writeForWriter("Next");
+    await act(() => router.navigate("/login"));
+    await act(() => router.navigate("/chat/new"));
+    expect((await field()).value).toBe("Next");
+    expect(agent()).toBe("writer");
   });
 
   it("is kept through an expired session for the same account", async () => {

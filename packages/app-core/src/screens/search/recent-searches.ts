@@ -1,6 +1,6 @@
 import { searchQuery } from "@dewee/core";
 import { useCallback, useSyncExternalStore } from "react";
-import { keepUntilSignOut, useVerifiedKey } from "../../features/conversation/verified-key";
+import { keepUntilSignOut, useSignedOutCheck, useVerifiedKey } from "../../features/conversation/verified-key";
 
 /**
  * What a person searched for lately, offered again while the search box is empty.
@@ -108,10 +108,16 @@ function subscribe(listener: () => void): () => void {
 /** The signed-in person's recent searches in the open workspace, and how to add to and clear them. */
 export function useRecentSearches() {
   const owner = useVerifiedKey(RECENT_SEARCHES_PART);
+  const signedOut = useSignedOutCheck(owner);
   const recent = useSyncExternalStore(subscribe, () => recentSearches(owner));
   return {
     recent,
-    remember: useCallback((text: string) => rememberSearch(owner, text), [owner]),
+    remember: useCallback(
+      (text: string) => {
+        if (!signedOut()) rememberSearch(owner, text);
+      },
+      [owner, signedOut],
+    ),
     clear: useCallback(() => clearRecentSearches(owner), [owner]),
   };
 }

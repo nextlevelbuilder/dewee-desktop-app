@@ -35,7 +35,7 @@ import {
   settleSend,
 } from "./unsettled";
 import { typeRefusal } from "./use-attachments";
-import { signOutsSettled, useVerifiedKey } from "./verified-key";
+import { signOutCount, signOutsSettled, useSignOutCount, useVerifiedKey } from "./verified-key";
 
 /** How long after a turn the conversation list is read again for the name the Gateway gives it. */
 const TITLE_SETTLE_MS = 8_000;
@@ -186,6 +186,11 @@ function activeRunKey(run: RunState | null): string | null {
   return run && isRunActive(run) ? JSON.stringify([run.runId ?? null, !!run.resumed]) : null;
 }
 
+/** The account of `verified` signed out on purpose after `signOuts` was read: what was read with it may not be kept or sent any more. */
+function signedOutSince(verified: string | undefined, signOuts = 0): boolean {
+  return signOutCount(verified) !== signOuts;
+}
+
 /**
  * One agent conversation over Gateway RPC v3: history through TanStack Query, streaming
  * through the `agent` event channel, plus an on-device outbox. Messages typed while
@@ -217,6 +222,8 @@ export function useChatSession(target: ChatTarget | null) {
   // Unsettled messages are kept across switches only under a verified identity key.
   const keepKey = useVerifiedKey(conversation);
   const owner = keepKey ?? (conversation ? JSON.stringify(["unverified", scope, conversation]) : undefined);
+  // Also while the view is unverified for now: what it shows still belongs to that account.
+  const signOuts = useSignOutCount(keepKey ?? state.verified ?? null);
   /** The owner on screen now, read after an await to tell whether the user switched away meanwhile. */
   const ownerNow = useRef(owner);
   ownerNow.current = owner;
@@ -236,6 +243,8 @@ export function useChatSession(target: ChatTarget | null) {
   /** The conversation under the shell's account and workspace; the owner may change within it as verification does. */
   const base = conversation ? JSON.stringify([scope, conversation]) : undefined;
   const lastBase = useRef<string | undefined>(undefined);
+  /** What the state has, or gets in the commit under way. */
+  const loaded = useRef<Pick<ChatState, "owner" | "verified" | "signOuts">>({});
   /** Earlier owners of the conversation on screen, so a send outcome under one still reaches it. */
   const aliases = useRef(new Set<string>());
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
@@ -284,24 +293,31 @@ export function useChatSession(target: ChatTarget | null) {
   // Keep the store in step with this conversation, under the owner the state belongs to.
   // This runs before the effect below: when one commit brings both a change here and a new owner,
   // that effect clears the old owner last, and nothing is left under both.
+  // A state from before its account signed out on purpose is never written back.
   useEffect(() => {
-    if (state.owner) recordUnsettled(state.owner, state.local, !!state.keep);
-  }, [state.owner, state.keep, state.local]);
+    if (state.owner && !signedOutSince(state.verified, state.signOuts)) recordUnsettled(state.owner, state.local, !!state.keep);
+  }, [state.owner, state.keep, state.verified, state.signOuts, state.local]);
   useEffect(() => {
-    if (state.owner && state.keep && state.cards) keepCards(state.owner, state.cards);
-  }, [state.owner, state.keep, state.cards]);
+    if (state.owner && state.keep && state.cards && !signedOutSince(state.verified, state.signOuts)) keepCards(state.owner, state.cards);
+  }, [state.owner, state.keep, state.verified, state.signOuts, state.cards]);
 
   // A new conversation or identity starts clean, apart from its own kept unsettled messages.
   // When only verification changed (the sign-in adapter finished loading, say), the same
   // conversation under the same account keeps what it shows and moves to the new owner.
   // Without a conversation (its entry is gone from the list, say) the state is held, not
   // shown, so nothing unverified is dropped without the leave prompt.
+  // Once its account signed out on purpose, the conversation starts clean as well, even when the
+  // same person is already signed in again: what it held was discarded.
   useEffect(() => {
     if (!owner) return;
     const keep = !!keepKey && keepKey === owner;
     const local = keep ? keptUnsettled(owner) : [];
     const cards = keep ? keptCards(owner) : undefined;
     const prev = stateRef.current;
+    const verified = keepKey ?? (base === lastBase.current ? prev.verified : undefined);
+    const noted = { owner, verified, signOuts: verified ? signOuts : 0 };
+    loaded.current = noted;
+    const signedOut = signedOutSince(prev.verified, prev.signOuts);
     if (prev.owner && prev.owner !== owner) {
       // Without a verified key nothing is kept: leaving the conversation ends its messages
       // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
@@ -312,26 +328,28 @@ export function useChatSession(target: ChatTarget | null) {
         followRun(prev.owner, undefined);
       }
     }
-    if (base === lastBase.current) {
+    if (base === lastBase.current && !signedOut) {
       if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
       const followed = following.current;
       if (followed && followed.owner === prev.owner && prev.owner !== owner) {
         following.current = { ...followed, owner };
         if (keep) followRun(owner, followed.run);
       }
-      dispatch({ type: "retag", owner, keep, local, cards });
+      dispatch({ type: "retag", ...noted, keep, local, cards });
     } else {
       aliases.current.clear();
       // Another conversation, account or workspace: the previews of images sent here go, and so
       // do the images agents delivered.
       clearLocalPreviews();
       clearDeliveredImages();
-      dispatch({ type: "reset", owner, keep, local, cards });
+      dispatch({ type: "reset", ...noted, keep, local, cards });
+      // The run on screen went too, so the server is asked again whether one is in flight.
+      openedFor.current = null;
       setStopError(false);
       lastAsk.current = null;
     }
     lastBase.current = base;
-  }, [owner, keepKey, base]);
+  }, [owner, keepKey, base, signOuts]);
 
   // Closing the screen ends a conversation without a verified key; a kept one stays.
   useEffect(
@@ -342,17 +360,20 @@ export function useChatSession(target: ChatTarget | null) {
     [],
   );
 
-  // A send or check outcome reaches the conversation it belongs to, even after a switch and back.
+  // A send or check outcome reaches the conversation it belongs to, even after a switch and back,
+  // and while that conversation is still opening with a copy older than the outcome.
   useEffect(
     () =>
       onSendSettled((from, id, outcome) => {
-        if (from !== stateRef.current.owner && !aliases.current.has(from)) return;
+        if (from !== loaded.current.owner && !aliases.current.has(from)) return;
         dispatch("retired" in outcome ? { type: "remove", id } : { type: "delivery", id, ...outcome });
       }),
     [],
   );
 
-  // Re-applied after every reset too: the query key may not change when the owner does.
+  // Re-applied after every reset too: the query key may not change when the owner does, and
+  // neither changes when the account signs out and the same person is signed in again.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: state.signOuts tells such a reset apart
   useEffect(() => {
     const data = history.data;
     if (!data || !state.owner) return;
@@ -361,7 +382,7 @@ export function useChatSession(target: ChatTarget | null) {
     const prev = stateRef.current;
     if (prev.older && rewritten(prev.history, data.messages)) dispatch({ type: "dropOlder" });
     dispatch({ type: "history", messages: data.messages });
-  }, [history.data, state.owner]);
+  }, [history.data, state.owner, state.signOuts]);
 
   // A read that says the log started over drops earlier pages, once: pages read after it fit.
   useEffect(() => {
@@ -593,6 +614,7 @@ export function useChatSession(target: ChatTarget | null) {
     void answered.finally(release);
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: state.signOuts tells a clean start after a sign-out apart
   useEffect(() => {
     if (!statusOn) openedFor.current = null;
     if (!current || !statusOn || !online || !base) return;
@@ -629,7 +651,7 @@ export function useChatSession(target: ChatTarget | null) {
       // Cut short (the owner was retagged, the connection dropped): this conversation asks again.
       if (!settled) openedFor.current = null;
     };
-  }, [current, statusOn, online, base, keepKey, checkRun, holdOutbox]);
+  }, [current, statusOn, online, base, keepKey, checkRun, holdOutbox, state.signOuts]);
 
   // A run this page did not start sends it no events, so the status read is asked again until
   // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
@@ -763,7 +785,8 @@ export function useChatSession(target: ChatTarget | null) {
   const send = useCallback(
     (raw: string, toAgentId?: string, media?: MediaRef[]) => {
       const text = raw.trim();
-      if (!text || !agentId) return;
+      // Signed out on purpose, and the view has not started clean yet: what was written goes with it.
+      if (!text || !agentId || signedOutSince(loaded.current.verified, loaded.current.signOuts)) return;
       const id = newClientId();
       const to = routing ? toAgentId : undefined;
       const queued = transport.state() !== "connected";
@@ -778,7 +801,7 @@ export function useChatSession(target: ChatTarget | null) {
         toAgentId: to,
         media: files,
       });
-      if (!queued) void dispatchSend(stateRef.current.owner, id, text, to, files);
+      if (!queued) void dispatchSend(loaded.current.owner, id, text, to, files);
     },
     [transport, agentId, me?.name, dispatchSend, routing],
   );
@@ -811,9 +834,10 @@ export function useChatSession(target: ChatTarget | null) {
     if (!runInFlight) readAnswered(false);
     const failingSince = readsFailingSince.current;
     const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
-    if (!state.owner || connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
+    if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
+    if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
     for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
-  }, [state.owner, connection, runInFlight, outboxTick, dispatchSend]);
+  }, [state.owner, state.verified, state.signOuts, connection, runInFlight, outboxTick, dispatchSend]);
 
   /**
    * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.
@@ -823,10 +847,11 @@ export function useChatSession(target: ChatTarget | null) {
    */
   const retry = useCallback(
     async (id: string) => {
-      const from = stateRef.current.owner;
+      const { owner: from, verified, signOuts } = stateRef.current;
       const kept = !!stateRef.current.keep;
       const m = stateRef.current.local.find((x) => x.id === id);
       if (!m || !from || !agentId || !sessionKey) return;
+      if (signedOutSince(verified, signOuts)) return;
       // Not before the wait a rate limit asked for, whether the message was refused or its
       // outcome is unknown. Checked before anything settles, which would clear the wait.
       if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
@@ -865,7 +890,7 @@ export function useChatSession(target: ChatTarget | null) {
       // Switched away while checking: the result stays with its own conversation, unsent.
       if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
-      if (kept && !keptUnsettled(from).some((x) => x.id === id)) return;
+      if (signedOutSince(verified, signOuts) || (kept && !keptUnsettled(from).some((x) => x.id === id))) return;
       await dispatchSend(from, id, m.text, m.toAgentId, m.media, true);
     },
     [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],

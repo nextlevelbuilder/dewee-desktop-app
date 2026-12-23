@@ -16,7 +16,7 @@ import { convMessages } from "./messages";
 import { useConversationScope } from "./scope";
 import { OffButton } from "./ui-helpers";
 import { type Attachment, canRetry, useAttachments } from "./use-attachments";
-import { useVerifiedKey } from "./verified-key";
+import { useSignedOutCheck, useVerifiedKey } from "./verified-key";
 
 export interface ComposerItem {
   id: string;
@@ -247,7 +247,9 @@ export function Composer({
   const verified = useVerifiedKey(localKey);
   const previewOwner = useVerifiedKey(PREVIEW_PART);
   const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
+  const signedOut = useSignedOutCheck(verified);
   const setText = (v: string) => {
+    if (signedOut()) return;
     setTextState(v);
     writeDraft(verified, scopedKey, v);
   };

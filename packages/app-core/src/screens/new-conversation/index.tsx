@@ -12,7 +12,7 @@ import { scopeOf, useConversationScope } from "../../features/conversation/scope
 import { startedState } from "../../features/conversation/started-conversation";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
-import { useVerifiedKey } from "../../features/conversation/verified-key";
+import { useSignedOutCheck, useVerifiedKey } from "../../features/conversation/verified-key";
 import { useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
 import { useRetryInPlace } from "../../shared/retry-action";
@@ -55,7 +55,9 @@ export default function NewConversationScreen() {
   const scopedKey = `${scope}|${DRAFT_PART}`;
   const verified = useVerifiedKey(DRAFT_PART);
   const [text, setTextState] = useState(() => peekDraft(verified, scopedKey));
+  const signedOut = useSignedOutCheck(verified);
   const setText = (v: string) => {
+    if (signedOut()) return;
     setTextState(v);
     writeDraft(verified, scopedKey, v);
     // Written for the agent shown, chosen or preset; one the list lacks stays the choice.
@@ -122,7 +124,7 @@ export default function NewConversationScreen() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const message = text.trim();
-    if (!message || !agentId || firstNow().sending) return;
+    if (!message || !agentId || firstNow().sending || signedOut()) return;
     const send = Symbol("first message");
     patchFirstMessage(verified, scopedKey, { agentId, problem: null, sending: send });
     try {
@@ -189,7 +191,9 @@ export default function NewConversationScreen() {
                   value={agentId}
                   disabled={busy}
                   aria-describedby={missing && !lookingUp ? ids.missing : undefined}
-                  onChange={(e) => patchFirstMessage(verified, scopedKey, { agentId: e.target.value })}
+                  onChange={(e) => {
+                    if (!signedOut()) patchFirstMessage(verified, scopedKey, { agentId: e.target.value });
+                  }}
                 >
                   {missing && <option value="">{t(lookingUp ? "agentsLoading" : "chooseAgent")}</option>}
                   {agents.map((a) => (
