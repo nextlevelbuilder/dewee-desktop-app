@@ -673,7 +673,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (!text || !agentId || signedOutSince(loaded.current.verified, loaded.current.signOuts)) return;
       const id = newClientId();
       const to = routing ? toAgentId : undefined;
-      const queued = transport.state() !== "connected" || isHandingOver(stateRef.current.owner);
+      const queued = transport.state() !== "connected";
       const files = media?.length ? media : undefined;
       dispatch({
         type: "send",

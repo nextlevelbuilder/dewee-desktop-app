@@ -534,7 +534,7 @@ describe("telling the agent", () => {
   });
 
   it("goes with a sign-out seen while who is signed in waits to be confirmed again", async () => {
-    for (const again of ["later", "at once"]) {
+    for (const again of ["later", "at once", "just as it is sent"]) {
       const s = await open();
       s.confirm(false);
       await pick();
@@ -545,6 +545,9 @@ describe("telling the agent", () => {
         await act(() => announceSignOut(ACCOUNT));
         await flush();
         s.confirm();
+      } else if (again === "just as it is sent") {
+        s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+        await act(async () => void announceSignOut(ACCOUNT));
       } else
         await act(async () => {
           void announceSignOut(ACCOUNT);
@@ -711,6 +714,29 @@ describe("telling the agent", () => {
     expect(turns(s)).toEqual([ID]);
     await act(async () => first.resolve({}));
     await waitFor(() => expect(turns(s)).toEqual([ID, "hello"]));
+  });
+
+  it("makes a message sent again meanwhile wait too", async () => {
+    const first = deferred();
+    let refused = false;
+    const s = await open({
+      send: (p) => {
+        if ((p as Card).setupActionId) return first.promise;
+        if (refused) return {};
+        refused = true;
+        throw new RpcError({ code: "RATE_LIMITED", message: "", retryable: true });
+      },
+    });
+    await pick();
+    say("hello");
+    const again = await screen.findByRole("button", { name: "Retry" });
+    press("Send answer");
+    await waitFor(() => expect(turns(s)).toEqual(["hello", ID]));
+    fireEvent.click(again);
+    await flush();
+    expect(turns(s)).toEqual(["hello", ID]);
+    await act(async () => first.resolve({}));
+    await waitFor(() => expect(turns(s)).toEqual(["hello", ID, "hello"]));
   });
 
   it("hands two answers over one after the other", async () => {
