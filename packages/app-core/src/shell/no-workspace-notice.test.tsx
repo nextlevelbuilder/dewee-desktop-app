@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { readWorkspaceListing } from "@dewee/core";
+import { RpcError, readWorkspaceListing } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SignInSession, WorkspaceListSource } from "../features/start/sign-in-adapter";
@@ -18,6 +18,8 @@ import { WorkspaceMenu } from "./workspace-menu";
 
 const ws = (id: string, name: string, status: string) => ({ id, name, status });
 const CONSOLE = "https://console.example";
+/** A name as it stands in a sentence: isolated, so its direction never reorders the words around it. */
+const own = (name: string) => `\u2068${name}\u2069`;
 const FALLBACK = { title: "Generic title", body: "Generic body" };
 
 /** The notice, menu and banners over a host whose server list a test changes. */
@@ -26,7 +28,7 @@ function mount(
   opts: { consoleOrigin?: string; locale?: "en" | "vi"; current?: { id: string; name: string } | null; switcher?: boolean } = {},
 ) {
   const read = (list: unknown[]) => readWorkspaceListing({ workspaces: list });
-  const state = { server: first, listing: read(first) as ReturnType<typeof read> | null, fail: false };
+  const state = { server: first, listing: read(first) as ReturnType<typeof read> | null, error: null as Error | null };
   const listeners = new Set<() => void>();
   const signedIn = (workspace: { id: string; name: string } | null, id = "acc-test"): SignInSession => ({
     status: "signed-in",
@@ -44,7 +46,7 @@ function mount(
       return () => listeners.delete(l);
     },
     recheck: vi.fn(async () => {
-      if (state.fail) throw new Error("offline");
+      if (state.error) throw state.error;
       const next = read(state.server);
       publish(next);
       const now = fake.adapter.getSession();
@@ -60,7 +62,11 @@ function mount(
     <>
       <WorkspaceMenu />
       <SystemBanners />
-      <NoWorkspaceNotice fallback={FALLBACK} />
+      <div className="shell-route">
+        <h1>Page</h1>
+        <button type="button">Elsewhere</button>
+        <NoWorkspaceNotice fallback={FALLBACK} />
+      </div>
     </>,
     "/",
     { adapter: fake.adapter },
@@ -97,7 +103,7 @@ describe("notice while no workspace is open", () => {
     const card = screen.getByRole("region", { name: "Setup isn't finished" });
     expect(card.textContent).toContain("Nhà Sách Mây");
     expect(card.textContent).not.toMatch(/soon|moment|almost|will be ready/i);
-    const link = within(card).getByRole("link", { name: "Open in the Dewee console: Nhà Sách Mây" });
+    const link = within(card).getByRole("link", { name: `Open in the Dewee console: ${own("Nhà Sách Mây")}` });
     expect(link.getAttribute("href")).toBe(`${CONSOLE}/workspaces/ws%2F1`);
     fireEvent.click(link);
     expect(opened).toEqual([`${CONSOLE}/workspaces/ws%2F1`]);
@@ -153,12 +159,43 @@ describe("notice while no workspace is open", () => {
     expect(status.textContent).toBe("");
     await press("Check again");
     expect(status.textContent).toBe("Checked just now. There is still no workspace to open.");
-    state.fail = true;
+    state.error = new Error("offline");
     await press("Check again");
     expect(status.textContent).toContain("Couldn't check just now");
     expect(screen.getByText(/checks again by itself/)).toBeTruthy();
     await pass(CHECK_DELAYS_MS.reduce((a, b) => a + b, 0));
     expect(screen.getByText(/has stopped checking by itself/)).toBeTruthy();
+  });
+
+  it("tells a busy server from a lost connection, and leaves it alone while it asked to", async () => {
+    for (const [locale, button, busy] of [
+      ["en", "Check again", /^The server is busy/],
+      ["vi", "Kiểm tra lại", /^Máy chủ đang bận/],
+    ] as const) {
+      const { state, recheck } = mount([ws("a", "Acme", "not_ready")], { locale });
+      state.error = new RpcError({ code: "RATE_LIMITED", message: "busy", retryAfterMs: 60_000 });
+      await press(button);
+      expect(screen.getByRole("status").textContent).toMatch(busy);
+      expect(screen.getByRole("status").textContent).not.toMatch(/connection|kết nối/);
+      await press(button);
+      expect(recheck).toHaveBeenCalledTimes(1);
+      cleanup();
+      useSession.getState().setSession(null, null);
+    }
+  });
+
+  it("moves the focus to the page's heading when the card goes, but only if it was in the card", async () => {
+    for (const inside of [true, false]) {
+      const { state } = mount([ws("a", "Acme", "not_ready")]);
+      const button = screen.getByRole("button", { name: inside ? "Check again" : "Elsewhere" });
+      button.focus();
+      state.server = [ws("a", "Acme", "active")];
+      await pass(CHECK_DELAYS_MS[0] ?? 0);
+      expect(screen.queryByRole("region")).toBeNull();
+      expect(document.activeElement).toBe(inside ? screen.getByRole("heading", { level: 1 }) : button);
+      cleanup();
+      useSession.getState().setSession(null, null);
+    }
   });
 
   it("opens the workspace once it is ready, and says so", async () => {
@@ -167,7 +204,7 @@ describe("notice while no workspace is open", () => {
     await pass(CHECK_DELAYS_MS[0] ?? 0);
     expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "a" } } });
     expect(screen.queryByRole("region")).toBeNull();
-    expect(screen.getByText("Acme is ready and now open.").getAttribute("aria-live")).toBe("polite");
+    expect(screen.getByText(`${own("Acme")} is ready and now open.`).getAttribute("aria-live")).toBe("polite");
   });
 
   it("forgets everything on sign-out and for another account", async () => {
@@ -214,11 +251,20 @@ describe("unfinished workspaces next to one in use", () => {
     await pass(CHECK_DELAYS_MS[0] ?? 0);
     expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "a" } } });
     // The banner and the polite live region say it; nothing else moved.
-    expect(screen.getAllByText("Nhà Sách Mây is ready to open.")).toHaveLength(2);
+    expect(screen.getAllByText(`${own("Nhà Sách Mây")} is ready to open.`)).toHaveLength(2);
+    screen.getByRole("button", { name: "Open" }).focus();
     await press("Open");
     expect(switcher).toHaveBeenCalledWith("b");
     expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "b" } } });
-    expect(screen.queryByText("Nhà Sách Mây is ready to open.")).toBeNull();
+    expect(screen.queryByText(`${own("Nhà Sách Mây")} is ready to open.`)).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+
+  it("keep a name's own direction marks from reaching the sentence around it", async () => {
+    const { state } = mount([ws("a", "Acme", "active"), ws("b", "\u202eevil\u2069", "not_ready")], { current: CURRENT, switcher: true });
+    state.server = [ws("a", "Acme", "active"), ws("b", "\u202eevil\u2069", "active")];
+    await pass(CHECK_DELAYS_MS[0] ?? 0);
+    expect(screen.getAllByText(`${own("evil")} is ready to open.`)).toHaveLength(2);
   });
 
   it("are not offered again after Close, nor by a host that cannot switch", async () => {
@@ -226,8 +272,12 @@ describe("unfinished workspaces next to one in use", () => {
       const { state } = mount(mixed(), { current: CURRENT, switcher });
       state.server = [ws("a", "Acme", "active"), ws("b", "Nhà Sách Mây", "active")];
       await pass(CHECK_DELAYS_MS[0] ?? 0);
-      if (switcher) await press("Close");
-      expect(screen.queryByText("Nhà Sách Mây is ready to open.")).toBeNull();
+      if (switcher) {
+        screen.getByRole("button", { name: "Close" }).focus();
+        await press("Close");
+        expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+      }
+      expect(screen.queryByText(`${own("Nhà Sách Mây")} is ready to open.`)).toBeNull();
       cleanup();
       useSession.getState().setSession(null, null);
     }

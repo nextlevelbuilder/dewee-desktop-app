@@ -17,8 +17,20 @@ function setup(first: unknown[] | null, inUse: SessionWorkspace | null = null) {
     state.listing = listing;
     for (const l of listeners) l();
   };
+  let gate: Promise<void> | null = null;
+  /** Holds the next read until the returned function is called, whatever its signal says. */
+  const deferNext = () => {
+    let release = () => {};
+    gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    return () => release();
+  };
   const recheck = vi.fn(async (signal: AbortSignal) => {
     signals.push(signal);
+    const held = gate;
+    gate = null;
+    if (held) await held;
     if (state.hang) await new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted"))));
     if (state.error) throw state.error;
     const next = read(state.server);
@@ -43,7 +55,7 @@ function setup(first: unknown[] | null, inUse: SessionWorkspace | null = null) {
     doc.visibilityState = visibilityState;
     doc.dispatchEvent(new Event("visibilitychange"));
   };
-  return { state, watcher, recheck, signals, listeners, publish, show, focus: () => events.dispatchEvent(new Event("focus")) };
+  return { state, watcher, recheck, signals, listeners, publish, show, deferNext, focus: () => events.dispatchEvent(new Event("focus")) };
 }
 
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -224,5 +236,103 @@ describe("workspace watcher", () => {
     focus();
     await watcher.check();
     expect(recheck).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends the person's check when it is stopped meanwhile, so the next start can check", async () => {
+    const { watcher, recheck, state } = setup([ws("a", "not_ready")]);
+    const stop = watcher.start();
+    state.hang = true;
+    void watcher.check();
+    expect(watcher.view().checking).toBe(true);
+    stop();
+    expect(watcher.view().checking).toBe(false);
+    state.hang = false;
+    watcher.start();
+    await watcher.check();
+    expect(recheck).toHaveBeenCalledTimes(2);
+    expect(watcher.view()).toMatchObject({ checking: false, result: "same" });
+  });
+
+  it("a read of an earlier start changes nothing in the next one when it ends", async () => {
+    const { watcher, recheck, state, deferNext, focus } = setup([ws("a", "not_ready")]);
+    const stop = watcher.start();
+    const first = deferNext();
+    void watcher.check();
+    stop();
+    watcher.start();
+    const second = deferNext();
+    void watcher.check();
+    expect(recheck).toHaveBeenCalledTimes(2);
+    // The earlier read ends late, after something opened a workspace.
+    state.current = { id: "z", name: "Z" };
+    first();
+    await pass(0);
+    expect(watcher.view()).toMatchObject({ checking: true, opened: null });
+    // The read of this start is still the one in flight: coming back joins it, no timer runs beside it.
+    await pass(RETURN_GAP_MS);
+    focus();
+    await pass(CHECK_DELAYS_MS[0] ?? 0);
+    expect(recheck).toHaveBeenCalledTimes(2);
+    second();
+    await pass(0);
+    expect(watcher.view().checking).toBe(false);
+  });
+
+  it("plans nothing while the page is hidden, whatever happens meanwhile", async () => {
+    const { watcher, recheck, show, publish, deferNext } = setup([ws("a", "not_ready")]);
+    show("hidden");
+    watcher.start();
+    await pass(TOTAL_MS);
+    expect(recheck).not.toHaveBeenCalled();
+    // The list changes while it is hidden.
+    publish(readWorkspaceListing({ workspaces: [ws("a", "not_ready"), ws("b", "not_ready")] }));
+    await pass(TOTAL_MS);
+    expect(recheck).not.toHaveBeenCalled();
+    show("visible");
+    expect(recheck).toHaveBeenCalledTimes(1);
+    await pass(0);
+    // A check ends after the page was hidden.
+    const answer = deferNext();
+    void watcher.check();
+    show("hidden");
+    answer();
+    await pass(TOTAL_MS);
+    expect(recheck).toHaveBeenCalledTimes(2);
+  });
+
+  it("holds the person's own check for as long as a busy server asked, and says so", async () => {
+    const { watcher, recheck, state } = setup([ws("a", "not_ready")]);
+    watcher.start();
+    state.error = new RpcError({ code: "RATE_LIMITED", message: "busy", retryAfterMs: 90_000 });
+    await watcher.check();
+    expect(watcher.view()).toMatchObject({ checking: false, result: "busy" });
+    state.error = null;
+    await pass(89_000);
+    await watcher.check();
+    expect(recheck).toHaveBeenCalledTimes(1);
+    expect(watcher.view()).toMatchObject({ checking: false, result: "busy" });
+    await pass(1_000);
+    await watcher.check();
+    // The held check left the automatic one due at the end of the wait; the person's joins or follows it.
+    expect(watcher.view().result).toBe("same");
+    // Busy without saying for how long.
+    state.error = new RpcError({ code: "RESOURCE_EXHAUSTED", message: "busy" });
+    await watcher.check();
+    expect(watcher.view().result).toBe("busy");
+    state.error = new RpcError({ code: "UNAVAILABLE", message: "down" });
+    await watcher.check();
+    expect(watcher.view().result).toBe("failed");
+  });
+
+  it("counts a workspace in use that was switched off as none open", async () => {
+    const { watcher, state } = setup([ws("a", "suspended"), ws("b", "not_ready")], { id: "a", name: "A" });
+    watcher.start();
+    await watcher.check();
+    expect(watcher.view().result).toBe("same");
+    state.server = [ws("a", "suspended"), ws("b", "active")];
+    // The host opens the other one in its place.
+    state.current = null;
+    await watcher.check();
+    expect(watcher.view()).toMatchObject({ opened: { id: "b" }, result: null });
   });
 });

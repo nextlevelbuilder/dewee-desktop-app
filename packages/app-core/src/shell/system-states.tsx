@@ -1,12 +1,14 @@
 import { formatTime, type Vars } from "@dewee/core";
 import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { DESKTOP_RELEASES_URL } from "../features/start/build-info";
 import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useLocale, useRuntime, useT } from "../runtime";
 import { useSignOutAction } from "./account-menu";
 import { LOAD_TIMEOUT_MS, rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
+import { isolatedName } from "./isolated-name";
+import { useHeadingFocusAfter } from "./main-heading-focus";
 import { shellMessages } from "./messages";
 import { usePwaHost } from "./pwa";
 import { type SessionWorkspace, type SwitchFailure, switchWorkspace, useClearWorkspaceData, useSession } from "./session";
@@ -318,9 +320,9 @@ function WorkspaceReadyBanner() {
   const clearScopedData = useClearWorkspaceData();
   if (!offer) return null;
   return (
-    <div className="sysbanner">
+    <FocusReturningBanner>
       <span className="grow" style={{ overflowWrap: "anywhere" }}>
-        {t("workspaceReady", { name: offer.name || t("workspaceUnnamed") })}
+        {t("workspaceReady", { name: isolatedName(offer.name || t("workspaceUnnamed")) })}
       </span>
       <Button small onClick={() => void switchWorkspace(offer, clearScopedData)}>
         {t("openWorkspace")}
@@ -328,6 +330,17 @@ function WorkspaceReadyBanner() {
       <Button small onClick={() => dismiss(offer)}>
         {t("close")}
       </Button>
+    </FocusReturningBanner>
+  );
+}
+
+/** A banner whose own buttons make it go: the focus then moves to the page's heading. */
+function FocusReturningBanner({ children }: { children: ReactNode }) {
+  const banner = useRef<HTMLDivElement>(null);
+  useHeadingFocusAfter(banner);
+  return (
+    <div className="sysbanner" ref={banner}>
+      {children}
     </div>
   );
 }
@@ -391,8 +404,8 @@ function useAnnouncement(t: T): string {
     if (signOutFailed) parts.push(signOutFailed === "timeout" ? t("signOutTimeout") : t("signOutFailed"));
     if (late) parts.push(t("switchLate", { name: late.name }));
     else if (failed) parts.push(switchFailedText(t, failed, current));
-    if (opened) parts.push(t("workspaceOpened", { name: opened.name || t("workspaceUnnamed") }));
-    if (offer) parts.push(t("workspaceReady", { name: offer.name || t("workspaceUnnamed") }));
+    if (opened) parts.push(t("workspaceOpened", { name: isolatedName(opened.name || t("workspaceUnnamed")) }));
+    if (offer) parts.push(t("workspaceReady", { name: isolatedName(offer.name || t("workspaceUnnamed")) }));
     setText(parts.join(" "));
   }, [until, auto, areas, failed, late, signOutFailed, opened, offer?.id, locale]);
   return text;

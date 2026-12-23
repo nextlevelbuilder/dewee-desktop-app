@@ -1,9 +1,11 @@
-import { consoleNewWorkspaceUrl, consoleWorkspaceUrl, type WaitingWorkspace } from "@dewee/core";
+import { consoleNewWorkspaceUrl, consoleWorkspaceUrl, type WaitingWorkspace, type WorkspaceListing } from "@dewee/core";
 import { Button, Chip, StateNotice } from "@dewee/ui";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useRef } from "react";
 import { useNamedConsoleOrigin } from "../features/start/sign-in-adapter";
 import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useRuntime, useT } from "../runtime";
+import { isolatedName } from "./isolated-name";
+import { useHeadingFocusAfter } from "./main-heading-focus";
 import { shellMessages } from "./messages";
 
 type ShellKey = keyof (typeof shellMessages)["en"];
@@ -34,6 +36,8 @@ function ConsoleLink({ href, label, primary, children }: { href: string; label?:
   );
 }
 
+const CHECK_END = { same: "checkSame", failed: "checkFailed", busy: "checkBusy" } as const satisfies Record<string, ShellKey>;
+
 function wordsFor(waiting: readonly WaitingWorkspace[]): readonly [ShellKey, ShellKey] {
   const unfinished = waiting.filter((w) => w.status === "not_ready").length;
   const many = waiting.length > 1;
@@ -54,9 +58,7 @@ function wordsFor(waiting: readonly WaitingWorkspace[]): readonly [ShellKey, She
 export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; body: string } }) {
   const t = useT(shellMessages);
   const { capabilities } = useRuntime();
-  const { listing, checking, result, over, check } = useWorkspaceWatch();
-  const origin = useNamedConsoleOrigin();
-  const titleId = useId();
+  const { listing } = useWorkspaceWatch();
   if (!listing || listing.open.length > 0 || (!listing.empty && listing.waiting.length === 0)) {
     const { refresh } = capabilities;
     return (
@@ -73,13 +75,22 @@ export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; bod
       />
     );
   }
-  const { waiting, empty } = listing;
+  return <ListedNotice listing={listing} />;
+}
+
+function ListedNotice({ listing: { waiting, empty } }: { listing: WorkspaceListing }) {
+  const t = useT(shellMessages);
+  const { checking, result, over, check } = useWorkspaceWatch();
+  const origin = useNamedConsoleOrigin();
+  const titleId = useId();
+  const card = useRef<HTMLElement>(null);
+  useHeadingFocusAfter(card);
   const [title, body] = empty ? (["capNoWorkspaceTitle", "noneBody"] as const) : wordsFor(waiting);
   const mixed = title === "capNoWorkspaceTitle" && !empty;
   const create = empty ? consoleNewWorkspaceUrl(origin) : null;
   const automatic = waiting.some((w) => w.status === "not_ready");
   return (
-    <section className="card pad col" aria-labelledby={titleId} style={{ maxWidth: 560 }}>
+    <section ref={card} className="card pad col" aria-labelledby={titleId} style={{ maxWidth: 560 }}>
       <div className="row" id={titleId}>
         <Chip>{t(title)}</Chip>
       </div>
@@ -97,7 +108,7 @@ export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; bod
                   {mixed && <span className="small sub">{` · ${t(w.status === "not_ready" ? "setupStatus" : "inactiveStatus")}`}</span>}
                 </span>
                 {href && (
-                  <ConsoleLink href={href} label={t("openInConsoleNamed", { name })}>
+                  <ConsoleLink href={href} label={t("openInConsoleNamed", { name: isolatedName(name) })}>
                     {t("openInConsole")}
                   </ConsoleLink>
                 )}
@@ -119,7 +130,7 @@ export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; bod
           {t(empty ? "retry" : "checkAgain")}
         </Button>
         <span role="status" className="sub small">
-          {result && t(result === "failed" ? "checkFailed" : "checkSame")}
+          {result && t(CHECK_END[result])}
         </span>
       </div>
     </section>

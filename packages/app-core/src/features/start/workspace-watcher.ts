@@ -1,4 +1,4 @@
-import { RpcError, type WorkspaceListing } from "@dewee/core";
+import { classifyError, RpcError, type WorkspaceListing } from "@dewee/core";
 import type { SessionWorkspace } from "../../shell/session";
 import type { WorkspaceListSource } from "./sign-in-adapter";
 
@@ -20,8 +20,11 @@ export interface WatchView {
   listing: WorkspaceListing | null;
   /** A check the person asked for is running. */
   checking: boolean;
-  /** How the person's last check ended when it opened nothing: still none to open, or unreadable. */
-  result: "same" | "failed" | null;
+  /**
+   * How the person's last check ended when it opened nothing: still none to open, unreadable, or a
+   * server too busy to be asked now.
+   */
+  result: "same" | "failed" | "busy" | null;
   /** Every automatic check was used up; only the person checks from here. */
   over: boolean;
   /** Workspaces that became ready while another one was in use, until opened or dismissed. */
@@ -35,7 +38,10 @@ export interface WorkspaceWatcher {
   subscribe(listener: () => void): () => void;
   /** Begins checking; the returned function stops everything. It may be started again. */
   start(): () => void;
-  /** The person's own check: runs at once and begins the automatic ones again. */
+  /**
+   * The person's own check: runs at once, unless a busy server asked to be left alone for longer,
+   * and begins the automatic ones again.
+   */
   check(): Promise<void>;
   /** Stops offering a workspace that became ready. */
   dismiss(id: string): void;
@@ -45,6 +51,9 @@ export interface WatcherEnvironment {
   win: Pick<Window, "addEventListener" | "removeEventListener">;
   doc: Pick<Document, "addEventListener" | "removeEventListener" | "visibilityState">;
 }
+
+/** How a read of the list ended. */
+type ReadEnd = "read" | "failed" | "busy";
 
 const unfinished = (listing: WorkspaceListing) => listing.waiting.filter((w) => w.status === "not_ready").map((w) => w.id);
 
@@ -68,7 +77,7 @@ export function createWorkspaceWatcher(
   let running: AbortController | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let openedTimer: ReturnType<typeof setTimeout> | undefined;
-  let reading: Promise<boolean> | null = null;
+  let reading: Promise<ReadEnd> | null = null;
   let attempt = 0;
   let checkedAt = 0;
   /** The least the server asked to wait before another read. */
@@ -77,6 +86,12 @@ export function createWorkspaceWatcher(
   const update = (next: Partial<WatchView>) => {
     view = { ...view, ...next };
     for (const listener of [...listeners]) listener();
+  };
+
+  /** The workspace open now, unless the list says it cannot be used: then none is. */
+  const usable = (): SessionWorkspace | null => {
+    const now = current();
+    return now && source.get()?.waiting.some((w) => w.id === now.id) ? null : now;
   };
 
   /** Sets the timer for the next automatic check, or none. */
@@ -98,36 +113,36 @@ export function createWorkspaceWatcher(
     );
   };
 
-  /** Reads the list once, joining a read in flight. Resolves whether it could be read. */
-  const read = (): Promise<boolean> => {
+  /** Reads the list once, joining a read in flight. Resolves how that ended. */
+  const read = (): Promise<ReadEnd> => {
     if (reading) return reading;
     const run = running;
-    if (!run) return Promise.resolve(false);
+    if (!run) return Promise.resolve("failed");
     clearTimeout(timer);
     checkedAt = Date.now();
-    const none = current() === null;
+    const none = usable() === null;
     const wait = new AbortController();
     const stop = () => wait.abort();
     const limit = setTimeout(stop, CHECK_TIMEOUT_MS);
     run.signal.addEventListener("abort", stop, { once: true });
-    const ask = async (): Promise<boolean> => {
-      let ok = true;
+    const ask = async (): Promise<ReadEnd> => {
+      let end: ReadEnd = "read";
       try {
         await source.recheck(wait.signal);
       } catch (error) {
-        ok = false;
         const after = error instanceof RpcError ? error.retryAfterMs : undefined;
+        end = after !== undefined || classifyError(error, { operation: "read" }).kind === "rate-limited" ? "busy" : "failed";
         if (after !== undefined) holdUntil = Date.now() + after;
       }
       clearTimeout(limit);
       run.signal.removeEventListener("abort", stop);
       // Stopped meanwhile: another start may already have a read of its own.
-      if (running !== run) return ok;
+      if (running !== run) return end;
       reading = null;
-      const now = current();
+      const now = usable();
       if (none && now) announceOpened(now);
       plan();
-      return ok;
+      return end;
     };
     reading = ask();
     return reading;
@@ -187,6 +202,8 @@ export function createWorkspaceWatcher(
         stopList();
         env.doc.removeEventListener("visibilitychange", onReturn);
         env.win.removeEventListener("focus", onReturn);
+        // Nobody waits for the person's check any more: the next start can begin one.
+        if (view.checking) update({ checking: false });
       };
     },
     async check() {
@@ -194,9 +211,9 @@ export function createWorkspaceWatcher(
       if (!run || view.checking) return;
       update({ checking: true, result: null });
       attempt = 0;
-      const ok = await read();
+      const end = !reading && Date.now() < holdUntil ? "busy" : await read();
       if (running !== run) return;
-      update({ checking: false, result: current() ? null : ok ? "same" : "failed" });
+      update({ checking: false, result: usable() ? null : end === "read" ? "same" : end });
       plan();
     },
     dismiss(id) {
