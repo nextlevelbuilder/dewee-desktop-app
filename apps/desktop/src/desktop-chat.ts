@@ -69,7 +69,6 @@ import {
   readDecidedApprovals,
   readHistory,
   readUsageSummary,
-  readWorkspaceListing,
   relayFrame,
   relayPosition,
   runTimelineOf,
@@ -82,7 +81,6 @@ import {
   translate,
   uploadOfParams,
   usageSummaryQuery,
-  type WorkspaceListing,
   workspaceSearchOf,
   workTaskIdOf,
   workTeamIdOf,
@@ -239,8 +237,6 @@ export interface DesktopChat {
   request<T>(method: ClientMethod, params: unknown, options: RequestOptions): Promise<T>;
   /** The workspace requests go to, as `request` resolves it; rejects when none is open. */
   workspace(signal?: AbortSignal): Promise<string>;
-  /** Whether `workspace` already found one for this session, so requests may be using it. */
-  hasListedWorkspace(): boolean;
   /** Follow the `agent` channel. */
   onAgent(listener: (payload: unknown) => void): () => void;
   /** The session changed: every running turn stops delivering, and says nothing more. */
@@ -251,39 +247,33 @@ export interface DesktopChat {
 /**
  * `session` is the session the WebView last saw; `refresh` asks the host for it again,
  * applying any change (and so cutting running turns) before it resolves. `locale` is the
- * app's language, for the messages this module writes itself. `onList` receives each workspace
- * list read for the session that is still current.
+ * app's language, for the messages this module writes itself. `workspaces.usable` is the workspace
+ * the app shows as open, or null; `workspaces.refresh` reads the list and has the host open one.
  */
 export function createDesktopChat(
   relay: ClientRelay,
   session: () => SignInSession,
   refresh: () => Promise<void>,
-  locale: () => Locale = () => "en",
-  onList: (listing: WorkspaceListing) => void = () => {},
+  locale: () => Locale,
+  workspaces: { usable(): string | null; refresh(signal?: AbortSignal): Promise<void> },
 ): DesktopChat {
   const agentEvents = new Emitter<unknown>();
   const turns = new Set<{ cut: boolean }>();
-  /** A workspace read for a session whose account has none, kept for that session. */
-  let listed: { session: SignInSession; id: string } | null = null;
 
   /**
-   * The workspace requests go to: the account's, else the first one the relay lists that can be
-   * opened now, as the host picks at sign-in and the web app does.
-   * A side effect passes no signal.
+   * The workspace requests go to: always the one the app shows. With none, the list is read and the
+   * host opens the first open one, as it does at sign-in. A side effect passes no signal.
    */
   const workspace = async (signal?: AbortSignal): Promise<string> => {
-    const current = session();
-    if (current.status !== "signed-in") throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue." });
-    const own = current.account.workspace?.id;
-    if (own) return own;
-    if (listed?.session === current) return listed.id;
-    const listing = readWorkspaceListing(await relay.workspaces({ signal }));
-    const id = listing.open[0]?.id;
-    if (session() === current) {
-      if (id) listed = { session: current, id };
-      onList(listing);
-    }
-    if (!id) throw noWorkspace();
+    const before = session();
+    if (before.status !== "signed-in") throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    const open = workspaces.usable();
+    if (open !== null) return open;
+    await workspaces.refresh(signal);
+    const now = session();
+    if (now.status !== "signed-in" || now.account.id !== before.account.id) throw accountChanged(locale());
+    const id = workspaces.usable();
+    if (id === null) throw noWorkspace();
     return id;
   };
 
@@ -307,13 +297,14 @@ export function createDesktopChat(
   };
 
   /**
-   * The workspace for a side effect, as long as the session is still the one the request
-   * was made in: a session change while the list was read means nothing is sent.
+   * The workspace for a side effect, as long as it is still meant for it: nothing is sent when the
+   * account changed while the list was read, nor to another workspace than the one it was made in.
    */
   const sideEffectWorkspace = async (): Promise<string> => {
     const before = session();
     const id = await workspace();
-    if (session() !== before) throw accountChanged(locale());
+    const own = before.status === "signed-in" ? before.account.workspace?.id : undefined;
+    if (own !== undefined && own !== id) throw noWorkspace();
     return id;
   };
 
@@ -400,7 +391,6 @@ export function createDesktopChat(
   function cut() {
     for (const turn of turns) turn.cut = true;
     turns.clear();
-    listed = null;
   }
 
   return {
@@ -631,7 +621,6 @@ export function createDesktopChat(
       }
     },
     workspace,
-    hasListedWorkspace: () => listed?.session === session(),
     onAgent: (listener) => agentEvents.on(listener),
     cut,
     dispose() {

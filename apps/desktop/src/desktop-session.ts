@@ -25,6 +25,7 @@ import {
   RpcError,
   readWorkspaceListing,
   recheckOnRefusal,
+  relayCodeOf,
   type ServerCapabilities,
   sameWorkspaceListing,
   type Transport,
@@ -313,7 +314,7 @@ export interface DesktopSession {
   /** Built from the server's capability read for the signed-in account and its workspace. */
   capabilities: ServerCapabilities;
   relay: ClientRelay;
-  /** The workspace the signed-in account works in: its own, else the first open one listed. */
+  /** The workspace the signed-in account works in, opening the first open one when it has none. */
   workspace(signal?: AbortSignal): Promise<string>;
 }
 
@@ -349,6 +350,15 @@ const messages = defineMessages({
     accountChanged: "Bạn đã chuyển tài khoản trong lúc việc này đang chạy, nên Dewee đã dừng lại. Hãy kiểm tra kết quả trước khi thử lại.",
   },
 });
+
+/** A workspace id the host accepts: one path segment. */
+const HOST_WORKSPACE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The host's answers when its own list or session no longer lets that workspace open. */
+const OPEN_REFUSED: ReadonlySet<string> = new Set(["workspace_not_open", "workspace_in_use"]);
+
+/** Whether both are sessions of one signed-in account. */
+const sameAccount = (a: SignInSession, b: SignInSession): boolean =>
+  a.status === "signed-in" && b.status === "signed-in" && a.account.id === b.account.id;
 
 const abortError = () => new DOMException("Aborted", "AbortError");
 
@@ -456,40 +466,41 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   const setListing = (next: WorkspaceListing | null) => {
     if (sameWorkspaceListing(next, listing)) return;
     listing = next;
+    // The workspace in use may have become unusable, or usable again.
+    capabilities?.sync();
     for (const listener of [...listingListeners]) listener();
   };
 
+  /** A list with a workspace the host is opening from it: shown together with that workspace. */
+  let opening: WorkspaceListing | null = null;
+
   /**
-   * The workspace a recheck opened for an account the host signed in without one. The host picks a
-   * workspace only at sign-in, so it keeps reporting none; this fills that gap for as long as the
-   * same account stays signed in, and never replaces a workspace the host names.
+   * The workspace requests may go to: the one the host names, which is also the one the app shows,
+   * unless the list says it cannot be used now.
    */
-  let opened: { accountId: string; workspace: { id: string; name: string } } | null = null;
-  const withOpened = (session: SignInSession): SignInSession =>
-    session.status === "signed-in" && !session.account.workspace && opened?.accountId === session.account.id
-      ? { status: "signed-in", account: { ...session.account, workspace: opened.workspace } }
-      : session;
+  const usableWorkspace = (): string | null => {
+    const session = current.session;
+    const id = session.status === "signed-in" ? session.account.workspace?.id : undefined;
+    return id === undefined || listing?.waiting.some((w) => w.id === id) ? null : id;
+  };
 
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
     if (!isSnapshot(next) || next.generation <= current.generation) return;
     if (typeof next.secureStore === "string" && STORES.has(next.secureStore)) secureStore = next.secureStore as SecureStoreKind;
     if (typeof next.secureStoreEntry === "string" && STORE_ENTRY.test(next.secureStoreEntry)) secureStoreEntry = next.secureStoreEntry;
-    const reported = sessionOf(next.session);
-    if (reported.status !== "signed-in" || reported.account.id !== opened?.accountId) opened = null;
-    show(next.generation, withOpened(reported));
-  };
-  /** Make `session` the current one and tell everything that follows it. */
-  const show = (generation: number, session: SignInSession) => {
+    const session = sessionOf(next.session);
     const changed = JSON.stringify(session) !== JSON.stringify(current.session);
     // Same content keeps the same object: it is a useSyncExternalStore snapshot.
     const before = current.session;
-    current = { generation, session: changed ? session : before };
+    current = { generation: next.generation, session: changed ? session : before };
     if (!changed) return;
-    // The list belongs to one account: another one, or none, never sees it.
-    if (session.status !== "signed-in" || before.status !== "signed-in" || session.account.id !== before.account.id) setListing(null);
     // A running turn belongs to the session it was sent in: it delivers nothing more.
     chat?.cut();
+    // The list belongs to one account: another one, or none, never sees it.
+    if (!sameAccount(session, before)) opening = null;
+    if (opening || !sameAccount(session, before)) setListing(opening);
+    opening = null;
     // Nor is the previous account's or workspace's capability map shown any longer.
     capabilities?.sync();
     // The transport reports the new state before anyone hears of the change.
@@ -725,14 +736,77 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     sources: (request, options) =>
       SOURCES_READS.has(request.op) ? read("client_sources_read", { request }, options?.signal) : relay("client_sources_step", { request }),
   };
-  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale, setListing);
+
+  /**
+   * One read of the workspace list for the session that asked. When the account has no workspace,
+   * or one the list says cannot be used, the host opens the first open one (`auth_open_workspace`)
+   * and keeps it with the account, so it is the same one at the next start. The host decides from
+   * its own read and announces the session; nothing is assumed here.
+   */
+  const readList = async (signal: AbortSignal): Promise<void> => {
+    const before = current.session;
+    if (before.status !== "signed-in") return;
+    const next = readWorkspaceListing(await clientRelay.workspaces({ signal }));
+    if (current.session !== before) return;
+    const own = before.account.workspace?.id;
+    const first =
+      own === undefined || next.waiting.some((w) => w.id === own) ? next.open.find((w) => HOST_WORKSPACE_ID.test(w.id)) : undefined;
+    if (!first) return setListing(next);
+    opening = next;
+    try {
+      await relay<void>("auth_open_workspace", { workspaceId: first.id });
+      await sync();
+    } catch (error) {
+      if (!OPEN_REFUSED.has(relayCodeOf(error) ?? "")) throw error;
+      // The host's list or session is newer than this page's: learn its session.
+      await sync();
+    } finally {
+      // Not opened after all, and still this account's list.
+      if (opening === next) {
+        opening = null;
+        setListing(next);
+      }
+    }
+  };
+
+  /** The list read out for a session, shared by everyone who asks meanwhile. */
+  let reading: { session: SignInSession; waiting: number; stop: AbortController; done: Promise<void> } | null = null;
+  /** Reads the list, joining a read in flight. The read is given up once every caller stopped waiting. */
+  const refreshList = async (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) throw abortError();
+    if (reading?.session !== current.session) {
+      const stop = new AbortController();
+      const started = { session: current.session, waiting: 0, stop, done: readList(stop.signal) };
+      const ended = () => {
+        if (reading === started) reading = null;
+      };
+      started.done.then(ended, ended);
+      reading = started;
+    }
+    const joined = reading;
+    joined.waiting += 1;
+    try {
+      await (signal ? untilAborted(joined.done, signal) : joined.done);
+    } finally {
+      joined.waiting -= 1;
+      if (joined.waiting === 0 && signal?.aborted) {
+        if (reading === joined) reading = null;
+        joined.stop.abort();
+      }
+    }
+  };
+
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale, {
+    usable: usableWorkspace,
+    refresh: refreshList,
+  });
   chat = conversation;
   const map = createServerCapabilities({
     scope() {
       const session = current.session;
-      return session.status === "signed-in" ? JSON.stringify([session.account.id, session.account.workspace?.id ?? null]) : null;
+      return session.status === "signed-in" ? JSON.stringify([session.account.id, usableWorkspace()]) : null;
     },
-    // The workspace the chat requests go to: the account's, else the first open one listed.
+    // The workspace the chat requests go to, which the app shows as open.
     read: async (signal) => clientRelay.capabilities(await conversation.workspace(signal), { signal }),
   });
   capabilities = map;
@@ -743,16 +817,11 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       return () => listingListeners.delete(listener);
     },
     async recheck(signal) {
-      const before = current.session;
-      if (before.status !== "signed-in") return;
-      const next = readWorkspaceListing(await clientRelay.workspaces({ signal }));
-      if (current.session !== before) return;
-      setListing(next);
-      const first = next.open[0];
-      // Requests may already be using the first open workspace: opening it again would restart the screens.
-      if (!first || before.account.workspace || conversation.hasListedWorkspace()) return;
-      opened = { accountId: before.account.id, workspace: first };
-      show(current.generation, withOpened(before));
+      if (current.session.status !== "signed-in") return;
+      const done = refreshList(signal);
+      // A map that failed for another reason follows this same read, so it cannot disagree with it.
+      if (usableWorkspace() === null && map.reason("chat") !== "no-workspace") map.refresh();
+      await done;
     },
   };
   map.sync();

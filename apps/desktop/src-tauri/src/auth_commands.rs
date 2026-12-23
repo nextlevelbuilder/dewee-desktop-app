@@ -336,6 +336,16 @@ pub async fn auth_sign_out(
     Ok(session.auth()?.sign_out(&account_id).await?)
 }
 
+/// Opens a workspace for the signed-in account when the server lists it as open and the account
+/// has none, or one that is no longer open. The session that names it is announced as usual.
+#[tauri::command]
+pub async fn auth_open_workspace(
+    session: State<'_, Session>,
+    workspace_id: String,
+) -> Result<(), ClientError> {
+    session.relay()?.open_workspace(&workspace_id).await
+}
+
 // Reads take an optional `request_id`; `client_cancel` with that id stops the read and
 // closes its request. Side effects (`client_abort`, `client_stream`) take none.
 

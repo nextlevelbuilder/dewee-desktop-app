@@ -115,18 +115,25 @@ pub struct WorkspaceRef {
 impl AccountRecord {
     /// A record for a person on a server; its id is short and stable for that pair.
     pub fn new(issuer: &str, user_id: &str, name: &str, workspace: Option<WorkspaceRef>) -> Self {
-        Self {
+        let mut record = Self {
             id: account_id(issuer, user_id),
             issuer: issuer.to_string(),
             user_id: clip(user_id),
             name: clip(name),
-            workspace: workspace.map(|w| WorkspaceRef {
-                id: clip(&w.id),
-                name: clip(&w.name),
-            }),
+            workspace: None,
             sign_in: String::new(),
             console_origin: None,
-        }
+        };
+        record.set_workspace(workspace);
+        record
+    }
+
+    /// Keep the workspace the account opens, its texts cut to the record's limits.
+    pub fn set_workspace(&mut self, workspace: Option<WorkspaceRef>) {
+        self.workspace = workspace.map(|w| WorkspaceRef {
+            id: clip(&w.id),
+            name: clip(&w.name),
+        });
     }
 
     /// Keep the console origin the server named, unless it is too long for the record's entry.

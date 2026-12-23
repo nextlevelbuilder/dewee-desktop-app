@@ -387,6 +387,7 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`, `workspaceControls`: also ask for the `workspace_controls` scope, which the host does only when its own server check knows workspace search); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts. `auth_sign_out` resolves with `local-copy-pending`, `local-copy-kept` or null (see [Session changes](#session-changes)) |
+| `auth_open_workspace` | Make one workspace (`workspaceId`) the account's own. The host reads the server's list again with its own session and stores the workspace with the account only when that list names it `active` or `ready`, the session is still the one the command started in, and the account has no workspace or one that list no longer names as open. The new session is announced as usual. Refusals: `workspace_not_open`, `workspace_in_use`, or the session change |
 | `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
 | `client_usage`, `client_usage_quota`, `client_usage_caps` | The usage group's reads (`GET …/usage`, `…/usage/quota`, `…/usage/caps`); optional `requestId`. `client_usage` takes `request: {workspaceId, from?, to?, groupBy?, agentId?}`: `from`/`to` a UTC date or RFC 3339 time (`^[0-9][0-9T:.+\-Z]{0,39}$`), `groupBy` one of `agent`, `provider`, `model`, `channel`, `agentId` `^[A-Za-z0-9-]{1,64}$`. A value outside these shapes is refused as `INVALID_REQUEST` before a request is sent; a field the request does not name is refused earlier, by the command's argument check (the IPC error, not a client error shape). The other two take only `workspaceId`. Caps are an owner-or-admin read; the server's 403 `forbidden` comes back as `PERMISSION_DENIED`. The sign-in asks for the `usage` scope, which the server grants only while its usage group is on |
@@ -507,17 +508,24 @@ While someone is signed in, the desktop transport serves `agents.list`, `session
 `UNAUTHENTICATED` without reaching the host. Answers are translated to the shapes the web
 transport returns (`@dewee/core` `client-relay`), so the shared screens read both alike.
 
-- Requests go to the account's workspace, the one the host picked at sign-in. When the account
-  has none, the first workspace the relay lists as open now (`active` or `ready`, as on the web)
-  is used for that session; one still being set up is not. With none open, a read fails as
-  `no-workspace` and can be retried. A send or stop whose session changed while that list was
-  read sends nothing and fails as `ACCOUNT_CHANGED`.
+- Requests go only to the account's workspace, which is the one the app shows: the host picks it
+  at sign-in and names it in the session. When the account has none (none was open at sign-in, or
+  a stored account from before one opened), the app reads the list and has the host open the
+  first one listed as open now (`active` or `ready`, as on the web) with `auth_open_workspace`; one
+  still being set up is not. With none open, a read fails as `no-workspace` and can be retried. A
+  send or stop whose account changed while that list was read sends nothing and fails as
+  `ACCOUNT_CHANGED`.
+- The host stores the opened workspace with the account, so the next start opens the same one. It
+  is the only place that does: the app keeps none of its own. When the secure store refuses the
+  write, the workspace stays for this run and the next start opens one the same way.
+- When the list says the account's workspace is suspended or not set up, the app asks nothing for
+  it and shows the no-workspace notice; another one that is open, or becomes so, is opened in its
+  place. A send made in the earlier workspace never goes to the new one. A workspace the list
+  leaves out, or lists with a status this app does not know, stays in use, and the server decides.
 - The host passes the list on unchanged, so the app can name a workspace that cannot be opened
-  (the no-workspace notice in [Architecture](ARCHITECTURE.md)). When a recheck finds one that
-  opened while none was in use, the app puts it on the signed-in account itself and keeps it while
-  that account stays signed in: the host picks a workspace only at sign-in and keeps reporting
-  none. A workspace the host names always wins. The desktop app has no workspace switcher, so one
-  that becomes ready next to another in use is not offered.
+  (the no-workspace notice in [Architecture](ARCHITECTURE.md)). One read of the list serves
+  everyone who asks meanwhile, so the notice and the capability map cannot disagree. The desktop
+  app has no workspace switcher, so one that becomes ready next to another in use is not offered.
 - A `chat.send` without `sessionKey` starts a new conversation: the stream request omits
   `session_key`, the server makes the conversation and names it in `chat.started`, and the send
   resolves with that `sessionKey`. The web transport does the same.
