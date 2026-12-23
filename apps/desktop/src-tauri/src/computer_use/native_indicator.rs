@@ -265,7 +265,7 @@ mod imp {
     /// its own windows; the supervisor knows such a session from the broker.
     enum Over {
         Nothing,
-        /// A window it may be raised above.
+        /// A window it may be raised above, or it is on another workspace.
         Window,
         /// A dialog, which it leaves on top.
         Dialog,
@@ -273,21 +273,36 @@ mod imp {
     }
 
     fn over(own: &gdk::Window) -> Over {
-        let display = own.display();
-        if !display.backend().is_x11() {
+        if !own.display().backend().is_x11() {
             return Over::Unknown;
         }
+        // Another program can close a window while it is read here. GDK ends the whole app
+        // on an X error nobody expects.
+        gdk::error_trap_push();
+        let found = first_over(own);
+        gdk::error_trap_pop_ignored();
+        found
+    }
+
+    fn first_over(own: &gdk::Window) -> Over {
         let stack = own.screen().window_stack();
         let Some(at) = stack.iter().position(|w| w == own) else {
             return Over::Unknown;
         };
         let here = own.frame_extents();
+        // Read afresh for each window. What GDK itself says of another program's window
+        // (`is_visible`, `state`) is from when it first saw it, often before it was mapped.
+        let root = own.screen().root_window();
+        let current = root.and_then(|root| number(&root, "_NET_CURRENT_DESKTOP"));
+        if on_another_workspace(own, current) {
+            return Over::Window;
+        }
         let mut found = Over::Nothing;
         for w in &stack[at + 1..] {
             let hint = w.type_hint();
             if hint == gdk::WindowTypeHint::Dock
-                || !w.is_visible()
                 || minimised(w)
+                || on_another_workspace(w, current)
                 || here.intersect(&w.frame_extents()).is_none()
             {
                 continue;
@@ -300,25 +315,41 @@ mod imp {
         found
     }
 
-    /// Whether the window manager lists `w` as minimised: some keep such a window mapped.
+    /// Whether the window manager lists `w` as minimised.
     fn minimised(w: &gdk::Window) -> bool {
-        let hidden = gdk::Atom::intern("_NET_WM_STATE_HIDDEN");
-        let state = gdk::property_get(
-            w,
-            &gdk::Atom::intern("_NET_WM_STATE"),
-            &gdk::Atom::intern("ATOM"),
-            0,
-            1024,
-            0,
-        );
         // GDK gives a list of atoms as its own atoms, each as wide as a pointer.
-        state.is_some_and(|(_, _, bytes)| {
-            bytes.chunks_exact(size_of::<usize>()).any(|c| {
+        let hidden = atom_value(gdk::Atom::intern("_NET_WM_STATE_HIDDEN"));
+        values(w, "_NET_WM_STATE", "ATOM").contains(&hidden)
+    }
+
+    /// Whether `w` is on a workspace that is not the `current` one. If the window manager
+    /// does not say, it counts as being here.
+    fn on_another_workspace(w: &gdk::Window, current: Option<usize>) -> bool {
+        const EVERY: usize = 0xFFFF_FFFF;
+        match (number(w, "_NET_WM_DESKTOP"), current) {
+            (Some(on), Some(current)) => on & EVERY != EVERY && on != current,
+            _ => false,
+        }
+    }
+
+    fn number(w: &gdk::Window, property: &str) -> Option<usize> {
+        values(w, property, "CARDINAL").first().copied()
+    }
+
+    /// The values of a 32-bit property, which X gives as longs.
+    fn values(w: &gdk::Window, property: &str, kind: &str) -> Vec<usize> {
+        let (property, kind) = (gdk::Atom::intern(property), gdk::Atom::intern(kind));
+        let Some((_, _, bytes)) = gdk::property_get(w, &property, &kind, 0, 1024, 0) else {
+            return Vec::new();
+        };
+        bytes
+            .chunks_exact(size_of::<usize>())
+            .map(|c| {
                 let mut value = [0; size_of::<usize>()];
                 value.copy_from_slice(c);
-                usize::from_ne_bytes(value) == atom_value(hidden)
+                usize::from_ne_bytes(value)
             })
-        })
+            .collect()
     }
 
     fn atom_value(atom: gdk::Atom) -> usize {
@@ -339,6 +370,8 @@ mod imp {
                         shown.window.hide();
                         shown.window.deiconify();
                         shown.window.show();
+                        // The window manager forgets this when a window is unmapped.
+                        shown.window.stick();
                     }
                     Seen::No
                 } else if !shown.drawn.get() {
@@ -351,6 +384,7 @@ mod imp {
                         Over::Window => {
                             if fix {
                                 shown.window.set_keep_above(true);
+                                shown.window.stick();
                                 own.raise();
                             }
                             Seen::No
@@ -361,6 +395,7 @@ mod imp {
             _ => {
                 if fix {
                     shown.window.show();
+                    shown.window.stick();
                 }
                 Seen::No
             }
@@ -427,8 +462,16 @@ mod imp {
             window.set_keep_above(true);
             window.set_default_size(4000, 3000);
             window.present();
+            // Comes back to the front now and then, which leaves the indicator its turns.
             let end = Instant::now() + Duration::from_secs(4);
-            until("its time is over", || Instant::now() > end);
+            let mut raised = Instant::now();
+            until("its time is over", || {
+                if raised.elapsed() > Duration::from_millis(600) {
+                    raised = Instant::now();
+                    window.window().unwrap().raise();
+                }
+                Instant::now() > end
+            });
         }
 
         /// One test, as GTK belongs to one thread:
@@ -479,6 +522,14 @@ mod imp {
                 assert!(work.is_active() && !shown.window.is_active(), "{what}");
             };
 
+            let on_every_workspace = || {
+                until("on every workspace", || {
+                    let on = number(&shown.window.window().unwrap(), "_NET_WM_DESKTOP");
+                    on.is_some_and(|on| on & 0xFFFF_FFFF == 0xFFFF_FFFF)
+                });
+            };
+            on_every_workspace();
+
             shown.window.iconify();
             until("minimised", || {
                 let state = shown.window.window().unwrap().state();
@@ -486,12 +537,24 @@ mod imp {
             });
             looks("back after it was minimised", Seen::Yes);
             keeps_focus("after it was minimised");
+            on_every_workspace();
 
             shown.window.close();
             looks("still there after a close", Seen::Yes);
             shown.window.hide();
             looks("back after it was hidden", Seen::Yes);
             keeps_focus("after it was hidden");
+            on_every_workspace();
+
+            // Windows left on another workspace cover nothing; the indicator is on every one.
+            let own = shown.window.window().unwrap();
+            let root = own.screen().root_window().unwrap();
+            let here = number(&root, "_NET_CURRENT_DESKTOP").unwrap();
+            let work_window = work.window().unwrap();
+            assert!(!on_another_workspace(&work_window, Some(here)));
+            assert!(on_another_workspace(&work_window, Some(here + 1)));
+            assert!(!on_another_workspace(&work_window, None));
+            assert!(!on_another_workspace(&own, Some(here + 1)));
 
             // Another app's window, kept above and over the whole display: the indicator goes
             // over it. A window of this app would not do, as a window manager keeps a utility
@@ -513,7 +576,12 @@ mod imp {
             });
             looks("seen above the other app", Seen::Yes);
             assert!(!shown.window.is_active());
+            // Its window goes away while it is being read, which must not end this process.
             app.kill().unwrap();
+            let end = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < end {
+                over(&shown.window.window().unwrap());
+            }
             app.wait().unwrap();
             work.present();
             until("the person's window has the focus again", || {
