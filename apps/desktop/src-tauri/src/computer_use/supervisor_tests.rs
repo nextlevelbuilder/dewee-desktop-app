@@ -1407,7 +1407,8 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
     broker
         .send(
             json!({"type": "state", "relay": "attached", "stopped": false, "paused": true,
-            "active_grant": {"grant_id": "g-1", "agent_id": "agent-1",
+            "active_grant": {"grant_id": "g-1", "agent_id": "agent-1", "agent_name": "Bot\u{202E}\n",
+                "live_grants": 2, "live_agents": 2,
                 "mode": {"access": "control", "presence": "foreground"},
                 "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9}}),
         )
@@ -1418,6 +1419,9 @@ async fn stop_and_resume_reach_the_broker_and_its_state_is_shown() {
     let shown = serde_json::to_value(&view).unwrap();
     assert_eq!(shown["activeGrant"]["agentId"], "agent-1");
     assert_eq!(shown["activeGrant"]["expiresAtMs"], 9);
+    assert_eq!(shown["activeGrant"]["agentName"], "Bot");
+    assert_eq!(shown["activeGrant"]["liveGrants"], 2);
+    assert_eq!(shown["activeGrant"]["liveAgents"], 2);
     broker
         .send(
             json!({"type": "activity", "command_id": "c-1", "action": "pointer.click", "at_ms": 5}),

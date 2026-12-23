@@ -1,11 +1,11 @@
-import { type Catalog, formatTime, type Vars } from "@dewee/core";
+import { type Catalog, formatTime, type Locale, type Vars } from "@dewee/core";
 import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { ToggleRow } from "../../screens/settings/appearance-section";
 import { STOP_SHORTCUT } from "../../shell/device-control";
 import { useLaneStopShortcut } from "./controls";
-import { type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
+import { type ComputerUseGrant, type ComputerUseHost, type ComputerUsePlatform, type ComputerUseView, useComputerUseView } from "./host";
 import { computerUseMessages } from "./messages";
 import { PermissionSteps } from "./permission-steps";
 // The bar shares the sharing feature's status bar look, whichever screen loaded first.
@@ -100,6 +100,32 @@ function ComputerUseSectionBody({ host }: { host: ComputerUseHost }) {
   );
 }
 
+/**
+ * What the agent holding the strongest access can do, and until when, then how many
+ * permissions are live when it is not the only one. Only this agent is named, and only with
+ * its own access.
+ */
+function grantLine(grant: ComputerUseGrant, locale: Locale, t: T): string {
+  const control = grant.mode.access === "control";
+  const key = grant.resource.startsWith("folder:")
+    ? control
+      ? "barGrantFolderControl"
+      : "barGrantFolderObserve"
+    : grant.actions.length > 0 && grant.actions.every((a) => a.startsWith("clipboard."))
+      ? "barGrantClipboard"
+      : control
+        ? "barGrantControl"
+        : "barGrantObserve";
+  const line = t(key, {
+    agent: grant.agentName ?? t("barAnAgent"),
+    scope: t(grant.resource.startsWith("app:") ? "barScopeApp" : "barScopeComputer"),
+    time: formatTime(new Date(grant.expiresAtMs), locale),
+  });
+  if (grant.liveGrants < 2) return line;
+  const more = grant.liveAgents > 1 ? "barMoreAgents" : "barMoreGrants";
+  return `${line} ${t(more, { count: grant.liveGrants, agents: grant.liveAgents })}`;
+}
+
 const STATE_KEY = { running: "stateRunning", paused: "statePaused", stopped: "stateStopped" } as const;
 const STATE_TONE = { running: "ok", paused: "warn", stopped: "neutral" } as const;
 
@@ -147,9 +173,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
       : view.notConnected
         ? t(`notConnected.${view.notConnected}`)
         : grant
-          ? t(grant.mode.access === "control" ? "barGrantControl" : "barGrantObserve", {
-              time: formatTime(new Date(grant.expiresAtMs), locale),
-            })
+          ? grantLine(grant, locale, t)
           : view.relay === "connecting"
             ? t("relayConnecting")
             : view.relay === "offline"
@@ -164,7 +188,9 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
             <Chip tone={STATE_TONE[state]}>{t(STATE_KEY[state])}</Chip>
             <span className="small">{t("barLabel")}</span>
           </span>
-          <span className={compact ? "sr" : "s13"}>{detail}</span>
+          <span className={compact ? "sr" : "s13"} style={{ overflowWrap: "anywhere" }}>
+            {detail}
+          </span>
         </span>
         <span id={detailsId} className="small" hidden={compact}>
           <span aria-hidden="true">{t("stopAnywhere", { keys: global.keys })}</span>

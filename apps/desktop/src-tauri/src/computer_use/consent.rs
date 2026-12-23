@@ -4,7 +4,7 @@
 //! broker checks it again before anything runs.
 
 use super::process::Os;
-use super::wire::{ApprovalPreview, ApprovalRequest, ConsentRequest};
+use super::wire::{ActiveGrant, ApprovalPreview, ApprovalRequest, ConsentRequest, Takeover};
 
 /// The app's language for the prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,6 +109,42 @@ fn plain(text: &str, max: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// `grant` as the stop bar shows it: the agent's name made plain and bounded as in the
+/// prompts, and left out when nothing of it can be shown.
+pub fn shown_grant(mut grant: ActiveGrant) -> ActiveGrant {
+    grant.agent_name = grant
+        .agent_name
+        .map(|name| plain(&name, MAX_NAME_CHARS))
+        .filter(|name| !name.is_empty());
+    grant
+}
+
+/// What a request for the screen with the person present means for them. It promises they
+/// can take over with the mouse or keyboard only where the provider notices that; elsewhere
+/// it says so and names the way that works.
+fn foreground_text(takeover: Takeover, global: &str, locale: Locale) -> String {
+    let pauses = match (takeover, locale) {
+        (Takeover::Reliable, Locale::En) => {
+            return "It takes over the screen. You can take it back at any time.".into()
+        }
+        (Takeover::Reliable, Locale::Vi) => {
+            return "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào.".into()
+        }
+        (Takeover::None, Locale::En) => "does not pause",
+        (Takeover::None, Locale::Vi) => "không làm agent tạm dừng",
+        (_, Locale::En) => "may not pause",
+        (_, Locale::Vi) => "có thể không làm agent tạm dừng",
+    };
+    match locale {
+        Locale::En => format!(
+            "It takes over the screen. On this computer, using the mouse or keyboard {pauses} the agent. To take the screen back, press the stop shortcut (default: {global})."
+        ),
+        Locale::Vi => format!(
+            "Chiếm màn hình. Trên máy này, dùng chuột hoặc bàn phím {pauses}. Để lấy lại màn hình, hãy bấm phím dừng (mặc định: {global})."
+        ),
+    }
 }
 
 /// The Unicode general category Cf (format), as of Unicode 15.1: exactly the device
@@ -299,16 +335,14 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             if !actions.is_empty() {
                 lines.push(format!("It wants to: {}.", actions.join(", ")));
             }
-            lines.push(
-                if folder {
-                    "It reaches only this folder and what is in it, nothing else on this computer."
-                } else if foreground {
-                    "It takes over the screen. You can take it back at any time."
-                } else {
-                    "It works in the background. You can keep working."
-                }
-                .to_string(),
-            );
+            lines.push(if folder {
+                "It reaches only this folder and what is in it, nothing else on this computer."
+                    .to_string()
+            } else if foreground {
+                foreground_text(request.takeover, global, locale)
+            } else {
+                "It works in the background. You can keep working.".to_string()
+            });
             lines.push("For up to 60 minutes.".to_string());
             if let Some(reason) = reason {
                 lines.push(format!(
@@ -345,12 +379,12 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             lines.push(
                 if folder {
                     "Trợ lý chỉ truy cập được thư mục này và những gì bên trong, không gì khác trên máy tính."
+                        .to_string()
                 } else if foreground {
-                    "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào."
+                    foreground_text(request.takeover, global, locale)
                 } else {
-                    "Chạy nền. Bạn vẫn làm việc bình thường."
-                }
-                .to_string(),
+                    "Chạy nền. Bạn vẫn làm việc bình thường.".to_string()
+                },
             );
             lines.push("Tối đa 60 phút.".to_string());
             if let Some(reason) = reason {
@@ -547,7 +581,86 @@ mod tests {
             resource: "desktop:dev-1".into(),
             actions: vec!["pointer.click".into(), "keyboard.type".into()],
             folder_label: None,
+            takeover: Takeover::Reliable,
         }
+    }
+
+    #[test]
+    fn promises_a_takeover_only_where_the_provider_notices_one() {
+        let text = |takeover, locale, os| {
+            let request = ConsentRequest {
+                takeover,
+                ..request(None)
+            };
+            prompt(&request, locale, stop_keys(os)).message
+        };
+        let en = "It takes over the screen. You can take it back at any time.";
+        let vi = "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào.";
+        for os in [Os::Mac(None), Os::Linux] {
+            let shown = text(Takeover::Reliable, Locale::En, os);
+            assert!(shown.contains(en) && !shown.contains("pause"), "{shown}");
+            let shown = text(Takeover::Reliable, Locale::Vi, os);
+            assert!(shown.contains(vi) && !shown.contains("tạm dừng"), "{shown}");
+        }
+        let shown = text(Takeover::None, Locale::En, Os::Linux);
+        assert!(!shown.contains("at any time."), "{shown}");
+        assert!(
+            shown.contains("using the mouse or keyboard does not pause the agent. To take the screen back, press the stop shortcut (default: Ctrl+Alt+Super+.)."),
+            "{shown}"
+        );
+        let shown = text(Takeover::None, Locale::Vi, Os::Linux);
+        assert!(!shown.contains(vi), "{shown}");
+        assert!(
+            shown.contains("dùng chuột hoặc bàn phím không làm agent tạm dừng. Để lấy lại màn hình, hãy bấm phím dừng (mặc định: Ctrl+Alt+Super+.)."),
+            "{shown}"
+        );
+        // Not sure is never a promise.
+        for takeover in [Takeover::BestEffort, Takeover::Unknown] {
+            let shown = text(takeover, Locale::En, Os::Linux);
+            assert!(
+                shown.contains("may not pause the agent") && !shown.contains(en),
+                "{shown}"
+            );
+            let shown = text(takeover, Locale::Vi, Os::Linux);
+            assert!(
+                shown.contains("có thể không làm agent tạm dừng") && !shown.contains(vi),
+                "{shown}"
+            );
+        }
+        // A folder grant drives no screen, so it has nothing to say about it.
+        let mut folder = request(None);
+        folder.resource = "folder:pick".into();
+        folder.takeover = Takeover::None;
+        let shown = prompt(&folder, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(!shown.contains("pause"), "{shown}");
+    }
+
+    #[test]
+    fn the_bar_gets_the_agents_name_plain_and_bounded() {
+        let shown = |name: Option<&str>| {
+            shown_grant(ActiveGrant {
+                grant_id: "g-1".into(),
+                agent_id: "agent-1".into(),
+                agent_name: name.map(str::to_string),
+                mode: request(None).mode,
+                resource: "desktop:dev-1".into(),
+                actions: vec!["pointer.click".into()],
+                expires_at_ms: 9,
+                live_grants: 1,
+                live_agents: 1,
+            })
+            .agent_name
+        };
+        assert_eq!(
+            shown(Some("Billing\u{202E}Bot\n\u{200B} two")).as_deref(),
+            Some("BillingBot two")
+        );
+        assert_eq!(
+            shown(Some(&"a".repeat(MAX_NAME_CHARS + 1))),
+            Some(format!("{}…", "a".repeat(MAX_NAME_CHARS)))
+        );
+        assert_eq!(shown(Some(" \u{200B}\n")), None);
+        assert_eq!(shown(None), None);
     }
 
     #[test]
