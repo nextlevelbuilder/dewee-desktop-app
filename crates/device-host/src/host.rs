@@ -7,8 +7,8 @@
 use crate::broker::{ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
-    parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
-    Hello, HostMessage, IpcError, RelayState, StateReport,
+    parse_host_message, read_line, write_message, ActiveGrant, BrokerMessage, Connect, ErrorCode,
+    GrantFailure, Hello, HostMessage, IpcError, RelayState, StateReport,
 };
 use crate::relay::wire::LaneReport;
 use crate::relay::{
@@ -31,6 +31,10 @@ pub const JOURNAL_FILE: &str = "computer-use-grants.journal";
 
 /// This broker's version, reported in `ready`.
 pub const BROKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The longest wait between two looks at the live grants' expiry: it is a wall-clock time,
+/// which moves on while the computer sleeps or its clock is set, and a wait does not.
+const GRANT_POLL: Duration = Duration::from_secs(5);
 
 /// Something the broker's loop handles.
 #[derive(Debug)]
@@ -166,6 +170,8 @@ pub struct Host<P: DesktopProvider, W: Write> {
     display_generation: u64,
     /// When the display generation is next compared, while attached.
     next_display_check: Option<Instant>,
+    /// The grant the host was last told is active.
+    reported_grant: Option<ActiveGrant>,
 }
 
 /// An allowed consent whose `computer.grant.create` has no result yet.
@@ -302,6 +308,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             lost_creates: Vec::new(),
             display_generation: 0,
             next_display_check: None,
+            reported_grant: None,
         };
         let ready = BrokerMessage::Ready {
             broker_version: BROKER_VERSION.into(),
@@ -344,13 +351,32 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
 
     /// Writes the broker's state.
     pub fn send_state(&mut self) -> io::Result<()> {
+        let active_grant = self.broker.active_grant();
+        self.reported_grant.clone_from(&active_grant);
         let state = BrokerMessage::State(StateReport {
             relay: self.relay_state,
             stopped: self.broker.is_stopped(),
             paused: self.broker.is_paused(),
-            active_grant: self.broker.active_grant(),
+            active_grant,
         });
         self.send(&state)
+    }
+
+    /// How long until the grant the host shows may change by time alone; `None` with no
+    /// live grant.
+    pub fn until_grant_check(&self) -> Option<Duration> {
+        self.broker
+            .until_grant_expiry()
+            .map(|wait| wait.min(GRANT_POLL))
+    }
+
+    /// Tells the host when the active grant is no longer the one it was last told: one
+    /// expired, or the policy moved past it.
+    pub fn check_grants(&mut self) -> io::Result<()> {
+        if self.broker.active_grant() == self.reported_grant {
+            return Ok(());
+        }
+        self.send_state()
     }
 
     fn reply(&mut self, result: io::Result<()>) -> Flow {
@@ -985,8 +1011,13 @@ pub fn run<P: DesktopProvider, W: Write>(
         Err(exit) => return exit,
     };
     let exit = loop {
-        // While attached, the wait ends in time to compare the display generation.
-        let event = match host.until_display_check() {
+        // The wait ends in time to compare the display generation while attached, and to
+        // report a grant that expires.
+        let wait = [host.until_display_check(), host.until_grant_check()]
+            .into_iter()
+            .flatten()
+            .min();
+        let event = match wait {
             Some(wait) => match events.recv_timeout(wait) {
                 Ok(event) => Some(event),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -1000,6 +1031,9 @@ pub fn run<P: DesktopProvider, W: Write>(
             }
         }
         host.check_displays();
+        if host.check_grants().is_err() {
+            break Exit::Failed;
+        }
     };
     host.finish();
     exit

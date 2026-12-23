@@ -487,6 +487,19 @@ fn grant(
     actions: Value,
     generation: u64,
 ) -> String {
+    grant_lasting(broker, peer, n, access, actions, generation, 600_000)
+}
+
+/// As [`grant`], with the Gateway giving it only `lifetime_ms`.
+fn grant_lasting(
+    broker: &mut Broker,
+    peer: &mut Peer,
+    n: u32,
+    access: &str,
+    actions: Value,
+    generation: u64,
+    lifetime_ms: u64,
+) -> String {
     let request_id = format!("req-{n}");
     peer.event(
         "computer.grant.request",
@@ -516,7 +529,7 @@ fn grant(
             "session_id": "sess-1", "mode": p["mode"], "resource": "desktop:dev-1",
             "actions": actions, "consent_id": consent_id, "policy_epoch": EPOCH,
             "lease_generation": generation, "issued_at_ms": issued,
-            "expires_at_ms": issued + 600_000,
+            "expires_at_ms": issued + lifetime_ms,
         }}),
     );
     grant_id
@@ -1405,6 +1418,65 @@ fn an_approval_that_does_not_take_effect_is_reported_to_the_host() {
     peer.attach(&key, GENERATION - 1, "running", json!([]));
     broker.expect(&mut Some(&mut peer), |l| {
         l["type"] == "grant_failed" && l["code"] == "lease_behind" && l.get("request_id").is_none()
+    });
+    broker.finish();
+}
+
+#[test]
+fn a_grant_that_expires_is_reported_without_waiting_for_anything_else() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        Clock::new(move || now() + offset.load(Ordering::SeqCst)),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    let control = grant_lasting(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+        120_000,
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["active_grant"]["grant_id"] == json!(control)
+    });
+    // A weaker grant, made later, outlives it.
+    let observe = grant(
+        &mut broker,
+        &mut peer,
+        2,
+        "observe",
+        json!(["displays.list"]),
+        GENERATION,
+    );
+    let both = broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["active_grant"]["live_grants"] == 2
+    });
+    assert_eq!(both["active_grant"]["grant_id"], json!(control));
+    assert_eq!(both["active_grant"]["agent_name"], "Research assistant");
+
+    // Only time passes: the bar must not go on showing control that has ended.
+    ahead.store(121_000, Ordering::SeqCst);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state"
+            && l["active_grant"]["grant_id"] == json!(observe)
+            && l["active_grant"]["live_grants"] == 1
+    });
+    ahead.store(1_000_000, Ordering::SeqCst);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l.get("active_grant").is_none()
     });
     broker.finish();
 }

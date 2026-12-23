@@ -23,17 +23,18 @@ use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
     FolderOwner, GenerationWentBack, Grant, GrantError, GrantStore, JournalError, LaneState,
     LoadOutcome, Policy, Resolved, Risk, StopLane, StoreJournal, TargetState,
-    MAX_APPROVAL_LIFETIME_MS,
+    MAX_APPROVAL_LIFETIME_MS, MAX_CONSENTS,
 };
 use dewee_device_protocol::{
     is_folder_resource, parse_command, Access, ApprovalId, CommandEnvelope, CommandId, DeviceId,
     FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef,
     TargetId, TenantId, UnknownReason, FOLDER_PICK,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The most grant requests waiting for the person's answer. A new one beyond it replaces
 /// the oldest, whose prompt the host then no longer can answer.
@@ -97,6 +98,39 @@ struct PendingConsent {
     /// Broker time after which it has ended unanswered.
     until_ms: u64,
 }
+
+/// A grant this device holds, as the host shows it.
+#[derive(Debug)]
+struct HeldGrant {
+    grant: Grant,
+    /// The agent's name in the request the person approved. Untrusted text: shown, never
+    /// decided on.
+    agent_name: Option<String>,
+}
+
+/// How much `grant` lets its agent do, to show the person the strongest one they have
+/// live: control of the desktop or an app, then seeing it, then the clipboard alone, then a
+/// folder. Within one kind, control before observe, the whole desktop before one app, and
+/// the one that lasts longest first.
+fn strength(grant: &Grant) -> (u8, bool, bool, u64) {
+    let control = grant.mode.access == Access::Control;
+    let kind = if is_folder_resource(grant.resource.as_str(), true) {
+        0
+    } else if grant
+        .actions
+        .iter()
+        .all(|a| a.as_str().starts_with("clipboard."))
+    {
+        1
+    } else if !control {
+        2
+    } else {
+        3
+    };
+    let whole_desktop = grant.resource.as_str().starts_with("desktop:");
+    (kind, control, whole_desktop, grant.expires_at_ms)
+}
+
 /// How many answered control commands are remembered, so one sent again is answered with
 /// its first outcome instead of acting twice. Observe commands are not remembered: they
 /// have no effect, so one sent again runs again, and no capture is kept in memory.
@@ -293,7 +327,10 @@ pub struct Broker<P: DesktopProvider> {
     approvals: VecDeque<PendingApproval>,
     /// Approvals given and not used yet.
     given: VecDeque<GivenApproval>,
-    grants: Vec<Grant>,
+    /// The agent names of allowed requests whose grant has not come yet, by consent id,
+    /// oldest first.
+    approved_names: VecDeque<(String, String)>,
+    grants: Vec<HeldGrant>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
     /// when a resume opens the store afresh.
@@ -393,6 +430,7 @@ impl<P: DesktopProvider> Broker<P> {
             pending: VecDeque::new(),
             approvals: VecDeque::new(),
             given: VecDeque::new(),
+            approved_names: VecDeque::new(),
             grants: Vec::new(),
             answered: VecDeque::new(),
             installation_generation: None,
@@ -458,6 +496,7 @@ impl<P: DesktopProvider> Broker<P> {
         self.pending.clear();
         self.approvals.clear();
         self.given.clear();
+        self.approved_names.clear();
         self.grants.clear();
     }
 
@@ -500,21 +539,46 @@ impl<P: DesktopProvider> Broker<P> {
         self.store.device_lane().state() == LaneState::Paused
     }
 
-    /// The most recently issued grant that has not expired.
-    pub fn active_grant(&self) -> Option<ActiveGrant> {
+    /// The grants that can still authorize a command: not expired, and issued under the
+    /// connection's policy epoch while there is a connection.
+    fn live_grants(&self) -> impl Iterator<Item = &HeldGrant> {
         let now = self.clock.now_ms();
-        self.grants
-            .iter()
-            .filter(|g| g.expires_at_ms > now)
-            .max_by_key(|g| g.issued_at_ms)
-            .map(|g| ActiveGrant {
-                grant_id: g.grant_id.clone(),
-                agent_id: g.agent_id.clone(),
-                mode: g.mode,
-                resource: g.resource.clone(),
-                actions: g.actions.iter().cloned().collect(),
-                expires_at_ms: g.expires_at_ms,
-            })
+        let epoch = self.connection.as_ref().map(|c| c.policy.epoch);
+        self.grants.iter().filter(move |g| {
+            g.grant.expires_at_ms > now && epoch.map_or(true, |e| g.grant.policy_epoch == e)
+        })
+    }
+
+    /// The strongest live grant (see [`strength`]), with its own agent, scope and expiry,
+    /// and how many grants are live for how many agents. A weaker or another agent's grant
+    /// never hides it and never lends it anything.
+    pub fn active_grant(&self) -> Option<ActiveGrant> {
+        let HeldGrant { grant, agent_name } =
+            self.live_grants().max_by_key(|g| strength(&g.grant))?;
+        let agents: BTreeSet<&str> = self
+            .live_grants()
+            .map(|g| g.grant.agent_id.as_str())
+            .collect();
+        Some(ActiveGrant {
+            grant_id: grant.grant_id.clone(),
+            agent_id: grant.agent_id.clone(),
+            agent_name: agent_name.clone(),
+            mode: grant.mode,
+            resource: grant.resource.clone(),
+            actions: grant.actions.iter().cloned().collect(),
+            expires_at_ms: grant.expires_at_ms,
+            live_grants: self.live_grants().count(),
+            live_agents: agents.len(),
+        })
+    }
+
+    /// How long until the next live grant expires, which changes [`Broker::active_grant`].
+    pub fn until_grant_expiry(&self) -> Option<Duration> {
+        let now = self.clock.now_ms();
+        self.live_grants()
+            .map(|g| g.grant.expires_at_ms)
+            .min()
+            .map(|at| Duration::from_millis(at.saturating_sub(now)))
     }
 
     fn context(&self, connection: &Connection, device_id: &DeviceId) -> AuthorityContext {
@@ -563,6 +627,7 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             actions: request.actions.clone(),
             folder_label,
+            takeover: self.session.provider().info().takeover,
         };
         let until_ms = self.clock.now_ms().saturating_add(CONSENT_REQUEST_TTL_MS);
         self.pending.push_back(PendingConsent { request, until_ms });
@@ -688,6 +753,13 @@ impl<P: DesktopProvider> Broker<P> {
             consent_id: consent.as_str().to_owned(),
         };
         create.check().map_err(ConsentAnswerError::Invalid)?;
+        // The store holds at most this many unused consents, so the oldest name beyond it
+        // belongs to one that can no longer open a grant.
+        if self.approved_names.len() >= MAX_CONSENTS {
+            self.approved_names.pop_front();
+        }
+        self.approved_names
+            .push_back((create.consent_id.clone(), request.agent_name));
         Ok(Some(create))
     }
 
@@ -945,10 +1017,24 @@ impl<P: DesktopProvider> Broker<P> {
         };
         let ctx = self.context(connection, device_id);
         self.store.insert(grant.clone(), consent_id, &ctx)?;
-        self.grants.retain(|g| g.grant_id != grant.grant_id);
-        self.grants.push(grant);
+        let approved = self
+            .approved_names
+            .iter()
+            .position(|(id, _)| id == consent_id)
+            .and_then(|i| self.approved_names.remove(i))
+            .map(|(_, name)| name);
+        // The same grant sent again finds its consent used, and keeps the name it had.
+        let held = self
+            .grants
+            .iter()
+            .position(|g| g.grant.grant_id == grant.grant_id)
+            .and_then(|i| self.grants.remove(i).agent_name);
+        self.grants.push(HeldGrant {
+            grant,
+            agent_name: approved.or(held),
+        });
         let now = self.clock.now_ms();
-        self.grants.retain(|g| g.expires_at_ms > now);
+        self.grants.retain(|g| g.grant.expires_at_ms > now);
         Ok(())
     }
 
@@ -966,7 +1052,7 @@ impl<P: DesktopProvider> Broker<P> {
         self.installation_generation = Some(generation);
         let store = &self.store;
         self.grants
-            .retain(|g| g.lease_generation == store.generation(&g.resource));
+            .retain(|g| g.grant.lease_generation == store.generation(&g.grant.resource));
         Ok(())
     }
 
@@ -976,7 +1062,7 @@ impl<P: DesktopProvider> Broker<P> {
         let ended: Vec<GrantId> = self
             .grants
             .iter()
-            .map(|g| g.grant_id.clone())
+            .map(|g| g.grant.grant_id.clone())
             .filter(|id| !live.contains(id))
             .collect();
         for id in &ended {
@@ -992,7 +1078,7 @@ impl<P: DesktopProvider> Broker<P> {
 
     /// Revokes a grant, as the Gateway asked. Returns whether it was held.
     pub fn revoke_grant(&mut self, grant_id: &GrantId) -> bool {
-        self.grants.retain(|g| &g.grant_id != grant_id);
+        self.grants.retain(|g| &g.grant.grant_id != grant_id);
         self.store.revoke(grant_id)
     }
 

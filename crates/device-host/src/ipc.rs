@@ -7,7 +7,7 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
-use dewee_desktop_control::ApprovalPreview;
+use dewee_desktop_control::{ApprovalPreview, TakeoverSupport};
 use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, ApprovalId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
@@ -395,13 +395,17 @@ impl RelayState {
     }
 }
 
-/// The grant the host shows as active: the most recently issued one that has not expired.
+/// The grant the host shows as active: the strongest live one (control before observe before
+/// a folder), and how many are live beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveGrant {
     /// The grant.
     pub grant_id: GrantId,
     /// The agent it is for.
     pub agent_id: AgentId,
+    /// The agent's name in the request the person approved: untrusted, bounded by
+    /// [`dewee_desktop_control::parse_grant_request`]. `None` when it is not known.
+    pub agent_name: Option<String>,
     /// Its mode.
     pub mode: Mode,
     /// Its resource.
@@ -410,6 +414,10 @@ pub struct ActiveGrant {
     pub actions: Vec<ActionName>,
     /// When it expires, Unix milliseconds on the broker's clock.
     pub expires_at_ms: u64,
+    /// How many grants are live, this one included.
+    pub live_grants: usize,
+    /// How many agents hold them, this one's included.
+    pub live_agents: usize,
 }
 
 /// `state`: where the broker stands.
@@ -445,6 +453,18 @@ pub struct ConsentRequest {
     /// For a request naming a folder picked before, its name as the person saw it when
     /// they picked it. Never its path.
     pub folder_label: Option<String>,
+    /// Whether the provider notices the person using the mouse or keyboard, so the prompt
+    /// promises a pause only where there is one.
+    pub takeover: TakeoverSupport,
+}
+
+/// The wire name of what the provider can tell about the person's own input.
+fn takeover_name(takeover: TakeoverSupport) -> &'static str {
+    match takeover {
+        TakeoverSupport::Reliable => "reliable",
+        TakeoverSupport::BestEffort => "best_effort",
+        TakeoverSupport::None => "none",
+    }
 }
 
 /// `approval_request`: what the native approval prompt shows for one command. Every
@@ -632,17 +652,20 @@ impl BrokerMessage {
                     "paused": s.paused,
                 }));
                 if let Some(g) = &s.active_grant {
-                    body.insert(
-                        "active_grant".into(),
-                        json!({
-                            "grant_id": g.grant_id,
-                            "agent_id": g.agent_id,
-                            "mode": g.mode,
-                            "resource": g.resource,
-                            "actions": g.actions,
-                            "expires_at_ms": g.expires_at_ms,
-                        }),
-                    );
+                    let mut grant = json!({
+                        "grant_id": g.grant_id,
+                        "agent_id": g.agent_id,
+                        "mode": g.mode,
+                        "resource": g.resource,
+                        "actions": g.actions,
+                        "expires_at_ms": g.expires_at_ms,
+                        "live_grants": g.live_grants,
+                        "live_agents": g.live_agents,
+                    });
+                    if let Some(name) = &g.agent_name {
+                        grant["agent_name"] = json!(name);
+                    }
+                    body.insert("active_grant".into(), grant);
                 }
                 Self::typed("state", body)
             }
@@ -653,6 +676,7 @@ impl BrokerMessage {
                     "mode": c.mode,
                     "resource": c.resource,
                     "actions": c.actions,
+                    "takeover": takeover_name(c.takeover),
                 }));
                 if let Some(reason) = &c.reason {
                     body.insert("reason".into(), Value::String(reason.clone()));
@@ -1026,17 +1050,21 @@ mod tests {
                 active_grant: Some(ActiveGrant {
                     grant_id: GrantId::new("g-1").unwrap(),
                     agent_id: AgentId::new("agent-1").unwrap(),
+                    agent_name: Some("Research assistant".into()),
                     mode,
                     resource: ResourceRef::new("desktop:dev-1").unwrap(),
                     actions: vec![ActionName::new("screen.capture").unwrap()],
                     expires_at_ms: 9,
+                    live_grants: 3,
+                    live_agents: 2,
                 }),
             })),
             json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,
                 "active_grant": {"grant_id": "g-1", "agent_id": "agent-1",
+                    "agent_name": "Research assistant",
                     "mode": {"access": "control", "presence": "foreground"},
                     "resource": "desktop:dev-1", "actions": ["screen.capture"],
-                    "expires_at_ms": 9}})
+                    "expires_at_ms": 9, "live_grants": 3, "live_agents": 2}})
         );
         assert_eq!(
             line(BrokerMessage::State(StateReport {
@@ -1055,14 +1083,26 @@ mod tests {
             resource: ResourceRef::new("desktop:dev-1").unwrap(),
             actions: vec![ActionName::new("pointer.click").unwrap()],
             folder_label: None,
+            takeover: TakeoverSupport::Reliable,
         };
         assert_eq!(
             line(BrokerMessage::ConsentRequest(request.clone())),
             json!({"type": "consent_request", "request_id": "req-1",
                 "agent_name": "Research assistant", "reason": "Fill in the form",
                 "mode": {"access": "control", "presence": "foreground"},
-                "resource": "desktop:dev-1", "actions": ["pointer.click"]})
+                "resource": "desktop:dev-1", "actions": ["pointer.click"],
+                "takeover": "reliable"})
         );
+        for (takeover, name) in [
+            (TakeoverSupport::BestEffort, "best_effort"),
+            (TakeoverSupport::None, "none"),
+        ] {
+            let line = line(BrokerMessage::ConsentRequest(ConsentRequest {
+                takeover,
+                ..request.clone()
+            }));
+            assert_eq!(line["takeover"], name);
+        }
         let no_reason = line(BrokerMessage::ConsentRequest(ConsentRequest {
             reason: None,
             ..request.clone()
