@@ -129,6 +129,16 @@ describe("workspace watcher", () => {
     expect(recheck).toHaveBeenCalledTimes(2);
   });
 
+  it("does not check as the page becomes hidden, however long ago the last check was", async () => {
+    const { watcher, recheck, show } = setup([ws("a", "suspended")]);
+    watcher.start();
+    await pass(RETURN_GAP_MS);
+    show("hidden");
+    expect(recheck).not.toHaveBeenCalled();
+    show("visible");
+    expect(recheck).toHaveBeenCalledTimes(1);
+  });
+
   it("coming back to the page also checks an empty list and one with a suspended workspace, but not one with only open ones", async () => {
     for (const [list, reads] of [
       [[], 1],

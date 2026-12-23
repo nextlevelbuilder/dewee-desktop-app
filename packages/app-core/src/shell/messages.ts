@@ -153,7 +153,7 @@ export const shellMessages = defineMessages({
     workspaceOpened: "{name} is ready and now open.",
     openWorkspace: "Open",
     openNamed: "Open {name}",
-    draftStays: "Any unsent draft stays in {name}. It's there when you come back, as long as Dewee stays open.",
+    draftStays: "Unsent text stays in {name}. It's there when you come back, as long as Dewee stays open. Attached files aren't kept.",
     capNoAccessTitle: "No access to this workspace",
     capNoAccessBody: "Your account isn't a member of this workspace any more. A workspace owner or admin can add you again.",
     signInAgain: "Sign in again",
@@ -391,7 +391,8 @@ export const shellMessages = defineMessages({
     workspaceOpened: "{name} đã sẵn sàng và đang mở.",
     openWorkspace: "Mở",
     openNamed: "Mở {name}",
-    draftStays: "Bản nháp chưa gửi vẫn ở trong {name}. Khi bạn quay lại, bản nháp vẫn còn đó, miễn là Dewee chưa bị đóng.",
+    draftStays:
+      "Nội dung chữ chưa gửi vẫn ở trong {name}. Khi bạn quay lại, phần chữ vẫn còn đó, miễn là Dewee chưa bị đóng. Tệp đính kèm không được giữ lại.",
     capNoAccessTitle: "Không có quyền vào không gian làm việc này",
     capNoAccessBody:
       "Tài khoản của bạn không còn là thành viên của không gian làm việc này. Chủ sở hữu hoặc quản trị viên có thể thêm bạn lại.",

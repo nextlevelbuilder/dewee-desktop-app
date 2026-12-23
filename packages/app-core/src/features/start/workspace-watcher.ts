@@ -159,7 +159,8 @@ export function createWorkspaceWatcher(
     if (listing === before) return;
     let ready: readonly SessionWorkspace[] = [];
     if (listing) {
-      // Offered only next to one already in use; with none open the host opens the first itself.
+      // Only when another one was open before. Otherwise the host opens the first one for an account
+      // without any, or the notice of the workspace that cannot be opened offers it.
       const waited = before?.open.length ? new Set(before.waiting.map((w) => w.id)) : new Set<string>();
       const known = new Set(view.ready.map((w) => w.id));
       ready = listing.open.filter((w) => waited.has(w.id) || known.has(w.id));

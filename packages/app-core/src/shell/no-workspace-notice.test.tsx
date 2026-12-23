@@ -240,7 +240,8 @@ describe("notice while the workspace in use cannot be opened", () => {
     expect(within(card).getAllByRole("listitem")).toHaveLength(1);
     expect(card.textContent).toContain("Nhà Sách Mây");
     expect(card.textContent).not.toContain("Old");
-    expect(card.textContent).toContain(`Any unsent draft stays in ${own("Nhà Sách Mây")}`);
+    expect(card.textContent).toContain(`Unsent text stays in ${own("Nhà Sách Mây")}`);
+    expect(card.textContent).toContain("Attached files aren't kept.");
     await press("Check again");
     expect(within(card).getByRole("status").textContent).toBe("Checked just now. This workspace still can't be opened.");
     expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "a" } } });
@@ -279,7 +280,8 @@ describe("notice while the workspace in use cannot be opened", () => {
     mount([ws("a", "Nhà Sách Mây", "suspended"), ...others], { current: CURRENT, switcher: true, locale: "vi" });
     const card = screen.getByRole("region");
     expect(within(card).getByRole("button", { name: `Mở ${own("Acme")}` })).toBeTruthy();
-    expect(card.textContent).toContain(`Bản nháp chưa gửi vẫn ở trong ${own("Nhà Sách Mây")}`);
+    expect(card.textContent).toContain(`Nội dung chữ chưa gửi vẫn ở trong ${own("Nhà Sách Mây")}`);
+    expect(card.textContent).toContain("Tệp đính kèm không được giữ lại.");
     await press("Kiểm tra lại");
     expect(within(card).getByRole("status").textContent).toBe("Vừa kiểm tra xong. Không gian làm việc này vẫn chưa mở được.");
   });
