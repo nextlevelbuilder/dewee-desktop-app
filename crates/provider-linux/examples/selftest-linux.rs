@@ -610,6 +610,7 @@ mod linux {
                 approval: None,
                 gateway_risk: Risk::Low,
                 within_session_grant: true,
+                takeover_promised: false,
             })
         }
     }

@@ -336,6 +336,19 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
 - **Session ended.** When a request finds the session gone without the user signing out (for
   example after a lost refresh answer, which the upstream treats as a replay), the app asks to sign
   in again and returns to the same page afterwards.
+- **Signed in again in another tab.** The same person signing in again replaces the CSRF token, so a
+  page that has not read the session since is refused with `403 csrf_failed`. The Worker checks the
+  token before it reads an upload, loads or refreshes a token or calls the upstream, for every
+  state-changing route, so nothing ran. The page reads the session once (one read for all requests
+  refused meanwhile, given up after 10 seconds) and, while it is still the page's own account's,
+  sends the refused request once more with the same body and `Idempotency-Key`, and never a third
+  time. A file goes out twice at most, whatever refused it. Nothing is sent again:
+  - when another account or nobody is signed in: the page then ends its session or shows the account
+    change, as described in this list;
+  - when the account signed out here, or another tab announced a sign-out, after the request was
+    made, even if the same person is signed in again (the sign-out request itself is still repeated);
+  - when the caller cancelled, or the session could not be read;
+  - when the answer names an account: it was relayed from the upstream, which may have acted.
 - **Account changed in another tab.** A page is bound to the account of the first session it read
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
   for another account. It learns the account changed from any of these:

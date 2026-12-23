@@ -10,6 +10,11 @@
  * state-changing request for any other account. Once the page learns the account changed
  * (a refusal, an answer for another account, or a session read), it sends nothing more,
  * never adopts the other account's CSRF token, and discards answers for that account.
+ *
+ * Another tab may also have signed the same person in again, which replaces the CSRF token this
+ * page holds. The BFF checks the token before it does anything for a request, so a request it
+ * refuses for the token did not run: the session is read once, and while it is still this
+ * page's account's, the request is sent once more with the new token (`sendRepeatable`).
  */
 import {
   APPROVAL_CONFLICT_CODES,
@@ -90,6 +95,15 @@ export const accountChangedError = () =>
     retryable: false,
     details: { relayCode: ACCOUNT_CHANGED_CODE },
   });
+
+/** A refused request that is not sent again, because the account it was made for signed out meanwhile. */
+const signedOutError = () => new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue.", retryable: true });
+
+/** The BFF's code for a state-changing request whose CSRF token is not the session's. */
+const CSRF_FAILED = "csrf_failed";
+
+/** How long the session read that follows a refused CSRF token may take. */
+const TOKEN_READ_MS = 10_000;
 
 /** The client's error code when the BFF refused a request because this page is older than it. */
 export const CLIENT_OUTDATED = "CLIENT_OUTDATED";
@@ -266,6 +280,8 @@ export interface BffClientOptions {
 export interface CallOptions {
   /** A POST that takes one (the connector reconnect): the key of the person's one action, sent again on its Try again. */
   idempotencyKey?: string;
+  /** The request signs the account out: work still waiting to be sent again for it is not sent. */
+  signsOut?: boolean;
 }
 
 /** How an upload reports and stops. */
@@ -289,6 +305,25 @@ async function errorCode(res: Response): Promise<string | null> {
   }
 }
 
+/**
+ * Whether the BFF itself refused a request for its CSRF token, which it does before any effect.
+ * An answer it relays from the server names the account it is for and is never read as this
+ * refusal, whatever its code: it says nothing about what the server did.
+ */
+const isTokenRefusal = async (res: Response): Promise<boolean> =>
+  res.status === 403 && res.headers.get(ACCOUNT_HEADER) === null && (await errorCode(res)) === CSRF_FAILED;
+
+/** `work`, or the signal's own reason as soon as it aborts; the work itself goes on for others waiting on it. */
+function orAborted(work: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
 export class BffClient {
   private readonly fetchFn: typeof fetch;
   private readonly xhrFn: () => XMLHttpRequest;
@@ -297,6 +332,10 @@ export class BffClient {
   private account: string | null = null;
   /** Set once the session is known to belong to another account; every call is then refused here. */
   private changed = false;
+  /** Bumped by every sign-out this page learns of; a request made before one is never sent again after it. */
+  private signOuts = 0;
+  /** The session read under way for refused CSRF tokens, which every request refused meanwhile waits for. */
+  private readingToken: Promise<void> | null = null;
   onSessionEnded: () => void;
   onAccountChanged: (to: BffUser | null) => void;
   onClientOutdated: () => void;
@@ -336,9 +375,11 @@ export class BffClient {
    * (`onAccountChanged`) and its CSRF token is never kept, so this page cannot act for it.
    */
   async session(signal?: AbortSignal): Promise<BffSessionInfo> {
+    const bound = this.account;
     const info = await this.readSession(signal);
     const user = info.session?.user ?? null;
-    if (this.changed) return info;
+    // Signed out while the read was under way: it may describe the session that was just ended.
+    if (this.changed || (bound !== null && this.account !== bound)) return info;
     if (user && this.account !== null && user.id !== this.account) {
       this.latch(user);
       return info;
@@ -363,6 +404,12 @@ export class BffClient {
     this.csrf = null;
     this.account = null;
     this.changed = false;
+    this.noteSignOut();
+  }
+
+  /** The account is being signed out, here or in another tab: what was refused before is not sent again. */
+  noteSignOut(): void {
+    this.signOuts += 1;
   }
 
   /** Stops every further call and reports who is signed in now. Only the first report counts. */
@@ -415,6 +462,55 @@ export class BffClient {
   }
 
   /**
+   * Sends a state-changing request, and sends it once more when the BFF refused its CSRF token and
+   * the session, read again, is still this page's account's. It is not sent again once the account
+   * signed out after it was made (even if the same person is signed in again), its caller cancelled,
+   * or the session belongs to someone else or cannot be read. `signsOut`: the request is the
+   * sign-out itself, which another sign-out does not make unwanted.
+   */
+  private async sendRepeatable(
+    send: () => Promise<Response>,
+    signal?: AbortSignal,
+    signsOut = false,
+  ): Promise<{ res: Response; repeated: boolean }> {
+    const { csrf: token, account, signOuts } = this;
+    const res = await send();
+    if (account === null || this.changed || !(await isTokenRefusal(res))) return { res, repeated: false };
+    const check = () => {
+      if (this.changed) throw accountChangedError();
+      if (this.csrf === null || this.account !== account || (!signsOut && this.signOuts !== signOuts)) throw signedOutError();
+    };
+    check();
+    // Another read may have brought the new token while the refusal was on its way.
+    try {
+      if (this.csrf === token) await this.readToken(signal);
+    } catch (error) {
+      // An ended session also cancels the account's streams; the session is then the reason to give.
+      check();
+      throw error;
+    }
+    check();
+    return { res: await send(), repeated: true };
+  }
+
+  /**
+   * Reads the session because its CSRF token was refused: one read for every request refused
+   * meanwhile. It never joins a read made for another reason, which may have been sent before
+   * the token changed.
+   */
+  private async readToken(signal?: AbortSignal): Promise<void> {
+    this.readingToken ??= this.recheck(AbortSignal.timeout(TOKEN_READ_MS)).finally(() => {
+      this.readingToken = null;
+    });
+    try {
+      await orAborted(this.readingToken, signal);
+    } catch (error) {
+      if (isAbortError(error) || error instanceof RpcError) throw error;
+      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+    }
+  }
+
+  /**
    * Raw call; the caller reads the body (streams). Throws `RpcError` for every non-2xx answer,
    * `NoAnswerError` when no answer arrived, and the caller's own `AbortError` unchanged.
    */
@@ -426,6 +522,21 @@ export class BffClient {
     options: CallOptions = {},
   ): Promise<Response> {
     if (this.changed) throw accountChangedError();
+    if (options.signsOut) this.noteSignOut();
+    // Written once, so a request sent again is the same request.
+    const payload = method === "POST" ? JSON.stringify(body ?? {}) : undefined;
+    const send = () => this.sendCall(method, path, payload, signal, options);
+    return this.answer(method === "GET" ? await send() : (await this.sendRepeatable(send, signal, options.signsOut)).res);
+  }
+
+  /** Sends one call under the session as it is now; resolves with the raw answer. */
+  private async sendCall(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    payload: string | undefined,
+    signal: AbortSignal | undefined,
+    options: CallOptions,
+  ): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json" };
     if (this.account !== null) headers[ACCOUNT_HEADER] = accountHeaderValue(this.account);
     if (method === "POST") {
@@ -434,23 +545,14 @@ export class BffClient {
     }
     // Every state change (a POST, or the one DELETE: the person's own Google disconnect) carries the CSRF token.
     if (method !== "GET" && this.csrf) headers["x-dewee-csrf"] = this.csrf;
-    let res: Response;
     try {
-      res = await this.fetchFn(path, {
-        method,
-        headers,
-        body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-        credentials: "same-origin",
-        cache: "no-store",
-        signal,
-      });
+      return await this.fetchFn(path, { method, headers, body: payload, credentials: "same-origin", cache: "no-store", signal });
     } catch (error) {
       // The caller cancelled: not a failure of the request. Anything else (no network, a
       // deadline's TimeoutError) means no answer arrived.
       if (isAbortError(error)) throw error;
       throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
-    return this.answer(res);
   }
 
   /**
@@ -495,9 +597,12 @@ export class BffClient {
    * done: the BFF and the server still store the file before they answer.
    */
   async upload<T = unknown>(path: string, file: Blob, fileName: string, options: UploadOptions = {}): Promise<T> {
-    let res = await this.sendFile(path, file, fileName, options);
+    const send = () => this.sendFile(path, file, fileName, options);
+    const sent = await this.sendRepeatable(send, options.signal);
+    let res = sent.res;
     // The BFF refreshed a refused token, but the file went with the refused call: send it once more.
-    if (res.status === 409 && (await errorCode(res)) === "upload_retry") res = await this.sendFile(path, file, fileName, options);
+    // A file goes out twice at most, whatever refused it.
+    if (!sent.repeated && res.status === 409 && (await errorCode(res)) === "upload_retry") res = await send();
     res = await this.answer(res);
     try {
       return (await res.json()) as T;

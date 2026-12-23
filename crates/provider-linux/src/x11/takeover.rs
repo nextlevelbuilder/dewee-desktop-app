@@ -1,6 +1,7 @@
 //! Takeover detection: XInput2 raw key, button and motion events from every device but the
 //! XTEST devices, through which this backend's own input arrives.
 
+use dewee_provider_shared::InputWatch;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -118,15 +119,17 @@ impl Watch {
             thread: Some(thread),
         })
     }
+}
 
+impl InputWatch for Watch {
     /// True while events are watched.
-    pub fn running(&self) -> bool {
+    fn running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     /// Seconds since the person last used a mouse or keyboard, counted from the start of
     /// the watch at most; `None` once the watch ended.
-    pub fn seconds_since_human_input(&self) -> Option<f64> {
+    fn seconds_since_human_input(&self) -> Option<f64> {
         if !self.running() {
             return None;
         }
@@ -141,5 +144,29 @@ impl Drop for Watch {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dewee_desktop_control::TakeoverSupport;
+    use dewee_provider_shared::Keeper;
+
+    #[test]
+    #[ignore = "needs an X server: run under xvfb-run"]
+    fn a_watch_that_ended_is_started_again() {
+        let keeper = Keeper::new(|| {
+            let mut watch = Watch::start()?;
+            // The first one ends at once, as when the server's devices cannot be read.
+            static FIRST: AtomicBool = AtomicBool::new(true);
+            if FIRST.swap(false, Ordering::SeqCst) {
+                watch.quit.store(true, Ordering::SeqCst);
+                watch.thread.take()?.join().ok()?;
+            }
+            Some(watch)
+        });
+        assert_eq!(keeper.support(), TakeoverSupport::Reliable);
+        assert!(keeper.seconds_since_human_input().is_some());
     }
 }
