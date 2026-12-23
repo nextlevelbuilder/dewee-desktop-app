@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, screen, within } from "@testing-library/react"
 import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
-import { signOutAccount, verifiedKey } from "../../features/conversation/verified-key";
+import { announceSignOut, signOutAccount, verifiedKey } from "../../features/conversation/verified-key";
 import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import { createFakeAdapter, TEST_ACCOUNT } from "../../features/start/test-runtime.test-utils";
@@ -866,6 +866,22 @@ describe("Recent searches", () => {
     expect(recentSearches(HOME)).toEqual([]);
     expect(recentSearches(keyOf(OTHER_WS))).toEqual([]);
     expect(recentSearches(keyOf(OTHER_PERSON))).toEqual(["báo giá"]);
+  });
+
+  it("remembers nothing from a screen of before the sign-out, and does again once signed in", async () => {
+    const { switchTo } = open("/search?q=before");
+    await flush(SEARCH_DEBOUNCE_MS);
+    await act(async () => {
+      void announceSignOut(TEST_ACCOUNT);
+      fireEvent.keyDown(box(), { key: "Enter" });
+      useSession.getState().setSession(null, null);
+    });
+    expect(recentSearches(HOME)).toEqual([]);
+    switchTo(TEST_ACCOUNT);
+    type("after");
+    await flush(SEARCH_DEBOUNCE_MS);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(recentSearches(HOME)).toEqual(["after"]);
   });
 
   it("clears the list with its button and says so, in Vietnamese", () => {

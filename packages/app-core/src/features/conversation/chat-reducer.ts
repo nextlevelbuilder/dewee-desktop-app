@@ -78,6 +78,13 @@ export interface ChatState {
   /** True when `owner` is a verified key, so unsettled messages are kept for the app session. */
   keep?: boolean;
   /**
+   * The verified key this state was last kept under: `owner`, or the one before it while the same
+   * conversation waits to be verified again. Its account signing out on purpose ends this state.
+   */
+  verified?: string;
+  /** `signOutCount(verified)` when this state was read. */
+  signOuts?: number;
+  /**
    * The file names of own messages with files that history took over, newest last, so the
    * history copy still lists them (`visibleMessages`). Memory only; a reset forgets them.
    */
@@ -134,12 +141,12 @@ export interface SentFiles {
 
 export type ChatAction =
   /** A new conversation or identity: start clean, with any unsettled messages kept for it. */
-  | { type: "reset"; owner?: string; keep?: boolean; local?: ChatMessage[]; cards?: PlacedCard[] }
+  | { type: "reset"; owner?: string; keep?: boolean; verified?: string; signOuts?: number; local?: ChatMessage[]; cards?: PlacedCard[] }
   /**
    * Same conversation and account, but whether it has a verified key changed (the sign-in
    * adapter finished loading, say): keep everything and adopt any kept messages for the key.
    */
-  | { type: "retag"; owner?: string; keep?: boolean; local?: ChatMessage[]; cards?: PlacedCard[] }
+  | { type: "retag"; owner?: string; keep?: boolean; verified?: string; signOuts?: number; local?: ChatMessage[]; cards?: PlacedCard[] }
   | { type: "history"; messages: ChatMessage[] }
   /** An earlier page is being read from `floor`: the newest read keeps starting there from now on. */
   | { type: "pin"; floor: string }
@@ -272,13 +279,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...initialChatState,
         owner: action.owner,
         keep: action.keep,
+        verified: action.verified,
+        signOuts: action.signOuts,
         local: action.local ?? [],
         ...(action.cards?.length ? { cards: action.cards } : {}),
       };
     case "retag": {
       const extra = (action.local ?? []).filter((k) => !state.local.some((m) => m.id === k.id));
       const cards = (action.cards ?? []).filter((k) => !state.cards?.some((c) => c.row.id === k.row.id));
-      const next = { ...state, owner: action.owner, keep: action.keep, local: extra.length ? [...state.local, ...extra] : state.local };
+      const { owner, keep, verified, signOuts } = action;
+      const next = { ...state, owner, keep, verified, signOuts, local: extra.length ? [...state.local, ...extra] : state.local };
       return cards.length ? settleCards({ ...next, cards: [...cards, ...(state.cards ?? [])] }) : next;
     }
     case "resume":

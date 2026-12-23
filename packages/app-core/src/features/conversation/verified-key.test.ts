@@ -258,6 +258,27 @@ describe("a sign-out in another window", () => {
     await waitFor(() => expect([...held]).toEqual([]));
   });
 
+  it("remembers a claim for the account signed in here even when nothing of it is kept yet", async () => {
+    const { peer, heard } = otherWindow();
+    await announceSignOut(TEST_ACCOUNT);
+    await waitFor(() => expect(heard).toHaveLength(1));
+    let stored: SignedInAccount[] = [TEST_ACCOUNT];
+    const fake = createFakeAdapter({ listAccounts: async () => stored }, { status: "signed-in", account: TEST_ACCOUNT });
+    setSignOutAdapter(fake.adapter);
+    const held = store();
+    held.clear();
+    peer.postMessage(heard[0]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await signOutsSettled();
+
+    // Written after the claim and before this window sees the session end.
+    held.add(mine);
+    held.add(theirs);
+    stored = [];
+    fake.setSession({ status: "signed-out" });
+    await waitFor(() => expect([...held]).toEqual([theirs]));
+  });
+
   it("never lets a claim turn an expiry here into a discard while the account is still stored", async () => {
     const { peer, heard } = otherWindow();
     await announceSignOut(TEST_ACCOUNT);
