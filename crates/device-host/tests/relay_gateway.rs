@@ -185,6 +185,17 @@ impl Broker {
             .unwrap();
     }
 
+    /// The host's indicator shows what `state` says.
+    fn indicate(&self, state: &Value) {
+        let mut line = json!({"type": "indicator"});
+        for key in ["grant_id", "live_grants", "live_agents"] {
+            if let Some(value) = state["active_grant"].get(key) {
+                line[key] = value.clone();
+            }
+        }
+        self.host(line);
+    }
+
     /// The next message the broker wrote that `matches`, pumping the Gateway meanwhile so
     /// heartbeats are answered. Earlier messages that do not match are skipped.
     fn expect(
@@ -522,6 +533,7 @@ fn grant_lasting(
     let consent_id = p["consent_id"].as_str().unwrap();
     let grant_id = format!("g-{n}");
     let issued = now();
+    let written = broker.out.lines().len();
     peer.ok(
         &create,
         json!({"grant": {
@@ -532,6 +544,22 @@ fn grant_lasting(
             "expires_at_ms": issued + lifetime_ms,
         }}),
     );
+    // As the desktop host does: it reads the grant in the state, and says its indicator shows.
+    let until = Instant::now() + WAIT;
+    let told = loop {
+        let lines = broker.out.lines();
+        let told = lines[written..]
+            .iter()
+            .find(|l| l["type"] == "state" || l["type"] == "grant_failed");
+        if let Some(told) = told {
+            break told.clone();
+        }
+        assert!(Instant::now() < until, "the grant was not reported");
+        peer.pump(Duration::from_millis(5));
+    };
+    if told["type"] == "state" {
+        broker.indicate(&told);
+    }
     grant_id
 }
 

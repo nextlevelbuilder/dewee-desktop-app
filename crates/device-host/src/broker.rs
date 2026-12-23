@@ -9,7 +9,7 @@
 //! command is refused; nothing here reaches the provider another way.
 
 use crate::ipc::{
-    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest,
+    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, ShownAccess,
 };
 use crate::output::encode_output;
 use crate::relay::wire::{ApprovalResolve, Decision};
@@ -32,7 +32,7 @@ use dewee_device_protocol::{
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -152,6 +152,8 @@ struct StopInner {
     device: Mutex<Arc<StopLane>>,
     /// A stop that has not reached the store yet.
     tripped: AtomicBool,
+    /// How many times the host has said its indicator is gone, read and not handled yet.
+    indicator_gone: AtomicUsize,
     on_trip: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -178,6 +180,7 @@ impl StopSwitch {
             interrupt: Arc::new(StopLane::new()),
             device: Mutex::new(Arc::new(StopLane::new())),
             tripped: AtomicBool::new(false),
+            indicator_gone: AtomicUsize::new(0),
             on_trip: Box::new(on_trip),
         }))
     }
@@ -193,6 +196,28 @@ impl StopSwitch {
         self.device_lane().stop();
         self.0.tripped.store(true, Ordering::SeqCst);
         (self.0.on_trip)();
+    }
+
+    /// The host said its access indicator is no longer on screen. Commands queued ahead of
+    /// that line do not run either; the action running now goes on.
+    pub fn indicator_gone(&self) {
+        self.0.indicator_gone.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn indicator_gone_ahead(&self) -> bool {
+        self.0.indicator_gone.load(Ordering::SeqCst) > 0
+    }
+
+    /// One such line was handled. A line that did not come through the reader was not counted.
+    fn indicator_gone_handled(&self) {
+        let waiting = &self.0.indicator_gone;
+        let mut n = waiting.load(Ordering::SeqCst);
+        while n > 0 {
+            match waiting.compare_exchange_weak(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
     }
 
     fn device_lane(&self) -> Arc<StopLane> {
@@ -337,6 +362,9 @@ pub struct Broker<P: DesktopProvider> {
     /// oldest first.
     approved_names: VecDeque<(String, String)>,
     grants: Vec<HeldGrant>,
+    /// What the host's access indicator says, while it is on screen. It counts only while a
+    /// grant stays live: the host takes it down with the last one.
+    indicator: Option<ShownAccess>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
     /// when a resume opens the store afresh.
@@ -439,6 +467,7 @@ impl<P: DesktopProvider> Broker<P> {
             given: VecDeque::new(),
             approved_names: VecDeque::new(),
             grants: Vec::new(),
+            indicator: None,
             answered: VecDeque::new(),
             installation_generation: None,
             no_target,
@@ -584,6 +613,34 @@ impl<P: DesktopProvider> Broker<P> {
             expires_at_ms: grant.expires_at_ms,
             live_grants: self.live_grants().count(),
             live_agents: agents.len(),
+        })
+    }
+
+    /// The host's access indicator is on screen, saying `shown`; or it is not on screen
+    /// (`None`). Words about a grant that is no longer live say nothing: the host was late.
+    pub fn set_indicator(&mut self, shown: Option<ShownAccess>) {
+        match shown {
+            None => {
+                self.indicator = None;
+                self.switch.indicator_gone_handled();
+            }
+            Some(shown) => {
+                if self
+                    .live_grants()
+                    .any(|g| g.grant.grant_id == shown.grant_id)
+                {
+                    self.indicator = Some(shown);
+                }
+            }
+        }
+    }
+
+    /// True while a command could run under access the person is not told of. With no live
+    /// grant there is nothing to show, and the command is refused for that.
+    fn indicator_missing(&self) -> bool {
+        self.active_grant().is_some_and(|active| {
+            self.switch.indicator_gone_ahead()
+                || !self.indicator.as_ref().is_some_and(|s| s.tells_of(&active))
         })
     }
 
@@ -778,6 +835,11 @@ impl<P: DesktopProvider> Broker<P> {
         Ok(Some(create))
     }
 
+    /// Whether the provider can read windows, and so whose window input would land in.
+    pub fn reads_windows(&self) -> bool {
+        self.session.provider().info().reads_window_owners
+    }
+
     /// The pending consent requests' ids, oldest first.
     pub fn pending_consents(&mut self) -> Vec<RequestId> {
         self.end_unanswered_consents();
@@ -802,7 +864,7 @@ impl<P: DesktopProvider> Broker<P> {
     fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
         self.end_unanswered_consents();
         self.end_unanswered_approvals();
-        let guarded = self.session.provider().info().reads_window_owners;
+        let guarded = self.reads_windows();
         let asked_here = self.approvals.iter().any(|p| {
             !guarded
                 || (p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id)
@@ -1172,8 +1234,10 @@ impl<P: DesktopProvider> Broker<P> {
         // same command sent again is still refused; a new command runs once the consent
         // has ended (allowed, denied or timed out).
         let consent_pending = self.input_waits_for_consent(parsed.command());
+        // The same while the person cannot see who has access: nothing is looked up or spent.
+        let indicator_missing = self.indicator_missing();
         let result = match (self.connection.clone(), self.device_id.clone()) {
-            _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
+            _ if consent_pending || indicator_missing => Err(RunError::Refused(FailureCode::Busy)),
             // An approval for other arguments is refused before it is looked up, so it
             // spends nothing.
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
