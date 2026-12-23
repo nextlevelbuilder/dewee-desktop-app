@@ -8,6 +8,7 @@ import { signOutAccount, verifiedKey } from "../../features/conversation/verifie
 import { SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import { createFakeAdapter, TEST_ACCOUNT } from "../../features/start/test-runtime.test-utils";
+import { type DockApp, useDock } from "../../shell/mini-app-dock";
 import { useSession } from "../../shell/session";
 import SearchScreen from ".";
 import {
@@ -363,6 +364,15 @@ describe("Search screen with the workspace search", () => {
     expect(at()).toBe("/");
   });
 
+  it.each([
+    ["en", "open the conversation where the file was shared", /Search messages/],
+    ["vi", "hãy mở cuộc trò chuyện đã chia sẻ tệp đó", /trong tin nhắn/],
+  ] as const)("points to the conversation for a file, not to message search (%s)", (locale, advice, wrong) => {
+    show({}, "/search?scope=files", { locale });
+    expect(screen.getByText(new RegExp(advice))).toBeTruthy();
+    expect(screen.queryByText(wrong)).toBeNull();
+  });
+
   describe("rechecks", () => {
     const RECHECK_MS = 60_000;
     const named = (name: string) => ({ id: `id-${name}`, kind: "agent", title: [seg(name)], open: { agent_key: name.toLowerCase() } });
@@ -641,6 +651,35 @@ describe("Search screen with the workspace search", () => {
       await online();
       expect(searches(request)).toHaveLength(2);
     });
+  });
+
+  describe("the side panel shortcut", () => {
+    const KHO: DockApp = { id: "kho", name: "Kho Sales", mono: "KHO", trust: "official", href: "/apps/kho" };
+    const hint = () => screen.queryByText(/side panel/);
+    beforeEach(() => useDock.setState({ apps: [KHO] }));
+    afterEach(() => useDock.setState({ apps: [] }));
+
+    it.each(["metaKey", "ctrlKey"] as const)("opens a mini-app beside the conversation with %s+Enter", async (key) => {
+      show({ "search.query": () => answer(section("agents", "ok", [])) }, "/search?q=kho&scope=apps");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      expect(hint()).toBeTruthy();
+      fireEvent.keyDown(box(), { key: "Enter", [key]: true });
+      expect(at()).toBe("/chat?app=kho");
+    });
+
+    it.each(["metaKey", "ctrlKey"] as const)(
+      "opens a result without a panel as its page with %s+Enter, and offers no panel",
+      async (key) => {
+        show({ "search.query": () => answer(section("agents", "ok", [agent])) }, "/search?q=sales");
+        await flush(SEARCH_DEBOUNCE_MS + 50);
+        expect(hint()).toBeNull();
+        fireEvent.keyDown(box(), { key: "ArrowDown" });
+        expect(hint()).toBeTruthy();
+        fireEvent.keyDown(box(), { key: "ArrowUp" });
+        fireEvent.keyDown(box(), { key: "Enter", [key]: true });
+        expect(at()).toBe("/agents/sales-bot");
+      },
+    );
   });
 });
 

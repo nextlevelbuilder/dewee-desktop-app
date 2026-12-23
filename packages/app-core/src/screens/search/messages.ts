@@ -65,7 +65,7 @@ export const searchMessages = defineMessages({
     recentCleared: "Recent searches cleared",
     emptyHint: "Type to search. Accents are optional: “bao gia” finds “báo giá”.",
     filesOff: "Files are off in this pilot",
-    filesOffBody: "File search arrives with attachments. Search messages for links and file names meanwhile.",
+    filesOffBody: "File search arrives with attachments. Until then, open the conversation where the file was shared.",
   },
   vi: {
     title: "Tìm kiếm",
@@ -131,6 +131,6 @@ export const searchMessages = defineMessages({
     recentCleared: "Đã xoá tìm kiếm gần đây",
     emptyHint: "Gõ để tìm. Không cần dấu: “bao gia” vẫn tìm thấy “báo giá”.",
     filesOff: "Tệp đang tắt trong bản thử",
-    filesOffBody: "Tìm tệp sẽ có cùng tính năng đính kèm. Tạm thời hãy tìm tên tệp hoặc liên kết trong tin nhắn.",
+    filesOffBody: "Tìm tệp sẽ có cùng tính năng đính kèm. Tạm thời hãy mở cuộc trò chuyện đã chia sẻ tệp đó.",
   },
 });

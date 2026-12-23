@@ -633,7 +633,14 @@ export default function SearchScreen() {
               {formatShortcut("Up")}
               {formatShortcut("Down")}
             </Kbd>{" "}
-            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")} <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
+            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")}
+            {/* Only a mini-app has a side panel here; every other result opens as its own page. */}
+            {rows[active]?.panelHref && (
+              <>
+                {" "}
+                <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
+              </>
+            )}
           </span>
         </div>
       </div>
