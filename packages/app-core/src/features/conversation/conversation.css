@@ -37,6 +37,22 @@ label.cv-off {
   gap: 16px;
   overflow: auto;
 }
+.cv-filter {
+  flex: none;
+  gap: 4px;
+}
+.cv-filter .input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.cv-filter .btn-g {
+  flex: none;
+}
+/* The field has its own clear button, which a keyboard can reach. */
+.cv-filter .input::-webkit-search-cancel-button {
+  display: none;
+}
 .cv-main {
   flex: 999 1 420px;
   min-width: 0;
@@ -800,10 +816,15 @@ label.cv-off {
 }
 /* A phone zooms into a field with smaller text when it takes focus. */
 @media (pointer: coarse) {
-  .cv-find .input {
+  .cv-find .input,
+  .cv-filter .input {
     font-size: 16px;
   }
-  .cv-find .btn-g {
+  .cv-filter .input {
+    min-height: 44px;
+  }
+  .cv-find .btn-g,
+  .cv-filter .btn-g {
     min-width: 44px;
     min-height: 44px;
     justify-content: center;

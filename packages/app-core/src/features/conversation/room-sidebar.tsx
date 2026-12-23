@@ -11,6 +11,7 @@ import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
 import { useNewConversationLink } from "./new-conversation-link";
 import { useConversationSamples } from "./samples";
+import { filterMatches, useSidebarFilter } from "./sidebar-filter";
 import { SignInLink } from "./sign-in-link";
 import type { AgentSummary } from "./types";
 
@@ -27,9 +28,17 @@ export interface MoreEntries {
  * "Show more" under the list, with a failed read explained by the shared read rule. While
  * loading it stays focusable (`aria-disabled`, the press is ignored). Focus that was on it
  * is kept when it changes: on the retry once a read failed, and on the last conversation
- * listed once the list ends.
+ * listed once the list ends (`fallback` when a filter hides them all).
  */
-function ShowMore({ more, listRef }: { more?: MoreEntries; listRef: RefObject<HTMLElement | null> }) {
+function ShowMore({
+  more,
+  listRef,
+  fallback,
+}: {
+  more?: MoreEntries;
+  listRef: RefObject<HTMLElement | null>;
+  fallback: RefObject<HTMLElement | null>;
+}) {
   const t = useT(roomMessages);
   const box = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
@@ -41,7 +50,7 @@ function ShowMore({ more, listRef }: { more?: MoreEntries; listRef: RefObject<HT
     if (now && now !== document.body) return;
     const target = more
       ? box.current?.querySelector<HTMLElement>("button, a")
-      : [...(listRef.current?.querySelectorAll<HTMLElement>("a.list-i") ?? [])].at(-1);
+      : ([...(listRef.current?.querySelectorAll<HTMLElement>("a.list-i") ?? [])].at(-1) ?? fallback.current);
     if (!more) focused.current = false;
     target?.focus();
   }, [!!more, failed]);
@@ -194,8 +203,21 @@ export function RoomSidebar({
     const [pathname = "", query = ""] = href.split("?");
     return carriedApp && pathname.startsWith("/chat/") ? panelHref(carriedApp, { pathname, search: query }) : href;
   };
+  const people = samples?.DEMO_PEERS.filter((p) => p.kind === "person") ?? [];
+  const { query, input, field, onKeyDown } = useSidebarFilter(entries.length + agents.length + people.length > 0);
+  const listed = query ? entries.filter((e) => filterMatches(e.label, query)) : entries;
+  const peopleListed = query ? people.filter((p) => filterMatches(p.name, query)) : people;
+  const agentsListed = query ? agents.filter((a) => filterMatches(a.name, query)) : agents;
+  // Only what is loaded was looked at: say so while the list goes on, or could not be read whole.
+  const none = query && listed.length === 0 ? t(more || status !== "success" ? "filterNoneLoaded" : "filterNone", { q: query }) : "";
+  const found = listed.length + peopleListed.length + agentsListed.length;
+  const said = query ? [none, found > 0 && t(found === 1 ? "filterOne" : "filterCount", { n: found })].filter(Boolean).join(" ") : "";
   return (
-    <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title}>
+    <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title} onKeyDown={onKeyDown}>
+      {field}
+      <div className="sr" role="status" aria-atomic="true">
+        {said}
+      </div>
       <nav ref={listRef} className="col" style={{ gap: 2 }} aria-label={title}>
         <Heading
           action={
@@ -213,7 +235,12 @@ export function RoomSidebar({
             {t("noSessionsBody")}
           </div>
         )}
-        {entries.map((e) => (
+        {none && entries.length > 0 && (
+          <div className="small muted" style={{ padding: "0 10px", overflowWrap: "anywhere" }}>
+            {none}
+          </div>
+        )}
+        {listed.map((e) => (
           <NavLink key={e.id} to={roomHref(e.href)} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
             <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {e.label}
@@ -228,12 +255,12 @@ export function RoomSidebar({
             {e.shared && <Tag bronze>{t("shared")}</Tag>}
           </NavLink>
         ))}
-        {status === "success" && <ShowMore more={more} listRef={listRef} />}
+        {status === "success" && <ShowMore more={more} listRef={listRef} fallback={input} />}
       </nav>
-      {samples && (
+      {samples && (!query || peopleListed.length > 0) && (
         <nav className="col" style={{ gap: 2 }} aria-label={t("direct")}>
           <Heading>{t("direct")}</Heading>
-          {samples.DEMO_PEERS.filter((p) => p.kind === "person").map((p) => (
+          {peopleListed.map((p) => (
             <Link key={p.id} className="list-i" to={`/dm/${p.id}`}>
               <AuthorAvatar author={{ kind: "person", name: p.name }} small />
               <span className="grow">{p.name}</span>
@@ -247,29 +274,31 @@ export function RoomSidebar({
           ))}
         </nav>
       )}
-      <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
-        <Heading>{t("agents")}</Heading>
-        {agentsStatus === "pending" && <Skeleton lines={2} />}
-        {agentsStatus === "error" && (
-          <ListFailure error={agentsError} generic={t("agentsError")} onRetry={onRetryAgents} busy={!!agentsBusy} />
-        )}
-        {agentsStatus === "success" && agents.length === 0 && (
-          <div className="small muted" style={{ padding: "0 10px" }}>
-            {tc("noAgents")}
-          </div>
-        )}
-        {agents.map((a) => (
-          <Link key={a.id} className="list-i" to={`/agents/${encodeURIComponent(a.id)}`}>
-            <Avatar name={a.name} kind="agent" small />
-            <span className="grow">{a.name}</span>
-            {workingAgent === a.name && (
-              <span className="small" style={{ color: "var(--accent-ink)" }}>
-                {t("working")}
-              </span>
-            )}
-          </Link>
-        ))}
-      </nav>
+      {(!query || agentsListed.length > 0 || agentsStatus !== "success") && (
+        <nav className="col" style={{ gap: 2 }} aria-label={t("agents")}>
+          <Heading>{t("agents")}</Heading>
+          {agentsStatus === "pending" && <Skeleton lines={2} />}
+          {agentsStatus === "error" && (
+            <ListFailure error={agentsError} generic={t("agentsError")} onRetry={onRetryAgents} busy={!!agentsBusy} />
+          )}
+          {agentsStatus === "success" && agents.length === 0 && (
+            <div className="small muted" style={{ padding: "0 10px" }}>
+              {tc("noAgents")}
+            </div>
+          )}
+          {agentsListed.map((a) => (
+            <Link key={a.id} className="list-i" to={`/agents/${encodeURIComponent(a.id)}`}>
+              <Avatar name={a.name} kind="agent" small />
+              <span className="grow">{a.name}</span>
+              {workingAgent === a.name && (
+                <span className="small" style={{ color: "var(--accent-ink)" }}>
+                  {t("working")}
+                </span>
+              )}
+            </Link>
+          ))}
+        </nav>
+      )}
       {samples && (
         <Link to="/onboarding" className="card pad small sub" style={{ marginTop: "auto", textDecoration: "none", borderStyle: "dashed" }}>
           {t("setup", samples.DEMO_SETUP)} · <span style={{ color: "var(--accent-ink)" }}>{t("setupNext")}</span>
