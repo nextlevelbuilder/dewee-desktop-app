@@ -202,9 +202,9 @@ describe("a workspace answer without a list", () => {
 
 describe("a switch that a confirmation overtook", () => {
   it.each([
-    ["still names the workspace", () => {}],
-    ["cannot be read", (server: { malformed: boolean }) => void (server.malformed = true)],
-    ["failed", (server: { fail: boolean }) => void (server.fail = true)],
+    ["still names the workspace", {}],
+    ["cannot be read", { malformed: true }],
+    ["failed", { fail: true }],
   ])("was not completed when its answer %s", async (_name, answer) => {
     const { adapter, server } = await boot([ws("ws_1", "active"), ws("ws_2", "active")]);
     let release = () => {};
@@ -214,7 +214,7 @@ describe("a switch that a confirmation overtook", () => {
     const switched = adapter.switchWorkspace("ws_2").catch((e: unknown) => e);
     server.hold = null;
     await adapter.confirmWorkspace();
-    answer(server);
+    Object.assign(server, answer);
     release();
     expect(await switched).toBeInstanceOf(WorkspaceSwitchIncomplete);
     expect(adapter.workspaceId()).toBe("ws_1");
