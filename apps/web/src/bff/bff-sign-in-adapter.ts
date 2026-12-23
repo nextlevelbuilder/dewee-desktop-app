@@ -309,7 +309,8 @@ export class BffSignInAdapter implements SignInAdapter {
    * unreadable, session changed meanwhile) throws without changing the workspace; the
    * shell then holds side effects until `confirmWorkspace` settles which one is active.
    * A switch overtaken by a later switch or confirmation (for example one the shell gave
-   * up on after its timeout) throws instead of changing the workspace afterwards.
+   * up on after its timeout) throws instead of changing the workspace afterwards; it is still a
+   * refusal when the server's answer no longer has the workspace open.
    */
   readonly switchWorkspace = async (id: string): Promise<SessionWorkspace> => {
     const before = this.session;
@@ -317,10 +318,11 @@ export class BffSignInAdapter implements SignInAdapter {
     if (before.status !== "signed-in") throw new RpcError({ code: "UNAUTHENTICATED", message: "Sign in to continue." });
     const listing = readWorkspaceListing(await this.client.json("GET", FRESH_WORKSPACES));
     if (this.session !== before) throw new Error("The session changed during the workspace switch");
-    if (seq !== this.switchSeq) throw new Error("A later switch or confirmation took over");
-    this.setListing(listing);
     const target = listing.open.find((w) => w.id === id);
+    const overtaken = seq !== this.switchSeq;
+    if (!overtaken) this.setListing(listing);
     if (!target) throw new WorkspaceSwitchRefused();
+    if (overtaken) throw new Error("A later switch or confirmation took over");
     this.remember(before.account.user.id, target.id);
     this.set({ status: "signed-in", account: { ...before.account, workspace: target } });
     return target;

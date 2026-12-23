@@ -366,6 +366,25 @@ describe("workspace list of the desktop sign-in", () => {
     await expect(workspaces.confirmWorkspace()).resolves.toMatchObject({ id: "ws_1" });
   });
 
+  it("leaves no failure unhandled when the list cannot be read after a refusal", async () => {
+    const { host, workspaces, list } = await boot([ws("ws_1", "active"), ws("ws_2", "active")], OWN);
+    await list.recheck(signal());
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      host.workspaces = [ws("ws_1", "active")];
+      host.fail = true;
+      const reads = count(host, "client_workspaces");
+      await expect(workspaces.switchWorkspace("ws_2")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
+      await vi.waitFor(() => expect(count(host, "client_workspaces")).toBe(reads + 1));
+      // Unhandled rejections are reported once the microtasks are done.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it("learns the host's session after a refusal, even when its announcement never came", async () => {
     const { host, capabilities, list, workspace } = await boot([ws("ws_a", "not_ready")]);
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));

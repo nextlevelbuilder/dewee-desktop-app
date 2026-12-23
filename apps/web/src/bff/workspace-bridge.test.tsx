@@ -127,13 +127,16 @@ describe("workspace menu timeout", () => {
   /** The shell's switch time limit (`LOAD_TIMEOUT_MS` in the app-core shell). */
   const SHELL_SWITCH_TIMEOUT_MS = 15_000;
 
-  it("keeps the confirmed workspace when a switch the shell gave up on answers late", async () => {
+  it.each([
+    ["still names it: the app itself gave the switch up, so no refusal is claimed", [ACME, BETA], false],
+    ["no longer has it open: the switch was refused, and the person is told", [ACME], true],
+  ])("keeps the confirmed workspace when a switch the shell gave up on answers late, and the list %s", async (_name, late, refused) => {
     let answerSwitch: () => void = () => {};
     const { bff } = await mount((n) => {
       if (n !== 2) return Response.json({ workspaces: [ACME, BETA] });
       // The switch's membership read stalls until the test answers it.
       return new Promise<Response>((resolve) => {
-        answerSwitch = () => resolve(Response.json({ workspaces: [ACME, BETA] }));
+        answerSwitch = () => resolve(Response.json({ workspaces: late }));
       });
     });
     const held: boolean[] = [];
@@ -159,6 +162,11 @@ describe("workspace menu timeout", () => {
     expect(bff.adapter.workspaceId()).toBe("ws_1");
     expect(useSession.getState().workspace?.id).toBe("ws_1");
     expect(useSession.getState().lateSwitch).toBeNull();
+    // The menu keeps the newer list, which confirmed the workspace.
+    expect(bff.adapter.listWorkspaces().map((w) => w.id)).toEqual(["ws_1", "ws_2"]);
+    const told = screen.queryAllByText("Couldn't switch to Beta. You're still in Acme.");
+    if (refused) expect(told).not.toHaveLength(0);
+    else expect(told).toHaveLength(0);
   });
 });
 
@@ -244,6 +252,32 @@ describe("workspace bridge", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
     expect(timers).toHaveLength(0);
+  });
+
+  it("asks nothing more once it is disconnected while a confirmation is pending", async () => {
+    let answer: (active: { id: string; name: string }) => void = () => {};
+    const adapter = {
+      getSession: () => ({ status: "signed-in" as const, account: {} as never }),
+      subscribe: () => () => {},
+      listWorkspaces: () => [{ id: "ws_1", name: "Acme" }],
+      onWorkspacesChanged: () => () => {},
+      switchWorkspace: async (id: string) => ({ id, name: id }),
+      confirmWorkspace: vi.fn(
+        () =>
+          new Promise<{ id: string; name: string }>((resolve) => {
+            answer = resolve;
+          }),
+      ),
+    };
+    useSession.getState().setSession({ id: "u_1", name: "An" }, { id: "ws_1", name: "Acme" });
+    const stop = connectWorkspaces(adapter);
+    useSession.setState({ workspaceUnconfirmed: true });
+    expect(adapter.confirmWorkspace).toHaveBeenCalledTimes(1);
+    stop();
+    answer({ id: "ws_1", name: "Acme" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(adapter.confirmWorkspace).toHaveBeenCalledTimes(1);
+    expect(useSession.getState().workspaceUnconfirmed).toBe(true);
   });
 
   it("publishes nothing while signed out, whatever list the host still holds", () => {

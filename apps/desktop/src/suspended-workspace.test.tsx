@@ -117,7 +117,10 @@ it.each([
     await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false));
     expect(openIn()).toBe(end);
     if (end === "ws_2") expect(await screen.findAllByText("The switch to Name ws_2 finished after all.")).not.toHaveLength(0);
-    else expect(screen.queryByText(/finished after all/)).toBeNull();
+    else {
+      expect(await screen.findAllByText("Couldn't switch to Name ws_2. You're still in One.")).not.toHaveLength(0);
+      expect(screen.queryByText(/finished after all|taking longer/)).toBeNull();
+    }
     expect((await box()).value).toBe(end === "ws_1" ? "bản nháp chưa gửi" : "");
   },
   30_000,
@@ -163,3 +166,31 @@ it.each([
   },
   30_000,
 );
+
+it("says that the last choice was refused when the shell gave up on both", async () => {
+  const { host, list } = await startApp();
+  await list([ws("ws_1", "active"), ws("ws_2", "active"), ws("ws_3", "active")]);
+  const release = hold(host, "auth_open_workspace");
+  await screen.findByRole("button", { name: /Switch workspace/ });
+  vi.useFakeTimers();
+  try {
+    for (const name of [/ws_2/, /ws_3/]) {
+      fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name }));
+      await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
+    }
+    expect(useSession.getState()).toMatchObject({ switchingTo: null, workspaceUnconfirmed: true });
+    host.workspaces = [ws("ws_1", "active")];
+    release();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await screen.findAllByText("Couldn't switch to Name ws_3. You're still in One.")).not.toHaveLength(0);
+  expect(screen.queryByText(/Couldn't switch to Name ws_2/)).toBeNull();
+  expect(useSession.getState()).toMatchObject({ workspace: { id: "ws_1" }, workspaceUnconfirmed: false });
+  // Told once: closing it is the end of it.
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await list([ws("ws_1", "active"), ws("ws_2", "active")]);
+  expect(screen.queryByText(/Couldn't switch/)).toBeNull();
+}, 30_000);
