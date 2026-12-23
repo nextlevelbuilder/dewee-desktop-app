@@ -44,12 +44,12 @@ export class WorkspaceSwitchRefused extends Error {
 }
 
 /**
- * What a host's switcher throws for a switch it gave up, when nobody refused it and it can no
- * longer move the person: a later confirmation or choice took its place.
+ * What a host's switcher throws for a switch that nobody refused, but that can no longer move the
+ * person: it failed before it changed anything, or a later confirmation or choice took its place.
  */
 export class WorkspaceSwitchIncomplete extends Error {
   constructor(options?: ErrorOptions) {
-    super("A later switch or confirmation took over", options);
+    super("The workspace switch was not completed", options);
     this.name = "WorkspaceSwitchIncomplete";
   }
 }

@@ -305,13 +305,12 @@ export class BffSignInAdapter implements SignInAdapter {
   /**
    * Opens another workspace: the shell's `WorkspaceSwitcher`. Membership is read from the
    * server again first: a workspace that is no longer open is refused
-   * (`WorkspaceSwitchRefused`) and the current one stays. Any other failure (list
-   * unreadable, session changed meanwhile) throws without changing the workspace; the
-   * shell then holds side effects until `confirmWorkspace` settles which one is active.
-   * A switch overtaken by a later switch or confirmation (for example one the shell gave
-   * up on after its timeout) never changes the workspace afterwards: it throws
-   * `WorkspaceSwitchIncomplete`, also when its answer could not be read, unless the server's
-   * answer no longer has the workspace open, which is still a refusal.
+   * (`WorkspaceSwitchRefused`) and the current one stays. Only this page moves the person, and
+   * only after it read the list, so a switch whose read failed, or that a later switch or
+   * confirmation overtook, never changes the workspace afterwards: it throws
+   * `WorkspaceSwitchIncomplete`. After any such failure the shell holds side effects until
+   * `confirmWorkspace` settles which workspace is active. A session that changed meanwhile
+   * throws as well, and says nothing about the switch.
    */
   readonly switchWorkspace = async (id: string): Promise<SessionWorkspace> => {
     const before = this.session;
@@ -321,7 +320,7 @@ export class BffSignInAdapter implements SignInAdapter {
     try {
       listing = readWorkspaceListing(await this.client.json("GET", FRESH_WORKSPACES));
     } catch (cause) {
-      if (this.session === before && seq !== this.switchSeq) throw new WorkspaceSwitchIncomplete({ cause });
+      if (this.session === before) throw new WorkspaceSwitchIncomplete({ cause });
       throw cause;
     }
     if (this.session !== before) throw new Error("The session changed during the workspace switch");

@@ -146,8 +146,24 @@ describe("a workspace answer without a list", () => {
     expect(screen.queryByText(/Couldn't switch/)).toBeNull();
   });
 
+  it("does not move the person when the list that confirms the workspace has a broken entry", async () => {
+    const { bff } = await mount((n) => {
+      if (n === 2) return Response.json({ error: { code: "internal" } }, { status: 503 });
+      if (n === 3) return Response.json({ workspaces: [{ id: "ws_1", name: "Acme" }, BETA] });
+      return Response.json({ workspaces: [ACME, BETA] });
+    });
+    await pick("Beta");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(bff.adapter.workspaceId()).toBe("ws_1");
+    expect(useSession.getState()).toMatchObject({ workspace: { id: "ws_1" }, workspaceUnconfirmed: true });
+    // The next confirmation can be read.
+    await waitFor(() => expect(useSession.getState().workspaceUnconfirmed).toBe(false), { timeout: 4_000 });
+    expect(useSession.getState().workspace?.id).toBe("ws_1");
+  });
+
   it.each([
     ["{}", {}, false],
+    ["a broken entry", { workspaces: [null] }, false],
     ["an empty list", { workspaces: [] }, true],
   ])("says at a first sign-in that the person has no workspace only for a list: %s", async (_name, answer, none) => {
     const { bff } = await mount(() => Response.json(answer));
@@ -212,6 +228,49 @@ describe("workspace menu timeout", () => {
       await waitFor(() => expect(screen.queryAllByText(said)).toHaveLength(0));
     },
   );
+
+  it("says that a switch was not completed when it fails late, before the next confirmation starts", async () => {
+    const failed = () => Response.json({ error: { code: "internal" } }, { status: 503 });
+    let failSwitch: () => void = () => {};
+    let failConfirmation: () => void = () => {};
+    let reads = 0;
+    await mount((n) => {
+      reads = n;
+      // 2: a first choice fails in time. 3: its confirmation fails too, so the next one waits.
+      if (n === 2) return failed();
+      if (n === 3) return new Promise<Response>((resolve) => (failConfirmation = () => resolve(failed())));
+      if (n === 4) return new Promise<Response>((resolve) => (failSwitch = () => resolve(failed())));
+      return Response.json({ workspaces: [ACME, BETA] });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Switch workspace/ }));
+    vi.useFakeTimers();
+    try {
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Beta/ }));
+      await pass(0);
+      expect(reads).toBe(3);
+      // A failure in time is not told as a switch that was not completed.
+      expect(screen.queryAllByText(/^Couldn't confirm the switch to Beta/)).not.toHaveLength(0);
+      expect(screen.queryAllByText(NOT_COMPLETED)).toHaveLength(0);
+      // The second choice starts, and the first one's confirmation fails just before it times out.
+      fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name: /Beta/ }));
+      await pass(SHELL_SWITCH_TIMEOUT_MS - 1);
+      failConfirmation();
+      await pass(1);
+      expect(reads).toBe(4);
+      failSwitch();
+      await pass(0);
+      expect(useSession.getState()).toMatchObject({ workspaceUnconfirmed: true, switchFailed: { reason: "timeout" } });
+      expect(reads).toBe(4);
+      await pass(CONFIRM_RETRY_MS[0]);
+      expect(reads).toBe(5);
+      expect(useSession.getState()).toMatchObject({ workspace: { id: "ws_1" }, workspaceUnconfirmed: false });
+      expect(screen.queryAllByText(NOT_COMPLETED)).not.toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("workspace bridge", () => {

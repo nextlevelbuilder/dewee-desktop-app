@@ -28,20 +28,23 @@ export interface WorkspaceListing {
   empty: boolean;
 }
 
+const unreadable = () => new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+
 /**
- * Reads a success answer. One without a list says nothing about the person's workspaces, least of
- * all that none is open, so it throws `unexpected-answer`, as an answer that is not JSON does.
+ * Reads a success answer. The server names the `id` and `status` of every workspace. An answer
+ * without a list, or with an entry that lacks either, does not say which workspaces are open: left
+ * out, the workspace in use would count as closed. It throws `unexpected-answer`, as an answer that
+ * is not JSON does. A missing name blocks nothing.
  */
 export function readWorkspaceListing(raw: unknown): WorkspaceListing {
   const list = typeof raw === "object" && raw !== null ? (raw as { workspaces?: unknown }).workspaces : undefined;
-  if (!Array.isArray(list))
-    throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The server gave an unexpected answer." });
+  if (!Array.isArray(list)) throw unreadable();
   const open: ListedWorkspace[] = [];
   const waiting: WaitingWorkspace[] = [];
   for (const entry of list as unknown[]) {
-    if (typeof entry !== "object" || entry === null) continue;
+    if (typeof entry !== "object" || entry === null) throw unreadable();
     const { id, name: rawName, status } = entry as Record<string, unknown>;
-    if (typeof id !== "string" || !id) continue;
+    if (typeof id !== "string" || !id || typeof status !== "string") throw unreadable();
     const name = typeof rawName === "string" ? rawName : "";
     if (status === "active" || status === "ready") open.push({ id, name });
     else if (status === "not_ready" || status === "suspended") waiting.push({ id, name, status });

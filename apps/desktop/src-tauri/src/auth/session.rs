@@ -1263,10 +1263,8 @@ impl SessionManager {
             .get_json(issuer, "/api/client/v1/workspaces", &[], access)
             .await
             .map_err(|_| AuthFailure::Failed)?;
-        // Without a list nothing says that no workspace is open, so the sign-in is not taken.
-        let list = workspaces["workspaces"]
-            .as_array()
-            .ok_or(AuthFailure::Failed)?;
+        // An unreadable list does not say that no workspace is open, so the sign-in is not taken.
+        let list = listed_workspaces(&workspaces).ok_or(AuthFailure::Failed)?;
         Ok(AccountRecord::new(
             issuer.as_str(),
             user_id,
@@ -1671,9 +1669,8 @@ impl SessionManager {
         // Read before the request: a session that starts later, even of the same account, differs.
         let generation = self.generation.load(Ordering::SeqCst);
         let answer = self.workspaces(None).await?;
-        // An answer without a list refuses nothing: it could not be read.
-        let list = answer["workspaces"]
-            .as_array()
+        // An unreadable list refuses nothing.
+        let list = listed_workspaces(&answer)
             .ok_or_else(|| map_api_error(&ApiError::Unreadable, false))?;
         let target = list
             .iter()
@@ -3312,6 +3309,16 @@ pub struct StreamRequest {
     /// Files uploaded for this turn, by the references the server answered.
     #[serde(default)]
     pub media: Option<Vec<MediaRef>>,
+}
+
+/// The entries of a workspace answer, or `None` when it cannot be read: it has no list, or an entry
+/// lacks the `id` or `status` the server names for every workspace. The page reads it the same way
+/// (`packages/core/src/workspace-list.ts`). A missing name blocks nothing.
+fn listed_workspaces(answer: &Value) -> Option<&[Value]> {
+    let list = answer["workspaces"].as_array()?;
+    list.iter()
+        .all(|w| w["id"].as_str().is_some_and(|id| !id.is_empty()) && w["status"].is_string())
+        .then_some(list)
 }
 
 /// The first workspace this member can open now (active or ready), as the web app picks.

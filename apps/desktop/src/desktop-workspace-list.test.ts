@@ -461,11 +461,15 @@ describe("workspace list of the desktop sign-in", () => {
     expect(list.get()).toBe(known);
   });
 
-  it("cannot read an answer without a list: it keeps what it knew and opens nothing", async () => {
+  const MALFORMED = [
+    ["without a list", {}],
+    ["with a broken entry", { workspaces: [{ id: "ws_1", name: "One" }, ws("ws_2", "active")] }],
+  ] as const;
+  it.each(MALFORMED)("cannot read an answer %s: it keeps what it knew and opens nothing", async (_name, answer) => {
     const { host, workspaces, list, workspace } = await boot(OPEN, OWN);
     await list.recheck(signal());
     const [known, offered] = [list.get(), workspaces.listWorkspaces()];
-    host.malformed = true;
+    host.malformed = answer;
     await expect(list.recheck(signal())).rejects.toMatchObject({ clientReason: "unexpected-answer" });
     expect(list.get()).toBe(known);
     expect(workspaces.listWorkspaces()).toBe(offered);
@@ -479,14 +483,14 @@ describe("workspace list of the desktop sign-in", () => {
     expect(workspace()?.id).toBe("ws_1");
   });
 
-  it("does not say at a first sign-in that there is no workspace when the answer has no list", async () => {
+  it.each(MALFORMED)("does not say at a first sign-in that there is no workspace for an answer %s", async (_name, answer) => {
     const host = createHost([ws("ws_1", "active")]);
-    host.malformed = true;
+    host.malformed = answer;
     const { capabilities, list, workspace } = await start(host);
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
     expect(list.get()).toBeNull();
     expect(count(host, "auth_open_workspace")).toBe(0);
-    host.malformed = false;
+    host.malformed = null;
     await list.recheck(signal());
     expect(workspace()?.id).toBe("ws_1");
   });

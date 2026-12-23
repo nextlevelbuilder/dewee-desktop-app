@@ -5778,21 +5778,36 @@ async fn only_a_listed_open_workspace_is_opened() {
     assert_eq!(opened(&next.manager.session()), None);
 }
 
-/// Success answers that do not say which workspaces there are.
-fn without_a_list() -> [Value; 4] {
-    [
+/// Success answers that do not say which workspaces are open. A broken entry counts wherever it is,
+/// also beside one that could be opened.
+fn unreadable_lists() -> Vec<Value> {
+    let mut answers = vec![
         json!({}),
         json!({ "workspaces": null }),
         json!({ "workspaces": {} }),
         json!([]),
-    ]
+    ];
+    for broken in [
+        json!(null),
+        json!("x"),
+        json!({ "name": "A", "status": "active" }),
+        json!({ "id": 7, "name": "A", "status": "active" }),
+        json!({ "id": "", "name": "A", "status": "active" }),
+        json!({ "id": "ws_a", "name": "A" }),
+        json!({ "id": "ws_a", "name": "A", "status": 1 }),
+    ] {
+        let good = json!({ "id": "ws_new", "name": "New", "role": "member", "status": "active" });
+        answers.push(json!({ "workspaces": [good, broken] }));
+        answers.push(json!({ "workspaces": [broken] }));
+    }
+    answers
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answer_without_a_list_opens_nothing_and_is_no_refusal() {
+async fn an_unreadable_list_opens_nothing_and_is_no_refusal() {
     let h = without_workspace().await;
     let before = h.manager.snapshot();
-    for answer in without_a_list() {
+    for answer in unreadable_lists() {
         h.server.with(|s| s.workspaces = Some(answer.clone()));
         let failed = h.manager.open_workspace("ws_new", None).await.unwrap_err();
         assert_eq!(failed.code, "UNAVAILABLE", "{answer}");
@@ -5803,12 +5818,21 @@ async fn an_answer_without_a_list_opens_nothing_and_is_no_refusal() {
         );
     }
     assert_eq!(h.manager.snapshot(), before);
+    // A workspace without a name is opened under its id, beside one of an unknown status.
+    h.server.with(|s| {
+        s.workspaces = Some(json!({ "workspaces": [
+            { "id": "ws_odd", "status": "setting_up" },
+            { "id": "ws_new", "status": "active" },
+        ]}))
+    });
+    h.manager.open_workspace("ws_new", None).await.unwrap();
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_new"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_whose_workspace_answer_has_no_list_fails_and_can_be_tried_again() {
+async fn a_sign_in_with_an_unreadable_list_fails_and_can_be_tried_again() {
     let h = Harness::new(Browser::Approve).await;
-    for answer in without_a_list() {
+    for answer in unreadable_lists() {
         h.server.with(|s| s.workspaces = Some(answer.clone()));
         let failed = h
             .manager

@@ -1,4 +1,4 @@
-import { WorkspaceSwitchIncomplete, WorkspaceSwitchRefused } from "@dewee/app-core";
+import { WorkspaceSwitchIncomplete } from "@dewee/app-core";
 import { describe, expect, it, vi } from "vitest";
 import { probeBff } from "./bff-runtime";
 
@@ -12,8 +12,8 @@ const ws = (id: string, status: string) => ({ id, name: `Name ${id}`, role: "own
 const signal = () => new AbortController().signal;
 
 /** The BFF parts over a server whose workspace list a test changes as it goes. */
-async function boot(first: unknown, malformed = false) {
-  const server = { workspaces: first, fail: false, malformed, hold: null as Promise<void> | null };
+async function boot(first: unknown) {
+  const server = { workspaces: first, fail: false, late: null as { workspaces?: unknown } | null, hold: null as Promise<void> | null };
   const asked: string[] = [];
   const fetch: typeof globalThis.fetch = async (input) => {
     const path = String(input);
@@ -21,9 +21,9 @@ async function boot(first: unknown, malformed = false) {
     if (path === "/bff/session") return Response.json(SESSION);
     if (path === "/bff/auth/logout") return Response.json({ ok: true });
     if (path.startsWith("/bff/api/workspaces") && !path.includes("/ws_")) {
-      const answer = server.workspaces;
+      const answered = server.workspaces;
       await server.hold;
-      if (server.malformed) return Response.json({ data: answer });
+      const answer = server.late ? server.late.workspaces : answered;
       return server.fail ? Response.json({ error: { code: "x", message: "x" } }, { status: 503 }) : Response.json({ workspaces: answer });
     }
     if (path.endsWith("/capabilities")) return Response.json({ features: { chat: { state: "on" } } });
@@ -168,18 +168,22 @@ describe("workspace list of the web sign-in", () => {
   });
 });
 
-describe("a workspace answer without a list", () => {
+describe.each([
+  ["without a list", undefined],
+  ["with a broken entry", [{ id: "ws_1", name: "Acme" }, ws("ws_2", "active")]],
+  ["with nothing but a broken entry", [null]],
+])("a workspace answer %s", (_name, broken) => {
   const unreadable = { clientReason: "unexpected-answer" };
 
   it("is not a sign-in without a workspace: the next request reads it again", async () => {
-    const { adapter, parts, server, list } = await boot([ws("ws_1", "active")], true);
+    const { adapter, parts, server, list } = await boot(broken);
     expect(adapter.getSession().status).toBe("signed-in");
     expect(list.get()).toBeNull();
     await vi.waitFor(() => expect(parts.capabilities.reason?.("chat")).toBe("unreachable"));
     await expect(parts.transport.request("agents.list")).rejects.toMatchObject(unreadable);
     await expect(list.recheck(signal())).rejects.toMatchObject(unreadable);
     expect(list.get()).toBeNull();
-    server.malformed = false;
+    server.workspaces = [ws("ws_1", "active")];
     await parts.transport.request("agents.list");
     expect(adapter.workspaceId()).toBe("ws_1");
   });
@@ -187,12 +191,14 @@ describe("a workspace answer without a list", () => {
   it("leaves the last list and the workspace alone in a background read, a confirmation and a switch", async () => {
     const { adapter, server, list } = await boot([ws("ws_1", "active"), ws("ws_2", "active"), ws("ws_s", "not_ready")]);
     const [known, session, offered] = [list.get(), adapter.getSession(), adapter.listWorkspaces()];
-    server.malformed = true;
-    const reads = [() => list.recheck(signal()), () => adapter.confirmWorkspace(), () => adapter.switchWorkspace("ws_2")];
-    for (const read of reads) {
-      const error = await read().catch((e: unknown) => e);
-      expect(error).toMatchObject(unreadable);
-      expect(error).not.toBeInstanceOf(WorkspaceSwitchRefused);
+    server.workspaces = broken;
+    const reads = [
+      [() => list.recheck(signal()), unreadable],
+      [() => adapter.confirmWorkspace(), unreadable],
+      [() => adapter.switchWorkspace("ws_2"), { name: "WorkspaceSwitchIncomplete", cause: unreadable }],
+    ] as const;
+    for (const [read, expected] of reads) {
+      expect(await read().catch((e: unknown) => e)).toMatchObject(expected);
       expect(list.get()).toBe(known);
       expect(adapter.getSession()).toBe(session);
       expect(adapter.listWorkspaces()).toBe(offered);
@@ -203,7 +209,7 @@ describe("a workspace answer without a list", () => {
 describe("a switch that a confirmation overtook", () => {
   it.each([
     ["still names the workspace", {}],
-    ["cannot be read", { malformed: true }],
+    ["cannot be read", { late: {} }],
     ["failed", { fail: true }],
   ])("was not completed when its answer %s", async (_name, answer) => {
     const { adapter, server } = await boot([ws("ws_1", "active"), ws("ws_2", "active")]);

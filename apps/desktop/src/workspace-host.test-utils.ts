@@ -23,8 +23,8 @@ export function createHost(workspaces: unknown[], account: Account | null = LAN)
     /** Changes the host reports only when asked. */
     unheard: 0,
     fail: false,
-    /** Whether the server answers the page's read of the list without a list in it. */
-    malformed: false,
+    /** What the server answers the page's read of the list with, instead of the list. */
+    malformed: null as unknown,
     /** Whether the host's own read of the list, for the open command, fails. */
     failOpen: false,
     /** Opens this workspace instead of the one asked for. */
@@ -74,7 +74,7 @@ export function createHost(workspaces: unknown[], account: Account | null = LAN)
           return null as T;
         case "client_workspaces":
           if (host.fail) throw { code: "UNAVAILABLE", message: "x", details: { relay_code: "no_answer" } };
-          return (host.malformed ? {} : { workspaces: list }) as T;
+          return (host.malformed ?? { workspaces: list }) as T;
         case "auth_open_workspace": {
           // The rules of the Rust command (`SessionManager::open_workspace`).
           if (host.failOpen) throw { code: "UNAVAILABLE", message: "x", details: { relay_code: "no_answer" } };
