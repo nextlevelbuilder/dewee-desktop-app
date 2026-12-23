@@ -316,6 +316,8 @@ pub fn run() {
             auth_commands::client_device_revoke,
             auth_commands::client_device_grants,
             auth_commands::client_device_grant_revoke,
+            auth_commands::client_setup_actions,
+            auth_commands::client_setup_action_respond,
             auth_commands::client_trace,
             auth_commands::client_cancel,
             auth_commands::client_abort,

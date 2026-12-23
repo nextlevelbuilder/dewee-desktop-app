@@ -11,6 +11,7 @@
 
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
 import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
+import { SETUP_ACTIONS_SCOPE, serverKnowsActionsScope } from "@dewee/core/setup-action-routes";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
@@ -371,7 +372,9 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   // `workspace_controls` is asked for only when this page was signed in and its capability read
   // proved the server takes it; nothing before sign-in says so.
   const known = url.searchParams.get(WORKSPACE_CONTROLS_PARAM) === "1" ? SCOPE_WITH_WORKSPACE_CONTROLS : SCOPE_WITH_DEVICES_AND_SEARCH;
-  const scope = serverKnowsSearchScope(check?.meta) ? known : SCOPE;
+  const base = serverKnowsSearchScope(check?.meta) ? known : SCOPE;
+  // `actions` (setup cards) is asked for only when the check says the server has them.
+  const scope = serverKnowsActionsScope(check?.meta) ? `${base} ${SETUP_ACTIONS_SCOPE}` : base;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });

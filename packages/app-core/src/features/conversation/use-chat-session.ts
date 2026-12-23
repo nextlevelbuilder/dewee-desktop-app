@@ -6,7 +6,16 @@ import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
-import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, type RunState, visibleMessages } from "./chat-reducer";
+import {
+  type ChatState,
+  chatReducer,
+  hasLanded,
+  initialChatState,
+  isRunActive,
+  type RunState,
+  visibleMessages,
+  withListedCards,
+} from "./chat-reducer";
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
 import { keepCards, keptCards } from "./kept-cards";
@@ -25,6 +34,7 @@ import {
   settleSend,
 } from "./unsettled";
 import { typeRefusal } from "./use-attachments";
+import { useSetupActions } from "./use-setup-actions";
 import { signOutsSettled, useVerifiedKey } from "./verified-key";
 
 /** How long after a turn the conversation list is read again for the name the Gateway gives it. */
@@ -182,6 +192,8 @@ export function useChatSession(target: ChatTarget | null) {
   stateRef.current = state;
   /** What the user last asked and of whom, so "Ask again" reaches the same agent. */
   const lastAsk = useRef<{ text: string; to: string } | null>(null);
+  /** The last turn sent from here handed over a setup card's answer: there is no message to ask again. */
+  const [handedOver, setHandedOver] = useState(false);
   const agentId = target?.agentId;
   const sessionKey = target?.sessionKey;
   const ownSession = !!target?.ownSession;
@@ -285,6 +297,7 @@ export function useChatSession(target: ChatTarget | null) {
       clearDeliveredImages();
       dispatch({ type: "reset", owner, keep, local, cards });
       setStopError(false);
+      setHandedOver(false);
       lastAsk.current = null;
     }
     lastBase.current = base;
@@ -568,6 +581,7 @@ export function useChatSession(target: ChatTarget | null) {
       if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
       sendsInFlight.add(id);
       lastAsk.current = { text, to };
+      setHandedOver(false);
       settleSend(from, id, { delivery: "sending" });
       try {
         // A plain turn never names `media`: a server without attachments refuses the key.
@@ -789,7 +803,22 @@ export function useChatSession(target: ChatTarget | null) {
 
   const hasOlder = current && (state.older ? state.older.before !== undefined : !!history.data?.before);
 
-  const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
+  const onHandOver = useCallback(() => setHandedOver(true), []);
+  const setup = useSetupActions({
+    scope,
+    agentId,
+    sessionKey: ownSession ? sessionKey : undefined,
+    connected: connection === "connected",
+    // Until this conversation's own state is on screen, whether a run is in flight is not known.
+    running: !current || runInFlight,
+    streamed: current ? (state.cards?.length ?? 0) : 0,
+    onHandOver,
+  });
+  const agentName = target?.agentName ?? "";
+  const messages = useMemo(
+    () => (current ? visibleMessages(withListedCards(state, setup?.cards ?? [], agentName, hasOlder)) : NO_MESSAGES),
+    [state, current, setup?.cards, agentName, hasOlder],
+  );
   /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */
   const unkept = useMemo(() => (state.keep ? 0 : state.local.filter(isUnsettled).length), [state.keep, state.local]);
   /** The user chose to leave without them ("Discard and leave"): the only path that drops them. */
@@ -825,8 +854,9 @@ export function useChatSession(target: ChatTarget | null) {
     retry,
     discard,
     stop,
-    retryRun,
+    retryRun: handedOver ? undefined : retryRun,
     dismissRun,
+    setup,
   };
 }
 

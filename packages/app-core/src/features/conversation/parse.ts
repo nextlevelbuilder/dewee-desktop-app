@@ -171,6 +171,12 @@ function parseAuthor(m: Rec, role: string, ctx: HistoryContext): Author {
   return { kind: "person", name };
 }
 
+/**
+ * How the server stores the turn that hands an answered setup card to the agent: a user-role turn
+ * of the card's id and its result as data. The card shows the answer, so the turn is not shown.
+ */
+const CARD_RESULT_TURN = "[[dewee:ui-action-result v1]]";
+
 /** Parses `chat.history`: `{messages: [...]}` or a bare array; any other envelope throws. */
 export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[] {
   const list = envelope(v, "messages", "chat.history");
@@ -184,6 +190,7 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
     // Checked again here: only an agent's turn keeps the paths of the files it delivered.
     const attachments = historyAttachments(raw.attachments, role === "assistant");
     if (!text && !widget && !attachments.length) return;
+    if (role === "user" && text.trimStart().startsWith(CARD_RESULT_TURN)) return;
     const t = isRec(raw.thread) ? raw.thread : undefined;
     out.push({
       id: str(raw.id) ?? `h-${i}`,

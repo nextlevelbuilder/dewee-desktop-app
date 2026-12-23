@@ -105,6 +105,12 @@ export const CLIENT_METHODS = [
   "devices.revoke",
   "devices.grants.list",
   "devices.grants.revoke",
+  // The setup cards of one conversation and answering one (`GET .../actions`, `POST
+  // .../actions/{id}/respond`): served routes under this client's own method names. The list takes
+  // `{sessionKey, status?: "pending"}` (see `setupActionsOf`), the answer `{actionId, response}`
+  // (see `setupRespondOf`). Handing an answer over to the agent is `chat.send` with `setupActionId`.
+  "setup.actions.list",
+  "setup.actions.respond",
   "run.timeline.get",
   // PROPOSAL (client method names): the interaction cases of the open workspace, the questions
   // and approvals an agent asked a person (`…/interactions`). `interaction.list` takes nothing and

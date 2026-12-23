@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
 use super::api::{
-    Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID,
+    Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, CONSOLE_REQUIRED,
     SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
 };
 use super::files;
@@ -38,6 +38,7 @@ use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
 use super::search::{server_knows_search_scope, workspace_search_body, WorkspaceSearchRequest};
 use super::secret::{random_token, Pkce, Secret};
+use super::setup_actions::server_knows_actions_scope;
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
@@ -269,7 +270,7 @@ impl ClientError {
         }
     }
 
-    fn with_relay_code(mut self, relay_code: &str) -> Self {
+    pub(crate) fn with_relay_code(mut self, relay_code: &str) -> Self {
         self.details = Some(json!({ "relay_code": relay_code }));
         self
     }
@@ -401,6 +402,11 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         (409, "interaction_conflict") => "FAILED_PRECONDITION",
         // A team task left review first; `reason` says why and `task` is the task as it stands.
         (409, "action_closed") => "FAILED_PRECONDITION",
+        // A setup card that is answered in the console, was answered otherwise, or is being
+        // answered now.
+        (409, CONSOLE_REQUIRED | "response_conflict" | "action_in_progress") => {
+            "FAILED_PRECONDITION"
+        }
         (429, _) => "RATE_LIMITED",
         (413, _) => "REQUEST_TOO_LARGE",
         (400, _) => "INVALID_REQUEST",
@@ -424,10 +430,10 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         details["reason"] = json!(reason);
     }
     if let Some(case) = conflict_case {
-        let field = if code == TEAM_REVIEW_CLOSED {
-            "task"
-        } else {
-            "case"
+        let field = match code.as_str() {
+            TEAM_REVIEW_CLOSED => "task",
+            CONSOLE_REQUIRED => "console_url",
+            _ => "case",
         };
         details[field] = (**case).clone();
     }
@@ -1064,6 +1070,16 @@ impl SessionManager {
         // search read "sign in again" until a later sign-in on a server that knows them.
         let meta = self.host.api.meta(&issuer).await.ok().flatten();
         let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
+        // `actions` (setup cards) is asked for only when the check says the server has them.
+        let mut scope = match (knows_search, workspace_controls) {
+            (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,
+            (true, false) => SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH,
+            (false, _) => SIGN_IN_SCOPE,
+        }
+        .to_string();
+        if meta.as_ref().is_some_and(server_knows_actions_scope) {
+            scope.push_str(" actions");
+        }
         // The same check says where the console is, kept with the account for links to it.
         let console = meta.as_ref().and_then(console_origin_of);
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
@@ -1085,14 +1101,7 @@ impl SessionManager {
             // `knowledge`, `activity`, `connectors`, `devices` and `search` only while the server's
             // group of that name is on; otherwise the server drops them without an error and every other
             // feature works as before.
-            .append_pair(
-                "scope",
-                match (knows_search, workspace_controls) {
-                    (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,
-                    (true, false) => SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH,
-                    (false, _) => SIGN_IN_SCOPE,
-                },
-            );
+            .append_pair("scope", &scope);
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -2633,8 +2642,21 @@ impl SessionManager {
         on_frame: &mut (dyn FnMut(StreamFrame) + Send),
     ) -> Result<(), ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/stream")?;
-        check_text(&request.message, 32 * 1024, "message")?;
         let mut body = json!({ "message": request.message });
+        if let Some(action_id) = &request.setup_action_id {
+            // Handing over an answered setup card: it names the card and its conversation and says
+            // nothing itself.
+            if !valid_document_id(action_id)
+                || !request.message.is_empty()
+                || request.session_key.is_none()
+                || request.media.is_some()
+            {
+                return Err(ClientError::invalid("invalid setup card turn"));
+            }
+            body["setup_action_id"] = json!(action_id);
+        } else {
+            check_text(&request.message, 32 * 1024, "message")?;
+        }
         if let Some(agent_key) = &request.agent_key {
             if !valid_agent_key(agent_key) {
                 return Err(ClientError::invalid("invalid agent key"));
@@ -2789,7 +2811,7 @@ pub struct KnowledgeEntitiesRequest {
 /// A Knowledge Base document or trace id in the server's shape: a UUID (any case), and nothing
 /// else, so it can only ever name one document or trace as one path segment. Nothing is trimmed:
 /// a value with any whitespace or byte-order mark around it is refused, as the web relay does.
-fn valid_document_id(value: &str) -> bool {
+pub(crate) fn valid_document_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(i, b)| match i {
@@ -3279,6 +3301,9 @@ pub struct StreamRequest {
     /// Files uploaded for this turn, by the references the server answered.
     #[serde(default)]
     pub media: Option<Vec<MediaRef>>,
+    /// The answered setup card this turn hands over; the message is then empty.
+    #[serde(default)]
+    pub setup_action_id: Option<String>,
 }
 
 /// The first workspace this member can open now (active or ready), as the web app picks.
@@ -3621,7 +3646,7 @@ const SESSION_KEY_MAX: usize = 512;
 /// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
 /// control character or dot segment; and no `%` that does not begin an escape of two hex
 /// digits. Sending, history, stop and the status read all take a key under it.
-fn check_session_key(key: &str) -> Result<(), ClientError> {
+pub(crate) fn check_session_key(key: &str) -> Result<(), ClientError> {
     let bytes = key.as_bytes();
     let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
         b == b'%'

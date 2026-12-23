@@ -15,6 +15,7 @@ export * from "./preferences";
 export * from "./protocol";
 export * from "./server-capabilities";
 export * from "./session-key";
+export * from "./setup-action-routes";
 export * from "./signed-out-transport";
 export * from "./sources";
 export * from "./transport";

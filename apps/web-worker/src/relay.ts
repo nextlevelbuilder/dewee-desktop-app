@@ -19,6 +19,7 @@ import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconne
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
+import { isSetupActionId, SETUP_RESPOND_BODY_MAX, SETUP_SESSION_KEY_MAX, setupRespondBody } from "@dewee/core/setup-action-routes";
 import {
   APPROVAL_QUERY,
   approvalDecisionBody,
@@ -576,6 +577,9 @@ export async function resolveOperation(request: Request, path: string, search: U
   // The devices group: the person's own devices and the grants on them.
   const devices = await deviceOperation(request, parts, base, search);
   if (devices) return devices;
+  // The setup action cards of one conversation, and answering one of them.
+  const actions = await setupActionOperation(request, parts, base, search);
+  if (actions) return actions;
 
   // The installed skills or packages; the upstream also checks the asked kind's own permission.
   if (tail === "installed") {
@@ -806,6 +810,52 @@ async function deviceOperation(
     upstreamPath: `${base}/devices/${grants ? "grants/" : ""}${encodeURIComponent(id)}/revoke`,
     body: {},
     idempotencyKey: key,
+    stream: false,
+  };
+}
+
+/**
+ * The setup action cards' two routes (`@dewee/core/setup-action-routes`), or undefined when
+ * `parts` names neither. The list always names one conversation (`session_key`, under the one
+ * session key rule) and at most `status=pending`; its query is built again. An answer is a side
+ * effect: the id is decoded once, checked as a UUID and encoded again, and the body is rebuilt as
+ * `{response}` from the fields an answer can have, so a secret has no field to travel in and is
+ * refused here. The upstream takes no key for it: the same answer again gets the stored outcome.
+ * The session, origin and CSRF checks of every POST apply, and an answer is never sent again on
+ * its own.
+ */
+async function setupActionOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  if (parts[2] !== "actions") return undefined;
+  if (parts.length === 3) {
+    if (request.method !== "GET") return wrongMethod();
+    const keys = [...search.keys()];
+    const session = search.get("session_key");
+    const status = search.get("status");
+    if (new Set(keys).size !== keys.length || keys.some((k) => k !== "session_key" && k !== "status")) return badRequest();
+    if (!isSessionKey(session) || session.length > SETUP_SESSION_KEY_MAX) return badRequest();
+    if (status !== null && status !== "pending") return badRequest();
+    const query = new URLSearchParams({ session_key: session, ...(status ? { status } : {}) });
+    return { name: "setup.actions", method: "GET", upstreamPath: `${base}/actions?${query}`, stream: false };
+  }
+  if (parts.length !== 5 || parts[4] !== "respond") return undefined;
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const id = segment(parts[3], isSetupActionId);
+  if (id === null) return badRequest();
+  const raw = await readBody(request, SETUP_RESPOND_BODY_MAX);
+  if (raw instanceof Response) return raw;
+  const body = setupRespondBody(raw);
+  if (!body) return badRequest();
+  return {
+    name: "setup.action.respond",
+    method: "POST",
+    upstreamPath: `${base}/actions/${encodeURIComponent(id)}/respond`,
+    body,
     stream: false,
   };
 }

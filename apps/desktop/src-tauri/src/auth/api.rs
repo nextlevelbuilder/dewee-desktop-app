@@ -52,7 +52,9 @@ pub enum ApiError {
         /// The case a refused interaction decision answers as it stands (409
         /// `interaction_conflict`, the body's `case` beside `error`), or the team task a closed
         /// review answers (409 `action_closed`, `details.task`), passed on for the app to rebuild
-        /// from named fields; None for any other answer. Boxed to keep the error small.
+        /// from named fields; or the link of a setup card finished in the console (409
+        /// `console_required`, `details.console_url`, a string), which the app checks before it
+        /// opens anything. None for any other answer. Boxed to keep the error small.
         conflict_case: Option<Box<Value>>,
         /// `details.owner_can_reconnect` of a connected source with no usable connection
         /// (`source_not_connected`): whether this person may reconnect it themselves.
@@ -853,6 +855,10 @@ pub const INTERACTION_FORBIDDEN: &str = "interaction_forbidden";
 /// stands. Keep in step with `TEAM_REVIEW_CLOSED` in packages/core/src/work-routes.ts.
 pub const TEAM_REVIEW_CLOSED: &str = "action_closed";
 
+/// The relay code of a setup card that is finished in the console (409); `details.console_url` says
+/// where. Keep in step with `CONSOLE_REQUIRED` in packages/core/src/setup-action-routes.ts.
+pub const CONSOLE_REQUIRED: &str = "console_required";
+
 /// The codes a closed review gives as `details.reason`. Keep in step with
 /// `TEAM_REVIEW_CLOSED_REASONS` in packages/core/src/work-routes.ts.
 const TEAM_REVIEW_CLOSED_REASONS: [&str; 2] = ["state_changed", "retry_budget_exhausted"];
@@ -932,11 +938,21 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
         Some(Envelope { error, case }) => ApiError::Status {
             status,
             conflict_case: match error.code.as_str() {
-                INTERACTION_CONFLICT => case,
-                TEAM_REVIEW_CLOSED => error.details.as_ref().and_then(|d| d.get("task")).cloned(),
+                INTERACTION_CONFLICT => case.filter(Value::is_object),
+                TEAM_REVIEW_CLOSED => error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("task"))
+                    .filter(|v| v.is_object())
+                    .cloned(),
+                CONSOLE_REQUIRED => error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("console_url"))
+                    .filter(|v| v.is_string())
+                    .cloned(),
                 _ => None,
             }
-            .filter(Value::is_object)
             .map(Box::new),
             reason: error
                 .details

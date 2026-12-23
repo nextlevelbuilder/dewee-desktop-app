@@ -406,6 +406,7 @@ impl FakeServer {
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").is_some_and(|scope| {
+                let scope = scope.strip_suffix(" actions").unwrap_or(scope);
                 scope == "workspaces chat computer work usage knowledge activity connectors"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls"
@@ -808,6 +809,23 @@ impl FakeServer {
                     ticket["ws_url"] = json!(url);
                 }
                 respond(stream, 200, &ticket).await
+            }
+            // The setup cards of one conversation, and an answer to one, which this server always
+            // sends to the console.
+            ("GET", Some("actions")) => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                respond(stream, 200, &json!({ "actions": [] })).await
+            }
+            ("POST", Some(t)) if t.starts_with("actions/") && t.ends_with("/respond") => {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                let refusal = json!({ "error": { "code": "console_required", "message": "m", "details": { "kind": "secret_request", "console_url": "https://console.example/workspaces/ws_acme" } } });
+                respond(stream, 409, &refusal).await
             }
             // The devices group, shaped as the server answers: the person's own devices, their
             // active grants, and a revoke that needs an `Idempotency-Key` and an empty body.

@@ -45,8 +45,10 @@ function toRows(messages: readonly ChatMessage[]): Row[] {
       m.at - prev.at < GROUP_MS &&
       !prev.delivery;
     if (newDay) rows.push({ key: `${DAY_ROW}${m.id}`, divider: true, m, continued: false });
-    // These two show an alert (see Delivery in message-item.tsx).
-    rows.push({ key: m.id, m, continued, keep: m.delivery === "failed" || m.delivery === "unknown" });
+    // The first two show an alert (see Delivery in message-item.tsx); a card being answered holds
+    // what the person picked, typed or uploaded for it.
+    const answering = !!m.setupCard?.supported && !!m.setupCard.ask && m.setupCard.status === "pending";
+    rows.push({ key: m.id, m, continued, keep: m.delivery === "failed" || m.delivery === "unknown" || answering });
     prev = m;
     prevDay = day;
   }
@@ -146,7 +148,7 @@ function StreamingItem({
   );
 }
 
-function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; agentName: string; onRetry(): void; onDismiss(): void }) {
+function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; agentName: string; onRetry?(): void; onDismiss(): void }) {
   const t = useT(convMessages);
   if (run.status === "failed") {
     return (
@@ -156,9 +158,11 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
         </div>
         {run.error && <div className="small sub">{t("runFailedReason", { reason: run.error })}</div>}
         <div className="row wrap">
-          <button type="button" className="btn-p btn-sm" onClick={onRetry}>
-            {t("askAgain")}
-          </button>
+          {onRetry && (
+            <button type="button" className="btn-p btn-sm" onClick={onRetry}>
+              {t("askAgain")}
+            </button>
+          )}
           <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
             {t("dismiss")}
           </button>
@@ -238,7 +242,8 @@ export function MessageList({
   names: string[];
   compact?: boolean;
   handlers: MessageHandlers;
-  onRetryRun(): void;
+  /** Absent when the run has no message of the person's to ask again. */
+  onRetryRun?(): void;
   onDismissRun(): void;
   empty?: ReactNode;
   label: string;

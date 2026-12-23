@@ -31,6 +31,7 @@ use crate::auth::session::{
     TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
     WorkTaskRequest, WorkTaskStopRequest, CALLBACK_TIMEOUT,
 };
+use crate::auth::setup_actions::{SetupActionRespondRequest, SetupActionsRequest};
 use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -839,6 +840,29 @@ pub async fn client_team_task_review(
     request: TeamTaskReviewRequest,
 ) -> Result<Value, ClientError> {
     session.relay()?.team_task_review(&request).await
+}
+
+/// The setup cards of one conversation.
+#[tauri::command]
+pub async fn client_setup_actions(
+    session: State<'_, Session>,
+    request: SetupActionsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .setup_actions(&request, request_id.as_deref())
+        .await
+}
+
+/// Answer one setup card: a side effect, so it takes no `request_id` and cannot be cancelled once
+/// sent.
+#[tauri::command]
+pub async fn client_setup_action_respond(
+    session: State<'_, Session>,
+    request: SetupActionRespondRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.setup_action_respond(&request).await
 }
 
 /// The signed-in person's own devices.

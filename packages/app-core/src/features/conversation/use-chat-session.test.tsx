@@ -445,7 +445,7 @@ describe("useChatSession outbox", () => {
         emitRef("agent", { type: "run.failed", runId: "r1", sessionKey: "s1", agentId: "a2", payload: { error: "timeout" } });
       });
       expect(result.current.run).toMatchObject({ status: "failed", agentId: "a2" });
-      act(() => result.current.retryRun());
+      act(() => result.current.retryRun?.());
       await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
       expect(send.mock.calls[1]?.[0]).toMatchObject({ agentId: routing ? "a2" : "a1", message: "kiểm tra tồn kho" });
       unmount();

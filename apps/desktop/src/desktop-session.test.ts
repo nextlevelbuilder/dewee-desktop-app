@@ -511,6 +511,11 @@ describe("desktop session", () => {
       (relay, signal) => relay.interaction({ workspaceId: "ws_acme", caseId: "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b" }, { signal }),
     ],
     ["device list", "client_devices", (relay, signal) => relay.devices("ws_acme", { signal })],
+    [
+      "setup card list",
+      "client_setup_actions",
+      (relay, signal) => relay.setupActions({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal }),
+    ],
     ["device grant list", "client_device_grants", (relay, signal) => relay.deviceGrants("ws_acme", { signal })],
   ];
 
@@ -1543,6 +1548,40 @@ describe("desktop chat over the relay", () => {
       ["devices.revoke", { deviceId: DOC }],
       ["devices.grants.revoke", { grantId: "../x", idempotencyKey: RECONNECT_KEY }],
       ["devices.grants.revoke", { grantId: DOC, idempotencyKey: "revoke-1" }],
+    ] as const)
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
+  });
+
+  it("lists setup cards, answers one as one host side effect, and hands the answer over as an empty turn", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_setup_actions: () => ({ actions: [] }),
+      client_setup_action_respond: reject({ code: "INTERNAL", message: "", details: { relay_code: "decision_outcome_unknown" } }),
+      client_stream: reject({ code: "INVALID_REQUEST", message: "", details: { relay_code: "conflict" } }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("setup.actions.list", { sessionKey: "s1" })).toEqual({ actions: [] });
+    await expect(transport.request("setup.actions.respond", { actionId: DOC, response: { decision: "confirm" } })).rejects.toMatchObject({
+      code: "INTERNAL",
+      details: { relay_code: "decision_outcome_unknown" },
+    });
+    await transport.request("chat.send", { agentId: "helper", sessionKey: "s1", message: "", setupActionId: DOC }).catch(() => undefined);
+    expect(host.calls.filter((c) => c.command === "client_setup_action_respond")).toEqual([
+      {
+        command: "client_setup_action_respond",
+        args: { request: { workspaceId: "ws_acme", actionId: DOC, response: { decision: "confirm" } } },
+      },
+    ]);
+    expect(host.calls.find((c) => c.command === "client_stream")?.args).toMatchObject({
+      request: { workspaceId: "ws_acme", message: "", agentKey: "helper", sessionKey: "s1", setupActionId: DOC },
+    });
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["setup.actions.list", {}],
+      ["setup.actions.respond", { actionId: DOC, response: { secret: "x" } }],
+      ["chat.send", { agentId: "helper", sessionKey: "s1", message: "" }],
+      ["chat.send", { agentId: "helper", message: "", setupActionId: DOC }],
     ] as const)
       await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(host.calls.length).toBe(before);

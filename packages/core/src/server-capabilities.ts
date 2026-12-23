@@ -104,6 +104,8 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // listed and revoked). The server reports one entry for all four routes, with no children.
   devices: ["devices"],
   "device-grants": ["devices"],
+  // Answering setup cards in a conversation: the server's one `actions` entry for both routes.
+  "setup-actions": ["actions"],
 };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

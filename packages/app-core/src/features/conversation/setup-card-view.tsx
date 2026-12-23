@@ -1,10 +1,15 @@
 import { Chip } from "@dewee/ui";
-import { useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { useConsoleOrigin } from "../start/sign-in-adapter";
-import { consoleChatUrl, INFO_KINDS, type SetupCard, type SetupCardStatus } from "./setup-card";
+import { useSecondsUntil } from "./composer";
+import { SetupAnsweringContext } from "./setup-answering";
+import { consoleChatUrl, INFO_KINDS, type SetupCard, type SetupCardStatus, trustedConsoleUrl } from "./setup-card";
+import { SetupCardForm, useAnswerable } from "./setup-card-form";
 import { setupCardMessages } from "./setup-card-messages";
+import { SignInLink } from "./sign-in-link";
+import type { AnswerProblem, AnswerState, SetupAnswering } from "./use-setup-actions";
 
 const TONE = { pending: "warn", resolved: "ok", cancelled: undefined, expired: undefined, failed: "bad" } as const satisfies Record<
   SetupCardStatus,
@@ -27,25 +32,104 @@ function useShownStatus(card: SetupCard): SetupCardStatus | null {
   return until !== null && until <= now ? "expired" : card.status;
 }
 
+/** Problems the same person cannot answer their way out of here. */
+const ENDS: ReadonlySet<AnswerProblem> = new Set<AnswerProblem>(["forbidden", "scope", "gone", "off", "signed-out"]);
+
+/** What is said about the last answer to an open card. */
+function AnswerNote({ state, wait }: { state: AnswerState | undefined; wait: number }) {
+  const t = useT(setupCardMessages);
+  let words = "";
+  if (state?.phase === "problem")
+    words = t(state.problem === "limited" && wait === 0 ? "problem.limitOver" : `problem.${state.problem}`, { seconds: wait });
+  else if (state) words = t(`answer.${state.phase}`);
+  // Always present, so a screen reader hears the words arrive. The seconds are only shown.
+  return (
+    <div role="status" className="small" style={{ display: words ? undefined : "none" }}>
+      {words}
+      {wait > 0 && <span aria-hidden="true"> {t("waitSeconds", { seconds: wait })}</span>}
+    </div>
+  );
+}
+
+/** Whether the agent has a stored answer, and handing it over again when it may not. */
+function HandOverNote({ card, setup }: { card: SetupCard; setup: SetupAnswering }) {
+  const t = useT(setupCardMessages);
+  const state = setup.handOvers[card.id] ?? (card.supported && card.owed ? "offered" : undefined);
+  if (!state) return null;
+  return (
+    <div className="row wrap small">
+      <span role="status">{t(`handOver.${state}`)}</span>
+      {state === "offered" && (
+        <button type="button" className="btn btn-sm" onClick={() => setup.handOver(card.id)}>
+          {t("tellAgent")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
- * A setup card the agent showed, display only: nothing here answers or approves it. The one action
- * opens this conversation in the console of the signed-in server, where the card can be answered.
+ * A setup card the agent showed. In the person's own conversation, while the workspace takes
+ * answers here, an open card of a kind this app knows has its fields; any other card opens the
+ * console of the signed-in server, where it can be answered. Elsewhere it is only shown.
  */
 export function SetupCardView({ card }: { card: SetupCard }) {
   const t = useT(setupCardMessages);
   const { openExternal } = useRuntime();
   const titleId = useId();
-  const href = consoleChatUrl(
-    useConsoleOrigin(),
+  const setup = useContext(SetupAnsweringContext);
+  const origin = useConsoleOrigin();
+  const state = setup?.answers[card.id];
+  const conversation = consoleChatUrl(
+    origin,
     useSession((s) => s.workspace?.id),
     card.sessionKey,
   );
+  const href = (state?.phase === "console" && trustedConsoleUrl(origin, state.url)) || conversation;
   const status = useShownStatus(card);
   // An open card that only shows progress or a next step is under way, not waiting for an answer.
   const active = status === "pending" && card.supported && INFO_KINDS.has(card.kind);
   const open = !active && (status === null || status === "pending");
+  const ask = card.supported ? card.ask : undefined;
+  const answerable = useAnswerable(ask);
+  const wait = useSecondsUntil(state?.phase === "problem" ? state.retryAt : undefined);
+  const ended = state?.phase === "console" || (state?.phase === "problem" && ENDS.has(state.problem));
+  const asking = !!setup && !!ask && answerable && open && !ended;
+  const listed = !!setup?.cards.some((l) => l.card.id === card.id);
+  const busy = state?.phase === "sending" || state?.phase === "checking" || wait > 0;
+
+  // When the form goes (answered here or elsewhere) while focus was in it, focus stays on the card.
+  const section = useRef<HTMLElement>(null);
+  const focused = useRef(false);
+  const wasAsking = useRef(asking);
+  useLayoutEffect(() => {
+    if (wasAsking.current && !asking && focused.current) section.current?.focus();
+    wasAsking.current = asking;
+  }, [asking]);
+
+  const note = !card.supported
+    ? t("unsupportedBody")
+    : !setup
+      ? t("note")
+      : state?.phase === "console" || ended
+        ? null
+        : !listed && setup.loading
+          ? t("loading")
+          : t("consoleNote");
   return (
-    <section className="card pad col" aria-labelledby={titleId} style={{ maxWidth: 560, marginTop: 6, gap: 8 }}>
+    <section
+      ref={section}
+      tabIndex={-1}
+      className="card pad col"
+      aria-labelledby={titleId}
+      style={{ maxWidth: 560, marginTop: 6, gap: 8 }}
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onBlur={(e) => {
+        focused.current = e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget);
+      }}
+    >
       <div className="row wrap small" style={{ gap: 8 }}>
         <span className="muted">{card.supported ? t(`kind.${card.kind}`) : t("card")}</span>
         {status && <Chip tone={active ? undefined : TONE[status]}>{t(active ? "status.active" : `status.${status}`)}</Chip>}
@@ -55,11 +139,45 @@ export function SetupCardView({ card }: { card: SetupCard }) {
       </b>
       {card.supported && card.body && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{card.body}</div>}
       {active && <div className="small sub">{t("activeNote")}</div>}
-      {open && <div className="small sub">{card.supported ? t("note") : t("unsupportedBody")}</div>}
+      {asking && ask && setup && (
+        <SetupCardForm
+          ask={ask}
+          cardId={card.id}
+          labelledBy={titleId}
+          testFailed={card.supported ? card.testFailed : undefined}
+          busy={busy}
+          onRespond={(response) => setup.respond(card.id, response)}
+          instead={
+            state?.phase === "unverified" ? (
+              <button type="button" className="btn-p btn-sm" onClick={() => setup.check(card.id)}>
+                {t("checkAgain")}
+              </button>
+            ) : undefined
+          }
+        />
+      )}
+      {card.supported && card.answer && (
+        <div className="small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+          {t("answered", { answer: [...card.answer.picked, card.answer.text].filter(Boolean).join(", ") })}
+        </div>
+      )}
+      {setup && open && <AnswerNote state={state} wait={wait} />}
+      {setup && !open && !active && state?.phase === "problem" && state.problem === "changed" && (
+        <div role="status" className="small">
+          {t("closedElsewhere")}
+        </div>
+      )}
+      {setup && status === "resolved" && <HandOverNote card={card} setup={setup} />}
+      {open && !asking && note && <div className="small sub">{note}</div>}
+      {ended && state?.phase === "problem" && (state.problem === "scope" || state.problem === "signed-out") && open && (
+        <div>
+          <SignInLink />
+        </div>
+      )}
       {href ? (
         <div>
           <a
-            className={open ? "btn-p btn-sm" : "btn btn-sm"}
+            className={open && !asking ? "btn-p btn-sm" : "btn btn-sm"}
             href={href}
             target="_blank"
             rel="noopener noreferrer"
@@ -74,11 +192,11 @@ export function SetupCardView({ card }: { card: SetupCard }) {
               openExternal(href);
             }}
           >
-            {open ? t("continue") : t("view")}
+            {open && !asking ? t("continue") : t("view")}
           </a>
         </div>
       ) : (
-        open && <div className="small sub">{t("noLink")}</div>
+        open && !asking && <div className="small sub">{t("noLink")}</div>
       )}
     </section>
   );

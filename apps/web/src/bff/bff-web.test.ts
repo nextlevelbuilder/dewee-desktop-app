@@ -1652,6 +1652,54 @@ describe("transport", () => {
     expect(bff.calls.length).toBe(before);
   });
 
+  it("lists the setup cards of a conversation, answers one once, and hands the answer over as an empty turn", async () => {
+    const KEY = "agent:helper:app:direct:usr-1-0001";
+    let answer: () => Response = () => Response.json({ action: { id: DOC }, replayed: false });
+    const { parts, bff } = await boot({
+      [`GET ${WS}/actions?session_key=${encodeURIComponent(KEY)}&status=pending`]: () => Response.json({ actions: [] }),
+      [`POST ${WS}/actions/${DOC}/respond`]: () => answer(),
+      [`POST ${WS}/chat/stream`]: () => Response.json({ error: { code: "conflict", message: "" } }, { status: 409 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("setup.actions.list", { sessionKey: KEY, status: "pending" })).toEqual({ actions: [] });
+    const params = { actionId: DOC, response: { selected: ["friendly"] } };
+    expect(await t.request("setup.actions.respond", params)).toEqual({ action: { id: DOC }, replayed: false });
+    answer = () => new Response("down", { status: 503 });
+    // An unknown outcome is handed on, never sent again.
+    await expect(t.request("setup.actions.respond", params)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    answer = () =>
+      Response.json(
+        {
+          error: {
+            code: "console_required",
+            message: "",
+            details: { kind: "secret_request", console_url: "https://c.example/x", other: 1 },
+          },
+        },
+        { status: 409 },
+      );
+    await expect(t.request("setup.actions.respond", params)).rejects.toMatchObject({
+      code: "FAILED_PRECONDITION",
+      details: { relayCode: "console_required", console_url: "https://c.example/x" },
+    });
+    await expect(t.request("chat.send", { agentId: "helper", sessionKey: KEY, message: "", setupActionId: DOC })).rejects.toBeTruthy();
+    const posts = bff.calls.filter((c) => c.method === "POST" && c.path.startsWith(WS));
+    expect(posts.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf")])).toEqual([
+      ...Array.from({ length: 3 }, () => [`${WS}/actions/${DOC}/respond`, { response: { selected: ["friendly"] } }, CSRF]),
+      [`${WS}/chat/stream`, { agent_key: "helper", session_key: KEY, message: "", setup_action_id: DOC }, CSRF],
+    ]);
+    const before = bff.calls.length;
+    for (const [method, bad] of [
+      ["setup.actions.list", {}],
+      ["setup.actions.respond", { actionId: "x", response: {} }],
+      ["setup.actions.respond", { actionId: DOC, response: { secret: "x" } }],
+      ["chat.send", { agentId: "helper", sessionKey: KEY, message: "" }],
+      ["chat.send", { agentId: "helper", message: "", setupActionId: DOC }],
+    ] as const)
+      await expect(t.request(method, bad), JSON.stringify(bad)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
   describe("interaction cases", () => {
     const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
     const wire = (over: Record<string, unknown> = {}) => ({
