@@ -9,6 +9,7 @@ import { useSignInSession } from "../../features/start/sign-in-adapter";
 import { SignInAgain } from "../../features/work/parts";
 import { useAvailability, useGateReason, useLocale, useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
+import { NoWorkspaceNotice } from "../../shell/no-workspace-notice";
 import type { CardLoad } from "./home-card";
 import { AcceptedCard, AgentsCard, NeedsYouCard, RoomsCard, SuggestedCard, TodayCard } from "./home-cards";
 import { dayPart } from "./home-format";
@@ -132,12 +133,14 @@ export default function HomeScreen() {
           <Skeleton lines={2} />
         ) : workReason === "scope-required" ? (
           <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />
+        ) : notice && workReason === "no-workspace" ? (
+          <NoWorkspaceNotice fallback={{ title: t(notice[0]), body: t(notice[1]) }} />
         ) : notice ? (
           <StateNotice
             title={t(notice[0])}
             body={t(notice[1])}
             action={
-              (workReason === "unreachable" || workReason === "no-workspace") && capabilities.refresh ? (
+              workReason === "unreachable" && capabilities.refresh ? (
                 <button type="button" className="btn" onClick={() => capabilities.refresh?.()}>
                   {t("retry")}
                 </button>

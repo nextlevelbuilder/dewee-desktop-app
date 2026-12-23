@@ -2724,6 +2724,22 @@ describe("workspace list cache", () => {
     expect(listCalls(h)).toBe(2);
   });
 
+  it("passes on unfinished and suspended workspaces with their status, and shows one that opened to a fresh read", async () => {
+    const h = createHarness();
+    const setup = { id: "ws_s", name: "Nhà Sách Mây", role: "owner", status: "not_ready" };
+    const suspended = { id: "ws_9", name: "Old", role: "member", status: "suspended" };
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json({ workspaces: [setup, suspended] }));
+    const c = await signIn(h);
+    expect(await (await getList(h, c)).json()).toEqual({ workspaces: [setup, suspended] });
+    // The cached answer still names them.
+    expect(await (await getList(h, c)).json()).toEqual({ workspaces: [setup, suspended] });
+    expect(listCalls(h)).toBe(1);
+    const opened = { workspaces: [{ ...setup, status: "active" }, suspended] };
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json(opened));
+    expect(await (await getList(h, c, "?fresh=1")).json()).toEqual(opened);
+    expect(await (await getList(h, c)).json()).toEqual(opened);
+  });
+
   it("never caches a list with an open workspace", async () => {
     const h = createHarness();
     const c = await signIn(h);
