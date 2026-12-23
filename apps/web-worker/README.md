@@ -203,7 +203,7 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
     timeout, the Durable Object restarting during a deploy), the next refresh sends the old token,
     the upstream treats it as a replay and revokes the sign-in. The app asks to sign in again and
     restores the page. A fix needs the grace window or idempotent refresh proposed upstream.
-  - Upstream 4xx error envelopes, including `membership_suspended`, `client_unavailable`,
+  - Upstream 4xx error envelopes, including `membership_suspended`, `workspace_inactive`, `client_unavailable`,
     `rate_limited` and `run_in_progress`, pass through unchanged, and so do 2xx answers and event
     streams. A plain upstream 404 (client API switched off) becomes `client_api_unavailable`.
   - An upstream 5xx never reaches the browser as sent. Every 5xx, whatever its content type (an

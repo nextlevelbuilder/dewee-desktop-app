@@ -1,11 +1,12 @@
 import { Icon } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { Link, Navigate, useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { sendFailure } from "../../features/conversation/errors";
 import { REFUSED_COPY } from "../../features/conversation/message-item";
 import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
+import { conversationWith } from "../../features/conversation/new-conversation-link";
 import { ListFailure } from "../../features/conversation/room-sidebar";
 import { scopeOf, useConversationScope } from "../../features/conversation/scope";
 import { startedState } from "../../features/conversation/started-conversation";
@@ -78,6 +79,15 @@ export default function NewConversationScreen() {
     setTextState(adoptDraft(verified, scopedKey));
     adoptFirstMessage(verified, scopedKey);
   }, [verified, scopedKey]);
+  // Opened to write to one agent (from its profile): it is picked, whatever was picked before. Taken
+  // once, so a later choice outlives a reload; a message still being sent keeps its own agent.
+  const { state } = useLocation();
+  const asked = conversationWith(state);
+  useEffect(() => {
+    if (!asked) return;
+    if (!firstNow().sending) patchFirstMessage(verified, scopedKey, { agentId: asked });
+    navigate(".", { replace: true, state: null });
+  }, [asked, firstNow, verified, scopedKey, navigate]);
   // Signed out on purpose (in another window, say) while this is open: its text goes too.
   useEffect(
     () =>

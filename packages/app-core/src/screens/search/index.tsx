@@ -10,7 +10,7 @@ import {
 } from "@dewee/core";
 import { Avatar, Chip, DemoBadge, formatShortcut, Icon, type IconName, Kbd, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
 import { LoadError } from "../../features/agents/ui";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { useConversationSamples } from "../../features/conversation/samples";
@@ -289,6 +289,27 @@ function HitRow({
   );
 }
 
+/**
+ * The text of the search box, kept here and not read back from the address: the router applies an
+ * address change a moment after it is asked for, and an input fed from it would put its older text
+ * back between two quick keys, losing the letters typed meanwhile.
+ *
+ * Typing replaces the address (see `update`), so a replaced address is this box's own text coming
+ * back, at times older than what is typed by now, and is left alone. Any other navigation (Back,
+ * a link to a search) brings the text to show.
+ */
+function useQueryText(inAddress: string): [string, (q: string) => void] {
+  const { key } = useLocation();
+  const navigation = useNavigationType();
+  const [text, setText] = useState(inAddress);
+  const [seen, setSeen] = useState(key);
+  if (key !== seen) {
+    setSeen(key);
+    if (navigation !== "REPLACE") setText(inAddress);
+  }
+  return [text, setText];
+}
+
 /** Search & commands (design board 06) as a full page; ⌘K / Ctrl+K stays the quick palette. */
 export default function SearchScreen() {
   const t = useT(searchMessages);
@@ -296,7 +317,7 @@ export default function SearchScreen() {
   const { demo } = useRuntime();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const query = params.get("q") ?? "";
+  const [query, setQuery] = useQueryText(params.get("q") ?? "");
   const scope = (SCOPES.includes(params.get("scope") as Scope) ? params.get("scope") : "all") as Scope;
   // The workspace search answers only where the server reports it on; demo builds search samples.
   const availability = useAvailability("search");
@@ -349,15 +370,19 @@ export default function SearchScreen() {
     document.getElementById(listId)?.querySelector<HTMLElement>("[aria-current=true]")?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
-  const update = (next: { q?: string; scope?: Scope }) =>
+  // The address always takes the text of the box, which may be ahead of the address when a chip is chosen.
+  const update = (next: { q?: string; scope?: Scope }) => {
+    const q = next.q ?? query;
+    setQuery(q);
     setParams(
       (p) => {
-        if (next.q !== undefined) next.q ? p.set("q", next.q) : p.delete("q");
+        q ? p.set("q", q) : p.delete("q");
         if (next.scope !== undefined) next.scope === "all" ? p.delete("scope") : p.set("scope", next.scope);
         return p;
       },
       { replace: true },
     );
+  };
   /** Puts `q` in the search box and the focus with it. */
   const setSearch = (q: string) => {
     update({ q });

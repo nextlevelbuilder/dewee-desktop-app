@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { type FeatureId, type GateReason, RpcError } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
 import { signOutAccount, verifiedKey } from "../../features/conversation/verified-key";
@@ -74,6 +74,21 @@ const teamTask = { id: TASK, kind: "team_task", title: [seg("Team báo giá", tr
 const agent = { id: "uuid-agent", kind: "agent", title: [seg("Sales", true)], open: { agent_key: "sales-bot" } };
 const lost = { id: "tt-2", kind: "team_task", title: [seg("No team hint", true)] };
 const answer = (...sections: unknown[]) => ({ sections });
+
+/** Moves to another search, and back, from outside the search box. */
+function Elsewhere() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <button type="button" onClick={() => navigate("/search?q=outside")}>
+        outside
+      </button>
+      <button type="button" onClick={() => navigate(-1)}>
+        back
+      </button>
+    </>
+  );
+}
 
 describe("Search screen with the workspace search", () => {
   const flush = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -183,6 +198,60 @@ describe("Search screen with the workspace search", () => {
     await flush(SEARCH_DEBOUNCE_MS * 2);
     expect(screen.getByText("Type at least 2 characters")).toBeTruthy();
     expect(searches(request)).toEqual([]);
+  });
+
+  /**
+   * Keys as a browser sends them: each one edits what the box holds at that moment, and nothing
+   * waits for the app between two of them (`act` would, and so hide a box that falls behind).
+   */
+  const burst = async (keys: string) => {
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const before = env.IS_REACT_ACT_ENVIRONMENT;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      for (const key of keys) {
+        setValue?.call(box(), box().value + key);
+        box().dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = before;
+    }
+    await flush(0);
+  };
+
+  it("keeps every letter typed faster than the address follows", async () => {
+    show({}, "/search", { live: false });
+    await burst("báo giá");
+    expect(box().value).toBe("báo giá");
+    await flush(SEARCH_DEBOUNCE_MS);
+    expect(box().value).toBe("báo giá");
+    expect(new URLSearchParams(at()?.split("?")[1]).get("q")).toBe("báo giá");
+  });
+
+  it("keeps the text just typed when a chip is chosen right after it", async () => {
+    show({}, "/search", { live: false });
+    await burst("sale");
+    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    await flush(0);
+    expect(box().value).toBe("sale");
+    expect(at()).toBe("/search?q=sale&scope=tasks");
+  });
+
+  it("follows the address when it changes from outside the box", async () => {
+    renderScreen(
+      <>
+        <SearchScreen />
+        <Elsewhere />
+      </>,
+      { handlers: {}, path: "/search", route: "*", capabilities: { chat: "live" } },
+    );
+    type("typed");
+    fireEvent.click(screen.getByRole("button", { name: "outside" }));
+    expect(box().value).toBe("outside");
+    fireEvent.click(screen.getByRole("button", { name: "back" }));
+    await flush(50);
+    expect(box().value).toBe("typed");
   });
 
   it("sends nothing while an input method is composing", async () => {
