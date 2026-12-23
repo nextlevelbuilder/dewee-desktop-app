@@ -1,11 +1,12 @@
 import { Icon } from "@dewee/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { Link, Navigate, useNavigate } from "react-router";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { sendFailure } from "../../features/conversation/errors";
 import { REFUSED_COPY } from "../../features/conversation/message-item";
 import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
+import { conversationWith } from "../../features/conversation/new-conversation-link";
 import { ListFailure } from "../../features/conversation/room-sidebar";
 import { scopeOf, useConversationScope } from "../../features/conversation/scope";
 import { startedState } from "../../features/conversation/started-conversation";
@@ -57,17 +58,23 @@ export default function NewConversationScreen() {
   const setText = (v: string) => {
     setTextState(v);
     writeDraft(verified, scopedKey, v);
-    // Written for the agent shown, chosen or preset.
-    patchFirstMessage(verified, scopedKey, { agentId });
+    // Written for the agent shown, chosen or preset; one the list lacks stays the choice.
+    patchFirstMessage(verified, scopedKey, { agentId: agentId || first.agentId });
   };
   const firstNow = useCallback(() => peekFirstMessage(verified, scopedKey), [verified, scopedKey]);
   const first = useSyncExternalStore(onFirstMessageChange, firstNow, firstNow);
   const { problem } = first;
   const busy = first.sending !== null;
   const messageRef = useRef<HTMLTextAreaElement>(null);
-  const ids = { title: useId(), agent: useId(), message: useId(), hint: useId(), problem: useId() };
-  // The first agent listed is the preset, also when the one chosen is no longer listed.
-  const agentId = (agents.find((a) => a.id === first.agentId) ?? agents[0])?.id ?? "";
+  const ids = { title: useId(), agent: useId(), missing: useId(), message: useId(), hint: useId(), problem: useId() };
+  // The first agent listed is the preset, also when the one a draft was written for is no longer
+  // listed. An agent this was opened to write to never turns into another one: when the list lacks
+  // it (too new for it, or gone), the person picks who gets the message.
+  const [openedFor, setOpenedFor] = useState("");
+  const chosen = agents.find((a) => a.id === first.agentId);
+  const missing = !chosen && openedFor !== "" && first.agentId === openedFor;
+  const lookingUp = missing && agentsQ.isFetching;
+  const agentId = missing ? "" : ((chosen ?? agents[0])?.id ?? "");
   const close = () => {
     setText("");
     forgetFirstMessage(verified, scopedKey);
@@ -78,6 +85,23 @@ export default function NewConversationScreen() {
     setTextState(adoptDraft(verified, scopedKey));
     adoptFirstMessage(verified, scopedKey);
   }, [verified, scopedKey]);
+  // Opened to write to one agent (from its profile): it is picked, whatever was picked before. Taken
+  // once, so a later choice outlives a reload; a message still being sent keeps its own agent.
+  const { state } = useLocation();
+  const asked = conversationWith(state);
+  const { refetch } = agentsQ;
+  const listed = useRef(agents);
+  listed.current = agents;
+  useEffect(() => {
+    if (!asked) return;
+    if (!firstNow().sending) {
+      patchFirstMessage(verified, scopedKey, { agentId: asked });
+      setOpenedFor(asked);
+    }
+    // The agent may be newer than the list read for the conversations.
+    if (!listed.current.some((a) => a.id === asked)) void refetch();
+    navigate(".", { replace: true, state: null });
+  }, [asked, firstNow, verified, scopedKey, navigate, refetch]);
   // Signed out on purpose (in another window, say) while this is open: its text goes too.
   useEffect(
     () =>
@@ -164,8 +188,10 @@ export default function NewConversationScreen() {
                   className="input"
                   value={agentId}
                   disabled={busy}
+                  aria-describedby={missing && !lookingUp ? ids.missing : undefined}
                   onChange={(e) => patchFirstMessage(verified, scopedKey, { agentId: e.target.value })}
                 >
+                  {missing && <option value="">{t(lookingUp ? "agentsLoading" : "chooseAgent")}</option>}
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -173,6 +199,11 @@ export default function NewConversationScreen() {
                   ))}
                 </select>
               </label>
+              {missing && !lookingUp && (
+                <span id={ids.missing} className="small" role="status">
+                  {t("agentMissing")}
+                </span>
+              )}
               <label className="field" htmlFor={ids.message}>
                 {t("message")}
                 <textarea
@@ -209,7 +240,7 @@ export default function NewConversationScreen() {
           <button type="button" className="btn-g" onClick={close}>
             {t("cancel")}
           </button>
-          <button type="submit" className="btn-p" disabled={!ready || !text.trim() || busy}>
+          <button type="submit" className="btn-p" disabled={!agentId || !text.trim() || busy}>
             {busy ? t("starting") : t("start")}
           </button>
         </div>

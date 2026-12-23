@@ -99,6 +99,39 @@ describe("capability gating", () => {
     }
   });
 
+  it("reads a session answer that breaks off or stalls midway as unreachable, never as no sign-in", async () => {
+    const json = { headers: { "content-type": "application/json" } };
+    const head = new TextEncoder().encode('{"signIn":"avail');
+    const dropped = fakeBff({
+      "GET /bff/session": () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(head);
+              c.error(new TypeError("network error"));
+            },
+          }),
+          json,
+        ),
+    }).fetch;
+    const stalled = fakeBff({
+      "GET /bff/session": ({ signal }) =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(head);
+              signal?.addEventListener("abort", () => c.error(signal.reason));
+            },
+          }),
+          json,
+        ),
+    }).fetch;
+    const cut = fakeBff({ "GET /bff/session": () => new Response(head, json) }).fetch;
+    for (const fetch of [dropped, stalled, cut]) {
+      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 20 })).toEqual({ status: "unreachable" });
+    }
+  });
+
   it("reads a throttled session check as busy, with the wait it asked for", async () => {
     const answer = (res: () => Response) => fakeBff({ "GET /bff/session": res }).fetch;
     const cases: Array<[typeof globalThis.fetch, number | undefined]> = [
@@ -1990,6 +2023,11 @@ describe("workspace switching", () => {
     ],
     ["an empty success answer", () => new Response(null, { status: 200 }), "unreachable"],
     ["a lost membership", () => Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 }), "no-access"],
+    [
+      "an inactive workspace",
+      () => Response.json({ error: { code: "workspace_inactive", message: "" } }, { status: 403 }),
+      "workspace-inactive",
+    ],
     ["a server error", () => Response.json({ error: { code: "upstream_unavailable", message: "" } }, { status: 503 }), "unreachable"],
     ["the flag off", () => Response.json({ error: { code: "client_unavailable", message: "" } }, { status: 404 }), "off"],
   ])("reads %s from the capability route as the server answered it", async (_case, route, reason) => {

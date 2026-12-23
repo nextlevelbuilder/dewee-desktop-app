@@ -40,6 +40,7 @@ const WORK_NOTICE = {
   unreachable: ["workUnreachableTitle", "workUnreachableBody"],
   "no-workspace": ["workNoWorkspaceTitle", "workNoWorkspaceBody"],
   "no-access": ["workNoAccessTitle", "workNoAccessBody"],
+  "workspace-inactive": ["workInactiveTitle", "workInactiveBody"],
 } as const satisfies Partial<Record<GateReason, readonly [string, string]>>;
 
 function workNotice(reason: GateReason | undefined): (typeof WORK_NOTICE)[keyof typeof WORK_NOTICE] | null {
@@ -140,7 +141,7 @@ export default function HomeScreen() {
                 <button type="button" className="btn" onClick={() => capabilities.refresh?.()}>
                   {t("retry")}
                 </button>
-              ) : workReason === "no-access" ? undefined : (
+              ) : workReason === "no-access" || workReason === "workspace-inactive" ? undefined : (
                 <Link className="btn" to="/chat">
                   {t("openChat")}
                 </Link>

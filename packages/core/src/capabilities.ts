@@ -111,6 +111,7 @@ export type CapabilityMap = Partial<Record<FeatureId, Availability>>;
  * - off:            switched off on the server (a flag, or the kill switch).
  * - forbidden:      this member's role does not allow it in this workspace.
  * - no-access:      the server no longer finds this member in the workspace.
+ * - workspace-inactive: the workspace itself is not active on the server, whoever asks.
  * - scope-required: this sign-in does not cover it (or has ended); signing in again renews it.
  * - unsupported:    this server does not offer it.
  */
@@ -120,6 +121,7 @@ export type GateReason =
   | "unreachable"
   | "no-workspace"
   | "no-access"
+  | "workspace-inactive"
   | "off"
   | "forbidden"
   | "scope-required"

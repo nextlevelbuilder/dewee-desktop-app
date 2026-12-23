@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createCapabilities, createFixtureTransport, createPreferences, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryRouter } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { App, buildRoutes } from "../../app";
@@ -57,7 +57,8 @@ describe("workspace search in the app", () => {
     press("Enter");
     const box = await screen.findByRole("searchbox");
     expect(router.state.location.search).toBe("?q=quotes");
-    expect(document.activeElement).toBe(box);
+    // The screen moves focus in an effect, which can run a moment after the box is found.
+    await waitFor(() => expect(document.activeElement).toBe(box));
     const result = await screen.findByRole("link", { name: /^Quotes helper/ });
     expect(result.getAttribute("aria-current")).toBe("true");
     press("Enter");
