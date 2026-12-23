@@ -7,6 +7,7 @@ export * from "./client-relay";
 export * from "./connector-reconnect";
 export * from "./core-catalog";
 export * from "./core-catalog-signature";
+export * from "./devbox-routes";
 export * from "./device-routes";
 export * from "./fixture-transport";
 export * from "./i18n";

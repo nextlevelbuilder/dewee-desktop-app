@@ -414,6 +414,15 @@ describe("shell chrome per screen", () => {
     expect(chatLinks().map((a) => a.getAttribute("aria-current"))).toEqual([null, null]);
   });
 
+  it("keeps the person's theme on the Workbench where it lists real DevBoxes", async () => {
+    const rt = runtime({ workbench: "live" });
+    rt.preferences.getState().setTheme("light");
+    shellAt("/workbench", rt);
+    await act(async () => {});
+    expect(screen.getByText("workbench page")).toBeTruthy();
+    expect(document.querySelector(".shell")?.getAttribute("data-theme")).toBeNull();
+  });
+
   it("draws the whole shell dark on the Workbench without touching the theme preference", async () => {
     const rt = runtime({ chat: "demo", workbench: "demo" });
     rt.preferences.getState().setTheme("light");

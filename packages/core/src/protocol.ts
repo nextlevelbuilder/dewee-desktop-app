@@ -105,6 +105,11 @@ export const CLIENT_METHODS = [
   "devices.revoke",
   "devices.grants.list",
   "devices.grants.revoke",
+  // The DevBoxes this person may read (`GET .../devboxes`, takes nothing) and the recent tasks of one
+  // (`GET .../devboxes/{id}/tasks`, takes `{devboxId}`): served routes under this client's own method
+  // names. Both answer the server's JSON unchanged (`devbox-routes.ts` reads it); neither wakes a box.
+  "devboxes.list",
+  "devboxes.tasks",
   "run.timeline.get",
   // PROPOSAL (client method names): the interaction cases of the open workspace, the questions
   // and approvals an agent asked a person (`…/interactions`). `interaction.list` takes nothing and

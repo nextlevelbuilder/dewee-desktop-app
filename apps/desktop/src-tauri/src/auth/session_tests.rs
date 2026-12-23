@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
 use super::fake_server::{
-    FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DEVICE, FAKE_DOCUMENT, FAKE_TRACE,
+    FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DEVBOX, FAKE_DEVICE, FAKE_DOCUMENT, FAKE_TRACE,
 };
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
@@ -1660,6 +1660,37 @@ async fn sign_in_asks_for_the_devices_and_search_scopes_only_from_a_server_that_
         );
         // The server check carries no token.
         assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_the_devbox_scope_only_from_a_server_that_says_it_knows_it() {
+    let base = "workspaces chat computer work usage knowledge activity connectors";
+    for (supports, expected) in [
+        (
+            json!({ "workspace_search": true, "devbox": true }),
+            format!("{base} devices search devbox"),
+        ),
+        (json!({ "devbox": true }), format!("{base} devbox")),
+        (
+            json!({ "workspace_search": true }),
+            format!("{base} devices search"),
+        ),
+        (
+            json!({ "workspace_search": true, "devbox": false }),
+            format!("{base} devices search"),
+        ),
+        (json!({ "devbox": "true" }), base.to_string()),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server
+            .with(|s| s.meta = Some(json!({ "supports": supports })));
+        h.sign_in().await;
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{supports}"
+        );
     }
 }
 
@@ -4737,6 +4768,27 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
     assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devboxes_and_their_tasks_are_read_on_one_route_each() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let base = "/api/client/v1/workspaces/ws_acme/devboxes";
+    let listed = h.manager.devboxes("ws_acme", None).await.unwrap();
+    assert_eq!(listed["devboxes"][0]["id"], json!(FAKE_DEVBOX));
+    h.manager
+        .devbox_tasks("ws_acme", FAKE_DEVBOX, None)
+        .await
+        .unwrap();
+    let reads = vec![base.to_string(), format!("{base}/{FAKE_DEVBOX}/tasks")];
+    assert_eq!(h.server.with(|s| s.work_reads.clone()), reads);
+    // A malformed id never reaches the server.
+    for id in ["", "build", "../x", " 00000000-0000-4000-8000-0000000000b1"] {
+        assert!(h.manager.devbox_tasks("ws_acme", id, None).await.is_err());
+    }
+    assert!(h.manager.devboxes("../x", None).await.is_err());
+    assert_eq!(h.server.with(|s| s.work_reads.clone()), reads);
 }
 
 #[tokio::test(flavor = "multi_thread")]

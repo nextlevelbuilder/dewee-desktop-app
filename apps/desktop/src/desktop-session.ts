@@ -271,6 +271,12 @@ export interface ClientRelay {
   deviceGrants(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   deviceGrantRevoke(request: { workspaceId: string; grantId: string; idempotencyKey: string }): Promise<unknown>;
   /**
+   * The DevBoxes this person may read, and the recent tasks of one (`devboxId` a UUID, checked again
+   * by the host). The server's JSON is returned unchanged; neither read wakes a box.
+   */
+  devboxes(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  devboxTasks(workspaceId: string, devboxId: string, options?: ReadOptions): Promise<unknown>;
+  /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
    */
@@ -684,6 +690,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     deviceRevoke: (request) => relay("client_device_revoke", { request }),
     deviceGrants: (workspaceId, options) => read("client_device_grants", { workspaceId }, options?.signal),
     deviceGrantRevoke: (request) => relay("client_device_grant_revoke", { request }),
+    devboxes: (workspaceId, options) => read("client_devboxes", { workspaceId }, options?.signal),
+    devboxTasks: (workspaceId, devboxId, options) => read("client_devbox_tasks", { workspaceId, devboxId }, options?.signal),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
