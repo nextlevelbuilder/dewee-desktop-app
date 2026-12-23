@@ -275,6 +275,7 @@ pub fn run() {
             auth_commands::auth_accounts,
             auth_commands::auth_switch,
             auth_commands::auth_sign_out,
+            auth_commands::auth_open_workspace,
             auth_commands::client_workspaces,
             auth_commands::client_agents,
             auth_commands::client_capabilities,

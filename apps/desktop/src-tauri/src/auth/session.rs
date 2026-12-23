@@ -311,6 +311,17 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// The server does not list this workspace as open for this person.
+    fn workspace_not_open() -> Self {
+        Self::new("NOT_FOUND", "This workspace is not open.").with_relay_code("workspace_not_open")
+    }
+
+    /// The account works in another workspace than the one the caller meant to leave.
+    fn workspace_in_use() -> Self {
+        Self::new("FAILED_PRECONDITION", "Another workspace is open.")
+            .with_relay_code("workspace_in_use")
+    }
+
     /// A file opened from chat could not be saved or shown on this device.
     pub(crate) fn file_not_saved() -> Self {
         Self::new("UNAVAILABLE", "The file could not be saved on this device.")
@@ -1639,6 +1650,51 @@ impl SessionManager {
                 .await
         })
         .await
+    }
+
+    /// Make a workspace the one the active account opens, now and at every later start. The
+    /// server's list is read again with this session, and only a workspace it names as open is
+    /// taken. `from` is the workspace being left, or `None` to open a first one: when the account
+    /// works in any other one by then, nothing changes, so only a person who saw the workspace in
+    /// use can replace it. An answer that comes after the session changed writes nothing.
+    ///
+    /// As with the console origin, a secure store that refuses the record keeps the workspace for
+    /// this run; the next start has the one stored before, or none.
+    pub async fn open_workspace(
+        &self,
+        workspace_id: &str,
+        from: Option<&str>,
+    ) -> Result<(), ClientError> {
+        if !valid_segment(workspace_id) {
+            return Err(ClientError::invalid("invalid workspace id"));
+        }
+        // Read before the request: a session that starts later, even of the same account, differs.
+        let generation = self.generation.load(Ordering::SeqCst);
+        let answer = self.workspaces(None).await?;
+        let list = answer["workspaces"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice);
+        let target = list
+            .iter()
+            .filter_map(open_ref)
+            .find(|w| w.id == workspace_id)
+            .ok_or_else(ClientError::workspace_not_open)?;
+        let mut active = self.active.lock().await;
+        self.check_unchanged(generation)?;
+        let account = active.as_mut().ok_or_else(ClientError::signed_out)?;
+        let current = account.record.workspace.as_ref().map(|w| w.id.as_str());
+        if current == Some(target.id.as_str()) {
+            return Ok(());
+        }
+        if current != from {
+            return Err(ClientError::workspace_in_use());
+        }
+        account.record.set_workspace(Some(target));
+        let saved = account.record.clone();
+        let _ = self.store(move |a| a.save_record(&saved)).await;
+        self.forget_list();
+        self.publish(&active, None);
+        Ok(())
     }
 
     pub async fn agents(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
@@ -3260,15 +3316,19 @@ pub struct StreamRequest {
 /// The first workspace this member can open now (active or ready), as the web app picks.
 /// One still being set up is skipped: the app lists workspaces again until one opens.
 pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
-    list.iter()
-        .filter(|w| w["status"] == "active" || w["status"] == "ready")
-        .find_map(|w| {
-            let id = w["id"].as_str()?;
-            valid_segment(id).then(|| WorkspaceRef {
-                id: id.to_string(),
-                name: w["name"].as_str().unwrap_or(id).to_string(),
-            })
-        })
+    list.iter().find_map(open_ref)
+}
+
+/// A listed workspace, when it can be opened now and its id is one path segment.
+fn open_ref(entry: &Value) -> Option<WorkspaceRef> {
+    if entry["status"] != "active" && entry["status"] != "ready" {
+        return None;
+    }
+    let id = entry["id"].as_str().filter(|id| valid_segment(id))?;
+    Some(WorkspaceRef {
+        id: id.to_string(),
+        name: entry["name"].as_str().unwrap_or(id).to_string(),
+    })
 }
 
 #[derive(Debug, Deserialize)]

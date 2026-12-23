@@ -2035,9 +2035,14 @@ describe("desktop chat over the relay", () => {
 
   it("reads the capabilities of the first open workspace when the account has none, and says when none is open", async () => {
     let open = false;
+    let now = signedIn(1);
     const host = fakeHost({
-      auth_session: () => signedIn(1),
+      auth_session: () => now,
       client_workspaces: () => ({ workspaces: open ? [{ id: "ws_acme", name: "Acme", status: "ready" }] : [] }),
+      auth_open_workspace: () => {
+        now = signedIn(2, LAN_WS);
+        host.emit(now);
+      },
     });
     const { capabilities } = await createDesktopSession(host.bridge);
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
@@ -2046,7 +2051,10 @@ describe("desktop chat over the relay", () => {
     open = true;
     capabilities.refresh();
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
-    expect(host.capabilityReads[0]).toMatchObject({ workspaceId: "ws_acme" });
+    expect(host.capabilityReads).toMatchObject([{ workspaceId: "ws_acme" }]);
+    expect(host.calls.filter((c) => c.command === "auth_open_workspace")).toEqual([
+      { command: "auth_open_workspace", args: { workspaceId: "ws_acme", from: null } },
+    ]);
   });
 
   it("lets a route's 403 win over a cached on, and reads the map again", async () => {
@@ -2293,26 +2301,39 @@ describe("desktop chat over the relay", () => {
         { id: "ws_open", status: "ready" },
       ],
     };
-    const host = fakeHost({ auth_session: () => signedIn(1), client_workspaces: () => list, client_agents: () => ({ agents: [] }) });
-    const { transport, capabilities } = await createDesktopSession(host.bridge);
-    // The capability read finds the workspace first; the requests below reuse it.
+    let now = signedIn(1);
+    let account: object = LAN;
+    const become = (next: object) => {
+      account = next;
+      now = signedIn(now.generation + 1, next);
+      host.emit(now);
+    };
+    const host = fakeHost({
+      auth_session: () => now,
+      client_workspaces: () => list,
+      client_agents: () => ({ agents: [] }),
+      auth_open_workspace: (args) => become({ ...account, workspace: { id: args?.workspaceId, name: "" } }),
+    });
+    const { adapter, transport, capabilities } = await createDesktopSession(host.bridge);
+    // The capability read has the host open the workspace first; the requests below use the same one.
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
     expect(host.capabilityReads).toEqual([{ workspaceId: "ws_open", requestId: expect.any(String) }]);
     await transport.request("agents.list");
     expect(host.calls.at(-1)).toMatchObject({ command: "client_agents", args: { workspaceId: "ws_open" } });
-    // Kept for the session: the list is not read again.
+    expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "ws_open" } } });
+    // The host keeps it with the account: the list is not read again.
     await transport.request("agents.list");
     expect(host.calls.filter((c) => c.command === "client_workspaces")).toHaveLength(1);
 
     list = { workspaces: [] };
-    host.emit(signedIn(2, { ...LAN, id: "other" }));
+    become({ ...LAN, id: "other" });
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(clientReasonOf(error)).toBe("no-workspace");
     expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "not-found", retryable: true });
 
     // Only a workspace open now (active or ready) is used, as on the web.
     list = { workspaces: [{ id: "ws_setup", status: "setting_up" }] };
-    host.emit(signedIn(3, { ...LAN, id: "third" }));
+    become({ ...LAN, id: "third" });
     expect(clientReasonOf(await transport.request("agents.list").catch((e: unknown) => e))).toBe("no-workspace");
     list = {
       workspaces: [
@@ -2353,6 +2374,7 @@ describe("desktop chat over the relay", () => {
       code: "ACCOUNT_CHANGED",
       message: "Bạn đã chuyển tài khoản trước khi việc này được gửi, nên Dewee chưa gửi.",
     });
+    // Nothing is sent, nor is a workspace opened for the account that took over.
     expect(host.calls.map((c) => c.command).filter((c) => c !== "client_workspaces")).toEqual(["auth_session"]);
     expect(seen).toEqual([]);
   });
@@ -2683,6 +2705,8 @@ describe("a chat turn's end", () => {
       relay,
       () => session,
       async () => {},
+      () => "en",
+      { usable: () => "ws_acme", refresh: async () => {} },
     );
     const seen: { type?: string }[] = [];
     chat.onAgent((p) => seen.push(p as { type?: string }));

@@ -151,6 +151,32 @@ describe("switchWorkspace", () => {
     expect(isSideEffectHeld("chat.send")).toBe(false);
   });
 
+  it("says so too when the host announces the late workspace before the switch answers", async () => {
+    const { answer } = await timedOutSwitch();
+    confirmActiveWorkspace(w1);
+    resetSessionState({ user: duy, workspace: w2 });
+    expect(useSession.getState()).toMatchObject({ workspace: w2, workspaceUnconfirmed: false, lateSwitch: w2 });
+    answer.resolve(w2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useSession.getState()).toMatchObject({ workspace: w2, lateSwitch: w2 });
+    // Answered: coming to it again later is not late.
+    resetSessionState({ user: duy, workspace: w1 });
+    resetSessionState({ user: duy, workspace: w2 });
+    expect(useSession.getState().lateSwitch).toBeNull();
+  });
+
+  it("calls nothing late that another person opens, or that the person is waiting for again", async () => {
+    const first = await timedOutSwitch();
+    resetSessionState({ user: { id: "u2", name: "Lan" }, workspace: w2 });
+    expect(useSession.getState().lateSwitch).toBeNull();
+    first.answer.reject(new Error("late"));
+    await timedOutSwitch();
+    void switchWorkspace(w2, () => {}, 1_000);
+    expect(useSession.getState().switchingTo).toEqual(w2);
+    resetSessionState({ user: duy, workspace: w2 });
+    expect(useSession.getState()).toMatchObject({ workspace: w2, lateSwitch: null });
+  });
+
   it("keeps the marker when the late answer names another workspace or fails", async () => {
     const { answer } = await timedOutSwitch();
     answer.resolve({ id: "w9", name: "Somewhere else" });

@@ -160,6 +160,7 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
 - **Workspace list cache.** A list that names no open workspace is kept in the session's Durable
   Object for 45 seconds, so a member without one does not send every app request upstream. It is
   dropped at sign-in, on every token refresh and on `?fresh=1`, and never outlives the session.
+  The list is passed on unchanged, unfinished (`not_ready`) and `suspended` workspaces included.
 - <a id="sign-in-readiness"></a>**Sign-in readiness.** `/bff/auth/login` sends nobody to an issuer
   that cannot take the sign-in. After the cross-site refusal and the sign-in rate limits, and
   before any pending sign-in is created or replaced, it reads `GET <issuer>/api/client/v1/me`
@@ -377,7 +378,8 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   remembered per server and person. A slow workspace list does not hold up the first screen.
 - **No open workspace.** A screen that finds no open workspace offers Try again. Pressing it reads
   the list with `?fresh=1` (the press is recognised by the browser's user activation), so a
-  workspace that has just been set up opens at once. Automatic reads and retries take the BFF's
+  workspace that has just been set up opens at once. The no-workspace notice's own rechecks (see
+  [Architecture](../../docs/ARCHITECTURE.md)) are always fresh. Other automatic reads and retries take the BFF's
   45-second cached answer, except within the browser's few-second activation window after any
   press, and in a browser without the User Activation API, where every read is fresh. A list that cannot be read is reported as that failure, not as "no
   workspace".

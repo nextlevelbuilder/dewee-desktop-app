@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
-import { App, createRouter, type Runtime, SignInAdapterProvider, useSession } from "@dewee/app-core";
+import { App, CONFIRM_RETRY_MS, connectWorkspaces, createRouter, type Runtime, SignInAdapterProvider, useSession } from "@dewee/app-core";
 import { createPreferences, memoryStorage } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { type BffParts, probeBff } from "./bff-runtime";
-import { CONFIRM_RETRY_MS, connectWorkspaces } from "./workspace-bridge";
 
 const SESSION = {
   signIn: "available",
@@ -202,6 +201,28 @@ describe("workspace bridge", () => {
     timers[1]?.fn();
     await waitFor(() => expect(confirm).toHaveBeenCalledWith({ id: "ws_1", name: "Acme" }));
     expect(timers.map((t) => t.ms)).toEqual([CONFIRM_RETRY_MS[0], CONFIRM_RETRY_MS[1]]);
+  });
+
+  it("publishes nothing while signed out, whatever list the host still holds", () => {
+    const heard = new Set<() => void>();
+    let signedIn = false;
+    const adapter = {
+      getSession: () => (signedIn ? { status: "signed-in" as const, account: {} as never } : { status: "signed-out" as const }),
+      subscribe: (listener: () => void) => {
+        heard.add(listener);
+        return () => heard.delete(listener);
+      },
+      listWorkspaces: () => [{ id: "ws_1", name: "Acme" }],
+      onWorkspacesChanged: () => () => {},
+      switchWorkspace: async (id: string) => ({ id, name: id }),
+      confirmWorkspace: async () => null,
+    };
+    disconnect = connectWorkspaces(adapter);
+    for (const listener of heard) listener();
+    expect(useSession.getState()).toMatchObject({ workspaces: [], workspacesListed: false, switcher: null });
+    signedIn = true;
+    for (const listener of heard) listener();
+    expect(useSession.getState().workspaces.map((w) => w.id)).toEqual(["ws_1"]);
   });
 
   it("publishes the list again after the shell resets it", () => {

@@ -51,6 +51,8 @@ pub struct State {
     /// The server lets this client reach workspaces (its operator switch).
     pub gateway_on: bool,
     pub suspended: bool,
+    /// The workspace list to answer instead of the usual one.
+    pub workspaces: Option<Value>,
     /// Answer the capability read with a page of this status, as a server without the
     /// route does (its generic 404 page, or a success page).
     pub capabilities_page: Option<u16>,
@@ -296,6 +298,7 @@ impl FakeServer {
                 enabled: true,
                 gateway_on: true,
                 suspended: false,
+                workspaces: None,
                 capabilities_page: None,
                 ticket_ws_url: Some("wss://gateway.example/ws"),
                 computer_use_on: true,
@@ -678,10 +681,12 @@ impl FakeServer {
             .await;
         }
         if route == "/api/client/v1/workspaces" {
-            let list = json!({ "workspaces": [
-                { "id": "ws_setup", "name": "Setting up", "role": "member", "status": "setting_up" },
-                { "id": "ws_acme", "name": "Acme", "role": "owner", "status": "ready" },
-            ]});
+            let list = self.with(|s| s.workspaces.clone()).unwrap_or_else(|| {
+                json!({ "workspaces": [
+                    { "id": "ws_setup", "name": "Setting up", "role": "member", "status": "setting_up" },
+                    { "id": "ws_acme", "name": "Acme", "role": "owner", "status": "ready" },
+                ]})
+            });
             return respond(stream, 200, &list).await;
         }
         if !self.with(|s| s.gateway_on) {

@@ -123,6 +123,37 @@ export const shellMessages = defineMessages({
     capInactiveTitle: "This workspace is inactive",
     capInactiveBody:
       "This workspace isn't active right now, so nothing in it can be opened. Switch to another workspace, or ask a workspace owner about this one.",
+    setupTitle: "Setup isn't finished",
+    setupBody:
+      "This workspace can't be opened yet because its setup isn't finished. An owner or admin can see what is left in the Dewee console.",
+    setupBodyMany:
+      "These workspaces can't be opened yet because their setup isn't finished. An owner or admin can see what is left in the Dewee console.",
+    setupStatus: "Setup isn't finished",
+    inactiveStatus: "Inactive",
+    inactiveManyTitle: "These workspaces are inactive",
+    inactiveBody:
+      "This workspace isn't active right now, so nothing in it can be opened. A workspace owner can check it in the Dewee console.",
+    inactiveBodyMany:
+      "These workspaces aren't active right now, so nothing in them can be opened. A workspace owner can check them in the Dewee console.",
+    waitingBody: "None of your workspaces can be opened right now. An owner or admin can check each one in the Dewee console.",
+    noneBody: "You aren't in any workspace yet. Create one in the Dewee console, or ask a workspace owner to invite you.",
+    createWorkspace: "Create a workspace",
+    openInConsole: "Open in the Dewee console",
+    openInConsoleNamed: "Open in the Dewee console: {name}",
+    checkAgain: "Check again",
+    checksItself: "Dewee checks again by itself from time to time while this page is open.",
+    checksOver: "Dewee has stopped checking by itself. Check again whenever you like.",
+    checkSame: "Checked just now. There is still no workspace to open.",
+    checkSameHere: "Checked just now. This workspace still can't be opened.",
+    checkFailed: "Couldn't check just now. Check your connection, then try again.",
+    checkBusy: "The server is busy right now. Wait a moment, then check again.",
+    workspaceUnnamed: "Unnamed workspace",
+    workspacesWaiting: "Can't be opened",
+    workspaceReady: "{name} is ready to open.",
+    workspaceOpened: "{name} is ready and now open.",
+    openWorkspace: "Open",
+    openNamed: "Open {name}",
+    draftStays: "Unsent text stays in {name}. It's there when you come back, as long as Dewee stays open. Attached files aren't kept.",
     capNoAccessTitle: "No access to this workspace",
     capNoAccessBody: "Your account isn't a member of this workspace any more. A workspace owner or admin can add you again.",
     signInAgain: "Sign in again",
@@ -329,6 +360,40 @@ export const shellMessages = defineMessages({
     capInactiveTitle: "Không gian làm việc này không hoạt động",
     capInactiveBody:
       "Không gian làm việc này hiện không hoạt động nên chưa mở được nội dung bên trong. Hãy chuyển sang không gian làm việc khác, hoặc hỏi chủ sở hữu về không gian này.",
+    setupTitle: "Chưa thiết lập xong",
+    setupBody:
+      "Không gian làm việc này chưa mở được vì chưa thiết lập xong. Chủ sở hữu hoặc quản trị viên có thể xem phần còn lại trong Dewee console.",
+    setupBodyMany:
+      "Các không gian làm việc này chưa mở được vì chưa thiết lập xong. Chủ sở hữu hoặc quản trị viên có thể xem phần còn lại trong Dewee console.",
+    setupStatus: "Chưa thiết lập xong",
+    inactiveStatus: "Không hoạt động",
+    inactiveManyTitle: "Các không gian này không hoạt động",
+    inactiveBody:
+      "Không gian làm việc này hiện không hoạt động nên chưa mở được nội dung bên trong. Chủ sở hữu có thể kiểm tra trong Dewee console.",
+    inactiveBodyMany:
+      "Các không gian làm việc này hiện không hoạt động nên chưa mở được nội dung bên trong. Chủ sở hữu có thể kiểm tra trong Dewee console.",
+    waitingBody:
+      "Hiện chưa mở được không gian làm việc nào của bạn. Chủ sở hữu hoặc quản trị viên có thể kiểm tra từng không gian trong Dewee console.",
+    noneBody:
+      "Bạn chưa thuộc không gian làm việc nào. Hãy tạo một không gian trong Dewee console, hoặc nhờ chủ sở hữu của một không gian mời bạn.",
+    createWorkspace: "Tạo không gian làm việc",
+    openInConsole: "Mở trong Dewee console",
+    openInConsoleNamed: "Mở trong Dewee console: {name}",
+    checkAgain: "Kiểm tra lại",
+    checksItself: "Thỉnh thoảng Dewee sẽ tự kiểm tra lại khi trang này đang mở.",
+    checksOver: "Dewee đã ngừng tự kiểm tra. Bạn có thể kiểm tra lại bất cứ lúc nào.",
+    checkSame: "Vừa kiểm tra xong. Vẫn chưa có không gian làm việc nào mở được.",
+    checkSameHere: "Vừa kiểm tra xong. Không gian làm việc này vẫn chưa mở được.",
+    checkFailed: "Chưa kiểm tra được. Hãy xem lại kết nối rồi thử lại.",
+    checkBusy: "Máy chủ đang bận. Hãy chờ một lát rồi kiểm tra lại.",
+    workspaceUnnamed: "Không gian làm việc chưa đặt tên",
+    workspacesWaiting: "Chưa mở được",
+    workspaceReady: "{name} đã sẵn sàng để mở.",
+    workspaceOpened: "{name} đã sẵn sàng và đang mở.",
+    openWorkspace: "Mở",
+    openNamed: "Mở {name}",
+    draftStays:
+      "Nội dung chữ chưa gửi vẫn ở trong {name}. Khi bạn quay lại, phần chữ vẫn còn đó, miễn là Dewee chưa bị đóng. Tệp đính kèm không được giữ lại.",
     capNoAccessTitle: "Không có quyền vào không gian làm việc này",
     capNoAccessBody:
       "Tài khoản của bạn không còn là thành viên của không gian làm việc này. Chủ sở hữu hoặc quản trị viên có thể thêm bạn lại.",

@@ -1,4 +1,4 @@
-import { consoleOriginOf } from "@dewee/core";
+import { consoleOriginOf, type WorkspaceListing } from "@dewee/core";
 import { createContext, createElement, type ReactNode, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
@@ -39,6 +39,26 @@ export interface OwnServer {
 
 /** The host's view of the session. Display identity only, never a token. */
 export type SignInSession = { status: "signed-out"; notice?: SignedOutNotice } | { status: "signed-in"; account: SignedInAccount };
+
+/**
+ * The active account's workspace list, for telling a person why no workspace is open and for
+ * noticing when one becomes ready.
+ */
+export interface WorkspaceListSource {
+  /**
+   * The list as last read for this account, or null before a first read and after a sign-out or an
+   * account change. The same object until it changes (a `useSyncExternalStore` snapshot).
+   */
+  get(): WorkspaceListing | null;
+  /** Called after `get` changes. */
+  subscribe(listener: () => void): () => void;
+  /**
+   * Reads the list now, past any cache. When no workspace is open and the answer has one that can
+   * be, it is opened: the session changes like on any workspace change. A workspace already in use
+   * is never replaced. Rejects when the list could not be read.
+   */
+  recheck(signal: AbortSignal): Promise<void>;
+}
 
 /**
  * One sign-in implementation. Desktop (loopback PKCE run by the native host) and web
@@ -137,6 +157,8 @@ export interface SignInAdapter {
    */
   // biome-ignore lint/suspicious/noConfusingVoidType: an adapter with nothing to report resolves with no value, as every existing one does
   signOut(accountId: string, signal: AbortSignal): Promise<LocalCopyNotice | void>;
+  /** Unset for a host that lists no workspaces: the app then never names or rechecks one. */
+  readonly workspaceList?: WorkspaceListSource;
 }
 
 const SignInAdapterContext = createContext<SignInAdapter | null>(null);
@@ -229,6 +251,15 @@ export function useConsoleOrigin(): string | null {
     const server = exactServerOrigin(account.origin);
     return server && (consoleOriginOf({ console_origin: account.consoleOrigin }) ?? server);
   });
+}
+
+/**
+ * The console origin the active account's server named itself, for links that only a console can
+ * serve. Unlike `useConsoleOrigin` there is no fallback to the sign-in origin: null when the
+ * server named none.
+ */
+export function useNamedConsoleOrigin(): string | null {
+  return useAccountValue((account) => consoleOriginOf({ console_origin: account.consoleOrigin }));
 }
 
 /** `read` of the active account, following account switches; null while signed out or with no host adapter. */
