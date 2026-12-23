@@ -23,6 +23,7 @@ use crate::backend::{
 use dewee_desktop_control::{
     AppId, AppInfo, DisplayInfo, OsPoint, ProviderError, TakeoverSupport, WindowInfo,
 };
+use dewee_provider_shared::Keeper;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use x11rb::connection::{Connection, RequestConnection};
@@ -195,7 +196,7 @@ pub const SECURE_OWNERS: &[&str] = &[
 pub struct X11System {
     conn: Conn,
     hotkey: Option<StopHotkey>,
-    takeover: Option<takeover::Watch>,
+    takeover: Keeper<takeover::Watch>,
     /// Keys this backend pressed, with their key code and whether a spare key code was
     /// mapped for them.
     keys_down: BTreeMap<Keysym, (u8, bool)>,
@@ -215,7 +216,7 @@ impl X11System {
         crate::pipewire_version::require_loaded_library().map_err(X11Error::PipeWireTooOld)?;
         let conn = Conn::open()?;
         let hotkey = StopHotkey::register(on_stop).ok();
-        let takeover = takeover::Watch::start();
+        let takeover = Keeper::new(takeover::Watch::start);
         Ok(Self {
             conn,
             hotkey,
@@ -258,10 +259,10 @@ impl Backend for X11System {
     }
 
     fn takeover_support(&self) -> TakeoverSupport {
-        if self.takeover.as_ref().is_some_and(takeover::Watch::running) {
-            TakeoverSupport::Reliable
-        } else {
-            TakeoverSupport::None
+        match self.takeover.support() {
+            TakeoverSupport::Reliable => TakeoverSupport::Reliable,
+            // The server has no XInput 2, or its device list cannot be read.
+            _ => TakeoverSupport::None,
         }
     }
 
@@ -356,7 +357,7 @@ impl Backend for X11System {
     }
 
     fn seconds_since_human_input(&self) -> Option<f64> {
-        self.takeover.as_ref()?.seconds_since_human_input()
+        self.takeover.seconds_since_human_input()
     }
 
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {

@@ -6,7 +6,7 @@ use crate::keys;
 use dewee_desktop_control::{
     ActionOutput, AppId, Bounds, Button, CaptureTarget, DesktopAction, DesktopProvider,
     DisplayInfo, FocusConstraint, Frame, ImageFormat, Key, Modifier, OsPoint, Permission,
-    ProviderError, ProviderInfo, Region, TakeoverSupport,
+    ProviderError, ProviderInfo, Region,
 };
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
@@ -633,7 +633,7 @@ impl<B: Backend> DesktopProvider for MacProvider<B> {
         ProviderInfo {
             name: PROVIDER_NAME,
             actions: DesktopAction::NAMES.to_vec(),
-            takeover: TakeoverSupport::Reliable,
+            takeover: self.backend.takeover_support(),
             reads_window_owners: true,
         }
     }

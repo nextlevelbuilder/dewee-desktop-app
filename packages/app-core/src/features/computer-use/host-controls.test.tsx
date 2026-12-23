@@ -225,7 +225,9 @@ describe("the stop bar", () => {
     expect(screen.getByRole("status").textContent).toContain("An agent can use this computer until");
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     act(() => host.set({ paused: true }));
-    expect(screen.getByRole("status").textContent).toContain("Paused because you used the mouse or keyboard");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that. Resume to continue.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(1);
     act(() => host.set({ paused: false, stopped: true }));

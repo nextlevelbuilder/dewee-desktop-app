@@ -54,7 +54,7 @@ pub use capture::{
 };
 pub use command::{check_command, parse_desktop_command};
 #[cfg(any(test, feature = "fake"))]
-pub use fake::{FakeProvider, Held, LiveDisplays, FAKE_TYPE_CHUNK};
+pub use fake::{FakeProvider, Held, LiveDisplays, LiveTakeover, FAKE_TYPE_CHUNK};
 pub use files::{
     action_access, check_files_command, is_files_command, parse_files_command, FilesAction,
     FolderProvider, WriteMode,
