@@ -18,7 +18,7 @@ export const findQuery = (typed: string) => folded(typed.trim());
  * The words of a card that came with the message, in the order it shows them. What a card reads
  * elsewhere (an approval's record, an app's name) or a person types into it is not in the message.
  */
-function widgetText(w: WidgetData): string[] {
+export function widgetText(w: WidgetData): string[] {
   switch (w.kind) {
     case "task":
       return [w.title, ...w.steps.map((s) => (s.source ? `${s.label} · ${s.source}` : s.label))];

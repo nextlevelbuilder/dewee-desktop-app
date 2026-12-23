@@ -200,6 +200,19 @@ describe("the global shortcut registry", () => {
     expect(conflicts[0]?.b).toMatch(/^filter/);
   });
 
+  it("filters conversations on Mod+Shift+2, a key nothing else fires on", () => {
+    const { filter } = GLOBAL_SHORTCUTS;
+    expect(filter.keys).toBe("Mod+Shift+2");
+    const press = (init = {}) => new KeyboardEvent("keydown", { key: "@", code: "Digit2", ctrlKey: true, shiftKey: true, ...init });
+    for (const host of ["web", "desktop"] as const) {
+      expect(bindingMatches(press(), filter, host)).toBe(true);
+      // Mod+2 stays the browser's second tab.
+      expect(bindingMatches(press({ key: "2", shiftKey: false }), filter, host)).toBe(false);
+    }
+    const others = Object.entries({ ...GLOBAL_SHORTCUTS, ...COMPOSER_SHORTCUTS }).filter(([id]) => id !== "filter");
+    expect(others.filter(([, b]) => bindingMatches(press(), b, "desktop")).map(([id]) => id)).toEqual([]);
+  });
+
   it("refuses zoom in written with Shift, as Chrome and Safari list it (Mod and +)", () => {
     for (const keys of ["Mod+Shift+=", "Mod+Shift+Plus", "Mod+="]) {
       expect(() => defineShortcuts({ other: { ...bind(keys), hosts: ["desktop"] } }), keys).toThrow(/zoom in/);

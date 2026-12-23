@@ -9,6 +9,7 @@ import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
 import { type DeliveredFile, MarkdownText, useAgentFilesOn } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
+import { PickBox, type PickMessage } from "./select-messages";
 import { SentFileChips, sentFiles } from "./sent-files";
 import { SetupCardView } from "./setup-card-view";
 import type { Author, ChatMessage } from "./types";
@@ -174,6 +175,8 @@ export const MessageItem = memo(function MessageItem({
   position,
   total,
   found,
+  picked,
+  onPick,
 }: {
   m: ChatMessage;
   /** Its place among all rows of the log, given while only some of them are mounted. */
@@ -181,6 +184,9 @@ export const MessageItem = memo(function MessageItem({
   total?: number;
   /** It holds the match find in conversation is at. */
   found?: boolean;
+  /** While selecting messages: whether this one is selected. */
+  picked?: boolean;
+  onPick?: PickMessage;
   /** The name this author goes by elsewhere in the conversation, for rows that carry none. */
   fallbackName?: string;
   /** Same author as the previous message moments ago: hide the avatar and author line. */
@@ -215,7 +221,17 @@ export const MessageItem = memo(function MessageItem({
     : "";
   const footer = [m.seenBy ? t("seenBy", { name: m.seenBy }) : "", m.edited ? t("edited") : ""].filter(Boolean).join(" · ");
   return (
-    <li className="msg" data-row={m.id} aria-posinset={position} aria-setsize={total} aria-current={found || undefined}>
+    <li
+      className="msg"
+      data-row={m.id}
+      aria-posinset={position}
+      aria-setsize={total}
+      aria-current={found || undefined}
+      data-picked={picked || undefined}
+    >
+      {picked !== undefined && onPick && (
+        <PickBox id={m.id} who={[name, meta].filter(Boolean).join(", ")} text={m.text} picked={picked} onPick={onPick} />
+      )}
       {continued ? (
         <span style={{ width: compact ? 24 : 32, flex: "none" }} aria-hidden="true" />
       ) : (

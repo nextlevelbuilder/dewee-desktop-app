@@ -37,6 +37,22 @@ label.cv-off {
   gap: 16px;
   overflow: auto;
 }
+.cv-filter {
+  flex: none;
+  gap: 4px;
+}
+.cv-filter .input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.cv-filter .btn-g {
+  flex: none;
+}
+/* The field has its own clear button, which a keyboard can reach. */
+.cv-filter .input::-webkit-search-cancel-button {
+  display: none;
+}
 .cv-main {
   flex: 999 1 420px;
   min-width: 0;
@@ -111,6 +127,52 @@ label.cv-off {
   border-radius: 6px;
   background: var(--paper-2);
   box-shadow: 0 0 0 6px var(--paper-2);
+}
+/* Selecting messages: a box before each one, and a bar between the log and the message field. */
+.cv-pick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.cv-pick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.cv-list li.msg[data-picked] {
+  border-radius: 6px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 6px var(--accent-soft);
+}
+/* With the text to copy by hand it can be tall: on a short screen it scrolls in itself, so the log keeps room. */
+.cv-select {
+  flex: none;
+  max-height: 32vh;
+  overflow-y: auto;
+  gap: 4px;
+  padding: 8px 22px;
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+}
+.cv-select textarea {
+  resize: vertical;
+}
+/* Where the header is narrow its actions stay on one line and the name keeps its room: Select is a check
+   mark with a name and a tooltip, as tall as the buttons beside it, and "Demo data" is left to the top
+   bar, which shows it at every width. */
+@media (max-width: 1023px) {
+  .cv-select-label,
+  .cv-head .demo {
+    display: none;
+  }
+  .cv-head-actions .cv-select-open {
+    min-height: 30px;
+  }
 }
 /* The same marks as .hl; the match the reader is at is stronger and underlined. */
 ::highlight(cv-find) {
@@ -800,17 +862,36 @@ label.cv-off {
 }
 /* A phone zooms into a field with smaller text when it takes focus. */
 @media (pointer: coarse) {
-  .cv-find .input {
+  .cv-find .input,
+  .cv-filter .input {
     font-size: 16px;
   }
-  .cv-find .btn-g {
+  .cv-filter .input {
+    min-height: 44px;
+  }
+  .cv-find .btn-g,
+  .cv-filter .btn-g {
     min-width: 44px;
     min-height: 44px;
     justify-content: center;
   }
 }
+@media (pointer: coarse) {
+  /* A finger's target for each box and for the bar's buttons. */
+  .cv-pick {
+    width: 44px;
+    min-height: 44px;
+  }
+  .cv-select .btn-sm {
+    min-height: 44px;
+  }
+  .cv-select textarea {
+    font-size: 16px;
+  }
+}
 @media (max-width: 767px) {
-  .cv-find {
+  .cv-find,
+  .cv-select {
     padding: 8px 12px;
   }
 }
