@@ -175,6 +175,11 @@ export class BffSignInAdapter implements SignInAdapter {
     return this.rechecking;
   }
 
+  /** Another tab says it signed the account out: a request refused before that is not sent again. */
+  signOutAnnounced(): void {
+    this.client.noteSignOut();
+  }
+
   /** Restores the session the BFF reports on start-up, with the workspace to open. */
   async restore(info: BffSessionInfo, signal?: AbortSignal): Promise<void> {
     if (!info.session) return this.set(SIGNED_OUT);
@@ -451,7 +456,7 @@ export class BffSignInAdapter implements SignInAdapter {
   async signOut(_accountId: string, signal: AbortSignal): Promise<void> {
     this.signingOut = true;
     try {
-      await this.client.json("POST", "/bff/auth/logout", {}, signal);
+      await this.client.json("POST", "/bff/auth/logout", {}, signal, { signsOut: true });
       this.set(SIGNED_OUT);
     } finally {
       this.signingOut = false;
