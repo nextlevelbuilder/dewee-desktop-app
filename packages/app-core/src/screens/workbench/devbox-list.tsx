@@ -52,11 +52,35 @@ function BoxSize({ preset }: { preset: string }) {
   return <span className="small muted">{t("size", { size: isKnown(PRESETS, preset) ? t(`preset.${preset}`) : preset })}</span>;
 }
 
-/** Why a read shows nothing. A sign-in that does not cover DevBoxes offers to sign in again. */
+/** A box's name set apart, so a right-to-left one does not reorder the words beside it. */
+function BoxName({ name }: { name: string }) {
+  const t = useT(devboxMessages);
+  const shown = name.trim();
+  return shown ? <bdi>{shown}</bdi> : t("unnamed");
+}
+
+/**
+ * Why a read shows nothing. A sign-in that does not cover DevBoxes offers to sign in again, and a
+ * workspace that is not active says so: the shared notice would call both a missing permission.
+ */
 function Failed({ error, busy, retry, notFoundBody }: { error: unknown; busy: boolean; retry: () => void; notFoundBody?: string }) {
   const ts = useT(shellMessages);
   const { pathname, search, hash } = useLocation();
-  if (relayCodeOf(error) !== "scope_required") return <LoadError error={error} busy={busy} onRetry={retry} notFoundBody={notFoundBody} />;
+  const code = relayCodeOf(error);
+  if (code === "workspace_inactive") {
+    return (
+      <StateNotice
+        title={ts("capInactiveTitle")}
+        body={ts("capInactiveBody")}
+        action={
+          <Link className="btn" to="/">
+            {ts("backHome")}
+          </Link>
+        }
+      />
+    );
+  }
+  if (code !== "scope_required") return <LoadError error={error} busy={busy} onRetry={retry} notFoundBody={notFoundBody} />;
   return (
     <StateNotice
       title={ts("capScopeTitle")}
@@ -159,14 +183,14 @@ function BoxDetail({ box }: { box: Devbox }) {
       <section className="card pad col" style={{ gap: 8 }} aria-labelledby="devbox-name">
         <div className="row wrap">
           <h2 id="devbox-name" className="h2 grow" style={{ margin: 0, overflowWrap: "anywhere" }}>
-            {box.name || t("unnamed")}
+            <BoxName name={box.name} />
           </h2>
           <BoxState state={box.state} />
         </div>
         <div>{isKnown(BOX_TONE, box.state) ? t(`about.${box.state}`) : t("aboutUnknown")}</div>
         <BoxSize preset={box.preset} />
       </section>
-      <Tasks key={box.id} devboxId={box.id} />
+      <Tasks devboxId={box.id} />
     </>
   );
 }
@@ -187,7 +211,7 @@ function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: strin
                 onClick={() => onChoose(box.id)}
               >
                 <span className="grow" style={{ minWidth: "9ch", overflowWrap: "anywhere" }}>
-                  {box.name || t("unnamed")}
+                  <BoxName name={box.name} />
                 </span>{" "}
                 <BoxState state={box.state} />
               </button>
@@ -217,7 +241,7 @@ function DevboxList() {
         {list.stale && <Stale text={t("stale")} {...list} />}
         {list.data.truncated && (
           <div className="small muted" role="status">
-            {t("truncated", { n: boxes.length })}
+            {boxes.length > 0 ? t("truncated", { n: boxes.length }) : t("truncatedEmpty")}
           </div>
         )}
         {box ? (

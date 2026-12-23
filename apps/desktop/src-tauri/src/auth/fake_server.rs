@@ -1312,9 +1312,10 @@ impl FakeServer {
     }
 }
 
-/// The device id the fake server enrols every installation as.
-/// The one DevBox the server knows.
+/// The one DevBox the fake server holds.
 pub const FAKE_DEVBOX: &str = "00000000-0000-4000-8000-0000000000b1";
+
+/// The device id the fake server enrols every installation as.
 pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
 
 /// The one Knowledge Base document the fake server holds.

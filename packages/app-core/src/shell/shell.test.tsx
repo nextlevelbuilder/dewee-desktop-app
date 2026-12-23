@@ -24,6 +24,7 @@ import { announceSignOut, keepUntilSignOut, SIGN_OUT_CHECK_MS, verifiedKey } fro
 import { SessionScoped } from "../features/start/session-observer";
 import { type SignInAdapter, SignInAdapterProvider } from "../features/start/sign-in-adapter";
 import { createFakeAdapter, createTestRuntime, renderScreen, TEST_ACCOUNT } from "../features/start/test-runtime.test-utils";
+import { ROUTES } from "../routes";
 import { type Runtime, RuntimeProvider } from "../runtime";
 import { SIGN_OUT_TIMEOUT_MS, signOutHere } from "./account-menu";
 import { AppShell } from "./app-shell";
@@ -108,6 +109,18 @@ describe("Gate", () => {
     gate(runtime({ workbench: "gated" }));
     expect(await screen.findByText("Not available on this server")).toBeTruthy();
     expect(screen.queryByText("screen body")).toBeNull();
+  });
+
+  it.each(["/workbench/chat", "/review/:runId?"])("keeps %s gated while the Workbench lists real DevBoxes", async (path) => {
+    const board = ROUTES.find((r) => r.path === path)!;
+    renderAt(
+      runtime({ workbench: "live", "workbench-session": "gated" }),
+      <Suspense fallback={null}>
+        <Gate route={board} />
+      </Suspense>,
+    );
+    expect(await screen.findByText("Not available on this server")).toBeTruthy();
+    expect(document.querySelector("main")).toBeNull();
   });
 
   it("explains a gated feature as sign-in unavailable in a signed-out build", async () => {

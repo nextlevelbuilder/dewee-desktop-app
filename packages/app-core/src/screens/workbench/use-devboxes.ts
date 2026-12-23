@@ -7,10 +7,16 @@ import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { useSession } from "../../shell/session";
 
-/** Showing the page again reads it again, unless the server asked for a wait that is not over. */
-function rereadWhenShown({ state }: { state: { error: Error | null; errorUpdatedAt: number } }): boolean {
+/** Coming back to the page within this time of the last answer asks nothing. */
+export const SHOWN_GAP_MS = 5_000;
+
+/**
+ * Showing the page again reads it again, unless the last answer or failure is only moments old
+ * (switching quickly between windows) or the server asked for a wait that is not over.
+ */
+function rereadWhenShown({ state }: { state: { error: Error | null; errorUpdatedAt: number; dataUpdatedAt: number } }): boolean {
   const wait = state.error instanceof RpcError ? (state.error.retryAfterMs ?? 0) : 0;
-  return Date.now() >= state.errorUpdatedAt + wait;
+  return Date.now() >= Math.max(state.dataUpdatedAt + SHOWN_GAP_MS, state.errorUpdatedAt + Math.max(SHOWN_GAP_MS, wait));
 }
 
 /**

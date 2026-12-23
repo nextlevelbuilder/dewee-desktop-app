@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { DEMO_CAPABILITIES, type Locale, RpcError } from "@dewee/core";
-import { focusManager } from "@tanstack/react-query";
+import { focusManager, onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
 import { HELD_RECHECK_MS } from "../../shared/held-read";
 import { useSession } from "../../shell/session";
 import WorkbenchScreen from ".";
+import { SHOWN_GAP_MS } from "./use-devboxes";
 
 const BUILD = { id: "00000000-0000-4000-8000-0000000000b1", name: "build", state: "sleeping", preset: "small" };
 const REVIEW = { id: "00000000-0000-4000-8000-0000000000b2", name: "review", state: "ready", preset: "large" };
@@ -46,11 +48,25 @@ const picker = () => screen.queryByRole("navigation", { name: "Choose a DevBox" 
 const enter = (workspace: string, person = "u_1") =>
   useSession.setState({ workspace: { id: workspace, name: workspace }, user: { id: person, name: person } });
 
+/** The Workbench beside a control that leaves it and comes back. */
+function Leavable() {
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(!open)}>
+        Leave or return
+      </button>
+      {open && <WorkbenchScreen />}
+    </>
+  );
+}
+
 beforeEach(() => enter("ws_1"));
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   focusManager.setFocused(undefined);
+  onlineManager.setOnline(true);
   useSession.setState(useSession.getInitialState(), true);
 });
 
@@ -104,6 +120,20 @@ describe("The Workbench on a server that serves DevBoxes", () => {
     expect(screen.getByText("constructor")).toBeTruthy();
   });
 
+  it("sets each name apart, and calls a blank one unnamed", async () => {
+    show(
+      serving([
+        { ...BUILD, name: " \u05d1\u05e0\u05d9\u05d9\u05d4 " },
+        { ...REVIEW, name: "   " },
+      ]),
+    );
+    const names = () => [...document.querySelectorAll("bdi")].map((el) => el.textContent);
+    await screen.findByRole("heading", { level: 2 });
+    expect(names()).toEqual(["\u05d1\u05e0\u05d9\u05d9\u05d4", "\u05d1\u05e0\u05d9\u05d9\u05d4"]);
+    fireEvent.click(screen.getByRole("button", { name: "Unnamed DevBox Ready" }));
+    expect(screen.getByRole("heading", { name: "Unnamed DevBox" })).toBeTruthy();
+  });
+
   it("speaks Vietnamese", async () => {
     show(serving([BUILD], [DONE]), "vi");
     expect(await screen.findByText("DevBox này đang ngủ. Xem ở đây không đánh thức DevBox.")).toBeTruthy();
@@ -132,12 +162,22 @@ describe("The Workbench on a server that serves DevBoxes", () => {
     await screen.findByRole("list", { name: "Recent tasks" });
     expect(document.body.textContent).not.toMatch(/Only the first|most recent tasks/);
   });
+
+  it.each([
+    ["en", "There are DevBoxes you can open, but your server didn't list any of them here.", "No DevBoxes to show"],
+    ["vi", "Có những DevBox bạn mở được, nhưng máy chủ chưa liệt kê DevBox nào ở đây.", "Chưa có DevBox nào"],
+  ] as const)("does not call a cut-short list without rows empty (%s)", async (locale, note, empty) => {
+    show({ "devboxes.list": () => ({ devboxes: [], truncated: true }) }, locale);
+    expect(await screen.findByText(note)).toBeTruthy();
+    expect(screen.queryByText(empty)).toBeNull();
+  });
 });
 
 describe("A DevBox read that fails", () => {
   it.each([
     ["the sign-in lacks the scope", refuse("PERMISSION_DENIED", "scope_required"), "Sign in again", "link"],
     ["the person has no access", refuse("PERMISSION_DENIED", "forbidden"), "You don't have access to this", "text"],
+    ["the workspace is inactive", refuse("PERMISSION_DENIED", "workspace_inactive"), "This workspace is inactive", "text"],
     ["DevBoxes were switched off", refuse("NOT_IMPLEMENTED", "client_unavailable"), "Not available on this server", "text"],
     ["DevBoxes are down", refuse("UNAVAILABLE", "runtime_unavailable", { retryable: true, retryAfterMs: 9_000 }), "Try again", "button"],
     [
@@ -157,6 +197,18 @@ describe("A DevBox read that fails", () => {
     show({ "devboxes.list": refuse("PERMISSION_DENIED", "scope_required") });
     expect((await screen.findByRole("link", { name: "Sign in again" })).getAttribute("href")).toBe("/login");
     expect(screen.queryByText("You don't have access to this")).toBeNull();
+  });
+
+  it("does not send the person to an admin for access when the workspace is inactive", async () => {
+    show({ "devboxes.list": () => list(BUILD), "devboxes.tasks": refuse("PERMISSION_DENIED", "workspace_inactive") });
+    expect(await screen.findByText(/Switch to another workspace/)).toBeTruthy();
+    expect(screen.queryByText("You don't have access to this")).toBeNull();
+  });
+
+  it("tries the read even while the browser reports no network", async () => {
+    onlineManager.setOnline(false);
+    show(serving([BUILD]));
+    expect(await screen.findByRole("heading", { name: "build" })).toBeTruthy();
   });
 
   it("keeps the box and explains only its tasks when they cannot be read", async () => {
@@ -199,6 +251,50 @@ describe("Keeping the DevBoxes current", () => {
     expect(asked()).toEqual([3, 3]);
   });
 
+  it("asks once when the page is shown again many times in quick succession", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { request } = show(serving([BUILD], [DONE]));
+    await screen.findByText("Claude");
+    const asked = () => [calls(request, "devboxes.list").length, calls(request, "devboxes.tasks").length];
+    const comeBack = async () => {
+      act(() => focusManager.setFocused(false));
+      await act(async () => focusManager.setFocused(true));
+      await act(() => vi.advanceTimersByTimeAsync(10));
+    };
+    for (let i = 0; i < 40; i++) await comeBack();
+    expect(asked()).toEqual([1, 1]);
+    await act(() => vi.advanceTimersByTimeAsync(SHOWN_GAP_MS));
+    for (let i = 0; i < 40; i++) await comeBack();
+    expect(asked()).toEqual([2, 2]);
+  });
+
+  it("keeps the same gap after a failure", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { request } = show({ "devboxes.list": refuse("PERMISSION_DENIED", "forbidden") });
+    await screen.findByText("You don't have access to this");
+    const before = calls(request, "devboxes.list").length;
+    act(() => focusManager.setFocused(false));
+    await act(async () => focusManager.setFocused(true));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(calls(request, "devboxes.list")).toHaveLength(before);
+  });
+
+  it("holds nothing once the page is left", async () => {
+    let answer: () => unknown = () => list(BUILD);
+    renderScreen(<Leavable />, {
+      handlers: { "devboxes.list": () => answer(), "devboxes.tasks": () => ({ tasks: [] }) },
+      capabilities: { ...DEMO_CAPABILITIES, workbench: "live" },
+    });
+    await screen.findByRole("heading", { name: "build" });
+    answer = () => new Promise(() => {});
+    const move = () => fireEvent.click(screen.getByRole("button", { name: "Leave or return" }));
+    move();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    move();
+    expect(screen.getByRole("status", { name: "Loading DevBoxes" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "build" })).toBeNull();
+  });
+
   it("waits as long as a rate limit asks, also when the page is shown again meanwhile", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let limited = false;
@@ -231,6 +327,19 @@ describe("Keeping the DevBoxes current", () => {
     expect(screen.queryByRole("heading", { name: "review" })).toBeNull();
     fireEvent.click(within(picker() as HTMLElement).getByRole("button", { name: "review Ready" }));
     expect(await screen.findByRole("heading", { name: "review" })).toBeTruthy();
+  });
+
+  it.each([
+    ["workspace", () => enter("ws_2")],
+    ["account", () => enter("ws_1", "u_2")],
+  ])("starts the choice over when the %s changes", async (_label, change) => {
+    let boxes = [BUILD];
+    show({ "devboxes.list": () => list(...boxes), "devboxes.tasks": () => ({ tasks: [] }) });
+    await screen.findByRole("heading", { name: "build" });
+    boxes = [REVIEW];
+    act(change);
+    expect(await screen.findByRole("heading", { name: "review" })).toBeTruthy();
+    expect(screen.queryByText("This DevBox is no longer in the list")).toBeNull();
   });
 
   it.each([
