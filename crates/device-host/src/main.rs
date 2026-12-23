@@ -32,7 +32,7 @@ mod common {
             let _ = stop.send(Event::Stop);
         });
         let relay = tx.clone();
-        spawn_reader(io::BufReader::new(io::stdin()), tx)?;
+        spawn_reader(io::BufReader::new(io::stdin()), tx, switch.clone())?;
         Ok((rx, switch, relay))
     }
 

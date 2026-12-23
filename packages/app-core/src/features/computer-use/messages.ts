@@ -79,6 +79,10 @@ export const computerUseMessages = defineMessages({
     barMoreAgents: "{count} permissions are active, held by {agents} agents.",
     barPaused: "Paused because you used the mouse or keyboard. Resume to continue.",
     barStopped: "Stopped. Nothing runs until you resume.",
+    "indicator.may-be-covered":
+      "The small window that shows this access can be hidden behind other windows on this system, and Dewee can’t tell.",
+    "indicator.not-shown":
+      "Dewee can’t show the small window that says who has access, so the agent can’t do anything. If a full-screen app or a dialog covers it, close that.",
     barDetails: "Details",
     barHide: "Hide details",
     "grantFailed.not-created": "Your approval didn’t take effect, so the agent can’t use this computer yet. Ask the agent to try again.",
@@ -178,6 +182,10 @@ export const computerUseMessages = defineMessages({
     barMoreAgents: "Đang có {count} quyền còn hiệu lực, thuộc về {agents} agent.",
     barPaused: "Đã tạm dừng vì bạn dùng chuột hoặc bàn phím. Bấm Tiếp tục để chạy tiếp.",
     barStopped: "Đã dừng. Không thao tác nào chạy cho đến khi bạn tiếp tục.",
+    "indicator.may-be-covered":
+      "Trên hệ thống này, cửa sổ nhỏ cho biết ai đang có quyền có thể bị cửa sổ khác che mà Dewee không biết được.",
+    "indicator.not-shown":
+      "Dewee không hiện được cửa sổ nhỏ cho biết ai đang có quyền nên agent chưa thể thao tác. Nếu có ứng dụng toàn màn hình hoặc hộp thoại đang che, hãy đóng lại.",
     barDetails: "Chi tiết",
     barHide: "Ẩn chi tiết",
     "grantFailed.not-created": "Quyền bạn vừa cho phép chưa có hiệu lực nên agent chưa dùng được máy tính này. Hãy nhờ agent thử lại.",

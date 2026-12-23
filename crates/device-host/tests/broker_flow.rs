@@ -9,7 +9,7 @@ use dewee_device_host::broker::{
     Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
     CONSENT_REQUEST_TTL_MS, MAX_HELD_GRANTS,
 };
-use dewee_device_host::ipc::{Answer, ConsentAnswer};
+use dewee_device_host::ipc::{Answer, ConsentAnswer, ShownAccess};
 use dewee_device_protocol::{
     Access, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef,
     TenantId,
@@ -35,6 +35,8 @@ struct Env {
     next_grant: u32,
     /// The policy epoch the Gateway issues grants under.
     epoch: u64,
+    /// The host's indicator shows each grant as soon as it comes.
+    indicator: bool,
     _dir: tempfile::TempDir,
 }
 
@@ -95,6 +97,7 @@ impl Env {
             next_command: 0,
             next_grant: 0,
             epoch: 3,
+            indicator: true,
             _dir: dir,
         }
     }
@@ -140,6 +143,9 @@ impl Env {
         };
         let ack = value(pending.ack());
         assert_eq!(ack["kind"], "ack");
+        if self.indicator {
+            self.broker.set_indicator(self.shown_now());
+        }
         self.broker.run_command(pending, inputs()).message
     }
 
@@ -202,6 +208,15 @@ impl Env {
         id
     }
 
+    /// What the host says once its indicator shows what the broker reports now.
+    fn shown_now(&self) -> Option<ShownAccess> {
+        self.broker.active_grant().map(|g| ShownAccess {
+            grant_id: g.grant_id,
+            live_grants: g.live_grants,
+            live_agents: g.live_agents,
+        })
+    }
+
     /// Asks for `access` on the desktop as `agent`, allows it for `ttl` seconds and accepts
     /// the grant; returns its id. Time moves on first, so no two grants share an issue time.
     fn desktop_grant(&mut self, agent: (&str, &str), access: &str, ttl: u64) -> String {
@@ -249,6 +264,106 @@ fn no_command_runs_without_a_consented_grant() {
 }
 
 #[test]
+fn no_command_runs_while_the_person_has_no_indicator() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let grant = env.consented_grant("req-1");
+    let busy = |env: &mut Env, why: &str| {
+        let refused = env.run(&grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("busy"), "{why}");
+        assert!(
+            env.broker.session().provider().performed.is_empty(),
+            "{why}"
+        );
+    };
+    busy(&mut env, "before the host says anything");
+    let shown = env.shown_now();
+    let other = shown.clone().map(|s| ShownAccess {
+        grant_id: GrantId::new("g-other").unwrap(),
+        ..s
+    });
+    env.broker.set_indicator(other);
+    busy(&mut env, "an indicator for a grant that is not live");
+    env.broker.set_indicator(shown.clone());
+    env.broker.set_indicator(None);
+    busy(&mut env, "taken off the screen");
+    env.broker.set_indicator(shown);
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+}
+
+/// Each change that the words on screen do not tell of holds every command.
+#[test]
+fn no_command_runs_until_the_indicator_shows_the_access_that_is_live() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let first = env.desktop_grant(BILLING, "control", 600);
+    env.broker.set_indicator(env.shown_now());
+    assert_eq!(failure(&env.run(&first, "displays.list")), None);
+
+    let busy = |env: &mut Env, grant: &str, why: &str| {
+        let refused = env.run(grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("busy"), "{why}");
+    };
+    // The shown grant stays the strongest; only the count beside it changes.
+    let words = env.shown_now();
+    let second = env.desktop_grant(BILLING, "control", 300);
+    busy(&mut env, &second, "a second grant");
+    env.broker.set_indicator(words);
+    busy(&mut env, &second, "words from before it");
+    let words = env.shown_now();
+    env.broker.set_indicator(words);
+    assert_eq!(failure(&env.run(&second, "displays.list")), None);
+
+    // Fewer than the words count is still told.
+    env.broker
+        .revoke_grant(&GrantId::new(second.as_str()).unwrap());
+    assert_eq!(failure(&env.run(&first, "displays.list")), None);
+
+    // Another agent in its place: as many grants, one agent more.
+    env.broker.set_indicator(env.shown_now());
+    let third = env.desktop_grant(BILLING, "control", 300);
+    env.broker.set_indicator(env.shown_now());
+    env.broker
+        .revoke_grant(&GrantId::new(third.as_str()).unwrap());
+    env.desktop_grant(NOTES, "control", 300);
+    busy(&mut env, &first, "another agent");
+
+    // A stronger grant names another one.
+    env.broker.set_indicator(env.shown_now());
+    assert_eq!(failure(&env.run(&first, "displays.list")), None);
+    let stronger = env.desktop_grant(BILLING, "control", 1200);
+    assert_eq!(
+        env.broker.active_grant().unwrap().grant_id.as_str(),
+        stronger
+    );
+    busy(&mut env, &stronger, "another grant is the strongest");
+    // It ends, and the words still name it.
+    env.broker.set_indicator(env.shown_now());
+    env.broker
+        .revoke_grant(&GrantId::new(stronger.as_str()).unwrap());
+    busy(&mut env, &first, "the shown grant ended before another");
+}
+
+#[test]
+fn an_indicator_does_not_outlast_the_last_live_grant() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let first = env.desktop_grant(BILLING, "control", 600);
+    env.broker.set_indicator(env.shown_now());
+    // Its time passes, and the host takes its window down; another grant is made, and the
+    // clock is set back.
+    env.now.fetch_add(700_000, Ordering::SeqCst);
+    env.desktop_grant(BILLING, "observe", 60);
+    env.now.fetch_sub(701_000, Ordering::SeqCst);
+    assert_eq!(
+        env.broker.active_grant().unwrap().grant_id.as_str(),
+        first.as_str()
+    );
+    let refused = env.run(&first, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("busy"));
+}
+
+#[test]
 fn consent_then_a_command_is_allowed() {
     let mut env = Env::new(ON);
     let prompt = env
@@ -272,6 +387,7 @@ fn consent_then_a_command_is_allowed() {
         grant.as_str()
     );
 
+    env.broker.set_indicator(env.shown_now());
     let bytes = env.command_bytes(&grant, "displays.list", json!({}));
     let Inbound::Fresh(pending) = env.broker.receive_command(&bytes).unwrap() else {
         panic!("fresh")
