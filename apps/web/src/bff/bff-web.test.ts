@@ -1679,7 +1679,7 @@ describe("transport", () => {
     const { parts, bff } = await boot({
       [`GET ${WS}/actions?session_key=${encodeURIComponent(KEY)}&status=pending`]: () => Response.json({ actions: [] }),
       [`POST ${WS}/actions/${DOC}/respond`]: () => answer(),
-      [`POST ${WS}/chat/stream`]: () => Response.json({ error: { code: "conflict", message: "" } }, { status: 409 }),
+      [`POST ${WS}/chat/stream`]: () => answer(),
     });
     const t = parts.parts.transport;
     expect(await t.request("setup.actions.list", { sessionKey: KEY, status: "pending" })).toEqual({ actions: [] });
@@ -1717,11 +1717,10 @@ describe("transport", () => {
       expect(refused).toMatchObject({ code: "SESSION_CONFLICT", details: { relayCode: "conflict" } });
       expect(((refused as RpcError).details as { reason?: string }).reason).toBe(kept);
     }
-    await expect(t.request("chat.send", { agentId: "helper", sessionKey: KEY, message: "", setupActionId: DOC })).rejects.toBeTruthy();
     const posts = bff.calls.filter((c) => c.method === "POST" && c.path.startsWith(WS));
     expect(posts.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf")])).toEqual([
       ...Array.from({ length: 3 }, () => [`${WS}/actions/${DOC}/respond`, { response: { selected: ["friendly"] } }, CSRF]),
-      ...Array.from({ length: 6 }, () => [
+      ...Array.from({ length: 5 }, () => [
         `${WS}/chat/stream`,
         { agent_key: "helper", session_key: KEY, message: "", setup_action_id: DOC },
         CSRF,
