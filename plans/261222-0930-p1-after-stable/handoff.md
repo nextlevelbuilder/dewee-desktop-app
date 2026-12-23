@@ -22,7 +22,7 @@ Desktop stable **v0.1.0 is published** and the `dev` freeze is lifted. Do not re
 
 ## P1, in priority order
 
-The user-visible changes merged on 2026-12-22 after the release (#424, #425, #446–#455, #457–#460, #462) have not been checked signed in on staging, on a real device or in an installed PWA. Each item below says which evidence is still missing.
+The user-visible changes merged on 2026-12-22 after the release (#424, #425, #446–#455, #457–#460, #462) have not been checked signed in on staging, on a real device or in an installed PWA. The only signed-in staging check since then is the web search check of 2026-12-23 (item 4). Each item below says which evidence is still missing.
 
 1. **#336, agent action Inbox and run visibility.**
    - Merged: accurate empty steps copy (#424), and listing, opening and resolving agent interaction cases (#425).
@@ -38,7 +38,12 @@ The user-visible changes merged on 2026-12-22 after the release (#424, #425, #44
    - Merged, so do not build them again: the quit, logout and shutdown guards on the three systems, and (#446) the first message of a new conversation and the restart after granting Screen Recording. [SECURITY.md](../../docs/SECURITY.md) describes each one and what is not covered.
    - Done when: a real macOS logout or shutdown, a real Windows sign-out and a real Linux logout (GNOME, and KDE Plasma 6 on Wayland) each ask when there is unsent work, and do not ask when there is none. On KDE with X11 or Plasma 5 no warning is expected; record what happens. This needs a person at each machine; the steps are in #446.
 4. **#138, global search.**
-   - The first client slice (#406) and recent searches (#450) are merged and on staging. The signed-in checks wait for a maintainer to sign in again with the `search` permission. The cross-member checks need a second existing test account.
+   - The first client slice (#406) and recent searches (#450) are merged and on staging. **#138 stays open.**
+   - Checked signed in on staging on 2026-12-23, on the web client in desktop Chrome with one account ([results](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/138#issuecomment-7977543766)). Passed: sign-in with the `search` permission, matching with and without diacritics (agent text only), highlights, the empty state, English labels, and separation between two workspaces of that account. Partial: knowledge and agents return results; tasks and team tasks had no data, so they are NOT TESTED.
+   - NOT TESTED on staging: separation between members (needs a second existing account), the `forbidden`, `off`, `timeout` and `partial` section states, exact spelling ranked first, recent searches, and search in the desktop app.
+   - Not built in the client: the "you no longer have access" message for a removed result, and the side panel (Ctrl/Cmd+Enter) for server results. A failed search is deliberately not sent again on reconnect, which differs from the issue. From reading the code, not reproduced: results added with Show more are not read again by the one-minute recheck, so one the person can no longer open can stay listed.
+   - Waiting upstream: message search (nextlevelbuilder/dewee#4406). Files search has no server scope. The server sends no `indexed_at`; the current search reads live tables, so the owner decides whether that criterion still applies.
+   - To clear up: in one other test workspace the client could not check what the server supports, so search could not be tried there; the cause is unknown. Knowledge snippets start with the document's path because the Gateway builds them from path and summary; no recorded decision asks for that, and the owner decides whether to keep it.
    - nextlevelbuilder/dewee#4429 decides whether search stays on when the Gateway is promoted.
 5. **#329, long conversations.**
    - Merged: conversations of more than 200 messages mount only the rows near the view (#448), find in the loaded messages (#452, for #334), Ctrl/Cmd+F for it in the desktop app (#457, for #334), and a resizable steps panel (#453). #448, #452 and #453 were checked in Chromium only; #457 only in unit tests, not in a real desktop window.
@@ -76,4 +81,5 @@ First slices merged: a person lists and revokes their own devices and grants (#4
 ## Questions for the owner
 
 1. May a staging test workspace be created for #252?
-2. Who signs in again on staging for #138, and which second account can be used?
+2. For #138: which second existing account can be used on staging, and which existing workspace has a task and a team task to search for?
+3. For #138: should knowledge snippets keep the document path, and do the index-lag notice, the side panel for server results and the retry on reconnect stay in its scope?
