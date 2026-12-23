@@ -1273,15 +1273,13 @@ impl SessionManager {
             .get_json(issuer, "/api/client/v1/workspaces", &[], access)
             .await
             .map_err(|_| AuthFailure::Failed)?;
-        let list = workspaces["workspaces"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        // An unreadable list does not say that no workspace is open, so the sign-in is not taken.
+        let list = listed_workspaces(&workspaces).ok_or(AuthFailure::Failed)?;
         Ok(AccountRecord::new(
             issuer.as_str(),
             user_id,
             name,
-            first_open(&list),
+            first_open(list),
         ))
     }
 
@@ -1681,9 +1679,9 @@ impl SessionManager {
         // Read before the request: a session that starts later, even of the same account, differs.
         let generation = self.generation.load(Ordering::SeqCst);
         let answer = self.workspaces(None).await?;
-        let list = answer["workspaces"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice);
+        // An unreadable list refuses nothing.
+        let list = listed_workspaces(&answer)
+            .ok_or_else(|| map_api_error(&ApiError::Unreadable, false))?;
         let target = list
             .iter()
             .filter_map(open_ref)
@@ -3337,6 +3335,16 @@ pub struct StreamRequest {
     /// The answered setup card this turn hands over; the message is then empty.
     #[serde(default)]
     pub setup_action_id: Option<String>,
+}
+
+/// The entries of a workspace answer, or `None` when it cannot be read: it has no list, or an entry
+/// lacks the `id` or `status` the server names for every workspace. The page reads it the same way
+/// (`packages/core/src/workspace-list.ts`). A missing name blocks nothing.
+fn listed_workspaces(answer: &Value) -> Option<&[Value]> {
+    let list = answer["workspaces"].as_array()?;
+    list.iter()
+        .all(|w| w["id"].as_str().is_some_and(|id| !id.is_empty()) && w["status"].is_string())
+        .then_some(list)
 }
 
 /// The first workspace this member can open now (active or ready), as the web app picks.

@@ -1,4 +1,4 @@
-import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
+import { SignInFailure, WorkspaceSwitchIncomplete, WorkspaceSwitchRefused } from "@dewee/app-core";
 import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
@@ -2149,7 +2149,8 @@ describe("workspace switching", () => {
     fail = true;
     const err = await parts.adapter.switchWorkspace("ws_2").catch((e: unknown) => e);
     expect(err).not.toBeInstanceOf(WorkspaceSwitchRefused);
-    expect(classifyError(err).kind).toBe("unavailable");
+    expect(err).toBeInstanceOf(WorkspaceSwitchIncomplete);
+    expect(classifyError((err as Error).cause).kind).toBe("unavailable");
     expect(parts.adapter.workspaceId()).toBe("ws_1");
   });
 

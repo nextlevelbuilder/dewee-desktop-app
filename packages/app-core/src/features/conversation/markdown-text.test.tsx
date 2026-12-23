@@ -238,7 +238,8 @@ describe("agent markdown", () => {
       expect(container.innerHTML, `prefix ${n}`).not.toContain("1767225600");
       cleanup();
     }
-  });
+    // One render per character: it takes several seconds on a busy machine.
+  }, 20_000);
 
   it.each([
     ["a code span", "Saved `/v1/files/ws/q3.pdf` for you.", "Saved /v1/files/ws/q3.pdf for you."],

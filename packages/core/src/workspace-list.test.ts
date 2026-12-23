@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ClientError } from "./transport";
 import { consoleNewWorkspaceUrl, consoleWorkspaceUrl, readWorkspaceListing, sameWorkspaceListing } from "./workspace-list";
 
 const entry = (id: string, status: unknown, name: unknown = id) => ({ id, name, role: "owner", status });
@@ -28,15 +29,44 @@ describe("readWorkspaceListing", () => {
     });
   });
 
-  it("claims nothing about a status it does not know, or an entry without an id", () => {
-    const raw = { workspaces: [entry("a", "setting_up"), entry("b", undefined), entry("c", 1), entry("", "not_ready"), null, "x"] };
+  it("claims nothing about a status it does not know", () => {
+    const raw = { workspaces: [entry("a", "setting_up"), entry("b", ""), entry("c", "ACTIVE")] };
     expect(readWorkspaceListing(raw)).toEqual({ open: [], waiting: [], empty: false });
+  });
+
+  it.each([
+    ["null", null],
+    ["text", "x"],
+    ["a list", []],
+    ["no id", { name: "A", status: "active" }],
+    ["an id that is not text", entry(7 as unknown as string, "active")],
+    ["an empty id", entry("", "active")],
+    ["no status", { id: "a", name: "A" }],
+    ["a status that is not text", entry("a", 1)],
+  ])("cannot read an answer with a broken entry, wherever it is: %s", (_name, broken) => {
+    for (const workspaces of [[broken], [broken, entry("b", "active")], [entry("b", "active"), broken]]) {
+      expect(() => readWorkspaceListing({ workspaces })).toThrow(expect.objectContaining({ clientReason: "unexpected-answer" }));
+    }
+  });
+
+  it("reads an entry without a name, or with an odd one", () => {
+    const raw = { workspaces: [{ id: "a", status: "active" }, entry("b", "suspended", null)] };
+    expect(readWorkspaceListing(raw)).toEqual({
+      open: [{ id: "a", name: "" }],
+      waiting: [{ id: "b", name: "", status: "suspended" }],
+      empty: false,
+    });
   });
 
   it("is empty only when the server sent a list with nothing in it", () => {
     expect(readWorkspaceListing({ workspaces: [] }).empty).toBe(true);
-    for (const raw of [null, undefined, "", {}, { workspaces: null }, { workspaces: {} }, []]) {
-      expect(readWorkspaceListing(raw)).toEqual({ open: [], waiting: [], empty: false });
+  });
+
+  it("cannot read an answer without a list, which is not a list with nothing in it", () => {
+    for (const raw of [null, undefined, "", {}, { workspaces: null }, { workspaces: {} }, { workspaces: "" }, []]) {
+      const read = () => readWorkspaceListing(raw);
+      expect(read).toThrow(ClientError);
+      expect(read).toThrow(expect.objectContaining({ clientReason: "unexpected-answer", code: "UNAVAILABLE" }));
     }
   });
 });

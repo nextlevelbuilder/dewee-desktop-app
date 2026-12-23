@@ -2783,6 +2783,21 @@ describe("workspace list cache", () => {
     expect(await (await getList(h, c)).json()).toEqual(opened);
   });
 
+  it.each([
+    ["no list", {}],
+    ["a list that is not one", { workspaces: {} }],
+    ["an entry that is no workspace", { workspaces: [null] }],
+    ["an entry without an id", { workspaces: [{ name: "Acme", status: "suspended" }] }],
+    ["an entry without a status", { workspaces: [{ id: "ws_1", name: "Acme" }] }],
+  ])("passes on an answer the page cannot read without caching it: %s", async (_name, answer) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json(answer));
+    const c = await signIn(h);
+    expect(await (await getList(h, c)).json()).toEqual(answer);
+    expect(await (await getList(h, c)).json()).toEqual(answer);
+    expect(listCalls(h)).toBe(2);
+  });
+
   it("never caches a list with an open workspace", async () => {
     const h = createHarness();
     const c = await signIn(h);

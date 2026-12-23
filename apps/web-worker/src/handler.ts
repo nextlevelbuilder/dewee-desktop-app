@@ -13,6 +13,7 @@ import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileT
 import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { serverKnowsDevboxScope } from "@dewee/core/devbox-routes";
 import { SETUP_ACTIONS_SCOPE, serverKnowsActionsScope } from "@dewee/core/setup-action-routes";
+import { readWorkspaceListing } from "@dewee/core/workspace-list";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
 import { refuseAppView, serveAppView } from "./app-view";
@@ -707,14 +708,16 @@ async function reconnectResponse(upstream: Response, issuer: string, doFetch: ty
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
 const MAX_WORKSPACES_BYTES = 256 * 1024;
 
-/** True when the list names no workspace the member can open now (active or ready). */
+/**
+ * True when the list names no workspace the member can open now (active or ready). An answer the
+ * page cannot read says nothing about that, so it is never cached: the next read asks again.
+ */
 function noOpenWorkspace(body: unknown): boolean {
-  const list = typeof body === "object" && body !== null ? (body as { workspaces?: unknown }).workspaces : undefined;
-  if (!Array.isArray(list)) return false;
-  return !list.some((w) => {
-    const status = typeof w === "object" && w !== null ? (w as { status?: unknown }).status : undefined;
-    return status === "active" || status === "ready";
-  });
+  try {
+    return readWorkspaceListing(body).open.length === 0;
+  } catch {
+    return false;
+  }
 }
 
 /**
