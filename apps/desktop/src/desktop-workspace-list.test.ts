@@ -88,6 +88,35 @@ describe("confirming the workspace while the host still opens one", () => {
     }
   });
 
+  it.each([
+    ["an instant", false],
+    ["a slow", true],
+  ])("also waits for a choice made while it was already waiting, with %s list read after a refusal", async (_name, slow) => {
+    vi.useFakeTimers();
+    const { host, workspaces } = await boot(OPEN, OWN);
+    const releaseFirst = hold(host, "auth_open_workspace");
+    const first = outcome(workspaces.switchWorkspace("ws_2"));
+    const confirmed = outcome(workspaces.confirmWorkspace());
+    await flush();
+    const second = outcome(workspaces.switchWorkspace("ws_3"));
+    host.workspaces = [ws("ws_1", "active")];
+    const releaseList = slow ? hold(host, "client_workspaces") : () => {};
+    releaseFirst();
+    const releaseSecond = hold(host, "auth_open_workspace");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(first.error).toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(opened(host)).toHaveLength(2);
+    expect([second.done, confirmed.done]).toEqual([false, false]);
+    releaseSecond();
+    await flush();
+    // The refusal is known, so the person hears of it without waiting for the list.
+    expect(second.error).toBeInstanceOf(WorkspaceSwitchRefused);
+    expect(confirmed.value?.id).toBe("ws_1");
+    releaseList();
+    await flush();
+    expect(workspaces.listWorkspaces().map((w) => w.id)).toEqual(["ws_1"]);
+  });
+
   it("opens the same workspace once more without harm when the person tries again", async () => {
     vi.useFakeTimers();
     const { host, workspaces } = await boot(OPEN, OWN);
@@ -328,7 +357,7 @@ describe("workspace list of the desktop sign-in", () => {
     await list.recheck(signal());
     host.workspaces = [ws("ws_1", "active"), ws("ws_2", "suspended")];
     await expect(workspaces.switchWorkspace("ws_2")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
-    expect(workspaces.listWorkspaces().map((w) => w.id)).toEqual(["ws_1"]);
+    await vi.waitFor(() => expect(workspaces.listWorkspaces().map((w) => w.id)).toEqual(["ws_1"]));
     // The host writes nothing when it fails, so the workspace in use is known.
     host.workspaces = [ws("ws_1", "active"), ws("ws_2", "active")];
     host.failOpen = true;

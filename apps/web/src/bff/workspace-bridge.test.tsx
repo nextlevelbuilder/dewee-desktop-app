@@ -203,6 +203,49 @@ describe("workspace bridge", () => {
     expect(timers.map((t) => t.ms)).toEqual([CONFIRM_RETRY_MS[0], CONFIRM_RETRY_MS[1]]);
   });
 
+  it("lets a switch begun meanwhile answer for itself, and confirms afterwards if that leaves the workspace unknown", async () => {
+    const ACME_WS = { id: "ws_1", name: "Acme" };
+    const answers: ((active: typeof ACME_WS) => void)[] = [];
+    const timers: (() => void)[] = [];
+    const adapter = {
+      getSession: () => ({ status: "signed-in" as const, account: {} as never }),
+      subscribe: () => () => {},
+      listWorkspaces: () => [ACME_WS],
+      onWorkspacesChanged: () => () => {},
+      switchWorkspace: async () => ACME_WS,
+      confirmWorkspace: vi.fn(() => new Promise<typeof ACME_WS>((resolve) => answers.push(resolve))),
+    };
+    const confirm = vi.fn(() => useSession.setState({ workspaceUnconfirmed: false }));
+    useSession.getState().setSession({ id: "u_1", name: "An" }, ACME_WS);
+    disconnect = connectWorkspaces(adapter, {
+      confirm,
+      setTimer: (fn) => {
+        timers.push(fn);
+        return () => {};
+      },
+    });
+    // The switch ends unconfirmed some microtasks after the confirmation came: none of them may lose it.
+    for (let ticks = 0; ticks <= 6; ticks++) {
+      const before = answers.length;
+      confirm.mockClear();
+      useSession.setState({ workspaceUnconfirmed: true });
+      expect(answers).toHaveLength(before + 1);
+      useSession.setState({ switchingTo: { id: "ws_2", name: "Beta" } });
+      answers[before]?.(ACME_WS);
+      // The bridge hears of the answer before the switch ends.
+      await Promise.resolve();
+      expect(confirm).not.toHaveBeenCalled();
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      useSession.setState({ switchingTo: null });
+      await waitFor(() => expect(answers).toHaveLength(before + 2));
+      expect(confirm).not.toHaveBeenCalled();
+      answers[before + 1]?.(ACME_WS);
+      await waitFor(() => expect(confirm).toHaveBeenCalledWith(ACME_WS));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(timers).toHaveLength(0);
+  });
+
   it("publishes nothing while signed out, whatever list the host still holds", () => {
     const heard = new Set<() => void>();
     let signedIn = false;

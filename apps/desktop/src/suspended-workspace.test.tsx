@@ -122,3 +122,44 @@ it.each([
   },
   30_000,
 );
+
+it.each([
+  ["at once", 0],
+  ["after a while", 5_000],
+  ["later than the shell waits for a switch", 20_000],
+])(
+  "says that a second choice was refused after a first one that took too long, with the list read %s",
+  async (_name, delay) => {
+    const { host, list } = await startApp();
+    await list([ws("ws_1", "active"), ws("ws_2", "active"), ws("ws_3", "active")]);
+    const releaseOpen = hold(host, "auth_open_workspace");
+    const choose = async (name: RegExp) => {
+      fireEvent.click(screen.getByRole("button", { name: /Switch workspace/ }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitemradio", { name }));
+      });
+    };
+    await screen.findByRole("button", { name: /Switch workspace/ });
+    vi.useFakeTimers();
+    try {
+      await choose(/ws_2/);
+      await act(() => vi.advanceTimersByTimeAsync(SHELL_SWITCH_TIMEOUT_MS));
+      expect(useSession.getState().workspaceUnconfirmed).toBe(true);
+      await choose(/ws_3/);
+      host.workspaces = [ws("ws_1", "active"), ws("ws_2", "suspended"), ws("ws_3", "suspended")];
+      const releaseList = delay ? hold(host, "client_workspaces") : () => {};
+      releaseOpen();
+      await act(() => vi.advanceTimersByTimeAsync(delay));
+      releaseList();
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(host.calls.filter((c) => c.command === "auth_open_workspace").map((c) => c.args?.workspaceId)).toEqual(["ws_2", "ws_3"]);
+    expect(await screen.findAllByText("Couldn't switch to Name ws_3. You're still in One.")).not.toHaveLength(0);
+    expect(useSession.getState()).toMatchObject({ workspace: { id: "ws_1" }, switchingTo: null, workspaceUnconfirmed: false });
+    // What was refused is no longer offered.
+    await waitFor(() => expect(useSession.getState().workspaces.map((w) => w.id)).toEqual(["ws_1"]));
+  },
+  30_000,
+);
