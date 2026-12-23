@@ -210,9 +210,9 @@ pub enum HostMessage {
     Consent(ConsentAnswer),
     /// The person's answer in the approval prompt.
     Approval(ApprovalAnswer),
-    /// The host's access indicator is on screen, showing the access of this live grant; or it
-    /// is not on screen. No command runs under any grant until it is.
-    Indicator(Option<GrantId>),
+    /// The host's access indicator is on screen with these words; or it is not on screen. No
+    /// command runs until it shows the access that is live.
+    Indicator(Option<ShownAccess>),
     /// The person pressed stop; `scope` is `all`.
     Stop,
     /// The person resumed.
@@ -283,9 +283,13 @@ struct ApprovalWire {
 struct IndicatorWire {
     #[serde(rename = "type")]
     _kind: IgnoredAny,
-    /// Left out when the indicator is not on screen.
+    /// All three left out when the indicator is not on screen.
     #[serde(default)]
     grant_id: Option<GrantId>,
+    #[serde(default)]
+    live_grants: Option<usize>,
+    #[serde(default)]
+    live_agents: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -380,7 +384,20 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
                 answer: w.answer,
             })
         }),
-        "indicator" => body::<IndicatorWire>(line).map(|w| HostMessage::Indicator(w.grant_id)),
+        "indicator" => {
+            let w = body::<IndicatorWire>(line)?;
+            match (w.grant_id, w.live_grants, w.live_agents) {
+                (Some(grant_id), Some(live_grants), Some(live_agents)) => {
+                    Ok(HostMessage::Indicator(Some(ShownAccess {
+                        grant_id,
+                        live_grants,
+                        live_agents,
+                    })))
+                }
+                (None, None, None) => Ok(HostMessage::Indicator(None)),
+                _ => Err(IpcError::Malformed),
+            }
+        }
         "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
         "resume" => body::<Empty>(line).map(|_| HostMessage::Resume),
         "shutdown" => body::<Empty>(line).map(|_| HostMessage::Shutdown),
@@ -432,6 +449,28 @@ pub struct ActiveGrant {
     pub live_grants: usize,
     /// How many agents hold them, this one's included.
     pub live_agents: usize,
+}
+
+/// What the host's access indicator says: the active grant it describes and how many it
+/// counts, as the `state` it was drawn for named them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownAccess {
+    /// [`ActiveGrant::grant_id`].
+    pub grant_id: GrantId,
+    /// [`ActiveGrant::live_grants`].
+    pub live_grants: usize,
+    /// [`ActiveGrant::live_agents`].
+    pub live_agents: usize,
+}
+
+impl ShownAccess {
+    /// Whether these words tell the person of `active`. Words that count more than is still
+    /// live hide nothing.
+    pub fn tells_of(&self, active: &ActiveGrant) -> bool {
+        self.grant_id == active.grant_id
+            && self.live_grants >= active.live_grants
+            && self.live_agents >= active.live_agents
+    }
 }
 
 /// `state`: where the broker stands.
@@ -880,8 +919,15 @@ mod tests {
             })
         );
         assert_eq!(
-            parse(json!({"type": "indicator", "grant_id": "g-1"})).unwrap(),
-            HostMessage::Indicator(Some(GrantId::new("g-1").unwrap()))
+            parse(
+                json!({"type": "indicator", "grant_id": "g-1", "live_grants": 2, "live_agents": 1})
+            )
+            .unwrap(),
+            HostMessage::Indicator(Some(ShownAccess {
+                grant_id: GrantId::new("g-1").unwrap(),
+                live_grants: 2,
+                live_agents: 1,
+            }))
         );
         for hidden in [
             json!({"type": "indicator"}),
@@ -914,7 +960,10 @@ mod tests {
             json!({"type": "public_key", "extra": 1}),
             json!({"type": "resume", "now": true}),
             json!({"type": "indicator", "grant_id": ""}),
-            json!({"type": "indicator", "grant_id": "g-1", "shown": true}),
+            json!({"type": "indicator", "grant_id": "g-1"}),
+            json!({"type": "indicator", "live_grants": 1, "live_agents": 1}),
+            json!({"type": "indicator", "grant_id": "g-1", "live_grants": 1, "live_agents": 1,
+                "shown": true}),
             json!({"type": "stop"}),
             json!({"type": "stop", "scope": "agent"}),
             with(hello(), "build", json!("")),

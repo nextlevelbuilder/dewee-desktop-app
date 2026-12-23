@@ -57,8 +57,11 @@ mod imp {
     use gtk::gdk;
     use gtk::glib;
     use gtk::prelude::*;
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, MapState};
+    use x11rb::rust_connection::RustConnection;
 
-    use super::super::indicator::{Event, Events, Seen, Words};
+    use super::super::indicator::{Area, Event, Events, Seen, Words};
 
     /// The window's width, and its distance from the bottom of the display.
     const WIDTH: i32 = 440;
@@ -73,7 +76,7 @@ mod imp {
         note: gtk::Label,
         stop: gtk::Button,
         events: RefCell<Events>,
-        /// Its words have been drawn, not only its frame mapped.
+        /// The words it has now have been drawn, not only its frame mapped.
         drawn: Cell<bool>,
         /// The person put it somewhere else; it stays there.
         moved: Cell<bool>,
@@ -82,6 +85,13 @@ mod imp {
     thread_local! {
         /// The indicator on screen, on the main thread.
         static SHOWN: RefCell<Option<Rc<Shown>>> = const { RefCell::new(None) };
+        /// Its own connection to the X server, made when first needed and after it failed.
+        static DISPLAY: RefCell<Option<Display>> = const { RefCell::new(None) };
+    }
+
+    struct Display {
+        x: RustConnection,
+        root: u32,
     }
 
     fn current() -> Option<Rc<Shown>> {
@@ -94,9 +104,12 @@ mod imp {
             SHOWN.with(|s| *s.borrow_mut() = Some(made.clone()));
             made
         });
+        // From here on it answers for these words, which are not drawn yet.
         *shown.events.borrow_mut() = events;
+        shown.drawn.set(false);
         apply(&shown, &words);
         shown.window.show();
+        shown.window.queue_draw();
         place(&shown);
     }
 
@@ -127,21 +140,23 @@ mod imp {
         window.set_accept_focus(true);
         window.set_size_request(WIDTH, -1);
 
-        let label = |bold: bool| {
+        let label = |bold: bool, scale: f64| {
             let label = gtk::Label::new(None);
             label.set_xalign(0.0);
             label.set_line_wrap(true);
             label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
             label.set_max_width_chars(44);
+            let attributes = gtk::pango::AttrList::new();
+            attributes.insert(gtk::pango::AttrFloat::new_scale(scale));
             if bold {
-                let attributes = gtk::pango::AttrList::new();
                 attributes.insert(gtk::pango::AttrInt::new_weight(gtk::pango::Weight::Bold));
-                label.set_attributes(Some(&attributes));
             }
+            label.set_attributes(Some(&attributes));
             label
         };
-        let (title, line, note) = (label(true), label(false), label(false));
-        note.style_context().add_class("dim-label");
+        // The note is smaller, not dimmed: dimmed text is too faint on the light theme.
+        let (title, line) = (label(true, 1.0), label(false, 1.0));
+        let note = label(false, gtk::pango::SCALE_SMALL);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
         for l in [&title, &line, &note] {
             text.pack_start(l, false, false, 0);
@@ -157,6 +172,12 @@ mod imp {
         let frame = gtk::Frame::new(None);
         frame.add(&row);
         window.add(&frame);
+        // A window group of its own. As a utility window in the app's group, some window
+        // managers minimise it, and move it between workspaces, with the app's main window.
+        window.realize();
+        if let Some(own) = window.window() {
+            own.set_group(Some(&own));
+        }
         frame.show_all();
 
         let shown = Rc::new(Shown {
@@ -261,30 +282,46 @@ mod imp {
         glib::idle_add_local_once(check);
     }
 
-    /// What is over the window, on X11 with a window manager that says. XWayland lists only
-    /// its own windows; the supervisor knows such a session from the broker.
+    /// What keeps the person from seeing the window, on X11 with a window manager that says.
+    /// XWayland lists only its own windows; the supervisor knows such a session from the
+    /// broker.
+    #[derive(Debug)]
     enum Over {
         Nothing,
         /// A window it may be raised above, or it is on another workspace.
         Window,
         /// A dialog, which it leaves on top.
         Dialog,
+        /// It is not all on a monitor's work area.
+        OffScreen,
         Unknown,
     }
 
-    fn over(own: &gdk::Window) -> Over {
+    fn over(shown: &Shown) -> Over {
+        let Some(own) = shown.window.window() else {
+            return Over::Unknown;
+        };
         if !own.display().backend().is_x11() {
             return Over::Unknown;
         }
         // Another program can close a window while it is read here. GDK ends the whole app
         // on an X error nobody expects.
         gdk::error_trap_push();
-        let found = first_over(own);
+        let found = first_over(shown, &own);
         gdk::error_trap_pop_ignored();
         found
     }
 
-    fn first_over(own: &gdk::Window) -> Over {
+    fn area(r: gdk::Rectangle) -> Area {
+        Area {
+            x: r.x(),
+            y: r.y(),
+            width: r.width(),
+            height: r.height(),
+        }
+    }
+
+    fn first_over(shown: &Shown, own: &gdk::Window) -> Over {
         let stack = own.screen().window_stack();
         let Some(at) = stack.iter().position(|w| w == own) else {
             return Over::Unknown;
@@ -299,20 +336,133 @@ mod imp {
         }
         let mut found = Over::Nothing;
         for w in &stack[at + 1..] {
-            let hint = w.type_hint();
-            if hint == gdk::WindowTypeHint::Dock
-                || minimised(w)
+            if minimised(w)
                 || on_another_workspace(w, current)
                 || here.intersect(&w.frame_extents()).is_none()
             {
                 continue;
             }
-            if hint == gdk::WindowTypeHint::Dialog {
+            if w.type_hint() == gdk::WindowTypeHint::Dialog {
                 return Over::Dialog;
             }
             found = Over::Window;
         }
+        if matches!(found, Over::Window) {
+            return found;
+        }
+        let Some(others) = unmanaged_above(own, &stack) else {
+            return Over::Unknown;
+        };
+        if area(here).hidden_by(stop_area(shown, own), &others) {
+            return Over::Window;
+        }
+        let display = own.display();
+        let screens: Vec<_> = (0..display.n_monitors())
+            .filter_map(|n| display.monitor(n))
+            .map(|m| area(m.workarea()))
+            .collect();
+        if !area(here).is_on(&screens) {
+            return Over::OffScreen;
+        }
         found
+    }
+
+    /// Where the Stop button is on screen.
+    fn stop_area(shown: &Shown, own: &gdk::Window) -> Area {
+        let (_, left, top) = own.origin();
+        let (x, y) = shown
+            .stop
+            .translate_coordinates(&shown.window, 0, 0)
+            .unwrap_or_default();
+        let size = shown.stop.allocation();
+        Area {
+            x: left + x,
+            y: top + y,
+            width: size.width(),
+            height: size.height(),
+        }
+    }
+
+    /// The mapped windows above `own` that are not in the window manager's `stack`: menus,
+    /// tooltips, notifications, and any program that draws over everything. Nothing says
+    /// whether such a window is transparent, so it counts as covering. `None` when the
+    /// display does not answer.
+    fn unmanaged_above(own: &gdk::Window, stack: &[gdk::Window]) -> Option<Vec<Area>> {
+        let id = |w: &gdk::Window| {
+            let w = w.downcast_ref::<gdkx11::X11Window>()?;
+            u32::try_from(w.xid()).ok()
+        };
+        let own_id = id(own)?;
+        let managed: Vec<u32> = stack.iter().filter_map(id).collect();
+        let scale = own.scale_factor().max(1);
+        DISPLAY.with(|d| {
+            let mut d = d.borrow_mut();
+            if d.is_none() {
+                let (x, screen) = RustConnection::connect(Some(&own.display().name())).ok()?;
+                let root = x.setup().roots.get(screen)?.root;
+                *d = Some(Display { x, root });
+            }
+            let found = d.as_ref()?.above(own_id, &managed, scale);
+            if found.is_none() {
+                *d = None;
+            }
+            found
+        })
+    }
+
+    impl Display {
+        fn above(&self, own: u32, managed: &[u32], scale: i32) -> Option<Vec<Area>> {
+            // Bottom to top, frames of the window manager included.
+            let tree = self.x.query_tree(self.root).ok()?.reply().ok()?.children;
+            let own = self.top(own)?;
+            let at = tree.iter().position(|w| *w == own)?;
+            let above = &tree[at + 1..];
+            if above.is_empty() {
+                return Some(Vec::new());
+            }
+            // The caller has judged these, by their place in the window manager's order.
+            let judged: Vec<u32> = managed.iter().filter_map(|w| self.top(*w)).collect();
+            // A window's id says which program made it. The one the server itself makes is
+            // what a compositor draws the whole screen into, this window included.
+            let of_a_program = !self.x.setup().resource_id_mask & 0x1fff_ffff;
+            Some(
+                above
+                    .iter()
+                    .filter(|w| **w & of_a_program != 0 && !judged.contains(w))
+                    .filter_map(|w| self.shown_area(*w, scale))
+                    .collect(),
+            )
+        }
+
+        /// The ancestor of `window` that is a child of the root window. `None` if it closed.
+        fn top(&self, mut window: u32) -> Option<u32> {
+            loop {
+                let parent = self.x.query_tree(window).ok()?.reply().ok()?.parent;
+                if parent == self.root {
+                    return Some(window);
+                }
+                if parent == x11rb::NONE {
+                    return None;
+                }
+                window = parent;
+            }
+        }
+
+        /// Where `window` is, in GDK's units, if it is mapped. `None` if it closed.
+        fn shown_area(&self, window: u32, scale: i32) -> Option<Area> {
+            let state = self.x.get_window_attributes(window).ok()?.reply().ok()?;
+            if state.map_state != MapState::VIEWABLE {
+                return None;
+            }
+            let g = self.x.get_geometry(window).ok()?.reply().ok()?;
+            let border = 2 * i32::from(g.border_width);
+            Some(Area {
+                x: i32::from(g.x) / scale,
+                y: i32::from(g.y) / scale,
+                width: (i32::from(g.width) + border) / scale,
+                height: (i32::from(g.height) + border) / scale,
+            })
+        }
     }
 
     /// Whether the window manager lists `w` as minimised.
@@ -370,6 +520,7 @@ mod imp {
                         shown.window.hide();
                         shown.window.deiconify();
                         shown.window.show();
+                        place(shown);
                         // The window manager forgets this when a window is unmapped.
                         shown.window.stick();
                     }
@@ -377,10 +528,18 @@ mod imp {
                 } else if !shown.drawn.get() {
                     Seen::No
                 } else {
-                    match over(&own) {
+                    match over(shown) {
                         Over::Nothing => Seen::Yes,
                         Over::Unknown => Seen::MayBeCovered,
                         Over::Dialog => Seen::No,
+                        Over::OffScreen => {
+                            // Its monitor went away or shrank, or it was moved past the edge.
+                            if fix {
+                                shown.moved.set(false);
+                                place(shown);
+                            }
+                            Seen::No
+                        }
                         Over::Window => {
                             if fix {
                                 shown.window.set_keep_above(true);
@@ -395,6 +554,7 @@ mod imp {
             _ => {
                 if fix {
                     shown.window.show();
+                    place(shown);
                     shown.window.stick();
                 }
                 Seen::No
@@ -417,6 +577,13 @@ mod imp {
     mod tests {
         use std::sync::{Arc, Mutex};
         use std::time::Instant;
+
+        use x11rb::protocol::randr::{ConnectionExt as _, ModeInfo, Rotation, SetConfig};
+        use x11rb::protocol::xproto::{
+            AtomEnum, ClientMessageEvent, ConfigureWindowAux, CreateWindowAux, EventMask, PropMode,
+            StackMode, WindowClass,
+        };
+        use x11rb::wrapper::ConnectionExt as _;
 
         use super::*;
 
@@ -442,6 +609,20 @@ mod imp {
             }
         }
 
+        /// The same, asking with `ask` again and again until then. Not at every turn: a window
+        /// manager flooded with requests is seconds behind.
+        fn until_asked(what: &str, ask: impl Fn(), mut test: impl FnMut() -> bool) {
+            ask();
+            let mut asked = Instant::now();
+            until(what, || {
+                if asked.elapsed() > Duration::from_millis(200) {
+                    asked = Instant::now();
+                    ask();
+                }
+                test()
+            });
+        }
+
         fn other(title: &str, hint: gdk::WindowTypeHint) -> gtk::Window {
             let window = gtk::Window::new(gtk::WindowType::Toplevel);
             window.set_title(title);
@@ -450,36 +631,139 @@ mod imp {
             window
         }
 
-        const OTHER_APP: &str =
-            "computer_use::native_indicator::imp::tests::a_window_of_another_app";
-
-        /// Started by the test below in a process of its own, which it ends.
-        #[test]
-        #[ignore = "started by on_a_real_x11_display"]
-        fn a_window_of_another_app() {
-            gtk::init().unwrap();
-            let window = other("another app", gdk::WindowTypeHint::Normal);
-            window.set_keep_above(true);
-            window.set_default_size(4000, 3000);
-            window.present();
-            // Comes back to the front now and then, which leaves the indicator its turns.
-            let end = Instant::now() + Duration::from_secs(4);
-            let mut raised = Instant::now();
-            until("its time is over", || {
-                if raised.elapsed() > Duration::from_millis(600) {
-                    raised = Instant::now();
-                    window.window().unwrap().raise();
-                }
-                Instant::now() > end
-            });
+        /// Another program: windows of its own on the display.
+        struct App {
+            x: RustConnection,
+            root: u32,
         }
 
-        /// One test, as GTK belongs to one thread:
-        /// `xvfb-run sh -c 'openbox & cargo test ... -- --ignored on_a_real_x11_display'`.
+        /// Everything a test display shows.
+        const ALL: (i16, i16, u16, u16) = (0, 0, 1100, 700);
+
+        impl App {
+            fn new(display: &str) -> Self {
+                let (x, screen) = RustConnection::connect(Some(display)).unwrap();
+                let root = x.setup().roots[screen].root;
+                Self { x, root }
+            }
+
+            fn id(&self, w: &gdk::Window) -> u32 {
+                let w = w.downcast_ref::<gdkx11::X11Window>().unwrap();
+                w.xid() as u32
+            }
+
+            fn atom(&self, name: &str) -> u32 {
+                let atom = self.x.intern_atom(false, name.as_bytes()).unwrap();
+                atom.reply().unwrap().atom
+            }
+
+            /// A window kept above others that never asks for the focus. Without a `kind` the
+            /// window manager does not manage it.
+            fn window(&self, at: (i16, i16, u16, u16), kind: Option<&str>) -> u32 {
+                let id = self.x.generate_id().unwrap();
+                let look = CreateWindowAux::new()
+                    .background_pixel(0x0033_6699)
+                    .override_redirect(u32::from(kind.is_none()));
+                let (x, y, width, height) = at;
+                self.x
+                    .create_window(
+                        x11rb::COPY_FROM_PARENT as u8,
+                        id,
+                        self.root,
+                        x,
+                        y,
+                        width,
+                        height,
+                        0,
+                        WindowClass::INPUT_OUTPUT,
+                        x11rb::COPY_FROM_PARENT,
+                        &look,
+                    )
+                    .unwrap();
+                if let Some(kind) = kind {
+                    let set = |property: &str, of: AtomEnum, value: u32| {
+                        let property = self.atom(property);
+                        self.x
+                            .change_property32(PropMode::REPLACE, id, property, of, &[value])
+                            .unwrap();
+                    };
+                    set("_NET_WM_WINDOW_TYPE", AtomEnum::ATOM, self.atom(kind));
+                    let above = self.atom("_NET_WM_STATE_ABOVE");
+                    set("_NET_WM_STATE", AtomEnum::ATOM, above);
+                    set("_NET_WM_USER_TIME", AtomEnum::CARDINAL, 0);
+                }
+                self.map(id);
+                id
+            }
+
+            fn map(&self, id: u32) {
+                self.x.map_window(id).unwrap();
+                self.x.flush().unwrap();
+            }
+
+            fn raise(&self, id: u32) {
+                let above = ConfigureWindowAux::new().stack_mode(StackMode::ABOVE);
+                self.x.configure_window(id, &above).unwrap();
+                self.x.flush().unwrap();
+            }
+
+            fn close(&self, id: u32) {
+                self.x.destroy_window(id).unwrap();
+                self.x.flush().unwrap();
+            }
+
+            /// Asks the window manager, as a pager does.
+            fn ask(&self, window: u32, what: &str, value: u32) {
+                let data = [value, 2, 0, 0, 0];
+                let event = ClientMessageEvent::new(32, window, self.atom(what), data);
+                let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+                self.x.send_event(false, self.root, to, event).unwrap();
+                self.x.flush().unwrap();
+            }
+        }
+
+        /// The contrast of the text `label` shows with what is behind it, as drawn.
+        fn contrast(shown: &Shown, label: &gtk::Label) -> f64 {
+            let own = shown.window.window().unwrap();
+            let (x, y) = label.translate_coordinates(&shown.window, 0, 0).unwrap();
+            let size = label.allocation();
+            let picture = own.pixbuf(x, y, size.width(), size.height()).unwrap();
+            let channel = |c: u8| {
+                let c = f64::from(c) / 255.0;
+                match c <= 0.040_45 {
+                    true => c / 12.92,
+                    false => ((c + 0.055) / 1.055).powf(2.4),
+                }
+            };
+            let bytes = picture.read_pixel_bytes();
+            let (row, pixel) = (picture.rowstride(), picture.n_channels());
+            let light = (0..picture.height()).flat_map(|y| {
+                let bytes = bytes.clone();
+                (0..picture.width()).map(move |x| {
+                    let p = &bytes[(y * row + x * pixel) as usize..];
+                    0.2126 * channel(p[0]) + 0.7152 * channel(p[1]) + 0.0722 * channel(p[2])
+                })
+            });
+            let (low, high) = light.fold((1.0_f64, 0.0_f64), |(l, h), v| (l.min(v), h.max(v)));
+            (high + 0.05) / (low + 0.05)
+        }
+
+        /// One test, as GTK belongs to one thread. CI runs it with `--ignored`:
+        /// `xvfb-run -s "-screen 0 1100x700x24" sh -c 'openbox & cargo test ...'`.
         #[test]
         #[ignore = "needs an X11 display with a window manager"]
         fn on_a_real_x11_display() {
             gtk::init().unwrap();
+            let name = gdk::Display::default().unwrap().name().to_string();
+            let app = App::new(&name);
+            let ready = app.atom("_NET_SUPPORTING_WM_CHECK");
+            until("a window manager", || {
+                let found = app
+                    .x
+                    .get_property(false, app.root, ready, AtomEnum::WINDOW, 0, 1);
+                found.unwrap().reply().unwrap().value_len == 1
+            });
+
             let seen = Arc::new(Mutex::new(Vec::new()));
             let log = seen.clone();
             let events: Events = Arc::new(move |e| log.lock().unwrap().push(e));
@@ -488,25 +772,20 @@ mod imp {
             // Asks as the supervisor does, until the answer comes.
             let looks = |what: &str, want: Seen| {
                 clear();
-                let mut asked = Instant::now();
-                check();
-                until(what, || {
-                    if asked.elapsed() > Duration::from_millis(400) {
-                        asked = Instant::now();
-                        check();
-                    }
-                    has(Event::Seen(want))
-                });
+                until_asked(what, check, || has(Event::Seen(want)));
             };
 
             let work = other("work", gdk::WindowTypeHint::Normal);
-            work.present();
-            until("the person's window has the focus", || work.is_active());
+            let present = || work.present();
+            until_asked("the person's window has the focus", present, || {
+                work.is_active()
+            });
 
             show(words(true), events.clone());
-            until("shown", || has(Event::Seen(Seen::Yes)));
+            check();
+            assert!(!has(Event::Seen(Seen::Yes)), "not drawn yet");
+            looks("shown", Seen::Yes);
             let shown = current().unwrap();
-            assert!(work.is_active() && !shown.window.is_active());
             let button = shown.stop.accessible().unwrap();
             assert_eq!(
                 button.name().unwrap(),
@@ -521,6 +800,30 @@ mod imp {
                 until(what, || Instant::now() > end);
                 assert!(work.is_active() && !shown.window.is_active(), "{what}");
             };
+            keeps_focus("when it appeared");
+
+            // It answers for new words only once they are drawn.
+            clear();
+            let mut next = words(true);
+            next.line
+                .push_str(" 2 permissions are active for this agent.");
+            show(next, events.clone());
+            check();
+            assert!(!has(Event::Seen(Seen::Yes)), "new words not drawn yet");
+            looks("the new words", Seen::Yes);
+
+            let settings = gtk::Settings::default().unwrap();
+            settings.set_gtk_theme_name(Some("Adwaita"));
+            for dark in [false, true] {
+                settings.set_gtk_application_prefer_dark_theme(dark);
+                let end = Instant::now() + Duration::from_millis(400);
+                until("the theme", || Instant::now() > end);
+                for label in [&shown.title, &shown.line, &shown.note] {
+                    let ratio = contrast(&shown, label);
+                    assert!(ratio >= 4.5, "{} has {ratio:.1}", label.text());
+                }
+            }
+            settings.set_gtk_application_prefer_dark_theme(false);
 
             let on_every_workspace = || {
                 until("on every workspace", || {
@@ -530,6 +833,11 @@ mod imp {
             };
             on_every_workspace();
 
+            let first = shown.window.window().unwrap().frame_extents();
+            assert!(
+                first.y() + first.height() > i32::from(ALL.3) - 50,
+                "{first:?}"
+            );
             shown.window.iconify();
             until("minimised", || {
                 let state = shown.window.window().unwrap().state();
@@ -537,54 +845,210 @@ mod imp {
             });
             looks("back after it was minimised", Seen::Yes);
             keeps_focus("after it was minimised");
+            assert_eq!(shown.window.window().unwrap().frame_extents(), first);
             on_every_workspace();
+
+            // The app's own window takes neither the indicator with it nor to every workspace.
+            let on = number(&work.window().unwrap(), "_NET_WM_DESKTOP");
+            assert_eq!(on, Some(0), "the person's window");
+            app.ask(app.id(&work.window().unwrap()), "WM_CHANGE_STATE", 3);
+            until("the person's window is minimised", || {
+                let state = work.window().unwrap().state();
+                state.contains(gdk::WindowState::ICONIFIED)
+            });
+            looks("still there", Seen::Yes);
+            assert!(!has(Event::Seen(Seen::No)));
+            work.present();
+            until("the person's window is back", || work.is_active());
 
             shown.window.close();
             looks("still there after a close", Seen::Yes);
             shown.window.hide();
             looks("back after it was hidden", Seen::Yes);
             keeps_focus("after it was hidden");
+            assert_eq!(shown.window.window().unwrap().frame_extents(), first);
             on_every_workspace();
 
-            // Windows left on another workspace cover nothing; the indicator is on every one.
-            let own = shown.window.window().unwrap();
-            let root = own.screen().root_window().unwrap();
-            let here = number(&root, "_NET_CURRENT_DESKTOP").unwrap();
-            let work_window = work.window().unwrap();
-            assert!(!on_another_workspace(&work_window, Some(here)));
-            assert!(on_another_workspace(&work_window, Some(here + 1)));
-            assert!(!on_another_workspace(&work_window, None));
-            assert!(!on_another_workspace(&own, Some(here + 1)));
+            // Whether the window manager lists `id` above the indicator.
+            let listed_above = |id: u32| {
+                let own = shown.window.window().unwrap();
+                let stack = own.screen().window_stack();
+                let place = |id| stack.iter().position(|w| app.id(w) == id);
+                place(id) > place(app.id(&own))
+            };
+            // Puts `id` on top until it covers the indicator, which may come back above it at
+            // first on its own.
+            let covers = |what: &str, id: u32| {
+                let on_top = || {
+                    app.map(id);
+                    app.raise(id);
+                };
+                until_asked(what, on_top, || {
+                    listed_above(id) && matches!(over(&shown), Over::Window)
+                });
+            };
+            let is_above = |id: u32| {
+                let stack = app
+                    .x
+                    .query_tree(app.root)
+                    .unwrap()
+                    .reply()
+                    .unwrap()
+                    .children;
+                let d = Display {
+                    x: App::new(&name).x,
+                    root: app.root,
+                };
+                let own = shown.window.window().unwrap();
+                let place = |w| stack.iter().position(|s| Some(*s) == d.top(w));
+                place(id) > place(app.id(&own))
+            };
 
-            // Another app's window, kept above and over the whole display: the indicator goes
-            // over it. A window of this app would not do, as a window manager keeps a utility
-            // window above the others of its own app.
-            let mut app = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", OTHER_APP])
-                .spawn()
-                .unwrap();
-            let covered = Cell::new(false);
-            clear();
-            until("covered, then above the window that covered it", || {
-                let now = over(&shown.window.window().unwrap());
-                covered.set(covered.get() || matches!(now, Over::Window));
-                if covered.get() {
-                    check();
-                    return matches!(now, Over::Nothing);
-                }
-                false
+            // Another app's window over the whole display: the indicator goes above it.
+            let cover = app.window(ALL, Some("_NET_WM_WINDOW_TYPE_NORMAL"));
+            covers("covered by an ordinary window", cover);
+            looks("above the window that covered it", Seen::Yes);
+            assert!(!is_above(cover));
+            keeps_focus("after it was covered");
+
+            // Minimised, that window covers nothing wherever it is in the order.
+            covers("covered again", cover);
+            app.ask(cover, "WM_CHANGE_STATE", 3);
+            let raise = || app.raise(cover);
+            until_asked("minimised above it", raise, || {
+                let stack = shown.window.window().unwrap().screen().window_stack();
+                let cover_now = stack.iter().find(|w| app.id(w) == cover);
+                listed_above(cover) && cover_now.is_some_and(minimised)
             });
-            looks("seen above the other app", Seen::Yes);
-            assert!(!shown.window.is_active());
-            // Its window goes away while it is being read, which must not end this process.
-            app.kill().unwrap();
-            let end = Instant::now() + Duration::from_millis(300);
-            while Instant::now() < end {
-                over(&shown.window.window().unwrap());
-            }
-            app.wait().unwrap();
+            assert!(matches!(over(&shown), Over::Nothing));
+
+            // Nor does it on another workspace, until the person goes there.
+            covers("covered once more", cover);
+            app.ask(cover, "_NET_WM_DESKTOP", 1);
+            until("nothing on this workspace", || {
+                matches!(over(&shown), Over::Nothing)
+            });
+            let workspace = |n: u32| {
+                app.ask(app.root, "_NET_CURRENT_DESKTOP", n);
+                let root = shown.window.window().unwrap().screen().root_window();
+                let root = root.unwrap();
+                until("the workspace", || {
+                    number(&root, "_NET_CURRENT_DESKTOP") == Some(n as usize)
+                });
+            };
+            workspace(1);
+            covers("covered on the other workspace", cover);
+            looks("above it there too", Seen::Yes);
+            app.close(cover);
+
+            workspace(0);
+
+            // Sent to another workspace, it does not count as seen until it is back on all.
+            let own = shown.window.window().unwrap();
+            app.ask(app.id(&own), "_NET_WM_DESKTOP", 1);
+            until("on another workspace", || {
+                matches!(over(&shown), Over::Window)
+            });
+            looks("back on every workspace", Seen::Yes);
+            on_every_workspace();
             work.present();
             until("the person's window has the focus again", || {
+                work.is_active()
+            });
+
+            let dock = app.window(ALL, Some("_NET_WM_WINDOW_TYPE_DOCK"));
+            covers("covered by a panel", dock);
+            app.close(dock);
+            looks("seen once the panel closed", Seen::Yes);
+
+            // A window the window manager does not list, as a menu or a tooltip.
+            let popup = app.window(ALL, None);
+            looks("under a popup", Seen::No);
+            assert!(!has(Event::Seen(Seen::Yes)));
+            app.close(popup);
+            looks("seen once the popup closed", Seen::Yes);
+            let (stop, here) = (stop_area(&shown, &own), own.frame_extents());
+            let at = |x: i32, y: i32, width: i32, height: i32| {
+                (x as i16, y as i16, width as u16, height as u16)
+            };
+            let popup = app.window(at(stop.x, stop.y, stop.width, stop.height), None);
+            looks("Stop under a popup", Seen::No);
+            assert!(!has(Event::Seen(Seen::Yes)));
+            app.close(popup);
+            looks("Stop free again", Seen::Yes);
+            let popup = app.window(at(here.x(), here.y() - 20, 150, 60), None);
+            until("a tooltip at its edge", || is_above(popup));
+            looks("seen beside a tooltip", Seen::Yes);
+            assert!(is_above(popup) && !has(Event::Seen(Seen::No)));
+            app.close(popup);
+
+            // Windows that close while they are read must not end this process.
+            let display = name.clone();
+            let busy = std::thread::spawn(move || {
+                let app = App::new(&display);
+                let end = Instant::now() + Duration::from_millis(700);
+                while Instant::now() < end {
+                    let id = app.window(ALL, Some("_NET_WM_WINDOW_TYPE_NORMAL"));
+                    std::thread::sleep(Duration::from_millis(4));
+                    app.close(id);
+                }
+            });
+            while !busy.is_finished() {
+                over(&shown);
+            }
+            busy.join().unwrap();
+            looks("seen once they are gone", Seen::Yes);
+
+            // Moved by the person, it stays there while it can be used.
+            shown.moved.set(true);
+            shown.window.move_(20, 30);
+            until("moved", || shown.window.position() == (20, 30));
+            looks("seen where the person put it", Seen::Yes);
+            assert!(shown.moved.get());
+            shown.window.move_(ALL.2.into(), 30);
+            until("past the edge", || matches!(over(&shown), Over::OffScreen));
+            looks("back from past the edge", Seen::Yes);
+            assert_eq!(own.frame_extents(), here);
+
+            // The display it was put on shrinks, or is unplugged.
+            shown.moved.set(true);
+            let screen = app.x.randr_get_screen_resources(app.root).unwrap();
+            let screen = screen.reply().unwrap();
+            let mode = ModeInfo {
+                width: 800,
+                height: 500,
+                dot_clock: 24_000_000,
+                htotal: 800,
+                vtotal: 500,
+                name_len: 7,
+                ..ModeInfo::default()
+            };
+            let mode = app.x.randr_create_mode(app.root, mode, b"smaller");
+            let mode = mode.unwrap().reply().unwrap().mode;
+            let output = screen.outputs[0];
+            let added = app.x.randr_add_output_mode(output, mode).unwrap();
+            added.check().unwrap();
+            let set = app.x.randr_set_crtc_config(
+                screen.crtcs[0],
+                x11rb::CURRENT_TIME,
+                screen.config_timestamp,
+                0,
+                0,
+                mode,
+                Rotation::ROTATE0,
+                &[output],
+            );
+            let status = set.unwrap().reply().unwrap().status;
+            assert_eq!(status, SetConfig::SUCCESS);
+            until("a smaller display", || {
+                let area = work.display().monitor(0).unwrap().geometry();
+                (area.width(), area.height()) == (800, 500)
+            });
+            looks("seen on the smaller display", Seen::Yes);
+            let now = own.frame_extents();
+            assert!(now.x() + now.width() <= 800 && now.y() + now.height() <= 500);
+            work.present();
+            until("the person's window has the focus still", || {
                 work.is_active()
             });
 
@@ -593,15 +1057,10 @@ mod imp {
             dialog.set_keep_above(true);
             dialog.set_default_size(4000, 3000);
             dialog.show();
-            until("a dialog over it", || {
-                matches!(over(&shown.window.window().unwrap()), Over::Dialog)
-            });
+            until("a dialog over it", || matches!(over(&shown), Over::Dialog));
             looks("under the dialog", Seen::No);
             assert!(!has(Event::Seen(Seen::Yes)));
-            assert!(matches!(
-                over(&shown.window.window().unwrap()),
-                Over::Dialog
-            ));
+            assert!(matches!(over(&shown), Over::Dialog));
             // SAFETY: a window this test made and does not use again.
             unsafe { dialog.destroy() };
             looks("seen once the dialog closed", Seen::Yes);
@@ -635,7 +1094,7 @@ mod imp {
     };
     use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
 
-    use super::super::indicator::{Event, Events, Seen, Words};
+    use super::super::indicator::{Area, Event, Events, Seen, Words};
 
     const WIDTH: f64 = 460.0;
     const MARGIN: f64 = 24.0;
@@ -703,10 +1162,12 @@ mod imp {
         SHOWN.with(|s| {
             let mut s = s.borrow_mut();
             let shown = s.get_or_insert_with(|| build(mtm, events.clone()));
-            *shown.target.ivars().events.borrow_mut() = events;
             apply(mtm, shown, &words);
             // In front without making Dewee active or taking the keyboard.
             shown.panel.orderFrontRegardless();
+            // Drawn now, as from here on it answers for these words.
+            shown.panel.displayIfNeeded();
+            *shown.target.ivars().events.borrow_mut() = events;
         });
     }
 
@@ -718,15 +1179,22 @@ mod imp {
 
     pub fn check() {
         // The events only queue for the supervisor, so nothing comes back here meanwhile.
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
         SHOWN.with(|s| {
-            let s = s.borrow();
-            let Some(shown) = s.as_ref() else {
+            let mut s = s.borrow_mut();
+            let Some(shown) = s.as_mut() else {
                 return;
             };
-            if !shown.panel.isVisible() {
-                shown.panel.orderFrontRegardless();
+            let on_a_display = is_on_a_display(mtm, shown);
+            if !on_a_display {
+                // Its display went away or shrank, or it was moved past the edge.
+                place(mtm, shown);
             }
-            let on_screen = shown.panel.isVisible()
+            // The system counts it as visible while any part of it is.
+            let on_screen = on_a_display
+                && shown.panel.isVisible()
                 && shown
                     .panel
                     .occlusionState()
@@ -737,6 +1205,43 @@ mod imp {
             let seen = if on_screen { Seen::Yes } else { Seen::No };
             shown.target.emit(Event::Seen(seen));
         });
+    }
+
+    /// Whether all of it is on the displays, clear of the menu bar and the Dock.
+    fn is_on_a_display(mtm: MainThreadMarker, shown: &Shown) -> bool {
+        // Whole points: outwards for a display, inwards for the panel.
+        let area = |r: NSRect, inwards: bool| {
+            let (left, bottom) = (r.origin.x, r.origin.y);
+            let (right, top) = (left + r.size.width, bottom + r.size.height);
+            let whole = |v: f64, up: bool| (if up { v.ceil() } else { v.floor() }) as i32;
+            let (x, y) = (whole(left, inwards), whole(bottom, inwards));
+            Area {
+                x,
+                y,
+                width: whole(right, !inwards) - x,
+                height: whole(top, !inwards) - y,
+            }
+        };
+        let screens = NSScreen::screens(mtm);
+        let displays: Vec<_> = (0..screens.count())
+            .map(|n| area(screens.objectAtIndex(n).visibleFrame(), false))
+            .collect();
+        area(shown.panel.frame(), true).is_on(&displays)
+    }
+
+    /// The bottom centre of the main display.
+    fn place(mtm: MainThreadMarker, shown: &mut Shown) {
+        // The first screen is the main display, the one with the menu bar.
+        let Some(screen) = NSScreen::screens(mtm).firstObject() else {
+            return;
+        };
+        let area = screen.visibleFrame();
+        let size = shown.panel.frame().size;
+        shown.panel.setFrameOrigin(NSPoint::new(
+            area.origin.x + (area.size.width - size.width) / 2.0,
+            area.origin.y + MARGIN,
+        ));
+        shown.placed = Some(shown.panel.frame().origin);
     }
 
     fn text(mtm: MainThreadMarker, font: &NSFont, color: &NSColor) -> Retained<NSTextField> {
@@ -776,11 +1281,7 @@ mod imp {
         );
         let body = NSFont::systemFontOfSize(13.0);
         let line = text(mtm, &body, &NSColor::labelColor());
-        let note = text(
-            mtm,
-            &NSFont::systemFontOfSize(11.0),
-            &NSColor::secondaryLabelColor(),
-        );
+        let note = text(mtm, &NSFont::systemFontOfSize(11.0), &NSColor::labelColor());
         let target = StopTarget::new(mtm, events);
         // SAFETY: the target implements the selector with one object argument, and `Shown`
         // keeps it as long as the button.
@@ -843,15 +1344,8 @@ mod imp {
             shown.panel.setFrameOrigin(at);
             // Never equal to where it is, so it stays where the person put it.
             shown.placed = Some(NSPoint::new(f64::NAN, f64::NAN));
-        } else if let Some(screen) = NSScreen::screens(mtm).firstObject() {
-            // The first screen is the main display, the one with the menu bar.
-            let area = screen.visibleFrame();
-            let size = shown.panel.frame().size;
-            shown.panel.setFrameOrigin(NSPoint::new(
-                area.origin.x + (area.size.width - size.width) / 2.0,
-                area.origin.y + MARGIN,
-            ));
-            shown.placed = Some(shown.panel.frame().origin);
+        } else {
+            place(mtm, shown);
         }
     }
 }

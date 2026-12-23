@@ -159,13 +159,15 @@ pub fn approval(approval_id: &str, answer: Answer) -> Option<HostLine> {
     HostLine::new(json!({ "type": "approval", "approval_id": approval_id, "answer": answer }))
 }
 
-/// `indicator`: the access indicator is on screen for this grant, or is not on screen. The
-/// broker runs no command until it is.
-pub fn indicator(grant_id: Option<&str>) -> HostLine {
+/// `indicator`: the access indicator is on screen and tells of this access, or is not on
+/// screen. The broker runs no command until its words match the access that is live.
+pub fn indicator(shown: Option<&ShownAccess>) -> HostLine {
     let mut line = json!({ "type": "indicator" });
     // The broker would end on an id it refuses; without one it runs nothing.
-    if let Some(id) = grant_id.filter(|id| valid_id(id)) {
-        line["grant_id"] = json!(id);
+    if let Some(shown) = shown.filter(|s| valid_id(&s.grant_id)) {
+        line["grant_id"] = json!(shown.grant_id);
+        line["live_grants"] = json!(shown.live_grants);
+        line["live_agents"] = json!(shown.live_agents);
     }
     HostLine(format!("{line}\n"))
 }
@@ -209,6 +211,24 @@ pub struct ActiveGrant {
     pub live_grants: u32,
     #[serde(default = "one")]
     pub live_agents: u32,
+}
+
+/// The access the indicator's words tell of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownAccess {
+    pub grant_id: String,
+    pub live_grants: u32,
+    pub live_agents: u32,
+}
+
+impl From<&ActiveGrant> for ShownAccess {
+    fn from(g: &ActiveGrant) -> Self {
+        Self {
+            grant_id: g.grant_id.clone(),
+            live_grants: g.live_grants,
+            live_agents: g.live_agents,
+        }
+    }
 }
 
 fn one() -> u32 {

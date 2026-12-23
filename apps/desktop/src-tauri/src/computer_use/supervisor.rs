@@ -30,7 +30,9 @@ use super::view::{
     ComputerUseView, GrantFailed, IndicatorNotice, LastActivity, NotConnected, ServerSwitch,
     Status, Unavailable,
 };
-use super::wire::{self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine};
+use super::wire::{
+    self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine, ShownAccess,
+};
 use crate::auth::session::ComputerTicket;
 
 /// How long the broker may take to say `ready`. On Linux the desktop portal asks the
@@ -51,7 +53,8 @@ pub const MAX_SWITCH_FAILURES: u32 = 4;
 /// How often the access indicator is looked at while it shows.
 const INDICATOR_TICK: Duration = Duration::from_secs(1);
 /// How long the indicator may take to appear, or to come back, before the app says it is not
-/// on screen. The broker holds every command from the start of it.
+/// on screen, and how long its window may not answer before it counts as gone. The broker
+/// holds every command from the start of the first, and from the end of the second.
 const INDICATOR_WAIT: Duration = Duration::from_secs(3);
 /// How long a stop may take before the indicator says it is not confirmed.
 const STOP_CONFIRM: Duration = Duration::from_secs(2);
@@ -250,9 +253,10 @@ enum Input {
     },
     Poll,
     SwitchPoll,
-    /// From the indicator shown as `token`.
+    /// From the indicator shown as `token`, with its words number `words`.
     Indicator {
         token: u64,
+        words: u64,
         event: Event,
     },
     IndicatorTick {
@@ -279,11 +283,34 @@ struct Indicated {
     token: u64,
     phase: Phase,
     seen: Seen,
+    /// When its window last answered. One that no longer answers cannot be seen for sure, nor
+    /// can its Stop be pressed.
+    answered_at: Instant,
     /// Since when it has not been on screen.
     unseen_since: Instant,
-    /// The grant the broker was last told it shows for.
-    told: Option<String>,
+    /// The access the broker was last told it tells of.
+    told: Option<ShownAccess>,
     words: Option<Words>,
+    /// Which words it shows now, counted, and which of them were last seen.
+    words_number: u64,
+    seen_number: u64,
+}
+
+impl Indicated {
+    /// The person has not been able to see it since `since`: the broker is told, and runs
+    /// nothing.
+    fn lost(&mut self, since: Instant, broker: Option<&Broker>) {
+        if self.seen == Seen::No {
+            return;
+        }
+        self.seen = Seen::No;
+        self.unseen_since = since;
+        if self.told.take().is_some() {
+            if let Some(b) = broker {
+                b.send(wire::indicator(None));
+            }
+        }
+    }
 }
 
 /// A request for the person's answer in a native prompt.
@@ -570,7 +597,11 @@ impl Actor {
                 self.after_sign_in_again();
             }
             Input::SwitchPoll => self.read_switch(),
-            Input::Indicator { token, event } => self.indicator_event(token, event),
+            Input::Indicator {
+                token,
+                words,
+                event,
+            } => self.indicator_event(token, words, event),
             Input::IndicatorTick { token } => {
                 if self.indicated.as_ref().is_some_and(|i| i.token == token) {
                     self.deps.indicator.check();
@@ -1406,7 +1437,7 @@ impl Actor {
         }
     }
 
-    fn indicator_event(&mut self, token: u64, event: Event) {
+    fn indicator_event(&mut self, token: u64, words: u64, event: Event) {
         match event {
             // A press is a stop whatever has changed since.
             Event::Stop => self.command(Command::Stop),
@@ -1414,15 +1445,14 @@ impl Actor {
                 let Some(i) = self.indicated.as_mut().filter(|i| i.token == token) else {
                     return;
                 };
-                if seen == Seen::No && i.seen != Seen::No {
-                    i.unseen_since = Instant::now();
-                    if i.told.take().is_some() {
-                        if let Some(b) = self.broker.as_ref() {
-                            b.send(wire::indicator(None));
-                        }
-                    }
+                i.answered_at = Instant::now();
+                if seen == Seen::No {
+                    let since = i.answered_at;
+                    i.lost(since, self.broker.as_ref());
+                } else {
+                    i.seen = seen;
+                    i.seen_number = words;
                 }
-                i.seen = seen;
             }
         }
     }
@@ -1480,9 +1510,12 @@ impl Actor {
                 token,
                 phase,
                 seen: Seen::No,
+                answered_at: now,
                 unseen_since: now,
                 told: None,
                 words: None,
+                words_number: 0,
+                seen_number: 0,
             }
         });
         i.phase = phase;
@@ -1506,11 +1539,16 @@ impl Actor {
         );
         if i.words.as_ref() != Some(&words) {
             i.words = Some(words.clone());
-            let (tx, token) = (self.tx.clone(), i.token);
+            i.words_number += 1;
+            let (tx, token, number) = (self.tx.clone(), i.token, i.words_number);
             self.deps.indicator.show(
                 words,
                 Arc::new(move |event| {
-                    let _ = tx.send(Input::Indicator { token, event });
+                    let _ = tx.send(Input::Indicator {
+                        token,
+                        words: number,
+                        event,
+                    });
                 }),
             );
         }
@@ -1519,6 +1557,11 @@ impl Actor {
             i.told = None;
             return;
         };
+        if now.duration_since(i.answered_at) >= times.wait {
+            // Nobody knows what is on screen while the main thread does not answer.
+            let since = i.answered_at;
+            i.lost(since, self.broker.as_ref());
+        }
         if i.seen == Seen::No {
             if now.duration_since(i.unseen_since) >= times.wait {
                 view.indicator = Some(IndicatorNotice::NotShown);
@@ -1528,11 +1571,13 @@ impl Actor {
         if i.seen == Seen::MayBeCovered || !self.broker.as_ref().is_some_and(|b| b.reads_windows) {
             view.indicator = Some(IndicatorNotice::MayBeCovered);
         }
-        if i.told.as_ref() != Some(&grant.grant_id) {
-            i.told = Some(grant.grant_id.clone());
+        // The words about this grant have to be on screen, not only asked for.
+        let access = ShownAccess::from(grant);
+        if i.seen_number == i.words_number && i.told.as_ref() != Some(&access) {
             if let Some(b) = self.broker.as_ref() {
-                b.send(wire::indicator(Some(&grant.grant_id)));
+                b.send(wire::indicator(Some(&access)));
             }
+            i.told = Some(access);
         }
     }
 

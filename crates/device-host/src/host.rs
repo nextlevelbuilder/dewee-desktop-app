@@ -54,7 +54,8 @@ pub enum Event {
 ///
 /// A stop also trips `switch` here, so it does not wait behind an action the broker's thread
 /// is still running. When the broker is about to end, that action ends too: nobody would
-/// be shown that it goes on.
+/// be shown that it goes on. When the host's indicator is gone, no queued command starts, but
+/// the running action is left to finish.
 pub fn spawn_reader<R: BufRead + Send + 'static>(
     mut input: R,
     events: Sender<Event>,
@@ -71,6 +72,8 @@ pub fn spawn_reader<R: BufRead + Send + 'static>(
             let last = !matches!(event, Event::Line(Ok(_)));
             if matches!(event, Event::Line(Ok(HostMessage::Stop))) {
                 switch.trip();
+            } else if matches!(event, Event::Line(Ok(HostMessage::Indicator(None)))) {
+                switch.indicator_gone();
             } else if last || matches!(event, Event::Line(Ok(HostMessage::Shutdown))) {
                 switch.interrupt_lane().pause();
             }
@@ -967,7 +970,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 Err(_) => self.error(ErrorCode::UnknownRequest, "no pending approval request"),
             },
             HostMessage::Indicator(grant) => {
-                self.broker.set_indicator(grant.as_ref());
+                self.broker.set_indicator(grant);
                 Flow::Continue
             }
             HostMessage::Stop => {

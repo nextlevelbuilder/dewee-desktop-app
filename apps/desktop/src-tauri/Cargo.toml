@@ -71,6 +71,11 @@ zbus = "5"
 # Linux: the Computer Use consent prompt is a GTK dialog the host can close
 # (src/computer_use/native_prompt.rs). The version the runtime already uses.
 gtk = "0.19"
+# Linux: tells whether another window is over the access indicator, override-redirect ones
+# included, which only the display server lists (src/computer_use/native_indicator.rs). The
+# version of `gdkx11` the runtime already uses, and of `x11rb` the device broker uses.
+gdkx11 = "0.19"
+x11rb = { version = "0.13", default-features = false }
 
 # macOS: the sign-in address goes to the system's URL handler (NSWorkspace) directly,
 # not through a helper process's arguments. Same versions and features the opener
@@ -109,6 +114,8 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws
 # (src/end_session.rs).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", features = ["p2p"] }
+# Changes the display's monitors under the access indicator's test.
+x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 
 # AppKit menus can only be built on the main thread, where a test without the standard
 # harness runs its own `main`.

@@ -202,7 +202,7 @@ jobs:
       - name: Linux WebView dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 20
-        run: $GITHUB_WORKSPACE/.github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+        run: $GITHUB_WORKSPACE/.github/scripts/apt-install.sh libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xvfb openbox
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
@@ -223,6 +223,13 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo clippy --all-targets --target aarch64-apple-darwin -- -D warnings
       - run: cargo test
+      # What the agent-access indicator reports about covering windows, workspaces and
+      # monitors needs a real display and window manager. Fails unless exactly this test ran.
+      - name: Access indicator on an X11 display
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s "-screen 0 1100x700x24" sh -c 'openbox & exec cargo test --lib -- --ignored --exact computer_use::native_indicator::imp::tests::on_a_real_x11_display' | tee "$RUNNER_TEMP/indicator.log"
+          grep -q 'test result: ok\. 1 passed' "$RUNNER_TEMP/indicator.log"
       # Certificate pinning is off in release builds until its security review passes;
       # build, lint and test it on every system so the switch never rots.
       - name: cargo clippy and test (tls-pinning)

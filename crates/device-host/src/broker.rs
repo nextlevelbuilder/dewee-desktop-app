@@ -9,7 +9,7 @@
 //! command is refused; nothing here reaches the provider another way.
 
 use crate::ipc::{
-    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest,
+    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, ShownAccess,
 };
 use crate::output::encode_output;
 use crate::relay::wire::{ApprovalResolve, Decision};
@@ -32,7 +32,7 @@ use dewee_device_protocol::{
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -152,6 +152,8 @@ struct StopInner {
     device: Mutex<Arc<StopLane>>,
     /// A stop that has not reached the store yet.
     tripped: AtomicBool,
+    /// How many times the host has said its indicator is gone, read and not handled yet.
+    indicator_gone: AtomicUsize,
     on_trip: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -178,6 +180,7 @@ impl StopSwitch {
             interrupt: Arc::new(StopLane::new()),
             device: Mutex::new(Arc::new(StopLane::new())),
             tripped: AtomicBool::new(false),
+            indicator_gone: AtomicUsize::new(0),
             on_trip: Box::new(on_trip),
         }))
     }
@@ -193,6 +196,24 @@ impl StopSwitch {
         self.device_lane().stop();
         self.0.tripped.store(true, Ordering::SeqCst);
         (self.0.on_trip)();
+    }
+
+    /// The host said its access indicator is no longer on screen. Commands queued ahead of
+    /// that line do not run either; the action running now goes on.
+    pub fn indicator_gone(&self) {
+        self.0.indicator_gone.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn indicator_gone_ahead(&self) -> bool {
+        self.0.indicator_gone.load(Ordering::SeqCst) > 0
+    }
+
+    /// One such line was handled. A line that did not come through the reader was not counted.
+    fn indicator_gone_handled(&self) {
+        let _ = self
+            .0
+            .indicator_gone
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
     }
 
     fn device_lane(&self) -> Arc<StopLane> {
@@ -337,9 +358,9 @@ pub struct Broker<P: DesktopProvider> {
     /// oldest first.
     approved_names: VecDeque<(String, String)>,
     grants: Vec<HeldGrant>,
-    /// The host's access indicator is on screen. It counts only while a grant stays live:
-    /// the first one after a time without any waits for the host to say so again.
-    indicator: bool,
+    /// What the host's access indicator says, while it is on screen. It counts only while a
+    /// grant stays live: the host takes it down with the last one.
+    indicator: Option<ShownAccess>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
     /// when a resume opens the store afresh.
@@ -442,7 +463,7 @@ impl<P: DesktopProvider> Broker<P> {
             given: VecDeque::new(),
             approved_names: VecDeque::new(),
             grants: Vec::new(),
-            indicator: false,
+            indicator: None,
             answered: VecDeque::new(),
             installation_generation: None,
             no_target,
@@ -591,23 +612,32 @@ impl<P: DesktopProvider> Broker<P> {
         })
     }
 
-    /// The host's access indicator is on screen, showing `grant`; or it is not on screen
-    /// (`None`). A grant that is no longer live says nothing: the host was late.
-    pub fn set_indicator(&mut self, grant: Option<&GrantId>) {
-        match grant {
-            None => self.indicator = false,
-            Some(id) => {
-                if self.live_grants().any(|g| &g.grant.grant_id == id) {
-                    self.indicator = true;
+    /// The host's access indicator is on screen, saying `shown`; or it is not on screen
+    /// (`None`). Words about a grant that is no longer live say nothing: the host was late.
+    pub fn set_indicator(&mut self, shown: Option<ShownAccess>) {
+        match shown {
+            None => {
+                self.indicator = None;
+                self.switch.indicator_gone_handled();
+            }
+            Some(shown) => {
+                if self
+                    .live_grants()
+                    .any(|g| g.grant.grant_id == shown.grant_id)
+                {
+                    self.indicator = Some(shown);
                 }
             }
         }
     }
 
-    /// True while a grant could run a command that the person has no indicator for. With no
-    /// live grant there is nothing to show, and the command is refused for that.
+    /// True while a command could run under access the person is not told of. With no live
+    /// grant there is nothing to show, and the command is refused for that.
     fn indicator_missing(&self) -> bool {
-        !self.indicator && self.live_grants().next().is_some()
+        self.active_grant().is_some_and(|active| {
+            self.switch.indicator_gone_ahead()
+                || !self.indicator.as_ref().is_some_and(|s| s.tells_of(&active))
+        })
     }
 
     /// How long until the next live grant expires, which changes [`Broker::active_grant`].
@@ -1060,10 +1090,6 @@ impl<P: DesktopProvider> Broker<P> {
         };
         let ctx = self.context(connection, device_id);
         self.store.insert(grant.clone(), consent_id, &ctx)?;
-        if self.live_grants().next().is_none() {
-            // The host took its indicator down with the last live grant.
-            self.indicator = false;
-        }
         let approved = self
             .approved_names
             .iter()

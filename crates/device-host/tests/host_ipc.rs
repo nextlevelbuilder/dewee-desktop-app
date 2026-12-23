@@ -10,7 +10,7 @@ use dewee_device_protocol::{GrantId, PrincipalId, ResourceRef, TenantId};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -376,7 +376,7 @@ fn consent_through_the_host_then_a_command_runs() {
     host.broker_mut()
         .accept_grant(grant, &create.consent_id)
         .unwrap();
-    let shown = json!({"type": "indicator", "grant_id": "g-1"});
+    let shown = json!({"type": "indicator", "grant_id": "g-1", "live_grants": 1, "live_agents": 1});
     assert_eq!(host.handle(line(&shown.to_string())), Flow::Continue);
     let command = json!({
         "v": 1, "command_id": "cmd-1", "trace_id": "trace-1", "tenant_id": "ws-1",
@@ -611,24 +611,34 @@ impl Read for StaysOpen {
     }
 }
 
+/// Reads `input` until one event came, and returns that with the interrupt lane's state and
+/// how often the switch was tripped.
+fn read_first(input: impl BufRead + Send + 'static) -> (Event, LaneState, usize) {
+    let (tx, rx) = mpsc::channel();
+    let trips = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&trips);
+    let switch = StopSwitch::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    spawn_reader(input, tx, switch.clone()).unwrap();
+    let event = rx.recv().unwrap();
+    let lane = switch.interrupt_lane().state();
+    (event, lane, trips.load(Ordering::SeqCst))
+}
+
+/// The host's `line`, with more still to come.
+fn open_input(line: &str) -> impl BufRead + Send + 'static {
+    BufReader::new(Cursor::new(format!("{line}\n").into_bytes()).chain(StaysOpen))
+}
+
 /// The reader's thread stops the device itself, before the broker's thread, which may be busy
 /// with a long action, gets to the line.
 #[test]
 fn a_stop_does_not_wait_for_the_action_that_is_running() {
     let read = |line: Value| {
-        let (tx, rx) = mpsc::channel();
-        let trips = Arc::new(AtomicUsize::new(0));
-        let count = Arc::clone(&trips);
-        let switch = StopSwitch::new(move || {
-            count.fetch_add(1, Ordering::SeqCst);
-        });
-        let input = Cursor::new(format!("{line}\n").into_bytes()).chain(StaysOpen);
-        spawn_reader(BufReader::new(input), tx, switch.clone()).unwrap();
-        assert!(matches!(rx.recv().unwrap(), Event::Line(Ok(_))));
-        (
-            switch.interrupt_lane().state(),
-            trips.load(Ordering::SeqCst),
-        )
+        let (event, lane, trips) = read_first(open_input(&line.to_string()));
+        assert!(matches!(event, Event::Line(Ok(_))));
+        (lane, trips)
     };
     let stop = json!({"type": "stop", "scope": "all"});
     assert_eq!(read(stop), (LaneState::Paused, 1));
@@ -636,6 +646,181 @@ fn a_stop_does_not_wait_for_the_action_that_is_running() {
     // kept across launches.
     assert_eq!(read(json!({"type": "shutdown"})), (LaneState::Paused, 0));
     assert_eq!(read(json!({"type": "public_key"})), (LaneState::Running, 0));
+}
+
+/// The host died or sent what the broker refuses: the broker ends, and its action with it.
+#[test]
+fn the_end_of_input_interrupts_the_action_that_is_running() {
+    let (event, lane, trips) = read_first(Cursor::new(Vec::new()));
+    assert!(matches!(event, Event::End));
+    assert_eq!((lane, trips), (LaneState::Paused, 0));
+    let (event, lane, trips) = read_first(open_input("{}"));
+    assert!(matches!(event, Event::Line(Err(_))));
+    assert_eq!((lane, trips), (LaneState::Paused, 0));
+}
+
+/// A host with a grant for `displays.list` that lasts five minutes on `now`.
+fn host_with_grant(
+    dir: &std::path::Path,
+    out: &Output,
+    switch: &StopSwitch,
+    now: &Arc<AtomicU64>,
+) -> Host<FakeProvider, Output> {
+    let read = Arc::clone(now);
+    let options = HostOptions {
+        clock: Clock::new(move || read.load(Ordering::SeqCst)),
+        ..options(true)
+    };
+    let mut host = Host::start(hello(dir), out.clone(), switch.clone(), options, |_| {
+        Ok(FakeProvider::default())
+    })
+    .unwrap();
+    assert_eq!(host.handle(line(&connect_line())), Flow::Continue);
+    host.broker_mut().set_connection(Some(Connection {
+        tenant_id: TenantId::new("ws-1").unwrap(),
+        principal_id: PrincipalId::new("user-1").unwrap(),
+        policy: Policy {
+            epoch: 3,
+            layers: vec![PolicyLayer {
+                mode: Some(GovernanceMode::Session),
+                ..Default::default()
+            }],
+        },
+        capability_enabled: true,
+        clock_offset_ms: 0,
+    }));
+    let request = json!({
+        "device_id": "dev-1", "request_id": "req-1", "agent_id": "agent-1",
+        "agent_name": "Research assistant", "session_id": "sess-1",
+        "mode": {"access": "control", "presence": "foreground"},
+        "resource": "desktop:dev-1", "actions": ["displays.list"],
+    });
+    host.broker_mut()
+        .consent_request(request.to_string().as_bytes())
+        .unwrap();
+    let answer =
+        json!({"type": "consent", "request_id": "req-1", "answer": "allow", "lifetime_s": 300});
+    assert_eq!(host.handle(line(&answer.to_string())), Flow::Continue);
+    let create = host.take_grant_creates().remove(0);
+    let at = now.load(Ordering::SeqCst);
+    let grant = Grant {
+        grant_id: GrantId::new("g-1").unwrap(),
+        tenant_id: TenantId::new("ws-1").unwrap(),
+        principal_id: PrincipalId::new("user-1").unwrap(),
+        device_id: create.device_id.clone(),
+        agent_id: create.agent_id.clone(),
+        session_id: create.session_id.clone(),
+        mode: create.mode,
+        resource: create.resource.clone(),
+        actions: create.actions.iter().cloned().collect(),
+        issued_at_ms: at,
+        expires_at_ms: at + 300_000,
+        policy_epoch: 3,
+        lease_generation: host.broker_mut().lease_generation(&create.resource),
+    };
+    host.broker_mut()
+        .accept_grant(grant, &create.consent_id)
+        .unwrap();
+    host
+}
+
+/// Runs `displays.list` as command `id` and returns its outcome.
+fn displays(host: &mut Host<FakeProvider, Output>, id: &str, now: u64) -> Value {
+    let resource = ResourceRef::new("desktop:dev-1").unwrap();
+    let command = json!({
+        "v": 1, "command_id": id, "trace_id": "trace-1", "tenant_id": "ws-1",
+        "principal_id": "user-1", "device_id": "dev-1", "target_id": "screen",
+        "grant_id": "g-1", "agent_id": "agent-1", "session_id": "sess-1",
+        "mode": {"access": "control", "presence": "foreground"}, "resource": "desktop:dev-1",
+        "action": "displays.list", "args": {}, "policy_epoch": 3,
+        "lease_generation": host.broker_mut().lease_generation(&resource),
+        "issued_at_ms": now, "deadline_ms": now + 30_000,
+    });
+    let bytes = command.to_string().into_bytes();
+    let Inbound::Fresh(pending) = host.broker_mut().receive_command(&bytes).unwrap() else {
+        panic!("fresh")
+    };
+    let inputs = CommandInputs {
+        gateway_risk: Risk::Low,
+        approval: None,
+        within_session_grant: true,
+    };
+    let outcome = host.broker_mut().run_command(pending, inputs);
+    let result: Value = serde_json::from_slice(outcome.message.as_bytes()).unwrap();
+    result["outcome"].clone()
+}
+
+const SHOWN: &str = r#"{"type":"indicator","grant_id":"g-1","live_grants":1,"live_agents":1}"#;
+const NOW: u64 = 1_800_000_000_000;
+
+/// The host takes its window down when told that no grant is live, so a grant that a clock
+/// set back brings to life again waits for a new one.
+#[test]
+fn a_grant_live_again_waits_for_the_indicator_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, now) = (Output::default(), Arc::new(AtomicU64::new(NOW)));
+    let mut host = host_with_grant(dir.path(), &out, &StopSwitch::new(|| {}), &now);
+    assert_eq!(host.handle(line(SHOWN)), Flow::Continue);
+    assert_eq!(displays(&mut host, "c-1", NOW)["status"], "succeeded");
+    host.send_state().unwrap();
+
+    now.store(NOW + 301_000, Ordering::SeqCst);
+    host.check_grants().unwrap();
+    assert!(out.lines().pop().unwrap().get("active_grant").is_none());
+    now.store(NOW, Ordering::SeqCst);
+    host.check_grants().unwrap();
+    assert_eq!(
+        out.lines().pop().unwrap()["active_grant"]["grant_id"],
+        "g-1"
+    );
+    assert_eq!(displays(&mut host, "c-2", NOW)["code"], "busy");
+    assert_eq!(host.handle(line(SHOWN)), Flow::Continue);
+    assert_eq!(displays(&mut host, "c-3", NOW)["status"], "succeeded");
+}
+
+/// Commands already queued when the indicator goes away do not run ahead of that line.
+#[test]
+fn a_command_queued_before_the_indicator_went_away_does_not_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (out, now) = (Output::default(), Arc::new(AtomicU64::new(NOW)));
+    let switch = StopSwitch::new(|| {});
+    let mut host = host_with_grant(dir.path(), &out, &switch, &now);
+    assert_eq!(host.handle(line(SHOWN)), Flow::Continue);
+
+    let (tx, rx) = mpsc::channel();
+    spawn_reader(open_input(r#"{"type":"indicator"}"#), tx, switch.clone()).unwrap();
+    let gone = rx.recv().unwrap();
+    assert_eq!(displays(&mut host, "c-1", NOW)["code"], "busy");
+    // The action that runs meanwhile is not cut short.
+    assert_eq!(switch.interrupt_lane().state(), LaneState::Running);
+
+    assert_eq!(host.handle(gone), Flow::Continue);
+    assert_eq!(displays(&mut host, "c-2", NOW)["code"], "busy");
+    assert_eq!(host.handle(line(SHOWN)), Flow::Continue);
+    assert_eq!(displays(&mut host, "c-3", NOW)["status"], "succeeded");
+}
+
+/// Where the provider cannot read other programs' windows, neither can the host tell what
+/// covers its indicator.
+#[test]
+fn ready_says_whether_windows_can_be_read() {
+    for reads in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let out = Output::default();
+        let provider = FakeProvider {
+            reads_window_owners: reads,
+            ..FakeProvider::default()
+        };
+        let host = Host::start(
+            hello(dir.path()),
+            out.clone(),
+            StopSwitch::new(|| {}),
+            options(true),
+            |_| Ok(provider),
+        );
+        assert!(host.is_ok());
+        assert_eq!(out.lines()[0]["reads_windows"], reads);
+    }
 }
 
 #[test]

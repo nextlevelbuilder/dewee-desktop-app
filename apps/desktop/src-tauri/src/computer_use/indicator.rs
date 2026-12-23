@@ -34,6 +34,74 @@ pub enum Event {
     Seen(Seen),
 }
 
+/// A rectangle on screen.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+impl Area {
+    fn size(self) -> i64 {
+        i64::from(self.width.max(0)) * i64::from(self.height.max(0))
+    }
+
+    /// How much of it lies within `others`; what several of them share counts once.
+    fn within(self, others: &[Area]) -> i64 {
+        let ends = |from: i32, length: i32| (i64::from(from), i64::from(from) + i64::from(length));
+        let clip = |(from, to): (i64, i64), (low, high): (i64, i64)| (from.max(low), to.min(high));
+        let (across, down) = (ends(self.x, self.width), ends(self.y, self.height));
+        let parts: Vec<_> = others
+            .iter()
+            .map(|o| {
+                (
+                    clip(ends(o.x, o.width), across),
+                    clip(ends(o.y, o.height), down),
+                )
+            })
+            .filter(|(x, y)| x.0 < x.1 && y.0 < y.1)
+            .collect();
+        let mut edges: Vec<i64> = parts.iter().flat_map(|(x, _)| [x.0, x.1]).collect();
+        edges.sort_unstable();
+        edges.dedup();
+        // Between two edges, the parts there are bands of the same width.
+        edges
+            .windows(2)
+            .map(|e| {
+                let mut bands: Vec<_> = parts
+                    .iter()
+                    .filter(|(x, _)| x.0 <= e[0] && x.1 >= e[1])
+                    .map(|(_, y)| *y)
+                    .collect();
+                bands.sort_unstable();
+                let mut reached = i64::MIN;
+                let mut height = 0;
+                for (from, to) in bands {
+                    height += (to - from.max(reached)).max(0);
+                    reached = reached.max(to);
+                }
+                (e[1] - e[0]) * height
+            })
+            .sum()
+    }
+
+    /// Whether `over` hides half of Stop, or more than half of the whole window: a tooltip
+    /// at its edge does not take it away from the person.
+    pub fn hidden_by(self, stop: Area, over: &[Area]) -> bool {
+        (stop.size() > 0 && stop.within(over) * 2 >= stop.size())
+            || self.within(over) * 2 > self.size()
+    }
+
+    /// Whether all of it is on `screens`, which may share it.
+    pub fn is_on(self, screens: &[Area]) -> bool {
+        self.within(screens) == self.size()
+    }
+}
+
 pub type Events = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// The indicator's window. None of its calls waits for the window.
@@ -291,6 +359,52 @@ mod tests {
     fn live(grant: &ActiveGrant, locale: Locale) -> Words {
         let standing = Standing::Live { paused: false };
         words(standing, Some(grant), grant.expires_at_ms, locale, KEYS)
+    }
+
+    fn area(x: i32, y: i32, width: i32, height: i32) -> Area {
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_tooltip_does_not_hide_it_but_a_popup_over_stop_does() {
+        let window = area(100, 100, 400, 100);
+        let stop = area(420, 130, 60, 40);
+        let hidden = |over: &[Area]| window.hidden_by(stop, over);
+        assert!(!hidden(&[]));
+        assert!(!hidden(&[area(0, 0, 100, 600)]));
+        assert!(!hidden(&[area(110, 90, 150, 60)]));
+        assert!(!hidden(&[area(400, 90, 49, 200)]));
+        assert!(hidden(&[area(400, 90, 50, 200)]));
+        // Small ones that hide it together, and one place hidden twice.
+        assert!(hidden(&[area(420, 130, 60, 10), area(420, 150, 60, 10)]));
+        assert!(!hidden(&[area(420, 130, 60, 19), area(420, 130, 60, 19)]));
+        // The words, with Stop left free.
+        assert!(!hidden(&[area(100, 100, 200, 100)]));
+        assert!(hidden(&[area(100, 100, 201, 100)]));
+        assert!(hidden(&[
+            area(100, 100, 150, 100),
+            area(200, 100, 110, 100)
+        ]));
+        assert!(hidden(&[
+            area(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
+            window
+        ]));
+    }
+
+    #[test]
+    fn a_window_across_two_displays_is_on_screen_and_one_past_the_edge_is_not() {
+        let two = [area(0, 0, 1000, 800), area(1000, 0, 1000, 600)];
+        assert!(area(0, 700, 400, 100).is_on(&two));
+        assert!(area(800, 100, 400, 100).is_on(&two));
+        assert!(!area(800, 550, 400, 100).is_on(&two));
+        assert!(!area(-1, 100, 400, 100).is_on(&two));
+        assert!(!area(3000, 100, 400, 100).is_on(&two));
+        assert!(!area(0, 0, 400, 100).is_on(&[]));
     }
 
     #[test]
