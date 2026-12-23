@@ -149,8 +149,11 @@ label.cv-off {
   background: var(--accent-soft);
   box-shadow: 0 0 0 6px var(--accent-soft);
 }
+/* With the text to copy by hand it can be tall: on a short screen it scrolls in itself, so the log keeps room. */
 .cv-select {
   flex: none;
+  max-height: 32vh;
+  overflow-y: auto;
   gap: 4px;
   padding: 8px 22px;
   border-top: 1px solid var(--rule);
@@ -158,6 +161,18 @@ label.cv-off {
 }
 .cv-select textarea {
   resize: vertical;
+}
+/* Where the header is narrow its actions stay on one line and the name keeps its room: Select is a check
+   mark with a name and a tooltip, as tall as the buttons beside it, and "Demo data" is left to the top
+   bar, which shows it at every width. */
+@media (max-width: 1023px) {
+  .cv-select-label,
+  .cv-head .demo {
+    display: none;
+  }
+  .cv-head-actions .cv-select-open {
+    min-height: 30px;
+  }
 }
 /* The same marks as .hl; the match the reader is at is stronger and underlined. */
 ::highlight(cv-find) {

@@ -15,6 +15,7 @@ export const selectMessages = defineMessages({
     doneHint: "Stop selecting (Esc)",
     copiedOne: "Copied 1 message.",
     copied: "Copied {n} messages.",
+    cleaned: "Logins and access keys in links were left out.",
     refused:
       "Nothing was copied: this device didn't allow access to the clipboard. Your selection is kept. Try again, or copy the text below.",
     text: "Text of the selected messages",
@@ -34,6 +35,7 @@ export const selectMessages = defineMessages({
     doneHint: "Dừng chọn (Esc)",
     copiedOne: "Đã sao chép 1 tin nhắn.",
     copied: "Đã sao chép {n} tin nhắn.",
+    cleaned: "Thông tin đăng nhập và khóa truy cập trong liên kết đã được lược bỏ.",
     refused:
       "Chưa sao chép được gì: thiết bị này không cho truy cập bảng nhớ tạm. Các tin nhắn đã chọn vẫn được giữ. Hãy thử lại, hoặc tự sao chép đoạn văn bản bên dưới.",
     text: "Nội dung các tin nhắn đã chọn",

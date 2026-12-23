@@ -2,6 +2,7 @@ import { Icon } from "@dewee/ui";
 import {
   createContext,
   type Dispatch,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
   type SetStateAction,
@@ -15,6 +16,7 @@ import {
 } from "react";
 import { useLocale, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { copyKey } from "./chat-reducer";
 import { spokenText } from "./markdown-text";
 import { useConversationScope } from "./scope";
 import { selectMessages } from "./select-strings";
@@ -24,11 +26,12 @@ import type { ChatMessage } from "./types";
 /** The messages picked in one conversation, under one account and workspace. */
 interface Selection {
   owner: string;
+  /** By `copyKey`: a history id is a place in the log, which another message can take. */
   ids: ReadonlySet<string>;
   /** The message last ticked or cleared, where a range starts. */
   anchor?: string;
   /** How the last copy of these very messages ended. */
-  outcome?: { kind: "copied"; n: number } | { kind: "refused"; text: string };
+  outcome?: { copied: boolean; text: string };
 }
 
 interface Select {
@@ -39,6 +42,8 @@ interface Select {
   /** There are messages to select. */
   available: boolean;
   button: RefObject<HTMLButtonElement | null>;
+  /** The person just started selecting, and focus has not gone to the log yet. */
+  started: RefObject<boolean>;
 }
 const SelectContext = createContext<Select | null>(null);
 
@@ -59,15 +64,33 @@ export function SelectProvider({
 }) {
   const owner = `${useConversationScope()}|${conversation}`;
   const button = useRef<HTMLButtonElement>(null);
+  const started = useRef(false);
   const [held, change] = useState<Selection | null>(null);
   const selection = held?.owner === owner ? held : null;
   if (held && !selection) change(null);
   const value = useMemo(
-    () => ({ selection, change, start: () => change({ owner, ids: new Set() }), available, button }),
+    () => ({
+      selection,
+      change,
+      start: () => {
+        started.current = true;
+        change({ owner, ids: new Set() });
+      },
+      available,
+      button,
+      started,
+    }),
     [selection, owner, available],
   );
   return <SelectContext.Provider value={value}>{children}</SelectContext.Provider>;
 }
+
+/** An Escape nothing else has used, with no dialog above. */
+const closes = (e: globalThis.KeyboardEvent) =>
+  e.key === "Escape" && !e.defaultPrevented && !isComposingKey(e) && !document.querySelector('[aria-modal="true"]');
+
+/** Whether a message is selected, under its own key or that of the local message it took over. */
+const holds = (ids: ReadonlySet<string>, m: ChatMessage) => ids.has(copyKey(m)) || (!!m.tookOver && ids.has(m.tookOver));
 
 /** Starts and ends selecting messages. */
 export function SelectButton({ compact }: { compact?: boolean }) {
@@ -79,14 +102,19 @@ export function SelectButton({ compact }: { compact?: boolean }) {
     <button
       ref={select.button}
       type="button"
-      className={compact ? "btn-g" : "btn btn-sm"}
+      className={compact ? "btn-g" : "btn btn-sm cv-select-open"}
       aria-label={t("open")}
       title={t("open")}
       aria-pressed={!!selection}
       onClick={() => (selection ? change(null) : start())}
+      onKeyDown={(e) => {
+        if (!selection || !closes(e.nativeEvent)) return;
+        e.preventDefault();
+        change(null);
+      }}
     >
       <Icon name="check" size={compact ? 18 : 14} />
-      {!compact && t("select")}
+      {!compact && <span className="cv-select-label">{t("select")}</span>}
     </button>
   );
 }
@@ -154,14 +182,21 @@ export function useMessageSelection({
   scroller: RefObject<HTMLElement | null>;
   /** The last message the reader sees. */
   lastInView(): string | undefined;
-}): { ids: ReadonlySet<string> | null; pick: PickMessage; bar: ReactNode } {
+}): {
+  /** Whether a message is selected; undefined while not selecting. */
+  picked(m: ChatMessage): boolean | undefined;
+  pick: PickMessage;
+  /** For the log: Escape ends selecting. */
+  onKeyDown(e: KeyboardEvent): void;
+  bar: ReactNode;
+} {
   const t = useT(selectMessages);
   const locale = useLocale();
   const select = useContext(SelectContext);
   const selection = select?.selection ?? null;
   const change = select?.change;
   const button = select?.button;
-  const bar = useRef<HTMLElement>(null);
+  const started = select?.started;
   const on = !!selection;
 
   const latest = useRef({ messages, lastInView });
@@ -174,26 +209,31 @@ export function useMessageSelection({
       change?.((s) => {
         if (!s) return s;
         const to = messages.findIndex((m) => m.id === id);
-        const from = range ? messages.findIndex((m) => m.id === s.anchor) : -1;
+        const from = range ? messages.findIndex((m) => copyKey(m) === s.anchor || m.tookOver === s.anchor) : -1;
+        const anchor = messages[to];
+        if (!anchor) return s;
         const ids = new Set(s.ids);
         for (const m of from < 0 ? messages.slice(to, to + 1) : messages.slice(Math.min(from, to), Math.max(from, to) + 1)) {
-          if (picked) ids.add(m.id);
-          else ids.delete(m.id);
+          ids.delete(copyKey(m));
+          if (m.tookOver) ids.delete(m.tookOver);
+          if (picked) ids.add(copyKey(m));
         }
-        return { owner: s.owner, ids, anchor: id };
+        return { owner: s.owner, ids, anchor: copyKey(anchor) };
       });
     },
     [change],
   );
 
   // Start where the reader is, not at the top of the log: Tab goes on from there, Shift+Tab back.
+  // Only when the person starts: a log that mounts again must not take focus from the message field.
   useEffect(() => {
-    if (!on) return;
+    if (!on || !started?.current) return;
+    started.current = false;
     const boxes = [...(list.current?.querySelectorAll<HTMLElement>("li[data-row] [data-pick] input") ?? [])];
     const key = latest.current.lastInView();
     const box = boxes.find((x) => x.closest<HTMLElement>("li[data-row]")?.dataset.row === key) ?? boxes.at(-1);
     box?.focus({ preventScroll: true });
-  }, [on, list]);
+  }, [on, list, started]);
 
   const close = useCallback(() => {
     change?.(null);
@@ -201,26 +241,39 @@ export function useMessageSelection({
   }, [change, button, scroller]);
   useEffect(() => {
     if (!on) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e)) return;
-      if (document.querySelector('[aria-modal="true"]')) return;
-      // Esc in the message field or a panel beside the log is theirs.
-      const at = e.target as Node;
-      if (at !== document.body && ![scroller, bar, button].some((x) => x?.current?.contains(at))) return;
+    // With focus nowhere. In the log and the bar `onKeyDown` has it, before a panel's own listener
+    // on the window; in the message field or a panel, Esc is theirs.
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.target !== document.body || !closes(e)) return;
       e.preventDefault();
       close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [on, close, button, scroller]);
+  }, [on, close]);
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!on || !closes(e.nativeEvent)) return;
+    e.preventDefault();
+    close();
+  };
 
-  if (!selection || !change) return { ids: null, pick, bar: null };
   // Only what is still in the conversation counts and is copied, in its order.
-  const picked = messages.filter((m) => selection.ids.has(m.id));
-  const n = picked.length;
+  const chosen = selection ? messages.filter((m) => holds(selection.ids, m)) : [];
+  const n = chosen.length;
+  const write = () => transcript(chosen, { locale, nameOf, file: t("file"), card: t("card") });
+  // An outcome is about the text the chosen messages make now: once one of them is changed or gone,
+  // neither "Copied" nor the text to copy by hand is true any more, and it is forgotten.
+  const now = selection?.outcome && write();
+  const outcome = now && selection?.outcome?.text === now.text ? selection.outcome : undefined;
+  const stale = !!now && !outcome;
+  useEffect(() => {
+    if (stale) change?.((s) => s && { ...s, outcome: undefined });
+  }, [stale, change]);
+
+  if (!selection || !change) return { picked: () => undefined, pick, onKeyDown, bar: null };
   const copy = async () => {
     if (!n) return;
-    const text = transcript(picked, { locale, nameOf, file: t("file"), card: t("card") });
+    const { text } = write();
     const { owner, ids } = selection;
     // The answer may come after the selection changed or was dropped: it is then about nothing on screen.
     const settle = (outcome: Selection["outcome"]) => change((s) => (s?.owner === owner && s.ids === ids ? { ...s, outcome } : s));
@@ -229,20 +282,21 @@ export function useMessageSelection({
     try {
       // Absent on a page without a secure origin, which ends here as a refusal does.
       await navigator.clipboard.writeText(text);
-      settle({ kind: "copied", n });
+      settle({ copied: true, text });
     } catch {
-      settle({ kind: "refused", text });
+      settle({ copied: false, text });
     }
   };
-  const { outcome } = selection;
   return {
-    ids: selection.ids,
+    picked: (m) => holds(selection.ids, m),
     pick,
+    onKeyDown,
     bar: (
-      <section ref={bar} className="cv-select col" aria-label={t("bar")}>
+      <section className="cv-select col" aria-label={t("bar")} onKeyDown={onKeyDown}>
         <div className="row wrap" style={{ gap: 8 }}>
           <span className="grow small" role="status">
-            {n === 0 ? t("hint") : n === 1 ? t("one") : t("count", { n })}
+            {/* A selected message that left the log is counted out, down to none, never silently. */}
+            {n === 0 && !selection.ids.size ? t("hint") : n === 1 ? t("one") : t("count", { n })}
           </span>
           <button type="button" className="btn-p btn-sm" aria-disabled={!n || undefined} onClick={() => void copy()}>
             {t("copy")}
@@ -252,12 +306,12 @@ export function useMessageSelection({
           </button>
         </div>
         <div className="small" role="status">
-          {outcome?.kind === "copied" && t(outcome.n === 1 ? "copiedOne" : "copied", { n: outcome.n })}
+          {outcome?.copied && t(n === 1 ? "copiedOne" : "copied", { n })} {outcome?.copied && now?.cleaned && t("cleaned")}
         </div>
-        {outcome?.kind === "refused" && (
+        {outcome && !outcome.copied && (
           <>
             <div className="small" role="alert">
-              {t("refused")}
+              {t("refused")} {now?.cleaned && t("cleaned")}
             </div>
             <textarea
               className="input small"

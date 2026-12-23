@@ -36,12 +36,17 @@ const msg = (n: number, over: Partial<ChatMessage> = {}): ChatMessage => ({
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => msg(from + i));
 const noop = () => {};
 
-function view(messages: ChatMessage[], conversation = "room:1", locale: Locale = "en") {
+function view(
+  messages: ChatMessage[],
+  conversation = "room:1",
+  locale: Locale = "en",
+  historyStatus: ConversationModel["historyStatus"] = "success",
+) {
   const model: ConversationModel = {
     messages,
     run: null,
     connection: "connected",
-    historyStatus: "success",
+    historyStatus,
     reloadHistory: noop,
     stopError: false,
     send: noop,
@@ -214,6 +219,100 @@ describe("selecting messages", () => {
     fireEvent.click(boxOf(3));
     await act(async () => done());
     expect(said()).not.toContain("Copied");
+  });
+
+  it.each([
+    ["changes", (m: ChatMessage[]) => m.map((x) => (x.id === "m2" ? { ...x, text: "Edited" } : x))],
+    ["is deleted", (m: ChatMessage[]) => m.filter((x) => x.id !== "m2")],
+  ])("forgets what it said of a copy once a copied message %s", async (_, change) => {
+    const messages = range(1, 3);
+    const shown = render(view(messages));
+    fireEvent.click(button());
+    fireEvent.click(boxOf(2));
+    fireEvent.click(boxOf(3));
+    copy();
+    await screen.findByText("Copied 2 messages.");
+    // A message nobody selected changes nothing.
+    shown.rerender(view([...messages, msg(4)]));
+    expect(said()).toContain("Copied 2");
+    shown.rerender(view(change(messages)));
+    expect(said()).not.toContain("Copied");
+    shown.rerender(view(messages));
+    expect(said()).not.toContain("Copied");
+
+    writeText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+    copy();
+    await screen.findByRole("alert");
+    shown.rerender(view(change(messages)));
+    expect(screen.queryByRole("textbox", { name: "Text of the selected messages" })).toBeNull();
+    expect(document.body.innerHTML).not.toContain("Mai: Message 2");
+  });
+
+  it("does not take another message that came to a selected one's place in the log for it", () => {
+    const shown = render(view([msg(1, { at: 1 }), msg(2, { at: 2 })]));
+    fireEvent.click(button());
+    fireEvent.click(boxOf(2));
+    shown.rerender(view([msg(1, { at: 1 }), msg(2, { at: 9, text: "Another" })]));
+    expect(boxOf(2).checked).toBe(false);
+    // Said as a count, not as if nothing had been selected.
+    expect(said()).toContain("0 messages selected");
+  });
+
+  it("keeps a tick on the history copy that took over a message sent here", () => {
+    const local = msg(3, { id: "u1", at: 5, author: { kind: "me", name: "Duy" } });
+    const shown = render(view([msg(1), local]));
+    fireEvent.click(button());
+    fireEvent.click(document.querySelector('li[data-row="u1"] input') as HTMLInputElement);
+    shown.rerender(view([msg(1), { ...local, id: "m2", at: 7, tookOver: "u1@5" }]));
+    expect(boxOf(2).checked).toBe(true);
+    expect(said()).toContain("1 message selected");
+    fireEvent.click(boxOf(2));
+    expect(boxOf(2).checked).toBe(false);
+  });
+
+  it("says when a login or key was left out of the copied text", async () => {
+    render(view([msg(1, { text: "https://zoom.example/j/1?pwd=abc" }), msg(2)]));
+    fireEvent.click(button());
+    fireEvent.click(boxOf(2));
+    copy();
+    await screen.findByText("Copied 1 message.");
+    fireEvent.click(boxOf(1));
+    copy();
+    expect(await screen.findByText(/^Copied 2 messages\. Logins and access keys in links were left out\.$/)).toBeTruthy();
+    writeText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+    copy();
+    expect((await screen.findByRole("alert")).textContent).toContain("Logins and access keys in links were left out.");
+  });
+
+  it("does not take focus from the message field when the log mounts again", () => {
+    const shown = render(view(range(1, 3)));
+    fireEvent.click(button());
+    const field = screen.getByPlaceholderText("Write");
+    field.focus();
+    shown.rerender(view(range(1, 3), "room:1", "en", "pending"));
+    expect(boxes()).toHaveLength(0);
+    shown.rerender(view(range(1, 3)));
+    expect(boxes()).toHaveLength(3);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("uses Escape in the log up before a panel that listens on the window", () => {
+    const closed = vi.fn();
+    const panel = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) closed();
+    };
+    window.addEventListener("keydown", panel);
+    try {
+      render(view(range(1, 3)));
+      fireEvent.click(button());
+      fireEvent.keyDown(boxOf(3), { key: "Escape" });
+      expect(bar()).toBeNull();
+      expect(closed).not.toHaveBeenCalled();
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", panel);
+    }
   });
 
   it("never puts a file token on the clipboard", async () => {

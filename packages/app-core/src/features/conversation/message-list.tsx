@@ -403,7 +403,7 @@ export function MessageList({
           position={position}
           total={total}
           found={find.current === key}
-          picked={select.ids?.has(key)}
+          picked={select.picked(m)}
           onPick={select.pick}
         />
       ),
@@ -424,6 +424,7 @@ export function MessageList({
           onScroll={() => {
             if (scrolled()) noteAway(false);
           }}
+          onKeyDown={select.onKeyDown}
         >
           {older && (
             <OlderControl
