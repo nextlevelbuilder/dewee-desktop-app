@@ -316,6 +316,11 @@ describe("a first message not sent yet", () => {
   it.each([
     ["may have started", new ClientError("closed-early", { code: "UNAVAILABLE", message: "closed" }), "couldn't confirm"],
     ["was refused", new RpcError({ code: "PERMISSION_DENIED", message: "no" }), "didn't start"],
+    [
+      "was not sent",
+      new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "", retryable: true }),
+      "didn't start: Your message was not sent. Try again.",
+    ],
   ])("still says it %s after the person left before the answer and came back", async (_name, error, words) => {
     let fail: (e: unknown) => void = () => {};
     const router = renderAt("/chat/new", <NewConversationScreen />, {

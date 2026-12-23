@@ -152,7 +152,8 @@ export default function NewConversationScreen() {
   const refusedReason = () => {
     if (problem?.kind !== "refused") return "";
     if (problem.clientReason) return tr(problem.clientReason);
-    return tc(problem.refused ? REFUSED_COPY[problem.refused] : "refusedUnsupported");
+    // No reason of its own: the client held it back before anything was sent.
+    return problem.refused ? tc(REFUSED_COPY[problem.refused]) : t("notSent");
   };
 
   return (

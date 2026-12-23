@@ -348,6 +348,10 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
     made, even if the same person is signed in again (the sign-out request itself is still repeated);
   - when the caller cancelled, or the session could not be read;
   - when the answer names an account: it was relayed from the upstream, which may have acted.
+
+  A refused request that could not be sent again while the page is still signed in (the session could
+  not be read, or a sign-out was announced) is shown as not sent, with a way to try again. A repeat
+  that gets no answer may have run, so its outcome stays unknown.
 - **Account changed in another tab.** A page is bound to the account of the first session it read
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
   for another account. It learns the account changed from any of these:

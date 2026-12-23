@@ -1,5 +1,7 @@
+import type { RpcError } from "@dewee/core";
 import { ACCOUNT_HEADER, accountHeaderValue } from "@dewee/web-worker/account-header";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sendFailure } from "../../../../packages/app-core/src/features/conversation/errors";
 import { BffClient } from "./bff-client";
 import { probeBff } from "./bff-runtime";
 import { watchOtherTabs } from "./other-tabs";
@@ -137,6 +139,8 @@ async function page() {
 }
 
 const signal = () => new AbortController().signal;
+/** Refused before it had any effect, by nobody's fault: reads as "Not sent", and may be tried again. */
+const NOT_SENT = { reason: { code: "WORKSPACE_UNCONFIRMED", retryable: true } };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 afterEach(() => {
@@ -277,7 +281,8 @@ describe("a refused request that is not repeated", () => {
     browser.onRead(null);
     await client.session();
     release();
-    expect(await revoking).toMatchObject({ code: "UNAUTHENTICATED" });
+    // They are signed in again, so nothing asks them to sign in.
+    expect(await revoking).toMatchObject(NOT_SENT.reason);
     expect(browser.sent).toHaveLength(1);
   });
 
@@ -293,7 +298,7 @@ describe("a refused request that is not repeated", () => {
     });
     const signingOut = adapter.signOut(AN.id, signal()).catch(() => "failed");
     release();
-    expect(await sending).toMatchObject({ reason: { code: "UNAUTHENTICATED", clientReason: "sign-in", retryable: true } });
+    expect(await sending).toMatchObject(NOT_SENT);
     expect(await signingOut).toBe("failed");
     expect(browser.sent.filter((s) => s.path === STREAM)).toHaveLength(1);
   });
@@ -311,7 +316,9 @@ describe("a refused request that is not repeated", () => {
     await vi.waitFor(() => expect(browser.reads).toHaveLength(1));
     signOutHeard();
     release();
-    expect(await sending).toMatchObject({ reason: { code: "UNAUTHENTICATED", retryable: true } });
+    // This page is still signed in, so nothing asks the person to sign in.
+    expect(await sending).toMatchObject(NOT_SENT);
+    expect(adapter.getSession().status).toBe("signed-in");
     expect(browser.taken).toEqual([]);
 
     // What the person sends after that sign-out is theirs to send, and is repeated as usual.
@@ -329,15 +336,39 @@ describe("a refused request that is not repeated", () => {
     expect(browser.reads).toEqual([]);
   });
 
-  it("says why the session could not be read, never that the person has no permission", async () => {
+  it.each<[string, () => Response | Promise<Response>, number | undefined]>([
+    ["the connection is lost", () => Promise.reject(new TypeError("offline")), undefined],
+    ["the server fails", () => error(503, "unavailable"), undefined],
+    ["reads are limited", () => Response.json({ error: { code: "rate_limited", retry_after_seconds: 30 } }, { status: 429 }), 30_000],
+  ])("says it was not sent when the session cannot be read because %s", async (_name, read, retryAfterMs) => {
     const { browser, send } = await page();
     browser.signIn(AN);
-    browser.onRead(() => Promise.reject(new TypeError("offline")));
-    expect(await send()).toMatchObject({ reason: { name: "NoAnswerError", code: "UNAVAILABLE" } });
-    browser.onRead(() => error(429, "rate_limited"));
-    expect(await send()).toMatchObject({ reason: { code: "RATE_LIMITED" } });
-    expect(browser.sent).toHaveLength(2);
+    browser.onRead(read);
+    const outcome = await send();
+    expect(outcome).toMatchObject(NOT_SENT);
+    // The message shows "Not sent" with Retry, not "Not confirmed yet".
+    const reason = "reason" in outcome ? outcome.reason : undefined;
+    expect(sendFailure(reason, "connected")).toEqual({ delivery: "failed", retryable: true });
+    expect((reason as RpcError).retryAfterMs).toBe(retryAfterMs);
+    expect(browser.sent).toHaveLength(1);
     expect(browser.taken).toEqual([]);
+
+    // Trying again once the session can be read sends it.
+    browser.onRead(null);
+    expect(await send()).toHaveProperty("value");
+    expect(browser.taken).toHaveLength(1);
+  });
+
+  it("does not say it was not sent when the repeat itself gets no answer: that one may have run", async () => {
+    const { browser, send } = await page();
+    browser.signIn(AN);
+    browser.onAnswer(() => {
+      if (browser.taken.length > 0) throw new TypeError("offline");
+    });
+    const outcome = await send();
+    expect(outcome).toMatchObject({ reason: { name: "NoAnswerError", code: "UNAVAILABLE" } });
+    expect(sendFailure("reason" in outcome ? outcome.reason : undefined, "connected").delivery).toBe("unknown");
+    expect(browser.taken).toHaveLength(1);
   });
 
   it("gives up on a session read that never answers", async () => {
@@ -351,7 +382,7 @@ describe("a refused request that is not repeated", () => {
     const sending = send();
     await vi.waitFor(() => expect(browser.reads).toEqual([deadline.signal]));
     deadline.abort(new DOMException("Too slow.", "TimeoutError"));
-    expect(await sending).toMatchObject({ reason: { name: "NoAnswerError" } });
+    expect(await sending).toMatchObject(NOT_SENT);
     expect(browser.sent).toHaveLength(1);
   });
 
@@ -369,6 +400,32 @@ describe("a refused request that is not repeated", () => {
     expect(browser.sent).toHaveLength(1);
   });
 
+  it("does not wait for the session when its caller had cancelled before the refusal arrived", async () => {
+    const browser = browserSession();
+    const client = new BffClient({ fetch: browser.fetch });
+    await client.session();
+    browser.signIn(AN);
+    const release = browser.holdReads();
+    const caller = new AbortController();
+    browser.onAnswer(() => caller.abort());
+    await expect(client.json("POST", REVOKE, {}, caller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(browser.sent).toHaveLength(1);
+    release();
+  });
+
+  it("leaves no listener on its caller's signal once the session was read", async () => {
+    const browser = browserSession();
+    const client = new BffClient({ fetch: browser.fetch });
+    await client.session();
+    const { signal: caller } = new AbortController();
+    const added = vi.spyOn(caller, "addEventListener");
+    const removed = vi.spyOn(caller, "removeEventListener");
+    browser.signIn(AN);
+    await client.json("POST", REVOKE, {}, caller);
+    expect(added).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(removed).toHaveBeenCalledExactlyOnceWith("abort", added.mock.calls[0]?.[1]));
+  });
+
   it("never takes a session back that was read before the sign-out here finished", async () => {
     const { browser, adapter, send } = await page();
     const release = browser.holdReads();
@@ -381,5 +438,78 @@ describe("a refused request that is not repeated", () => {
     await adapter.signOut(AN.id, signal()).catch(() => undefined);
     expect(browser.sent.at(-1)).toMatchObject({ path: LOGOUT, csrf: null, account: null });
     expect(await send()).toMatchObject({ reason: { code: "UNAUTHENTICATED" } });
+  });
+});
+
+describe("a session read begun before the account was forgotten and bound again", () => {
+  /** A client bound to An, whose reads are held; `rebind` forgets the account and binds it again with a new token. */
+  async function bound() {
+    const browser = browserSession();
+    const onSessionEnded = vi.fn();
+    const onAccountChanged = vi.fn();
+    const client = new BffClient({ fetch: browser.fetch, onSessionEnded, onAccountChanged });
+    await client.session();
+    const rebind = async () => {
+      client.forget();
+      browser.signIn(AN, 3);
+      browser.onRead(null);
+      await client.session();
+    };
+    return { browser, client, onSessionEnded, onAccountChanged, rebind };
+  }
+
+  it("does not end the newer session when it found nobody signed in", async () => {
+    const { browser, client, onSessionEnded, rebind } = await bound();
+    browser.signIn(null);
+    const release = browser.holdReads();
+    const checking = client.recheck();
+    await rebind();
+    release();
+    await checking;
+    expect(onSessionEnded).not.toHaveBeenCalled();
+    expect(client.hasSession).toBe(true);
+  });
+
+  it("does not replace the newer session's token", async () => {
+    const { browser, client, rebind } = await bound();
+    const release = browser.holdReads();
+    const reading = client.session();
+    await rebind();
+    release();
+    await reading;
+    await client.json("POST", REVOKE, {});
+    expect(browser.sent.map((s) => s.csrf)).toEqual([token(3)]);
+  });
+
+  it.each<[string, Person | null]>([
+    ["nobody", null],
+    ["another account", BINH],
+  ])("does not end or stop the newer session when a refusal's read found %s", async (_name, who) => {
+    const { browser, client, onSessionEnded, onAccountChanged, rebind } = await bound();
+    browser.signIn(BINH);
+    const release = browser.holdReads();
+    browser.onAnswer(() => browser.signIn(who));
+    await expect(client.json("POST", REVOKE, {})).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    browser.onAnswer(null);
+    await rebind();
+    release();
+    await settle();
+    expect(onSessionEnded).not.toHaveBeenCalled();
+    expect(onAccountChanged).not.toHaveBeenCalled();
+    expect(client.hasSession).toBe(true);
+    await client.json("POST", REVOKE, {});
+    expect(browser.taken).toHaveLength(1);
+  });
+
+  it("does not stop the newer session when a refusal's read fails", async () => {
+    const { browser, client, onAccountChanged, rebind } = await bound();
+    let fail = () => {};
+    browser.signIn(BINH);
+    browser.onRead(() => new Promise((_resolve, reject) => (fail = () => reject(new TypeError("offline")))));
+    await expect(client.json("POST", REVOKE, {})).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+    await rebind();
+    fail();
+    await settle();
+    expect(onAccountChanged).not.toHaveBeenCalled();
   });
 });
