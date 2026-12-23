@@ -23,7 +23,7 @@ The top level of `wrangler.jsonc` is for local `wrangler dev` only. Always deplo
 | `POST /bff/auth/logout` | Revokes the sign-in upstream, deletes the session and clears the cookies. |
 | `GET /bff/api/me`, `GET /bff/api/workspaces[?fresh=1]` | Relay. A workspace list with no open workspace is reused for 45 seconds per session; `fresh=1` (explicit retry) reads the upstream again. |
 | `GET /bff/api/workspaces/{id}/agents`, `GET …/capabilities`, `GET …/sessions?agent_key=&limit=&offset=` | Relay. `capabilities` takes no query; the app builds its capability map from it. A success page (non-empty, not JSON) from an older server becomes 404 `client_api_unavailable`; an empty success answer becomes 502 `upstream_invalid`. |
-| `GET /bff/api/workspaces/{id}/sessions/{session_key}/status` | Relay: whether a run is in flight in that conversation. No query. The key is decoded, checked under the session-key rule every host applies (see `packages/core/src/session-key.ts`; the chat bodies take `session_key` under it too), and encoded again as one upstream path segment. The app reads it only while the capability read reports `chat.run_status` on. |
+| `GET /bff/api/workspaces/{id}/sessions/{session_key}/status` | Relay: whether a run is in flight in that conversation and, when the server tells, how the last one ended (`last_run`), passed through unchanged. No query. The key is decoded, checked under the session-key rule every host applies (see `packages/core/src/session-key.ts`; the chat bodies take `session_key` under it too), and encoded again as one upstream path segment. The app reads it only while the capability read reports `chat.run_status` on. |
 | `POST /bff/api/workspaces/{id}/chat/history`, `…/chat/stream` (SSE), `…/chat/abort` | Relay. |
 | `GET /bff/api/workspaces/{id}/usage?from=&to=&group_by=&agent_id=`, `GET …/usage/quota`, `GET …/usage/caps` | Relay of the usage group, reads only. `usage` takes only those four keys, each at most once and non-empty: `from`/`to` a UTC date or RFC 3339 time (`^[0-9][0-9T:.+\-Z]{0,39}$`), `group_by` one of `agent`, `provider`, `model`, `channel`, `agent_id` `^[A-Za-z0-9-]{1,64}$`; the query is rebuilt before it is forwarded. `quota` and `caps` take no query. Caps are an owner-or-admin read; the upstream's 403 and its 404 `client_unavailable` (the group off) reach the app as sent. Sign-in asks for the `usage` scope, which the upstream grants only while the group is on. |
 | `GET /bff/api/workspaces/{id}/knowledge/documents?filter=&limit=&cursor=`, `GET …/knowledge/documents/{document_id}`, `GET …/knowledge/entities?query=&limit=` | Relay of the knowledge group, reads only: any other method on these paths answers 405, and every other knowledge path but the search (below) answers 404. Each key at most once and in the upstream's shape: `filter` empty, `shared`, `team` or `personal`; `limit` a whole number, 1 to 100 for documents and 1 to 500 for entities; `cursor` the upstream's opaque cursor (`^[A-Za-z0-9_-]{1,128}$`, never decoded); `query` at most 200 characters once trimmed. The query is rebuilt before it is forwarded. The document id is decoded once, must be a UUID, and is encoded again as one upstream path segment; the detail takes no query. The upstream's 403 (the document read rule, or the scope), its 404 `not_found` (a missing or hidden document) and `client_unavailable` (the group off) reach the app as sent. Sign-in asks for the `knowledge` scope, which the upstream grants only while the group is on. |
@@ -342,13 +342,18 @@ pnpm test                # plain fetch-handler and session-store tests (no Worke
   state-changing route, so nothing ran. The page reads the session once (one read for all requests
   refused meanwhile, given up after 10 seconds) and, while it is still the page's own account's,
   sends the refused request once more with the same body and `Idempotency-Key`, and never a third
-  time. A file goes out twice at most, whatever refused it. Nothing is sent again:
+  time. A file goes out twice at most, whatever refused it. The refused request is not sent again (the
+  app may still repeat a plain read, as it does after any brief failure):
   - when another account or nobody is signed in: the page then ends its session or shows the account
     change, as described in this list;
   - when the account signed out here, or another tab announced a sign-out, after the request was
     made, even if the same person is signed in again (the sign-out request itself is still repeated);
   - when the caller cancelled, or the session could not be read;
   - when the answer names an account: it was relayed from the upstream, which may have acted.
+
+  A refused request that could not be sent again while the page is still signed in (the session could
+  not be read, or a sign-out was announced) is shown as not sent, with a way to try again. A repeat
+  that gets no answer may have run, so its outcome stays unknown.
 - **Account changed in another tab.** A page is bound to the account of the first session it read
   and sends it as `x-dewee-account` on every request. It never takes the CSRF token of a session
   for another account. It learns the account changed from any of these:

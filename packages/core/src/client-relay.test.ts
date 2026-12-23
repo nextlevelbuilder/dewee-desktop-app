@@ -371,6 +371,7 @@ describe("history paging", () => {
         id: "p0",
         role: "assistant",
         content: "Screenshot's in",
+        midTurn: true,
         createdAt: undefined,
         attachments: [{ ...image, path: "/v1/files/ws/shot.png" }],
       },
@@ -413,6 +414,21 @@ describe("files a person's history turn carried", () => {
           { kind: "image", name: "shot.png", mimeType: "image/png" },
         ],
       },
+    ]);
+  });
+
+  it("marks an agent's words before a tool as mid-turn, never its last ones", () => {
+    const messages = [
+      { role: "user", content: "Look it up" },
+      { role: "assistant", content: "Let me look" },
+      { role: "tool", content: "found" },
+      { role: "assistant", content: "Here it is" },
+    ];
+    const marks = mapHistory({ messages }).messages.map((m) => [m.content, m.midTurn]);
+    expect(marks).toEqual([
+      ["Look it up", undefined],
+      ["Let me look", true],
+      ["Here it is", undefined],
     ]);
   });
 
@@ -509,7 +525,7 @@ describe("files a person's history turn carried", () => {
         createdAt: undefined,
         attachments: [{ kind: "image", name: "shot.png", mimeType: "image/png", path: "/v1/files/ws/shot.png" }],
       },
-      { id: "p1", role: "assistant", content: "Only words", createdAt: undefined },
+      { id: "p1", role: "assistant", content: "Only words", midTurn: true, createdAt: undefined },
       { id: "p3", role: "user", content: "Read these", createdAt: undefined },
     ]);
   });

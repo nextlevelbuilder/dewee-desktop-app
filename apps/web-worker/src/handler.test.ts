@@ -1506,6 +1506,16 @@ describe("relay allowlist", () => {
     expect((await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).status).toBe(200);
     expect(h.upstream.callsTo(upstream)).toHaveLength(2);
     for (const call of h.upstream.callsTo(upstream)) expect(call.method).toBe("GET");
+    // How the last run ended passes through as told.
+    const last_run = {
+      run_id: "r1",
+      outcome: "failed",
+      recovery_code: "runtime_unavailable",
+      recovery_action: "retry",
+      ended_at: "2026-12-01T00:00:00Z",
+    };
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ running: false, run_id: null, last_run }));
+    expect(await (await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).json()).toEqual({ running: false, run_id: null, last_run });
   });
 
   it("reads usage with only the allowed query keys, built again, as a GET", async () => {

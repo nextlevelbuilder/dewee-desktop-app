@@ -955,8 +955,14 @@ impl Person {
 }
 
 fn type_hi(env: &mut Env, grant: &str) -> Option<String> {
+    type_hi_as(env, BILLING, grant)
+}
+
+fn type_hi_as(env: &mut Env, agent: (&str, &str), grant: &str) -> Option<String> {
     let bytes = env.command_bytes(grant, "keyboard.type", json!({"text": "hi"}));
-    failure(&env.run_bytes(&bytes))
+    let mut command: Value = serde_json::from_slice(&bytes).unwrap();
+    command["agent_id"] = json!(agent.0);
+    failure(&env.run_bytes(command.to_string().as_bytes()))
 }
 
 /// An agent working under `grant` that the person has just taken over from.
@@ -977,6 +983,7 @@ fn after_a_resume_input_runs_until_the_person_acts_again() {
     person.acts(&env);
     env.broker.resume().unwrap();
     person.acts(&env);
+    person.time_passes(&env, 1000);
     assert_eq!(type_hi(&mut env, &grant), None);
     person.time_passes(&env, 1000);
     assert_eq!(type_hi(&mut env, &grant), None);
@@ -992,6 +999,7 @@ fn after_a_stop_and_a_resume_a_new_grant_runs_until_the_person_acts_again() {
     person.acts(&env);
     env.broker.resume().unwrap();
     let grant = env.consented_grant("req-2");
+    person.time_passes(&env, 1000);
     taken_over(&mut env, &person, &grant);
 }
 
@@ -1005,7 +1013,46 @@ fn a_new_consent_to_input_lets_it_run_until_the_person_acts_again() {
     person.acts(&env);
     let second = env.consented_grant("req-2");
     person.acts(&env);
+    person.time_passes(&env, 1000);
     taken_over(&mut env, &person, &second);
+}
+
+#[test]
+fn after_a_hand_over_input_waits_for_the_person_to_be_still_and_pauses_nothing() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    taken_over(&mut env, &person, &grant);
+    env.broker.resume().unwrap();
+    let typed = env.broker.session().provider().typed.len();
+    for _ in 0..3 {
+        person.time_passes(&env, 500);
+        person.acts(&env);
+        assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("busy"));
+        assert!(!env.broker.is_paused());
+    }
+    assert_eq!(env.broker.session().provider().typed.len(), typed);
+    person.time_passes(&env, 1000);
+    taken_over(&mut env, &person, &grant);
+}
+
+#[test]
+fn allowing_an_agent_while_another_works_makes_both_wait_for_the_person() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let working = env.desktop_grant(BILLING, "control", 600);
+    assert_eq!(type_hi(&mut env, &working), None);
+    person.time_passes(&env, 1000);
+    // The click on Allow for the other agent, after the first one's input.
+    person.acts(&env);
+    let allowed = env.desktop_grant(NOTES, "control", 600);
+    for (agent, grant) in [(BILLING, &working), (NOTES, &allowed)] {
+        assert_eq!(type_hi_as(&mut env, agent, grant).as_deref(), Some("busy"));
+        assert!(!env.broker.is_paused());
+    }
+    assert_eq!(env.broker.session().provider().typed.len(), 1);
+    person.time_passes(&env, 1000);
+    assert_eq!(type_hi(&mut env, &working), None);
+    assert_eq!(type_hi_as(&mut env, NOTES, &allowed), None);
+    taken_over(&mut env, &person, &working);
 }
 
 #[test]
@@ -1123,6 +1170,7 @@ fn resuming_does_not_weaken_the_promised_takeover() {
     assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
     person.watched_again();
     env.broker.resume().unwrap();
+    person.time_passes(&env, 1000);
     assert_eq!(type_hi(&mut env, &grant), None);
 }
 

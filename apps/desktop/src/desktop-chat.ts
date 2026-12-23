@@ -366,7 +366,7 @@ export function createDesktopChat(
         }
         turns.delete(turn);
         if (wasEnded || turn.cut) return;
-        agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
+        agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted.", interrupted: true } });
       };
       void relay.stream({ workspaceId, ...said, agentKey: agentId, ...(sessionKey ? { sessionKey } : {}), ...media }, onFrame).then(
         () => finish(),

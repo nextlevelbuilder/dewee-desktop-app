@@ -684,6 +684,7 @@ describe("transport", () => {
   it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
     const key = "agent:super-agent:app:direct:u_1-1";
     const path = `/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;
+    const ended = { running: false, run_id: null, last_run: { run_id: "r1", outcome: "cancelled", ended_at: "2026-12-01T00:00:00Z" } };
     const { parts, bff } = await boot({
       "GET /bff/api/workspaces/ws_1/capabilities": () =>
         Response.json({ features: { chat: { state: "on", children: { run_status: { state: "on" } } } } }),
@@ -692,9 +693,12 @@ describe("transport", () => {
         Response.json({ error: { code: "not_found", message: "No." } }, { status: 404 }),
       "GET /bff/api/workspaces/ws_1/sessions/old/status": () =>
         Response.json({ error: { code: "unsupported", message: "No." } }, { status: 404 }),
+      "GET /bff/api/workspaces/ws_1/sessions/ended/status": () => Response.json(ended),
     });
     await vi.waitFor(() => expect(parts.parts.capabilities.get("run-status")).toBe("live"));
     const t = parts.parts.transport;
+    // How the last run ended reaches the screen as the server told it.
+    expect(await t.request("chat.session.status", { sessionKey: "ended" })).toEqual(ended);
     const reads = new AbortController();
     expect(await t.request("chat.session.status", { agentId: "super-agent", sessionKey: key }, { signal: reads.signal })).toEqual({
       running: true,
@@ -786,6 +790,8 @@ describe("transport", () => {
     t.subscribe("agent", (e) => events.push(e as { type: string }));
     await t.request("chat.send", { agentId: "super-agent", sessionKey: "k", message: "go" });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe("run.failed"));
+    // Told apart from a failure the server reported: the run may still go on there.
+    expect(events.at(-1)).toMatchObject({ payload: { interrupted: true } });
   });
 
   it("refuses every method outside the relay allowlist without a request", async () => {

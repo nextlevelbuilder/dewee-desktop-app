@@ -414,7 +414,7 @@ describe("useChatSession outbox", () => {
 
   it("re-checks the run on reconnect and clears one that ended while offline", async () => {
     let running = true;
-    const status = vi.fn(() => (running ? { status: "running", runId: "r1" } : { status: "idle" }));
+    const status = vi.fn(() => (running ? { status: "running", runId: "r1" } : { running: false }));
     const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status });
     await waitFor(() => expect(result.current.run?.runId).toBe("r1"));
     act(() => setState("offline"));

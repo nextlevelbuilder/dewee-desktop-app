@@ -1253,12 +1253,51 @@ fn what_the_person_does_while_handing_over_takes_nothing_over() {
     let env = Env::new();
     let mut s = session();
     env.run_at(&mut s, &key(&["ctrl", "s"]), NOW).unwrap();
-    s.provider_mut_for_tests().human_idle_ms = Some(50);
+    // They touched the mouse 100 ms after that input, and were still from then on.
+    s.provider_mut_for_tests().human_idle_ms = Some(1_100);
     s.hand_over();
-    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 200).unwrap();
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 1_200)
+        .unwrap();
     // That input is the agent's again, so the next touch counts.
-    let r = env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 400);
+    s.provider_mut_for_tests().human_idle_ms = Some(50);
+    let r = env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 1_400);
     assert_eq!(r, Err(RunError::Refused(FailureCode::TakenOver)));
+}
+
+#[test]
+fn the_first_input_waits_until_the_person_is_still_and_pauses_nothing() {
+    let env = Env::new();
+    let mut s = session();
+    let first = |s: &mut ControlSession<FakeProvider>, at: u64| {
+        // However often they touch it, the input is refused and nothing pauses.
+        for (i, idle) in [0, 50, 400, 0, 999].into_iter().enumerate() {
+            let ran = s.provider().performed.len();
+            s.provider_mut_for_tests().human_idle_ms = Some(idle);
+            let r = env.run_at(s, &key(&["ctrl", "s"]), at + i as u64);
+            assert_eq!(r, Err(RunError::Refused(FailureCode::Busy)), "idle {idle}");
+            assert_eq!(env.store.device_lane().state(), LaneState::Running);
+            assert_eq!(s.provider().performed.len(), ran);
+        }
+        s.provider_mut_for_tests().human_idle_ms = Some(1_000);
+        env.run_at(s, &key(&["ctrl", "s"]), at + 10).unwrap();
+    };
+    // The very first input, and the first one after a hand-over.
+    first(&mut s, NOW);
+    s.hand_over();
+    first(&mut s, NOW + 5_000);
+}
+
+#[test]
+fn looking_does_not_wait_until_the_person_is_still() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().human_idle_ms = Some(0);
+    env.run_at(
+        &mut s,
+        &command("g-observe", observe(), "displays.list", json!({})),
+        NOW,
+    )
+    .unwrap();
 }
 
 #[test]

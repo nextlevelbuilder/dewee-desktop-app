@@ -99,6 +99,14 @@ export const accountChangedError = () =>
 /** A refused request that is not sent again, because the account it was made for signed out meanwhile. */
 const signedOutError = () => new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue.", retryable: true });
 
+/**
+ * A request refused before it had any effect and not sent again, through no fault of the person's.
+ * It carries the client's code for a request that never left (`WORKSPACE_UNCONFIRMED` in app-core),
+ * so every screen reads it as not sent and safe to try again, never as an unknown outcome.
+ */
+const notSentError = (retryAfterMs?: number) =>
+  new RpcError({ code: "WORKSPACE_UNCONFIRMED", message: "Not sent. Try again.", retryable: true, retryAfterMs });
+
 /** The BFF's code for a state-changing request whose CSRF token is not the session's. */
 const CSRF_FAILED = "csrf_failed";
 
@@ -332,6 +340,8 @@ export class BffClient {
   private account: string | null = null;
   /** Set once the session is known to belong to another account; every call is then refused here. */
   private changed = false;
+  /** Bumped by every `forget`: tells a session read begun before one apart, though the same account is bound again. */
+  private forgets = 0;
   /** Bumped by every sign-out this page learns of; a request made before one is never sent again after it. */
   private signOuts = 0;
   /** The session read under way for refused CSRF tokens, which every request refused meanwhile waits for. */
@@ -375,11 +385,11 @@ export class BffClient {
    * (`onAccountChanged`) and its CSRF token is never kept, so this page cannot act for it.
    */
   async session(signal?: AbortSignal): Promise<BffSessionInfo> {
-    const bound = this.account;
+    const { forgets } = this;
     const info = await this.readSession(signal);
     const user = info.session?.user ?? null;
     // Signed out while the read was under way: it may describe the session that was just ended.
-    if (this.changed || (bound !== null && this.account !== bound)) return info;
+    if (this.changed || this.forgets !== forgets) return info;
     if (user && this.account !== null && user.id !== this.account) {
       this.latch(user);
       return info;
@@ -404,6 +414,7 @@ export class BffClient {
     this.csrf = null;
     this.account = null;
     this.changed = false;
+    this.forgets += 1;
     this.noteSignOut();
   }
 
@@ -425,13 +436,16 @@ export class BffClient {
    * is gone altogether ends this one like any other ended session. A session that belongs to
    * this page's account again (the other account signed out and this one back in, between
    * the refusal and the read) is this page's to go on with: its token is taken, as any
-   * session read for this account does, and calls resume.
+   * session read for this account does, and calls resume. Once the account is forgotten, the
+   * read says nothing about the one bound since.
    */
   private accountMismatch(): void {
     if (this.changed) return;
     this.changed = true;
+    const { forgets } = this;
     this.readSession()
       .then((info) => {
+        if (this.forgets !== forgets) return;
         if (!info.session) {
           this.csrf = null;
           this.onSessionEnded();
@@ -444,19 +458,23 @@ export class BffClient {
         }
         this.onAccountChanged(info.session.user);
       })
-      .catch(() => this.onAccountChanged(null));
+      .catch(() => {
+        if (this.forgets === forgets) this.onAccountChanged(null);
+      });
   }
 
   /**
    * Reads the session again to learn whether it still belongs to this page's account, which
    * another tab may have signed out (and another account in) while this page sat idle.
    * Another account is reported as a change (`session`); no session at all ends this one, as
-   * a 401 would. Does nothing before the page is bound or once the change is known.
+   * a 401 would. Does nothing before the page is bound, once the change is known, or when the
+   * account was forgotten during the read.
    */
   async recheck(signal?: AbortSignal): Promise<void> {
     if (this.changed || this.account === null) return;
+    const { forgets } = this;
     const info = await this.session(signal);
-    if (info.session || this.changed || this.account === null) return;
+    if (info.session || this.changed || this.forgets !== forgets) return;
     this.csrf = null;
     this.onSessionEnded();
   }
@@ -465,7 +483,8 @@ export class BffClient {
    * Sends a state-changing request, and sends it once more when the BFF refused its CSRF token and
    * the session, read again, is still this page's account's. It is not sent again once the account
    * signed out after it was made (even if the same person is signed in again), its caller cancelled,
-   * or the session belongs to someone else or cannot be read. `signsOut`: the request is the
+   * or the session belongs to someone else or cannot be read. While the page is still signed in it
+   * then fails as not sent (`notSentError`): the refusal says nothing ran. `signsOut`: the request is the
    * sign-out itself, which another sign-out does not make unwanted.
    */
   private async sendRepeatable(
@@ -478,7 +497,8 @@ export class BffClient {
     if (account === null || this.changed || !(await isTokenRefusal(res))) return { res, repeated: false };
     const check = () => {
       if (this.changed) throw accountChangedError();
-      if (this.csrf === null || this.account !== account || (!signsOut && this.signOuts !== signOuts)) throw signedOutError();
+      if (this.csrf === null || this.account !== account) throw signedOutError();
+      if (!signsOut && this.signOuts !== signOuts) throw notSentError();
     };
     check();
     // Another read may have brought the new token while the refusal was on its way.
@@ -496,7 +516,7 @@ export class BffClient {
   /**
    * Reads the session because its CSRF token was refused: one read for every request refused
    * meanwhile. It never joins a read made for another reason, which may have been sent before
-   * the token changed.
+   * the token changed. A read that fails is not an unknown outcome: what was refused did not run.
    */
   private async readToken(signal?: AbortSignal): Promise<void> {
     this.readingToken ??= this.recheck(AbortSignal.timeout(TOKEN_READ_MS)).finally(() => {
@@ -505,8 +525,8 @@ export class BffClient {
     try {
       await orAborted(this.readingToken, signal);
     } catch (error) {
-      if (isAbortError(error) || error instanceof RpcError) throw error;
-      throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
+      if (isAbortError(error)) throw error;
+      throw notSentError(error instanceof RpcError ? error.retryAfterMs : undefined);
     }
   }
 

@@ -708,7 +708,7 @@ export class BffTransport implements Transport {
       } finally {
         this.streams.delete(controller);
         if (!ended && !controller.signal.aborted) {
-          this.agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
+          this.agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted.", interrupted: true } });
         }
       }
     };

@@ -199,6 +199,7 @@ export function parseHistory(v: unknown, ctx: HistoryContext = {}): ChatMessage[
       at: parseTime(raw.timestamp ?? raw.createdAt),
       widget,
       ...(attachments.length ? { attachments } : {}),
+      ...(raw.midTurn === true ? { midTurn: true } : {}),
       forName: str(raw.forName),
       seenBy: str(raw.seenBy),
       edited: raw.edited === true || undefined,
