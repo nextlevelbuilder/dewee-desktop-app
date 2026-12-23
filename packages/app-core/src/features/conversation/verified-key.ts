@@ -94,6 +94,15 @@ export function useSignOutCount(key: string | null): number {
   return useSyncExternalStore(onSignOut, now, now);
 }
 
+/**
+ * Tells whether the account of `key` has signed out on purpose since this component last rendered.
+ * A write under `key` asks it first: a handler of before the sign-out must not keep anything again.
+ */
+export function useSignedOutCheck(key: string | null): () => boolean {
+  const signOuts = useSignOutCount(key);
+  return useCallback(() => signOutCount(key) !== signOuts, [key, signOuts]);
+}
+
 function onSignOut(listener: () => void): () => void {
   signOutListeners.add(listener);
   return () => {
@@ -338,14 +347,17 @@ export function setSignOutAdapter(adapter: SignInAdapter | null): void {
 
 /**
  * A message is a hint, never proof: any page of this origin could post one. It names the
- * account only by digest, so this window finds the account among the keys it holds, then
- * discards only once its own adapter confirms that account is gone from this device (now,
- * or at a later session change within `HEARD_SIGN_OUT_MS`, since the other window's
- * sign-out may reach this adapter later; see `SignInAdapter.subscribe`).
+ * account only by digest, so this window finds the account among the keys it holds and the
+ * account signed in here (which may keep something before its session ends), then discards
+ * only once its own adapter confirms that account is gone from this device (now, or at a
+ * later session change within `HEARD_SIGN_OUT_MS`, since the other window's sign-out may
+ * reach this adapter later; see `SignInAdapter.subscribe`).
  */
 async function heardSignOut(data: unknown): Promise<void> {
   if (!isSignOutMessage(data)) return;
   const tags = new Set<string>();
+  const session = signOutAdapter?.getSession();
+  if (session?.status === "signed-in") tags.add(accountTag(session.account));
   for (const store of stores) {
     for (const key of store.keys()) {
       const tag = accountOf(key);

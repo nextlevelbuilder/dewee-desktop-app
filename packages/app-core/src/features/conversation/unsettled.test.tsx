@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  type Availability,
   type ConnectionState,
   createCapabilities,
   createFixtureTransport,
@@ -7,6 +8,7 @@ import {
   Emitter,
   type FixtureHandler,
   memoryStorage,
+  RpcError,
   type Transport,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
@@ -45,7 +47,7 @@ const ROOM_2: ChatTarget = { agentId: "a1", sessionKey: "s2", agentName: "Agent"
 
 function setup(
   handlers: Record<string, FixtureHandler>,
-  opts: { initial?: ConnectionState; verified?: boolean; adapterSignedIn?: boolean; strict?: boolean } = {},
+  opts: { initial?: ConnectionState; verified?: boolean; adapterSignedIn?: boolean; strict?: boolean; runStatus?: Availability } = {},
 ) {
   const base = createFixtureTransport({ "chat.history": () => ({ messages: [] }), ...handlers });
   const states = new Emitter<ConnectionState>();
@@ -67,7 +69,7 @@ function setup(
           platform: "web",
           demo: false,
           transport,
-          capabilities: createCapabilities({ chat: "live" }),
+          capabilities: createCapabilities({ chat: "live", ...(opts.runStatus && { "run-status": opts.runStatus }) }),
           preferences: createPreferences(memoryStorage(), "en"),
           openExternal: () => {},
         }}
@@ -77,9 +79,9 @@ function setup(
     );
     return <Mode>{opts.verified === false ? inner : <SignInAdapterProvider adapter={fake.adapter}>{inner}</SignInAdapterProvider>}</Mode>;
   };
-  let opening: (() => void) | undefined;
+  let opening: ((chat: ReturnType<typeof useChatSession>) => void) | undefined;
   /** Runs `run` once, when the next conversation opens: it has read what is kept, and that is not committed yet. */
-  const whileOpening = (run: () => void) => {
+  const whileOpening = (run: NonNullable<typeof opening>) => {
     opening = run;
   };
   const hook = renderHook(
@@ -90,7 +92,7 @@ function setup(
       useEffect(() => {
         const run = opening;
         opening = undefined;
-        run?.();
+        run?.(chat);
       }, [t.sessionKey]);
       return chat;
     },
@@ -104,12 +106,14 @@ function setup(
     });
   /** The adapter alone changes, the shell session stays (the adapter finished loading). */
   const verify = (account: SignedInAccount) => act(() => fake.setSession({ status: "signed-in", account }));
+  /** The adapter alone reports nobody signed in, the shell session stays. */
+  const unverify = () => act(() => fake.setSession({ status: "signed-out" }));
   /** Remounts the conversation the way a session-scoped route does on an identity change. */
   const remount = (target: ChatTarget) => {
     epoch += 1;
     hook.rerender(target);
   };
-  return { ...hook, wrapper, setConnection, switchTo, verify, remount, whileOpening };
+  return { ...hook, wrapper, setConnection, switchTo, verify, unverify, remount, whileOpening };
 }
 
 const lastText = (messages: { text: string; delivery?: string }[]) => messages.at(-1);
@@ -663,7 +667,7 @@ describe.each([
     },
   });
   /** An open conversation, offline unless told otherwise, whose agent can stream events. */
-  async function open(handlers: Record<string, FixtureHandler> = {}, initial: ConnectionState = "offline") {
+  async function open(handlers: Record<string, FixtureHandler> = {}, initial: ConnectionState = "offline", runStatus?: Availability) {
     let emit: (name: string, payload: unknown) => void = () => {};
     const history = vi.fn((): unknown => ({ messages: [{ role: "assistant", content: "Chào bạn", agentId: "a1" }] }));
     const view = setup(
@@ -674,7 +678,7 @@ describe.each([
         },
         ...handlers,
       },
-      { initial, strict },
+      { initial, strict, runStatus },
     );
     await waitFor(() => expect(texts(view.result.current.messages)).toEqual(["Chào bạn"]));
     /** A turn that shows one card and ends. */
@@ -796,6 +800,116 @@ describe.each([
     rerender(ROOM_2);
     rerender(ROOM_1);
     await waitFor(() => expect(texts(result.current.messages).sort()).toEqual(["Chào bạn", "card", "của Lan"].sort()));
+  });
+
+  it("is seen while the conversation waits to be verified again, and what is written after it is kept", async () => {
+    const { result, verify, unverify } = await open();
+    act(() => result.current.send("trước đó"));
+    unverify();
+    expect(texts(result.current.messages)).toEqual(["Chào bạn", "trước đó"]);
+    await act(() => announceSignOut(ACC_A));
+    expect(texts(result.current.messages)).toEqual(["Chào bạn"]);
+    expect(unsettledCount()).toBe(0);
+    act(() => result.current.send("sau đó"));
+
+    verify(ACC_A);
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn", "sau đó"]));
+    expect(keptUnsettled(keyOf(ACC_A)).map((m) => m.text)).toEqual(["sau đó"]);
+  });
+
+  it("is seen when the same account is verified again in the same batch", async () => {
+    const { result, verify, unverify } = await open();
+    act(() => result.current.send("trước đó"));
+    unverify();
+    act(() => {
+      void announceSignOut(ACC_A);
+      verify(ACC_A);
+    });
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+    expect(keptUnsettled(keyOf(ACC_A))).toEqual([]);
+  });
+
+  it("of another account loses nothing while the conversation waits to be verified again", async () => {
+    const { result, verify, unverify } = await open();
+    act(() => result.current.send("trước đó"));
+    unverify();
+    await act(() => announceSignOut(ACC_OTHER_USER));
+    verify(ACC_A);
+    expect(texts(result.current.messages)).toEqual(["Chào bạn", "trước đó"]);
+    expect(keptUnsettled(keyOf(ACC_A)).map((m) => m.text)).toEqual(["trước đó"]);
+  });
+
+  it("asks again whether a run is in flight, since the one on screen went too", async () => {
+    const status = vi.fn(() => ({ running: true, run_id: "r1" }));
+    const { result } = await open({ "chat.session.status": status }, "connected", "live");
+    await waitFor(() => expect(result.current.run).toMatchObject({ runId: "r1", resumed: true }));
+    const asked = status.mock.calls.length;
+    await act(() => announceSignOut(ACC_A));
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(asked + 1));
+    await waitFor(() => expect(result.current.run).toMatchObject({ runId: "r1", resumed: true }));
+  });
+
+  it("stops a message sent or retried in the same batch, but not one sent after signing in again", async () => {
+    const send = vi.fn((): unknown => ({ runId: "r1" }));
+    send.mockImplementationOnce(() => {
+      throw new RpcError({ code: "RATE_LIMITED", message: "", retryable: true });
+    });
+    const { result, switchTo } = await open({ "chat.send": send }, "connected");
+    act(() => result.current.send("bị từ chối"));
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("failed"));
+    const refused = result.current.messages.at(-1)?.id ?? "";
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      void announceSignOut(ACC_A);
+      result.current.send("cùng lúc");
+      void result.current.retry(refused);
+      useSession.getState().setSession(null, null);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    switchTo(ACC_A);
+    act(() => result.current.send("phiên mới"));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.lastCall?.at(0)).toMatchObject({ message: "phiên mới" });
+    await waitFor(() => expect(lastText(result.current.messages)).toMatchObject({ text: "phiên mới", delivery: "sent" }));
+  });
+
+  it("stops a resend whose check it overtook while the conversation waits to be verified again", async () => {
+    const send = vi.fn(() => {
+      throw new Error("socket closed");
+    });
+    const { result, unverify, history } = await open({ "chat.send": send }, "connected");
+    act(() => result.current.send("chưa rõ"));
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("unknown"));
+    unverify();
+    let answer: (page: unknown) => void = () => {};
+    history.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const reads = history.mock.calls.length;
+    const id = result.current.messages.at(-1)?.id ?? "";
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = result.current.retry(id);
+    });
+    await waitFor(() => expect(history).toHaveBeenCalledTimes(reads + 1));
+    await act(() => announceSignOut(ACC_A));
+    await act(async () => {
+      answer({ messages: [] });
+      await done;
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(unsettledCount()).toBe(0);
+  });
+
+  it("does not stop a message sent while the conversation is starting clean", async () => {
+    const send = vi.fn(() => ({ runId: "r1" }));
+    const { result, rerender, whileOpening } = await open({ "chat.send": send }, "connected");
+    whileOpening((chat) => chat.send("ngay khi mở"));
+    act(() => {
+      void announceSignOut(ACC_A);
+      rerender(ROOM_2);
+    });
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(lastText(result.current.messages)).toMatchObject({ text: "ngay khi mở", delivery: "sent" }));
   });
 
   it("a send that settles while its conversation is opening keeps its outcome", async () => {
