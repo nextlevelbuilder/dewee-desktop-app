@@ -1,4 +1,4 @@
-import { copyKey } from "./chat-reducer";
+import { copyKey, ownCopies, type RunState } from "./chat-reducer";
 import type { ChatMessage } from "./types";
 import { keepUntilSignOut } from "./verified-key";
 
@@ -9,8 +9,8 @@ import { keepUntilSignOut } from "./verified-key";
 export interface FollowedRun {
   runId: string;
   /**
-   * The newest agent row history held while the run was in flight (`copyKey`), null when it held
-   * none; absent while history was not read. A later agent row may be this run's reply.
+   * The history row right before the run's turn (`copyKey`), null when the turn is the first;
+   * absent while history was not read since the turn before it ended.
    */
   after?: string | null;
 }
@@ -66,20 +66,43 @@ keepUntilSignOut({
   discard: (keys) => write(read().filter(([key]) => !keys.includes(key))),
 });
 
-/** The newest agent row of `history`, as `FollowedRun.after` keeps it. */
-export function newestReply(history: ChatMessage[]): string | null {
-  const row = history.findLast((m) => m.author.kind === "agent");
+/** A reply that ends a turn: words an agent wrote before using a tool are not one. */
+const isReply = (m: ChatMessage) => m.author.kind === "agent" && !m.midTurn;
+
+/**
+ * The row right before the turn of a run still in flight, as `FollowedRun.after` keeps it, or null
+ * when the turn is the first. The turn begins at the run's own question, once `history` holds it:
+ * the one typed here, or for a run this page did not start the newest one. A question that was
+ * answered already is an earlier turn's, and then the turn has no row yet.
+ */
+export function rowBeforeRun(history: ChatMessage[], run: Pick<RunState, "question" | "resumed">): string | null {
+  const { question, resumed } = run;
+  const copy = question && ownCopies(history, question.words)[question.before];
+  const at = copy ? history.indexOf(copy) : !question && resumed ? history.findLastIndex((m) => m.author.kind !== "agent") : -1;
+  const row = history[at >= 0 && !history.slice(at + 1).some(isReply) ? at - 1 : history.length - 1];
   return row ? copyKey(row) : null;
 }
 
+/** The rows of `rows` after the one `after` names, or undefined when it is not known or not there. */
+function rowsSince(rows: ChatMessage[], after: FollowedRun["after"]): ChatMessage[] | undefined {
+  if (after === null) return rows;
+  const at = after === undefined ? -1 : rows.findIndex((m) => copyKey(m) === after);
+  return at < 0 ? undefined : rows.slice(at + 1);
+}
+
 /**
- * True when `history` ends with an agent's reply that may be the run's. Words an agent wrote
- * before using a tool are not its reply. When no history was read during the run, an earlier
- * reply cannot be told from this one, so any counts: nothing is claimed against it.
+ * True when `history` ends with an agent's reply that may be the run's. When it is not known where
+ * the run's turn begins, an earlier reply cannot be told from this one, so any counts: nothing is
+ * claimed against it.
  */
 export function replyStored(history: ChatMessage[], { after }: FollowedRun): boolean {
-  const last = history.at(-1);
-  return last?.author.kind === "agent" && !last.midTurn && copyKey(last) !== after;
+  const last = (rowsSince(history, after) ?? history).at(-1);
+  return !!last && isReply(last);
+}
+
+/** True when `history` holds a question newer than the run's: how the run ended is no longer the last word. */
+export function askedSince(history: ChatMessage[], { after }: FollowedRun): boolean {
+  return (rowsSince(history, after) ?? []).filter((m) => m.author.kind !== "agent").length > 1;
 }
 
 /**
@@ -87,9 +110,8 @@ export function replyStored(history: ChatMessage[], { after }: FollowedRun): boo
  * the server may not store the message of a run that failed, and the one above it was answered.
  */
 export function questionOf(rows: ChatMessage[], { after }: FollowedRun): string | null {
-  const known = after ? rows.findIndex((m) => copyKey(m) === after) : -1;
-  // With no earlier reply to start from, only the last row is surely unanswered.
-  const start = after === null ? 0 : known >= 0 ? known + 1 : Math.max(rows.length - 1, 0);
-  const asked = rows.slice(start).findLast((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
+  // Not knowing where the turn begins, only the last row is surely unanswered.
+  const turn = rowsSince(rows, after) ?? rows.slice(-1);
+  const asked = turn.findLast((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
   return asked?.author.kind === "me" && asked.text.trim() ? asked.text : null;
 }

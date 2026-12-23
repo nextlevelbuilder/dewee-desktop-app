@@ -18,7 +18,7 @@ import {
 } from "./chat-reducer";
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
-import { type FollowedRun, followedRun, followRun, newestReply, questionOf, replyStored } from "./followed-run";
+import { askedSince, type FollowedRun, followedRun, followRun, questionOf, replyStored, rowBeforeRun } from "./followed-run";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
@@ -309,10 +309,16 @@ export function useChatSession(target: ChatTarget | null) {
       else if (base === lastBase.current) {
         recordUnsettled(prev.owner, [], true);
         keepCards(prev.owner, undefined);
+        followRun(prev.owner, undefined);
       }
     }
     if (base === lastBase.current) {
       if (prev.owner && prev.owner !== owner) aliases.current.add(prev.owner);
+      const followed = following.current;
+      if (followed && followed.owner === prev.owner && prev.owner !== owner) {
+        following.current = { ...followed, owner };
+        if (keep) followRun(owner, followed.run);
+      }
       dispatch({ type: "retag", owner, keep, local, cards });
     } else {
       aliases.current.clear();
@@ -427,37 +433,74 @@ export function useChatSession(target: ChatTarget | null) {
     following.current = null;
     if (stateRef.current.owner && stateRef.current.keep) followRun(stateRef.current.owner, undefined);
   }, []);
+  // Conversations where a turn ended here: what the next turn follows may not be in `state.history`.
+  const behind = useRef(new Set<string>());
   const inFlightId = isRunActive(state.run) ? state.run?.runId : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: history only counts as it was when the run was first seen
   useEffect(() => {
     if (!state.owner || !inFlightId) return;
-    const known = followedBy(state.owner);
+    const { owner: from, keep } = state;
+    const known = followedBy(from);
     const run: FollowedRun = known?.runId === inFlightId ? { ...known } : { runId: inFlightId };
-    if (run.after === undefined && state.historyRead) run.after = newestReply(state.history);
-    following.current = { owner: state.owner, run };
-    if (state.keep) followRun(state.owner, run);
+    const follow = (messages?: ChatMessage[]) => {
+      const now = stateRef.current.run;
+      if (messages && now) run.after = rowBeforeRun(messages, now);
+      following.current = { owner: from, run };
+      if (keep) followRun(from, run);
+    };
+    if (run.after !== undefined || !state.historyRead) return follow();
+    if (!base || !behind.current.has(base)) return follow(state.history);
+    follow();
+    if (!agentId || !sessionKey) return;
+    // Read beside the screen's history, which keeps the replies streamed here as they are.
+    const read = readHistory(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession, since }, { fresh: true });
+    void read.then(
+      ({ messages }) => {
+        const now = stateRef.current;
+        if (now.owner === from && isRunActive(now.run) && now.run?.runId === inFlightId) follow(messages);
+      },
+      // Where the turn begins stays unknown, and little is claimed about it.
+      () => {},
+    );
   }, [state.owner, state.keep, state.historyRead, inFlightId, followedBy]);
 
   /**
    * Shows how the followed run ended, once history is read: a reply it already holds is never
    * contradicted. Nothing is shown when the person switched away or anything newer began meanwhile.
+   * False when history could not be read: the run is still followed, to be asked about again.
    */
   const settleRun = useCallback(
-    async (from: string, last: LastRun) => {
+    async (from: string, last: LastRun): Promise<boolean> => {
       const left = () =>
         stateRef.current.local.filter((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
       const before = new Set(left().map((m) => m.id));
       // A refetch joins a first read still out, which may have begun before the run ended.
       if (!headRef.current) await history.refetch();
       const read = await history.refetch();
+      // A failed read still carries what was read before, and so does one a newer read replaced.
+      const messages = read.isError || read.isFetching ? undefined : read.data?.messages;
       const run = ownerNow.current === from ? followedBy(from) : undefined;
-      if (run?.runId !== last.runId) return;
-      if (left().some((m) => m.delivery === "sending" || !before.has(m.id))) return;
-      const messages = read.data?.messages ?? stateRef.current.history;
-      const outcome = last.outcome === "failed" && replyStored(messages, run) ? "completed" : last.outcome;
+      if (run?.runId !== last.runId) return true;
+      const shown = stateRef.current.run;
+      const active = isRunActive(shown) && shown?.runId === last.runId;
+      if (!messages) {
+        // One this page started has no re-check of its own: from here on it is followed like any other.
+        if (active && !shown?.resumed) {
+          dispatch({ type: "serverIdle" });
+          dispatch({ type: "resume", runId: last.runId });
+        }
+        return false;
+      }
+      if (active) dispatch({ type: "serverIdle" });
+      if (left().some((m) => m.delivery === "sending" || !before.has(m.id))) return true;
+      // Seen to be cut here, a failure is not taken back for a reply that may be an earlier turn's.
+      const unsure = !!shown?.cut && run.after === undefined;
+      const answered = last.outcome === "failed" && !unsure && replyStored(messages, run);
+      const outcome = answered || askedSince(messages, run) ? "completed" : last.outcome;
       const ask = questionOf(visibleMessages({ ...stateRef.current, history: messages }), run);
       forgetFollowed();
       dispatch({ type: "settled", runId: last.runId, outcome, ask });
+      return true;
     },
     [history.refetch, followedBy, forgetFollowed],
   );
@@ -493,8 +536,8 @@ export function useChatSession(target: ChatTarget | null) {
         readAnswered(true);
         return "unknown";
       }
-      readAnswered(false);
       if (status.running) {
+        readAnswered(false);
         if (!run || !isRunActive(run)) {
           dispatch({ type: "resume", runId: status.runId });
           // What a cut stream left on screen is marked as failed; history shows the run as it is.
@@ -508,13 +551,18 @@ export function useChatSession(target: ChatTarget | null) {
         return "running";
       }
       const active = isRunActive(run);
-      if (active) dispatch({ type: "serverIdle" });
       // Only the outcome of the run followed here counts, never one whose id this page does not know.
       const known = from && (!active || run?.runId) ? followedBy(from)?.runId : undefined;
-      if (from && known && status.lastRun?.runId === known) void settleRun(from, status.lastRun);
-      else {
-        if (known) forgetFollowed();
-        if (active) void history.refetch();
+      if (from && known && status.lastRun?.runId === known) {
+        const told = await settleRun(from, status.lastRun);
+        readAnswered(!told);
+        return told ? "ended" : "unknown";
+      }
+      readAnswered(false);
+      if (known) forgetFollowed();
+      if (active) {
+        dispatch({ type: "serverIdle" });
+        void history.refetch();
       }
       return "ended";
     },
@@ -641,6 +689,7 @@ export function useChatSession(target: ChatTarget | null) {
         const known = ownerNow.current && followedBy(ownerNow.current);
         if (known && (!event.runId || event.runId === known.runId)) forgetFollowed();
       }
+      if (ends && base && event.sessionKey === sessionKey) behind.current.add(base);
       // A history read still out when the run ended (the first one, made as the conversation
       // opened) may predate the reply, and applying it retires the streamed reply. A refetch
       // joins a first read still out instead of replacing it, so once that one settles the
@@ -651,7 +700,7 @@ export function useChatSession(target: ChatTarget | null) {
         void refetch().then(() => refetch());
       }
     });
-  }, [transport, sessionKey, followedBy, forgetFollowed]);
+  }, [transport, sessionKey, base, followedBy, forgetFollowed]);
 
   /**
    * Sends one message of the conversation this callback was made for. `from` is the owner

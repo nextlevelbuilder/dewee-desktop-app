@@ -336,6 +336,12 @@ export function MessageList({
     scroller.current?.focus();
   }, [hasOlder, scroller]);
 
+  /** A press that takes its own button away leaves focus on the log, not the page. */
+  const leave = (press: () => void) => {
+    scroller.current?.focus();
+    press();
+  };
+
   // The log follows its end unless the reader scrolled up; then offer a jump to what is new.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when content grows
   useLayoutEffect(() => {
@@ -454,7 +460,12 @@ export function MessageList({
               />
             )}
             {run && !active && (
-              <RunOutcome run={run} agentName={run.agentName || agentName} onRetry={onRetryRun} onDismiss={onDismissRun} />
+              <RunOutcome
+                run={run}
+                agentName={run.agentName || agentName}
+                onRetry={() => leave(onRetryRun)}
+                onDismiss={() => leave(onDismissRun)}
+              />
             )}
           </ol>
         </section>

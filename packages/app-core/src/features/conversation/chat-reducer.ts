@@ -205,6 +205,12 @@ function commit(state: ChatState, text: string, agentName: string, at: number, e
   return [...state.local, { id, author: { kind: "agent", name: agentName }, text, at, ...run, ...extra }];
 }
 
+/** `state.local` once the server still runs `runId`: what a cut stream left of its answer was not interrupted after all. */
+function uncut({ local, run }: ChatState, runId?: string): ChatMessage[] {
+  if (!run?.cut || !run.runId || (runId && runId !== run.runId)) return local;
+  return local.map((m) => (m.interrupted === "failed" && m.id.startsWith(`${run.runId}-`) ? { ...m, interrupted: undefined } : m));
+}
+
 function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): ChatState {
   const { event, agentName, at } = a;
   // Events for other conversations, or without a session, never bleed into this one.
@@ -305,7 +311,9 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "resume":
       // A finished run on screen (failed, interrupted, stopped) gives way to the one the server reports.
-      return isRunActive(state.run) ? state : { ...state, run: { ...emptyRun(action.runId), ...askedHere(state.local), resumed: true } };
+      return isRunActive(state.run)
+        ? state
+        : { ...state, local: uncut(state, action.runId), run: { ...emptyRun(action.runId), ...askedHere(state.local), resumed: true } };
     case "history": {
       // Agent replies streamed on this device are in history now; own messages follow the rule.
       const retired: ChatMessage[] = [];
@@ -738,7 +746,7 @@ export function ownCount(history: ChatMessage[], text: string): number {
 }
 
 /** The messages `ownCount` counts, oldest first. */
-function ownCopies(history: ChatMessage[], text: string): ChatMessage[] {
+export function ownCopies(history: ChatMessage[], text: string): ChatMessage[] {
   const words = sameWords(text);
   return history.filter((h) => sameWords(h.text) === words && (h.author.kind === "me" || (h.author.kind === "person" && !h.author.name)));
 }

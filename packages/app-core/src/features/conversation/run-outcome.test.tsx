@@ -10,12 +10,13 @@ import {
   memoryStorage,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { followRun } from "./followed-run";
+import { followedRun, followRun } from "./followed-run";
 import { MessageList } from "./message-list";
 import { discardUnsettled } from "./unsettled";
 import { type ChatSession, RUN_RECHECK_FIRST_MS, useChatSession } from "./use-chat-session";
@@ -60,8 +61,13 @@ const advance = async (ms: number) => {
   await act(async () => vi.advanceTimersByTimeAsync(10));
 };
 
+/** Shows another conversation in the same page. */
+let visit: (sessionKey: string) => void;
+
 function Screen() {
-  chat = useChatSession(target);
+  const [sessionKey, setSessionKey] = useState(target.sessionKey);
+  visit = setSessionKey;
+  chat = useChatSession({ ...target, sessionKey });
   return (
     <MessageList
       messages={chat.messages}
@@ -121,6 +127,8 @@ async function open({ verified = true, handlers = {} as Record<string, FixtureHa
   );
   await advance(0);
   return {
+    /** The adapter names the same person's account by another id. */
+    rename: () => act(() => fake.setSession({ status: "signed-in", account: { ...TEST_ACCOUNT, id: "renamed" } })),
     verify: () => act(() => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT })),
     connection(next: ConnectionState) {
       act(() => {
@@ -131,6 +139,12 @@ async function open({ verified = true, handlers = {} as Record<string, FixtureHa
   };
 }
 
+const down = () => {
+  throw new Error("down");
+};
+const history = () => mapHistory({ messages: rows });
+const cut = (runId: string) => ({ type: "run.failed", runId, payload: { message: "The answer was interrupted.", interrupted: true } });
+const again = () => screen.queryByRole("button", { name: "Ask again" });
 const failure = () => screen.queryByRole("alert");
 const stopped = () => screen.queryByText(/won't continue this answer/);
 
@@ -311,7 +325,7 @@ describe("an outcome beside what is already here", () => {
     await open();
     expect(chat.run).toBeNull();
 
-    followRun(OWNER, { runId: "r1", after: null });
+    followRun(OWNER, { runId: "r1" });
     await open();
     expect(failure()).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
@@ -378,7 +392,6 @@ describe("an outcome beside what is already here", () => {
 });
 
 describe("an answer whose stream was cut", () => {
-  const cut = { type: "run.failed", runId: "r1", payload: { message: "The answer was interrupted.", interrupted: true } };
   const begin = async () => {
     status = IDLE;
     await open();
@@ -389,7 +402,7 @@ describe("an answer whose stream was cut", () => {
   it("goes on as still answering while the server runs it, then shows its reply", async () => {
     await begin();
     status = RUNNING;
-    await act(async () => emit(cut));
+    await act(async () => emit(cut("r1")));
     await advance(0);
     expect(chat.run).toMatchObject({ runId: "r1", status: "running", resumed: true });
     status = ended("completed");
@@ -407,7 +420,7 @@ describe("an answer whose stream was cut", () => {
     await begin();
     status = ended(outcome);
     if (outcome === "completed") rows = [...rows, turn(3, "user", "hello"), turn(4, "assistant", "whole")];
-    await act(async () => emit(cut));
+    await act(async () => emit(cut("r1")));
     await advance(0);
     expect(chat.run?.status ?? null).toBe(shown);
     expect(document.body.textContent).not.toContain("The answer was interrupted.");
@@ -417,7 +430,7 @@ describe("an answer whose stream was cut", () => {
     await begin();
     status = { status: "queued" };
     const before = asked.mock.calls.length;
-    await act(async () => emit(cut));
+    await act(async () => emit(cut("r1")));
     await advance(0);
     expect(failure()).not.toBeNull();
     status = IDLE;
@@ -432,7 +445,7 @@ describe("an answer whose stream was cut", () => {
   it("does not come back once put away, whatever the server tells later", async () => {
     await begin();
     status = { status: "queued" };
-    await act(async () => emit(cut));
+    await act(async () => emit(cut("r1")));
     await advance(0);
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     status = ended("failed");
@@ -444,9 +457,230 @@ describe("an answer whose stream was cut", () => {
     await begin();
     rows = [...rows, turn(3, "user", "hello")];
     status = new Error("unreachable");
-    await act(async () => emit(cut));
+    await act(async () => emit(cut("r1")));
     status = ended("failed");
     await open();
     expect(failure()).not.toBeNull();
   });
+});
+
+describe("an outcome while history cannot be read", () => {
+  it.each([
+    ["at all", 0],
+    ["again after the first read", 1],
+  ])("is not told when history cannot be read %s, and is once it can", async (_, readable) => {
+    await open();
+    status = ended("failed");
+    let reads = 0;
+    let works = false;
+    await open({ handlers: { "chat.history": () => (works || reads++ < readable ? history() : down()) } });
+    await advance(20_000);
+    expect(failure()).toBeNull();
+    expect(asked.mock.calls.length).toBeLessThan(8);
+    works = true;
+    await advance(60_000);
+    expect(failure()).not.toBeNull();
+    const before = asked.mock.calls.length;
+    await advance(120_000);
+    expect(asked.mock.calls.length).toBe(before);
+  });
+
+  it("keeps a run on screen as still answering, then shows its reply", async () => {
+    status = IDLE;
+    let works = true;
+    const { connection } = await open({ handlers: { "chat.history": () => (works ? history() : down()) } });
+    await act(async () => chat.send("hello"));
+    connection("offline");
+    works = false;
+    status = ended("failed");
+    connection("connected");
+    await advance(20_000);
+    expect(chat.run).toMatchObject({ runId: "r1", status: "running" });
+    rows = [...rows, turn(3, "user", "hello"), turn(4, "assistant", "whole")];
+    works = true;
+    await advance(60_000);
+    expect(chat.run).toBeNull();
+    expect(screen.getByText("whole")).toBeTruthy();
+  });
+
+  it("does not hold a waiting message for good", async () => {
+    let works = true;
+    const { connection } = await open({ handlers: { "chat.history": () => (works ? history() : down()) } });
+    connection("offline");
+    await act(async () => chat.send("later"));
+    works = false;
+    status = ended("failed");
+    connection("connected");
+    await advance(20_000);
+    expect(sent).not.toHaveBeenCalled();
+    await advance(60_000);
+    expect(sent.mock.calls).toEqual([["later"]]);
+  });
+});
+
+describe("a later turn of the same page", () => {
+  /** One turn answered here and stored, then a second one begun. */
+  const secondTurn = async (first: "answered" | "stopped" | "failed" = "answered") => {
+    rows = rows.slice(0, 2);
+    status = IDLE;
+    await open();
+    await act(async () => chat.send("q1"));
+    rows = [...rows, turn(3, "user", "q1")];
+    if (first !== "failed") rows = [...rows, turn(4, "assistant", "a1")];
+    act(() => emit({ type: "chunk", runId: "r1", payload: { content: "a1" } }));
+    act(() => emit({ type: { answered: "run.completed", stopped: "run.cancelled", failed: "run.failed" }[first], runId: "r1" }));
+    await act(async () => chat.send("q2"));
+    await advance(0);
+    status = ended("failed", "r2");
+  };
+
+  it("keeps the replies streamed here on screen until the screen's own history has them", async () => {
+    await secondTurn("stopped");
+    expect(chat.messages.some((m) => m.interrupted === "stopped")).toBe(true);
+  });
+
+  it.each(["answered", "stopped", "failed"] as const)(
+    "still shows its failure after one that was %s, its question not stored",
+    async (first) => {
+      await secondTurn(first);
+      await act(async () => emit(cut("r2")));
+      await advance(0);
+      expect(failure()).not.toBeNull();
+      fireEvent.click(again() as HTMLElement);
+      await advance(0);
+      expect(sent.mock.calls.at(-1)).toEqual(["q2"]);
+    },
+  );
+
+  it.each(["answered", "stopped", "failed"] as const)("tells its failure after a reload and one that was %s", async (first) => {
+    await secondTurn(first);
+    await open();
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it.each(["answered", "stopped", "failed"] as const)("asks its own question again after a reload and one that was %s", async (first) => {
+    await secondTurn(first);
+    rows = [...rows, turn(5, "user", "q2")];
+    await open();
+    fireEvent.click(again() as HTMLElement);
+    await advance(0);
+    expect(sent.mock.calls.at(-1)).toEqual(["q2"]);
+  });
+
+  it("offers no Ask again for a turn history does not show, although the agent spoke in it", async () => {
+    await secondTurn();
+    rows = [...rows, turn(6, "assistant", "Let me check."), turn(7, "tool", "[redacted]")];
+    await open();
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it("does not take back a failure seen here when where its turn began could not be read", async () => {
+    rows = rows.slice(0, 2);
+    status = IDLE;
+    let works = true;
+    await open({ handlers: { "chat.history": () => (works ? history() : down()) } });
+    await act(async () => chat.send("q1"));
+    rows = [...rows, turn(3, "user", "q1"), turn(4, "assistant", "a1")];
+    act(() => emit({ type: "run.completed", runId: "r1", payload: { content: "a1" } }));
+    works = false;
+    await act(async () => chat.send("q2"));
+    await advance(0);
+    works = true;
+    status = ended("failed", "r2");
+    await act(async () => emit(cut("r2")));
+    await advance(0);
+    expect(failure()).not.toBeNull();
+  });
+});
+
+describe("a question asked elsewhere meanwhile", () => {
+  it("is not offered as the failed one, and no failure is told below it", async () => {
+    await open();
+    status = ended("failed");
+    let reads = 0;
+    await open({
+      handlers: { "chat.history": () => mapHistory({ messages: reads++ ? [...rows, turn(3, "user", "from my phone")] : rows }) },
+    });
+    expect(screen.getByText("from my phone")).toBeTruthy();
+    expect(chat.run).toBeNull();
+  });
+
+  it("leaves no stopped note below its reply", async () => {
+    await open();
+    status = ended("cancelled");
+    rows = [...rows, turn(3, "user", "from my phone"), turn(4, "assistant", "newer reply")];
+    await open();
+    expect(screen.getByText("newer reply")).toBeTruthy();
+    expect(stopped()).toBeNull();
+  });
+});
+
+describe("what is remembered of a run", () => {
+  it("moves with the conversation when its account is known by another id", async () => {
+    const { rename } = await open();
+    const before = followedRun(OWNER);
+    expect(before).toMatchObject({ runId: "r1" });
+    rename();
+    await advance(0);
+    expect(followedRun(OWNER)).toBeUndefined();
+    expect(followedRun(verifiedKey({ ...TEST_ACCOUNT, id: "renamed" }, JSON.stringify([target.agentId, target.sessionKey])))).toEqual(
+      before,
+    );
+  });
+
+  it("is forgotten once its outcome was told", async () => {
+    await open();
+    status = ended("failed");
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(failure()).not.toBeNull();
+    expect(followedRun(OWNER)).toBeUndefined();
+    await open();
+    expect(chat.run).toBeNull();
+  });
+
+  it.each(["another run is followed", "another conversation is open"])("tells nothing once %s while history is read", async (what) => {
+    await open();
+    status = ended("failed");
+    const waiting: ((v: unknown) => void)[] = [];
+    let reads = 0;
+    await open({ handlers: { "chat.history": () => (reads++ === 1 ? new Promise((resolve) => waiting.push(resolve)) : history()) } });
+    expect(waiting).toHaveLength(1);
+    if (what === "another run is followed") followRun(OWNER, { runId: "r8" });
+    else act(() => visit("agent:a1:app:direct:u_1-2"));
+    await act(async () => waiting[0]?.(history()));
+    await advance(0);
+    expect(chat.run).toBeNull();
+    expect(followedRun(OWNER)).toMatchObject({ runId: what === "another run is followed" ? "r8" : "r1" });
+  });
+});
+
+describe("what a cut stream left of an answer", () => {
+  it.each([
+    ["is not called incomplete while the server still answers", "r1", false],
+    ["stays called incomplete when the server answers another turn", "r7", true],
+  ])("%s", async (_, running, incomplete) => {
+    status = IDLE;
+    await open();
+    await act(async () => chat.send("hello"));
+    act(() => emit({ type: "chunk", runId: "r1", payload: { content: "half" } }));
+    status = { running: true, run_id: running };
+    act(() => emit(cut("r1")));
+    expect(chat.messages.some((m) => m.interrupted === "failed")).toBe(true);
+    await advance(0);
+    expect(chat.run).toMatchObject({ runId: running, status: "running" });
+    expect(chat.messages.some((m) => m.interrupted === "failed")).toBe(incomplete);
+  });
+});
+
+it.each(["Ask again", "Dismiss"])("%s leaves focus on the conversation, not on the page", async (name) => {
+  await open();
+  status = ended("failed");
+  await open();
+  const button = screen.getByRole("button", { name });
+  button.focus();
+  await act(async () => fireEvent.click(button));
+  expect(button.isConnected).toBe(false);
+  expect(document.activeElement).toBe(screen.getByRole("region", { name: "Conversation" }));
 });
