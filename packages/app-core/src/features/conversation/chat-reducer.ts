@@ -3,6 +3,9 @@ import { contentText, parseWidget } from "./parse";
 import { parseSetupCard } from "./setup-card";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
+/** How a run ended, as the status read reports it. */
+export type RunOutcome = "completed" | "failed" | "cancelled";
+
 export type RunStatus = "running" | "stopping" | "retrying" | "failed" | "cancelled";
 
 /** A tool the agent used; its identifier is internal and never shown. */
@@ -38,6 +41,13 @@ export interface RunState {
   joinedLate?: boolean;
   /** The message typed here that the run answers, as of its start; a setup card it shows goes below it. */
   question?: AskedHere;
+  /** Failed only as far as this page can tell: its stream was cut, and the server may still be answering. */
+  cut?: boolean;
+  /**
+   * Set when the outcome was read back from the server: the message to ask again with, or null
+   * when it is not known, and then asking again is not offered.
+   */
+  ask?: string | null;
 }
 
 /** A message typed here. `before`: the own copies of its words sent earlier (`ownBefore`). */
@@ -163,7 +173,12 @@ export type ChatAction =
   | { type: "stopFailed" }
   | { type: "dismissRun" }
   /** The server reports no run in flight (after reconnect): an active run lost its end event. */
-  | { type: "serverIdle" };
+  | { type: "serverIdle" }
+  /**
+   * The server told how the run ended while no event of it reached this page. It shows as if seen
+   * live, unless something newer is on screen; `completed` only clears a failure assumed here.
+   */
+  | { type: "settled"; runId: string; outcome: RunOutcome; ask: string | null };
 
 export const initialChatState: ChatState = { history: [], local: [], run: null };
 
@@ -251,7 +266,14 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
       return {
         ...state,
         local: commit({ ...state, run: cur }, cur.text, agentName, at, { interrupted: "failed" }),
-        run: { ...emptyRun(cur.runId), agentName, agentId, status: "failed", error },
+        run: {
+          ...emptyRun(cur.runId),
+          agentName,
+          agentId,
+          status: "failed",
+          error,
+          ...(event.payload?.interrupted === true ? { cut: true } : {}),
+        },
       };
     }
     case "run.cancelled":
@@ -351,6 +373,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     }
     case "serverIdle":
       return isRunActive(state.run) ? { ...state, run: null } : state;
+    case "settled": {
+      const run = state.run;
+      if (run && (isRunActive(run) || run.runId !== action.runId)) return state;
+      if (action.outcome === "completed") return run ? { ...state, run: null } : state;
+      const { agentName, agentId, cut } = run ?? {};
+      // A run cut off here was this page's own, so its question is the last one asked here.
+      const ask = cut ? {} : { ask: action.ask };
+      return { ...state, run: { ...emptyRun(action.runId), agentName, agentId, status: action.outcome, ...ask } };
+    }
     case "remove": {
       // A check found the message in history: its files are listed there from now on.
       const gone = state.local.filter((m) => m.id === action.id);

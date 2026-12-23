@@ -25,6 +25,26 @@ const ev = (type: AgentEvent["type"], payload?: AgentEvent["payload"], extra: Pa
 const run = (state: ChatState, ...actions: ChatAction[]) => actions.reduce(chatReducer, state);
 const me = { kind: "me" as const, name: "Duy" };
 
+describe("chatReducer outcome read back from the server", () => {
+  const settled = (outcome: "completed" | "failed" | "cancelled", runId = "r1"): ChatAction => ({
+    type: "settled",
+    runId,
+    outcome,
+    ask: null,
+  });
+
+  it("shows how the run ended, and never over a run in flight or another run's card", () => {
+    expect(run(initialChatState, settled("failed")).run).toMatchObject({ runId: "r1", status: "failed", ask: null });
+    expect(run(initialChatState, settled("cancelled")).run).toMatchObject({ status: "cancelled" });
+    expect(run(initialChatState, settled("completed")).run).toBeNull();
+    const active = run(initialChatState, ev("run.started"));
+    expect(run(active, settled("failed"))).toBe(active);
+    expect(run(active, settled("failed", "r0"))).toBe(active);
+    const seen = run(active, ev("run.failed", { message: "No." }));
+    expect(run(seen, settled("completed", "r0"))).toBe(seen);
+  });
+});
+
 describe("chatReducer streaming", () => {
   it("streams chunks into one agent message on completion", () => {
     const s = run(initialChatState, ev("run.started"), ev("thinking"), ev("chunk", { content: "Xin " }), ev("chunk", { content: "chào" }));

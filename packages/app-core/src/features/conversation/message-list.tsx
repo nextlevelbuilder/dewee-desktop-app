@@ -156,9 +156,11 @@ function RunOutcome({ run, agentName, onRetry, onDismiss }: { run: RunState; age
         </div>
         {run.error && <div className="small sub">{t("runFailedReason", { reason: run.error })}</div>}
         <div className="row wrap">
-          <button type="button" className="btn-p btn-sm" onClick={onRetry}>
-            {t("askAgain")}
-          </button>
+          {run.ask !== null && (
+            <button type="button" className="btn-p btn-sm" onClick={onRetry}>
+              {t("askAgain")}
+            </button>
+          )}
           <button type="button" className="btn-g btn-sm" onClick={onDismiss}>
             {t("dismiss")}
           </button>

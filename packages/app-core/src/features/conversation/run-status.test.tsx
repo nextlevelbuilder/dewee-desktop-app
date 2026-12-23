@@ -129,15 +129,65 @@ describe("parseRunStatus", () => {
     expect(parseRunStatus({ isRunning: true, runId: "r2" })).toEqual({ running: true, runId: "r2" });
     expect(parseRunStatus({ isRunning: false })).toEqual({ running: false });
     expect(parseRunStatus({ status: "running", runId: "r3" })).toEqual({ running: true, runId: "r3" });
-    expect(parseRunStatus({ status: "idle" })).toEqual({ running: false });
+    for (const status of ["completed", "failed", "cancelled"]) expect(parseRunStatus({ status }), status).toEqual({ running: false });
     // `running` decides when both flags are present.
     expect(parseRunStatus({ running: false, isRunning: true })).toEqual({ running: false });
     for (const unknown of [{ isRunning: "true" }, { running: 1 }, { running: "false" }, {}, [], null, "running", 1])
       expect(parseRunStatus(unknown), JSON.stringify(unknown)).toBeNull();
   });
+
+  it("takes a status it does not know for unknown, whatever the flag beside it says", () => {
+    for (const status of ["queued", "starting", "idle", "", "COMPLETED", "toString"])
+      for (const beside of [{}, { running: false }])
+        expect(parseRunStatus({ status, ...beside }), JSON.stringify({ status, ...beside })).toBeNull();
+    expect(parseRunStatus({ status: "queued", running: true })).toEqual({ running: true });
+  });
+
+  it("reads how the last run ended, and ignores one it does not understand without losing the answer", () => {
+    const ended = {
+      run_id: "r1",
+      outcome: "failed",
+      recovery_code: "made_up",
+      recovery_action: "made_up",
+      ended_at: "2026-01-01T00:00:00Z",
+    };
+    expect(parseRunStatus({ ...IDLE, last_run: ended })).toEqual({ running: false, lastRun: { runId: "r1", outcome: "failed" } });
+    for (const last_run of [
+      null,
+      "failed",
+      [],
+      {},
+      { ...ended, run_id: "" },
+      { ...ended, run_id: 1 },
+      { ...ended, outcome: "expired" },
+      { run_id: "r1" },
+    ])
+      expect(parseRunStatus({ ...IDLE, last_run }), JSON.stringify(last_run)).toEqual({ running: false });
+    expect(parseRunStatus({ ...RUNNING, last_run: ended })).toEqual({ running: true, runId: "r1" });
+  });
 });
 
 describe("re-attaching to a run in flight", () => {
+  it("keeps the run and holds waiting messages while the status is one it does not know, asking on under the backoff", async () => {
+    const status = answers(RUNNING, { status: "queued", running: false }, { status: "queued", running: false }, IDLE);
+    const send = vi.fn(() => ({ runId: "r2" }));
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => setState("offline"));
+    act(() => result.current.send("next"));
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    expect(send).not.toHaveBeenCalled();
+    await advance(RUN_RECHECK_FIRST_MS * 2);
+    expect(status).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("asks nothing while the server does not report the status read", async () => {
     const status = answers(RUNNING);
     const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status }, { chat: "live" });

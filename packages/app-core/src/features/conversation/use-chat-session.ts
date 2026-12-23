@@ -6,9 +6,19 @@ import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { clampRetryAfter } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
-import { type ChatState, chatReducer, hasLanded, initialChatState, isRunActive, type RunState, visibleMessages } from "./chat-reducer";
+import {
+  type ChatState,
+  chatReducer,
+  hasLanded,
+  initialChatState,
+  isRunActive,
+  type RunOutcome,
+  type RunState,
+  visibleMessages,
+} from "./chat-reducer";
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
+import { type FollowedRun, followedRun, followRun, newestReply, questionOf, replyStored } from "./followed-run";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
@@ -91,13 +101,29 @@ function newClientId(): string {
   return `c-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 }
 
+/** How the server says a run ended. */
+export interface LastRun {
+  runId: string;
+  outcome: RunOutcome;
+}
+
+const OUTCOMES: ReadonlySet<unknown> = new Set<RunOutcome>(["completed", "failed", "cancelled"]);
+
+/** The status answer's `last_run`, or undefined for one that is missing or not understood: the outcome is then unknown. */
+function parseLastRun(v: unknown): LastRun | undefined {
+  if (typeof v !== "object" || v === null) return undefined;
+  const { run_id: runId, outcome } = v as Record<string, unknown>;
+  return typeof runId === "string" && runId && OUTCOMES.has(outcome) ? { runId, outcome: outcome as RunOutcome } : undefined;
+}
+
 /**
  * Reads `chat.session.status` defensively. A run is in flight for `{status:"running"}`, or for
- * `running` or `isRunning` set to `true`; it is idle for another explicit status, or for either
- * flag set to `false`. Only a boolean flag counts, and anything else is unknown (null), which
- * never clears a run. The run id is `runId` or the relay's `run_id`.
+ * `running` or `isRunning` set to `true`; it is ended for a status that names an outcome, or for
+ * either flag set to `false`. Only a boolean flag counts, and anything else is unknown (null),
+ * which never clears a run: so is any other status, whatever the flag beside it says. The run id
+ * is `runId` or the relay's `run_id`; how an ended run ended is `last_run`.
  */
-export function parseRunStatus(v: unknown): { running: true; runId?: string } | { running: false } | null {
+export function parseRunStatus(v: unknown): { running: true; runId?: string } | { running: false; lastRun?: LastRun } | null {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const r = v as Record<string, unknown>;
   const flag = typeof r.running === "boolean" ? r.running : typeof r.isRunning === "boolean" ? r.isRunning : undefined;
@@ -105,8 +131,9 @@ export function parseRunStatus(v: unknown): { running: true; runId?: string } | 
     const runId = typeof r.runId === "string" ? r.runId : typeof r.run_id === "string" ? r.run_id : undefined;
     return runId ? { running: true, runId } : { running: true };
   }
-  if (typeof r.status === "string" || flag === false) return { running: false };
-  return null;
+  if (typeof r.status === "string" ? !OUTCOMES.has(r.status) : flag !== false) return null;
+  const lastRun = parseLastRun(r.last_run);
+  return lastRun ? { running: false, lastRun } : { running: false };
 }
 
 /** The first re-check of a run this page did not start; each later one waits twice as long, up to the cap. */
@@ -389,6 +416,52 @@ export function useChatSession(target: ChatTarget | null) {
   }, []);
   useEffect(() => () => clearTimeout(readsFailingTimer.current), []);
 
+  // The run in flight here, remembered so its outcome can be told from another run's after its
+  // events stop reaching this page. Under a verified key it is remembered across a reload too.
+  const following = useRef<{ owner: string; run: FollowedRun } | null>(null);
+  const followedBy = useCallback((from: string): FollowedRun | undefined => {
+    if (following.current?.owner === from) return following.current.run;
+    return stateRef.current.keep && stateRef.current.owner === from ? followedRun(from) : undefined;
+  }, []);
+  const forgetFollowed = useCallback(() => {
+    following.current = null;
+    if (stateRef.current.owner && stateRef.current.keep) followRun(stateRef.current.owner, undefined);
+  }, []);
+  const inFlightId = isRunActive(state.run) ? state.run?.runId : undefined;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: history only counts as it was when the run was first seen
+  useEffect(() => {
+    if (!state.owner || !inFlightId) return;
+    const known = followedBy(state.owner);
+    const run: FollowedRun = known?.runId === inFlightId ? { ...known } : { runId: inFlightId };
+    if (run.after === undefined && state.historyRead) run.after = newestReply(state.history);
+    following.current = { owner: state.owner, run };
+    if (state.keep) followRun(state.owner, run);
+  }, [state.owner, state.keep, state.historyRead, inFlightId, followedBy]);
+
+  /**
+   * Shows how the followed run ended, once history is read: a reply it already holds is never
+   * contradicted. Nothing is shown when the person switched away or anything newer began meanwhile.
+   */
+  const settleRun = useCallback(
+    async (from: string, last: LastRun) => {
+      const left = () =>
+        stateRef.current.local.filter((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
+      const before = new Set(left().map((m) => m.id));
+      // A refetch joins a first read still out, which may have begun before the run ended.
+      if (!headRef.current) await history.refetch();
+      const read = await history.refetch();
+      const run = ownerNow.current === from ? followedBy(from) : undefined;
+      if (run?.runId !== last.runId) return;
+      if (left().some((m) => m.delivery === "sending" || !before.has(m.id))) return;
+      const messages = read.data?.messages ?? stateRef.current.history;
+      const outcome = last.outcome === "failed" && replyStored(messages, run) ? "completed" : last.outcome;
+      const ask = questionOf(visibleMessages({ ...stateRef.current, history: messages }), run);
+      forgetFollowed();
+      dispatch({ type: "settled", runId: last.runId, outcome, ask });
+    },
+    [history.refetch, followedBy, forgetFollowed],
+  );
+
   const checkRun = useCallback(
     async (signal?: AbortSignal): Promise<RunCheck> => {
       if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
@@ -422,8 +495,11 @@ export function useChatSession(target: ChatTarget | null) {
       }
       readAnswered(false);
       if (status.running) {
-        if (!run || !isRunActive(run)) dispatch({ type: "resume", runId: status.runId });
-        else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
+        if (!run || !isRunActive(run)) {
+          dispatch({ type: "resume", runId: status.runId });
+          // What a cut stream left on screen is marked as failed; history shows the run as it is.
+          if (run?.cut) void history.refetch();
+        } else if (run.resumed && status.runId && run.runId && status.runId !== run.runId) {
           // The run followed here ended and another began: the first one's answer is in history.
           dispatch({ type: "serverIdle" });
           dispatch({ type: "resume", runId: status.runId });
@@ -431,13 +507,18 @@ export function useChatSession(target: ChatTarget | null) {
         }
         return "running";
       }
-      if (run && isRunActive(run)) {
-        dispatch({ type: "serverIdle" });
-        void history.refetch();
+      const active = isRunActive(run);
+      if (active) dispatch({ type: "serverIdle" });
+      // Only the outcome of the run followed here counts, never one whose id this page does not know.
+      const known = from && (!active || run?.runId) ? followedBy(from)?.runId : undefined;
+      if (from && known && status.lastRun?.runId === known) void settleRun(from, status.lastRun);
+      else {
+        if (known) forgetFollowed();
+        if (active) void history.refetch();
       }
       return "ended";
     },
-    [transport, agentId, sessionKey, base, history.refetch, dropResumed, readAnswered],
+    [transport, agentId, sessionKey, base, history.refetch, dropResumed, readAnswered, followedBy, forgetFollowed, settleRun],
   );
 
   // Once per opening of a conversation, and again once the server reports the status read. A
@@ -466,8 +547,12 @@ export function useChatSession(target: ChatTarget | null) {
 
   useEffect(() => {
     if (!statusOn) openedFor.current = null;
-    if (!current || !statusOn || !online || !base || openedFor.current === base) return;
-    openedFor.current = base;
+    if (!current || !statusOn || !online || !base) return;
+    // A run remembered under a key verified only after the first answer is asked about once more.
+    const left = keepKey && !isRunActive(stateRef.current.run) ? followedRun(keepKey) : undefined;
+    const opening = left ? `${base} ${left.runId}` : base;
+    if (openedFor.current === opening) return;
+    openedFor.current = opening;
     openPending.current = true;
     const reads = new AbortController();
     let settled = false;
@@ -496,15 +581,19 @@ export function useChatSession(target: ChatTarget | null) {
       // Cut short (the owner was retagged, the connection dropped): this conversation asks again.
       if (!settled) openedFor.current = null;
     };
-  }, [current, statusOn, online, base, checkRun, holdOutbox]);
+  }, [current, statusOn, online, base, keepKey, checkRun, holdOutbox]);
 
   // A run this page did not start sends it no events, so the status read is asked again until
   // it ends: 5 s, then twice as long each time, at most 30 s apart, also after an answer that
   // could not be had or read. One timer, stopped when the conversation, account or workspace
   // changes, the connection drops, the status read is refused or no longer reported, or the page
-  // closes.
+  // closes. A run whose stream was cut is asked about the same way, at once the first time: the
+  // server may still be answering, or know that it ended otherwise.
+  const cut = !!state.run?.cut;
   const followed =
-    current && statusOn && connection === "connected" && state.run?.resumed && isRunActive(state.run) ? (state.run.runId ?? "") : null;
+    current && statusOn && connection === "connected" && (cut || (state.run?.resumed && isRunActive(state.run)))
+      ? (state.run?.runId ?? "")
+      : null;
   useEffect(() => {
     if (followed === null) return;
     // The conversation is part of what is followed, not only the run's id.
@@ -516,17 +605,17 @@ export function useChatSession(target: ChatTarget | null) {
       timer = setTimeout(async () => {
         const result = await checkRun(reads.signal);
         if (stopped) return;
-        if (result === "running" || result === "unknown") after(Math.min(delay * 2, RUN_RECHECK_MAX_MS));
+        if (result === "running" || result === "unknown") after(Math.min(Math.max(delay * 2, RUN_RECHECK_FIRST_MS), RUN_RECHECK_MAX_MS));
         else if (typeof result === "object") after(Math.max(delay, result.waitMs));
       }, delay);
     };
-    after(RUN_RECHECK_FIRST_MS);
+    after(cut ? 0 : RUN_RECHECK_FIRST_MS);
     return () => {
       stopped = true;
       reads.abort();
       clearTimeout(timer);
     };
-  }, [followed, owner, checkRun]);
+  }, [followed, cut, owner, checkRun]);
 
   const nameFor = useRef<(id?: string) => string>(() => "");
   nameFor.current = (id?: string) => {
@@ -546,6 +635,12 @@ export function useChatSession(target: ChatTarget | null) {
       const seen = stateRef.current.run;
       const late = !seen || !!seen.joinedLate || !!seen.resumed || (!!event.runId && !!seen.runId && seen.runId !== event.runId);
       dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
+      // Seen to end here: there is nothing left to learn about it. A cut stream is no end.
+      const ends = event.type === "run.completed" || event.type === "run.cancelled" || event.type === "run.failed";
+      if (ends && event.payload?.interrupted !== true && event.sessionKey === sessionKey) {
+        const known = ownerNow.current && followedBy(ownerNow.current);
+        if (known && (!event.runId || event.runId === known.runId)) forgetFollowed();
+      }
       // A history read still out when the run ended (the first one, made as the conversation
       // opened) may predate the reply, and applying it retires the streamed reply. A refetch
       // joins a first read still out instead of replacing it, so once that one settles the
@@ -556,7 +651,7 @@ export function useChatSession(target: ChatTarget | null) {
         void refetch().then(() => refetch());
       }
     });
-  }, [transport, sessionKey]);
+  }, [transport, sessionKey, followedBy, forgetFollowed]);
 
   /**
    * Sends one message of the conversation this callback was made for. `from` is the owner
@@ -742,6 +837,12 @@ export function useChatSession(target: ChatTarget | null) {
     if (stateRef.current.run?.resumed) void checkRun();
   }, [transport, agentId, sessionKey, checkRun]);
 
+  const dismissRun = useCallback(() => {
+    // Read and put away: an answer about it still on its way does not bring it back.
+    if (!isRunActive(stateRef.current.run)) forgetFollowed();
+    dispatch({ type: "dismissRun" });
+  }, [forgetFollowed]);
+
   /**
    * After a failed run: ask the agent that failed again, with what the user last asked. The
    * words only: files sent with it were used by the run that failed, so they are not attached
@@ -750,11 +851,12 @@ export function useChatSession(target: ChatTarget | null) {
   const retryRun = useCallback(() => {
     const failed = stateRef.current.run;
     const lastMine = [...visibleMessages(stateRef.current)].reverse().find((m) => m.author.kind === "me");
-    const text = lastAsk.current?.text ?? lastMine?.text;
+    // For an outcome read back from the server, what this page asked last may be another turn's.
+    const text = failed?.ask !== undefined ? failed.ask : (lastAsk.current?.text ?? lastMine?.text);
     const to = failed?.agentId ?? lastAsk.current?.to;
-    dispatch({ type: "dismissRun" });
+    dismissRun();
     if (text) send(text, to && to !== agentId ? to : undefined);
-  }, [send, agentId]);
+  }, [send, agentId, dismissRun]);
 
   /**
    * Reads the page before the earliest message shown. The first read pins where the newest
@@ -801,7 +903,6 @@ export function useChatSession(target: ChatTarget | null) {
     for (const m of s.local) if (isUnsettled(m)) dispatch({ type: "remove", id: m.id });
   }, []);
   const discard = useCallback((id: string) => dispatch({ type: "remove", id }), []);
-  const dismissRun = useCallback(() => dispatch({ type: "dismissRun" }), []);
 
   return {
     messages,
