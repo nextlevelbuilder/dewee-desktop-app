@@ -163,7 +163,8 @@ describe("ConsentPrompt", () => {
   it("words observation and foreground handoff distinctly, in Vietnamese too", () => {
     mount(<ConsentPrompt request={{ ...REQUEST, access: "observe", presence: "foreground" }} onAnswer={() => {}} />, { locale: "vi" });
     expect(screen.getByRole("region", { name: "Billing Bot xin xem Reports folder" })).toBeTruthy();
-    expect(screen.getByText("Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào.")).toBeTruthy();
+    // It cannot know whether this system notices the person's mouse and keyboard.
+    expect(screen.getByText("Chiếm màn hình. Dùng chuột hoặc bàn phím có thể không làm agent tạm dừng.")).toBeTruthy();
   });
 });
 

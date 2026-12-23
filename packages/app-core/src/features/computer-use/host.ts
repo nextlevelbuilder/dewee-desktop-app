@@ -41,13 +41,23 @@ export type ComputerUseGrantFailed = "not-created" | "approve-again";
 /** The system the host runs on, for the words that differ between them. */
 export type ComputerUsePlatform = "macos" | "linux" | "other";
 
+/** The strongest access an agent holds now, and how many permissions are live beside it. */
 export interface ComputerUseGrant {
   agentId: string;
+  /**
+   * The agent's name in the request the person approved: untrusted, already plain, bounded and
+   * safe to put in quotes. Left out when it has no visible character.
+   */
+  agentName?: string;
   mode: { access: string; presence: string };
   resource: string;
   actions: readonly string[];
   /** Unix milliseconds. */
   expiresAtMs: number;
+  /** How many permissions are live, this one included. */
+  liveGrants: number;
+  /** How many agents hold them, this one's included. */
+  liveAgents: number;
 }
 
 export interface ComputerUseView {
@@ -160,12 +170,30 @@ const GRANT_FAILED: ReadonlySet<string> = new Set<ComputerUseGrantFailed>(["not-
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
 
+/**
+ * A character that shows as something: not a space, a control or format character, one drawn as
+ * nothing (such as U+3164) or the blank braille cell.
+ */
+const VISIBLE = /[^\p{White_Space}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
+
+/** A count that includes the grant shown, so never below one. */
+const countOf = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 1 ? v : 1);
+
 function grantOf(raw: unknown): ComputerUseGrant | undefined {
   if (!isRec(raw) || !isRec(raw.mode)) return undefined;
   const { agentId, resource, actions, expiresAtMs, mode } = raw;
   if (!str(agentId) || !str(resource) || !Array.isArray(actions) || typeof expiresAtMs !== "number") return undefined;
   if (!str(mode.access) || !str(mode.presence)) return undefined;
-  return { agentId, resource, actions: actions.filter(str), expiresAtMs, mode: { access: mode.access, presence: mode.presence } };
+  return {
+    agentId,
+    ...(str(raw.agentName) && VISIBLE.test(raw.agentName) ? { agentName: raw.agentName } : {}),
+    resource,
+    actions: actions.filter(str),
+    expiresAtMs,
+    liveGrants: countOf(raw.liveGrants),
+    liveAgents: countOf(raw.liveAgents),
+    mode: { access: mode.access, presence: mode.presence },
+  };
 }
 
 /** The host's view, checked: anything it does not know reads as off or is left out. */

@@ -824,7 +824,7 @@ impl Actor {
                 self.view.relay = Some(state.relay);
                 self.view.stopped = state.stopped;
                 self.view.paused = state.paused;
-                self.view.active_grant = state.active_grant;
+                self.view.active_grant = state.active_grant.map(consent::shown_grant);
             }
             BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
             BrokerEvent::ApprovalRequest(request) => {
