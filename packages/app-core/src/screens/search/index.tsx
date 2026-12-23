@@ -18,7 +18,6 @@ import { goBack } from "../../features/conversation/ui-helpers";
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
 import { useReadFailure } from "../../shared/read-failure";
-import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { highlight } from "./match";
@@ -462,7 +461,7 @@ export default function SearchScreen() {
   } else if (serverFailed) {
     body = (
       <div style={{ padding: 10 }}>
-        <LoadError error={found.error} onRetry={() => void refetchPressed(found)} />
+        <LoadError error={found.error} onRetry={found.tryAgain} />
       </div>
     );
   } else if (typed && !serverPending && !waiting && !tooShort && serverEmpty && local.length === 0) {

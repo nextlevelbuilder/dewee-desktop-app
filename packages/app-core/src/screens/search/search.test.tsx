@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { type FeatureId, type GateReason, RpcError } from "@dewee/core";
+import { type FeatureId, type GateReason, NoAnswerError, RpcError } from "@dewee/core";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -572,6 +572,74 @@ describe("Search screen with the workspace search", () => {
       expect(names()).toEqual(hrefs("Ann", "Cat", "Bob"));
       await flush(RECHECK_MS);
       expect(screen.queryByText(GONE)).toBeNull();
+    });
+  });
+
+  describe("when the browser comes back online", () => {
+    const online = async () => {
+      act(() => void window.dispatchEvent(new Event("online")));
+      await flush(50);
+    };
+    const failing = (error: (() => Error) | null) => {
+      const state = { error };
+      const handlers: Handlers = {
+        "search.query": () => {
+          if (state.error) throw state.error();
+          return answer(section("agents", "ok", [agent]));
+        },
+      };
+      return { state, ...show(handlers, "/search?q=sales") };
+    };
+
+    it("sends a search nobody answered once more, and shows its results", async () => {
+      const { state, request } = failing(() => new NoAnswerError());
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      state.error = null;
+      await online();
+      expect(searches(request)).toHaveLength(2);
+      expect(screen.getByRole("link", { name: /Sales/ })).toBeTruthy();
+      // Results on screen are only read again on their own timer.
+      await online();
+      expect(searches(request)).toHaveLength(2);
+    });
+
+    it("sends it only once until the person asks again", async () => {
+      const { request } = failing(() => new NoAnswerError());
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await online();
+      await online();
+      await online();
+      expect(searches(request)).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await flush(50);
+      expect(searches(request)).toHaveLength(3);
+      await online();
+      await online();
+      expect(searches(request)).toHaveLength(4);
+    });
+
+    it.each([
+      ["a refusal", { code: "PERMISSION_DENIED", message: "No.", details: { relayCode: "forbidden" } }],
+      ["a rate limit", { code: "RESOURCE_EXHAUSTED", message: "Slow down.", retryable: true, retryAfterMs: 1000 }],
+      ["a failing server", { code: "UNAVAILABLE", message: "Down.", retryable: true }],
+    ])("does not send a search again after %s", async (_, shape) => {
+      const { request } = failing(() => new RpcError(shape));
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await online();
+      await flush(5_000);
+      expect(searches(request)).toHaveLength(1);
+    });
+
+    it("leaves results that a recheck could not reach to their timer", async () => {
+      const { state, request } = failing(null);
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      state.error = () => new NoAnswerError();
+      await flush(60_000);
+      expect(searches(request)).toHaveLength(2);
+      expect(screen.getByRole("link", { name: /Sales/ })).toBeTruthy();
+      await online();
+      expect(searches(request)).toHaveLength(2);
     });
   });
 });

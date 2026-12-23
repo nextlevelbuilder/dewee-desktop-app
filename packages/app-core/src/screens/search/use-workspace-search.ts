@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { recheckWhileHeld, useWithdrawal, withdraws } from "../../shared/held-read";
 import { UnreadableReplyError } from "../../shared/read-failure";
-import { readRequest } from "../../shared/read-retry";
+import { readRequest, refetchPressed } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 
 /**
@@ -165,8 +165,11 @@ export interface ShownSection extends SearchSection {
  * Results obey revocation while they are on screen: read again every minute and when the page
  * becomes visible again, not kept once left (`gcTime: 0`), and removed from memory by a failure
  * that withdraws them. A search is a POST each of which spends the person's search budget, so a
- * failed one is never sent again automatically: no retry, no read when the browser comes back
- * online, and no timed read once nothing is held; a person's Try again sends exactly one.
+ * failed one is not sent again automatically: no retry and no timed read once nothing is held; a
+ * person's Try again sends exactly one. The one exception is a search nobody answered (no
+ * connection, or no answer in time) with no results held: when the browser comes back online it is
+ * sent once more, and not again until the person searches or tries again. A refusal, a rate limit
+ * or a failing server is never asked again this way.
  *
  * Show more reads one section at a time with that section's cursor and the same `q`, as the server
  * requires. A Try again of a section asks that section alone. A recheck starts from the first page
@@ -239,10 +242,13 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
 
   const [extras, setExtras] = useState<Extras>({});
   const controllers = useRef(new Set<AbortController>());
+  /** The search already sent again because the browser came back online. */
+  const resent = useRef<string | null>(null);
   // A new search, workspace or person: earlier pages and Try again answers belong to the old one.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `keyText` is the trigger.
   useEffect(() => {
     setExtras({});
+    resent.current = null;
     for (const c of controllers.current) c.abort();
     controllers.current.clear();
   }, [keyText]);
@@ -261,6 +267,25 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
       return next;
     });
   }, [began]);
+
+  // The hosts' connection state only says who is signed in, so the browser says when it is back.
+  const { refetch } = query;
+  const unanswered = enabled && query.isError && !query.isFetching && query.data === undefined && failure.noAnswer === true;
+  useEffect(() => {
+    if (!unanswered) return;
+    const again = () => {
+      if (resent.current === keyText) return;
+      resent.current = keyText;
+      void refetch();
+    };
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, [unanswered, keyText, refetch]);
+  /** A person's Try again of the whole search: one request, and a lost connection may resend it once. */
+  const tryAgain = () => {
+    resent.current = null;
+    void refetchPressed({ queryKey, refetch });
+  };
 
   const keyNow = useRef(keyText);
   keyNow.current = keyText;
@@ -333,7 +358,7 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
     listed.current = { key: keyText, by };
   });
 
-  return { ...query, queryKey, enabled, failure, withdrawn, sections };
+  return { ...query, queryKey, enabled, failure, withdrawn, sections, tryAgain };
 }
 
 /** What of `extra` is newer than an answer asked for at `began`; a request still running stays. */
