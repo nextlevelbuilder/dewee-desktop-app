@@ -190,6 +190,8 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
   const moment = useRef(0);
   /** How many results of each section the person has listed with Show more or Try again. */
   const depth = useRef<{ key: string; by: Partial<Record<SearchScope, number>> }>({ key: keyText, by: {} });
+  // Dropped here, not in an effect: the first read of a search must not list again what an earlier visit to it added.
+  if (depth.current.key !== keyText) depth.current = { key: keyText, by: {} };
   /** The results on screen, by section. */
   const listed = useRef<{ key: string; by: Partial<Record<SearchScope, string[]>> }>({ key: keyText, by: {} });
   const query = useQuery<SearchAnswer>({

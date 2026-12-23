@@ -431,6 +431,23 @@ describe("Search screen with the workspace search", () => {
       expect(screen.getByText(GONE)).toBeTruthy();
     });
 
+    it("starts from the first page again when the person comes back to an earlier search", async () => {
+      const { handlers } = server("Ann", "Bob", "Cat", "Dan", "Eve");
+      const { request } = show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      type("sale");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      const sent = searches(request).length;
+      type("sa");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      // The answer to a typed search lands after the wait that sends it.
+      await flush(50);
+      expect(searches(request).slice(sent)).toEqual([{ q: "sa", scopes: ["agents"] }]);
+      expect(names()).toEqual(hrefs("Ann", "Bob"));
+    });
+
     it("changes nothing on screen until the whole recheck has answered", async () => {
       const { state, handlers } = server("Ann", "Bob", "Cat", "Dan");
       let hold: Promise<void> | null = null;
