@@ -39,6 +39,13 @@ export type ComputerUseNotConnected =
  */
 export type ComputerUseGrantFailed = "not-created" | "approve-again";
 
+/**
+ * What is wrong with the native window that says who has access, while an agent holds it:
+ * `may-be-covered` (this system does not say whether another window is over it) or
+ * `not-shown` (it is not on screen, so the host lets no agent do anything).
+ */
+export type ComputerUseIndicator = "may-be-covered" | "not-shown";
+
 /** The system the host runs on, for the words that differ between them. */
 export type ComputerUsePlatform = "macos" | "linux" | "other";
 
@@ -75,6 +82,8 @@ export interface ComputerUseView {
   activeGrant?: ComputerUseGrant;
   lastActivity?: { action: string; atMs: number };
   grantFailed?: ComputerUseGrantFailed;
+  /** Left out when the native indicator is on screen, or no agent has access. */
+  indicator?: ComputerUseIndicator;
 }
 
 /** A macOS permission Computer Use needs. */
@@ -168,6 +177,8 @@ const SWITCHES: ReadonlySet<string> = new Set(["unknown", "on", "off", "unconfir
 const RELAYS: ReadonlySet<string> = new Set(["connecting", "attached", "offline"]);
 const GRANT_FAILED: ReadonlySet<string> = new Set<ComputerUseGrantFailed>(["not-created", "approve-again"]);
 
+const INDICATOR: ReadonlySet<string> = new Set<ComputerUseIndicator>(["may-be-covered", "not-shown"]);
+
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
 
@@ -213,6 +224,7 @@ export function parseComputerUseView(raw: unknown): ComputerUseView | null {
     view.lastActivity = { action: raw.lastActivity.action, atMs: raw.lastActivity.atMs };
   }
   if (str(raw.grantFailed) && GRANT_FAILED.has(raw.grantFailed)) view.grantFailed = raw.grantFailed as ComputerUseGrantFailed;
+  if (str(raw.indicator) && INDICATOR.has(raw.indicator)) view.indicator = raw.indicator as ComputerUseIndicator;
   return view;
 }
 

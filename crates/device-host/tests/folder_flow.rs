@@ -176,6 +176,8 @@ impl Env {
             lease_generation: self.broker.lease_generation(&create.resource),
         };
         self.broker.accept_grant(grant, &create.consent_id).unwrap();
+        self.broker
+            .set_indicator(Some(&GrantId::new(grant_id).unwrap()));
     }
 
     /// Picks the folder for a fresh `folder:pick` request and accepts the grant.

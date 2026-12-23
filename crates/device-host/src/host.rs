@@ -51,9 +51,14 @@ pub enum Event {
 
 /// Reads host lines from `input` until it ends or a line is refused, sending each as an
 /// [`Event`]. A refused line is the last one read.
+///
+/// A stop also trips `switch` here, so it does not wait behind an action the broker's thread
+/// is still running. When the broker is about to end, that action ends too: nobody would
+/// be shown that it goes on.
 pub fn spawn_reader<R: BufRead + Send + 'static>(
     mut input: R,
     events: Sender<Event>,
+    switch: StopSwitch,
 ) -> io::Result<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("host-ipc-reader".into())
@@ -64,6 +69,11 @@ pub fn spawn_reader<R: BufRead + Send + 'static>(
                 Err(e) => Event::Line(Err(e)),
             };
             let last = !matches!(event, Event::Line(Ok(_)));
+            if matches!(event, Event::Line(Ok(HostMessage::Stop))) {
+                switch.trip();
+            } else if last || matches!(event, Event::Line(Ok(HostMessage::Shutdown))) {
+                switch.interrupt_lane().pause();
+            }
             if events.send(event).is_err() || last {
                 return;
             }
@@ -318,6 +328,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            reads_windows: host.broker.reads_windows(),
         };
         host.send(&ready).map_err(|_| Exit::Failed)?;
         Ok(host)
@@ -352,6 +363,11 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
     /// Writes the broker's state.
     pub fn send_state(&mut self) -> io::Result<()> {
         let active_grant = self.broker.active_grant();
+        if active_grant.is_none() {
+            // The host takes its indicator down on this. A grant that is live later, a clock
+            // set back included, waits for it again.
+            self.broker.set_indicator(None);
+        }
         self.reported_grant.clone_from(&active_grant);
         let state = BrokerMessage::State(StateReport {
             relay: self.relay_state,
@@ -950,6 +966,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 }
                 Err(_) => self.error(ErrorCode::UnknownRequest, "no pending approval request"),
             },
+            HostMessage::Indicator(grant) => {
+                self.broker.set_indicator(grant.as_ref());
+                Flow::Continue
+            }
             HostMessage::Stop => {
                 self.broker.stop();
                 let sent = self.send_state();

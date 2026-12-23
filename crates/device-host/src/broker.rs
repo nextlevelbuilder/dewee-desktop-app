@@ -337,6 +337,9 @@ pub struct Broker<P: DesktopProvider> {
     /// oldest first.
     approved_names: VecDeque<(String, String)>,
     grants: Vec<HeldGrant>,
+    /// The host's access indicator is on screen. It counts only while a grant stays live:
+    /// the first one after a time without any waits for the host to say so again.
+    indicator: bool,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
     /// when a resume opens the store afresh.
@@ -439,6 +442,7 @@ impl<P: DesktopProvider> Broker<P> {
             given: VecDeque::new(),
             approved_names: VecDeque::new(),
             grants: Vec::new(),
+            indicator: false,
             answered: VecDeque::new(),
             installation_generation: None,
             no_target,
@@ -585,6 +589,25 @@ impl<P: DesktopProvider> Broker<P> {
             live_grants: self.live_grants().count(),
             live_agents: agents.len(),
         })
+    }
+
+    /// The host's access indicator is on screen, showing `grant`; or it is not on screen
+    /// (`None`). A grant that is no longer live says nothing: the host was late.
+    pub fn set_indicator(&mut self, grant: Option<&GrantId>) {
+        match grant {
+            None => self.indicator = false,
+            Some(id) => {
+                if self.live_grants().any(|g| &g.grant.grant_id == id) {
+                    self.indicator = true;
+                }
+            }
+        }
+    }
+
+    /// True while a grant could run a command that the person has no indicator for. With no
+    /// live grant there is nothing to show, and the command is refused for that.
+    fn indicator_missing(&self) -> bool {
+        !self.indicator && self.live_grants().next().is_some()
     }
 
     /// How long until the next live grant expires, which changes [`Broker::active_grant`].
@@ -778,6 +801,11 @@ impl<P: DesktopProvider> Broker<P> {
         Ok(Some(create))
     }
 
+    /// Whether the provider can read windows, and so whose window input would land in.
+    pub fn reads_windows(&self) -> bool {
+        self.session.provider().info().reads_window_owners
+    }
+
     /// The pending consent requests' ids, oldest first.
     pub fn pending_consents(&mut self) -> Vec<RequestId> {
         self.end_unanswered_consents();
@@ -802,7 +830,7 @@ impl<P: DesktopProvider> Broker<P> {
     fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
         self.end_unanswered_consents();
         self.end_unanswered_approvals();
-        let guarded = self.session.provider().info().reads_window_owners;
+        let guarded = self.reads_windows();
         let asked_here = self.approvals.iter().any(|p| {
             !guarded
                 || (p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id)
@@ -1032,6 +1060,10 @@ impl<P: DesktopProvider> Broker<P> {
         };
         let ctx = self.context(connection, device_id);
         self.store.insert(grant.clone(), consent_id, &ctx)?;
+        if self.live_grants().next().is_none() {
+            // The host took its indicator down with the last live grant.
+            self.indicator = false;
+        }
         let approved = self
             .approved_names
             .iter()
@@ -1172,8 +1204,10 @@ impl<P: DesktopProvider> Broker<P> {
         // same command sent again is still refused; a new command runs once the consent
         // has ended (allowed, denied or timed out).
         let consent_pending = self.input_waits_for_consent(parsed.command());
+        // The same while the person cannot see who has access: nothing is looked up or spent.
+        let indicator_missing = self.indicator_missing();
         let result = match (self.connection.clone(), self.device_id.clone()) {
-            _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
+            _ if consent_pending || indicator_missing => Err(RunError::Refused(FailureCode::Busy)),
             // An approval for other arguments is refused before it is looked up, so it
             // spends nothing.
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {

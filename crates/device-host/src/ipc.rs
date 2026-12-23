@@ -210,6 +210,9 @@ pub enum HostMessage {
     Consent(ConsentAnswer),
     /// The person's answer in the approval prompt.
     Approval(ApprovalAnswer),
+    /// The host's access indicator is on screen, showing the access of this live grant; or it
+    /// is not on screen. No command runs under any grant until it is.
+    Indicator(Option<GrantId>),
     /// The person pressed stop; `scope` is `all`.
     Stop,
     /// The person resumed.
@@ -273,6 +276,16 @@ struct ApprovalWire {
     _kind: IgnoredAny,
     approval_id: ApprovalId,
     answer: Answer,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndicatorWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    /// Left out when the indicator is not on screen.
+    #[serde(default)]
+    grant_id: Option<GrantId>,
 }
 
 #[derive(Deserialize)]
@@ -367,6 +380,7 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
                 answer: w.answer,
             })
         }),
+        "indicator" => body::<IndicatorWire>(line).map(|w| HostMessage::Indicator(w.grant_id)),
         "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
         "resume" => body::<Empty>(line).map(|_| HostMessage::Resume),
         "shutdown" => body::<Empty>(line).map(|_| HostMessage::Shutdown),
@@ -583,6 +597,9 @@ pub enum BrokerMessage {
         broker_version: String,
         /// The provider's actions, by wire name.
         actions: Vec<String>,
+        /// Whether windows can be read in this session. Where they cannot (Wayland), the
+        /// host cannot tell what covers its indicator either.
+        reads_windows: bool,
     },
     /// The install public key, `ed25519:` and standard padded base64.
     PublicKey {
@@ -640,9 +657,14 @@ impl BrokerMessage {
             Self::Ready {
                 broker_version,
                 actions,
+                reads_windows,
             } => Self::typed(
                 "ready",
-                object(json!({ "broker_version": broker_version, "actions": actions })),
+                object(json!({
+                    "broker_version": broker_version,
+                    "actions": actions,
+                    "reads_windows": reads_windows,
+                })),
             ),
             Self::PublicKey { key } => Self::typed("public_key", object(json!({ "key": key }))),
             Self::State(s) => {
@@ -858,6 +880,16 @@ mod tests {
             })
         );
         assert_eq!(
+            parse(json!({"type": "indicator", "grant_id": "g-1"})).unwrap(),
+            HostMessage::Indicator(Some(GrantId::new("g-1").unwrap()))
+        );
+        for hidden in [
+            json!({"type": "indicator"}),
+            json!({"type": "indicator", "grant_id": null}),
+        ] {
+            assert_eq!(parse(hidden).unwrap(), HostMessage::Indicator(None));
+        }
+        assert_eq!(
             parse(json!({"type": "stop", "scope": "all"})).unwrap(),
             HostMessage::Stop
         );
@@ -881,6 +913,8 @@ mod tests {
             json!({"type": 7}),
             json!({"type": "public_key", "extra": 1}),
             json!({"type": "resume", "now": true}),
+            json!({"type": "indicator", "grant_id": ""}),
+            json!({"type": "indicator", "grant_id": "g-1", "shown": true}),
             json!({"type": "stop"}),
             json!({"type": "stop", "scope": "agent"}),
             with(hello(), "build", json!("")),
@@ -1024,8 +1058,10 @@ mod tests {
             line(BrokerMessage::Ready {
                 broker_version: "0.0.0".into(),
                 actions: vec!["screen.capture".into()],
+                reads_windows: true,
             }),
-            json!({"type": "ready", "broker_version": "0.0.0", "actions": ["screen.capture"]})
+            json!({"type": "ready", "broker_version": "0.0.0", "actions": ["screen.capture"],
+                "reads_windows": true})
         );
         assert_eq!(
             line(BrokerMessage::PublicKey {

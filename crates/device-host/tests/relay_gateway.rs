@@ -522,6 +522,7 @@ fn grant_lasting(
     let consent_id = p["consent_id"].as_str().unwrap();
     let grant_id = format!("g-{n}");
     let issued = now();
+    let written = broker.out.lines().len();
     peer.ok(
         &create,
         json!({"grant": {
@@ -532,6 +533,16 @@ fn grant_lasting(
             "expires_at_ms": issued + lifetime_ms,
         }}),
     );
+    // As the desktop host does: it reads the grant in the state, and says its indicator shows.
+    let until = Instant::now() + WAIT;
+    while !broker.out.lines()[written..]
+        .iter()
+        .any(|l| l["type"] == "state" || l["type"] == "grant_failed")
+    {
+        assert!(Instant::now() < until, "the grant was not reported");
+        peer.pump(Duration::from_millis(5));
+    }
+    broker.host(json!({"type": "indicator", "grant_id": grant_id}));
     grant_id
 }
 

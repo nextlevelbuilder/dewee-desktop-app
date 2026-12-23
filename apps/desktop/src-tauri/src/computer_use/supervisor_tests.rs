@@ -12,10 +12,15 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
 use super::gateway::{Gateway, GatewayFailure, Pending};
+use super::indicator::{Event, Events, Indicator, Seen, Words};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
-use super::supervisor::{start, Backoff, Command, Config, Deps, Handle, MAX_SWITCH_FAILURES};
-use super::view::{ComputerUseView, GrantFailed, NotConnected, ServerSwitch, Status, Unavailable};
+use super::supervisor::{
+    start, Backoff, Command, Config, Deps, Handle, IndicatorTimes, MAX_SWITCH_FAILURES,
+};
+use super::view::{
+    ComputerUseView, GrantFailed, IndicatorNotice, NotConnected, ServerSwitch, Status, Unavailable,
+};
 use crate::auth::secret::Secret;
 use crate::auth::session::ComputerTicket;
 
@@ -65,7 +70,8 @@ impl FakeBroker {
         let hello = self.recv().await;
         assert_eq!(hello["type"], "hello");
         self.send(
-            json!({"type": "ready", "broker_version": "0.1.0", "actions": ["screen.capture"]}),
+            json!({"type": "ready", "broker_version": "0.1.0", "actions": ["screen.capture"],
+                "reads_windows": true}),
         )
         .await;
         assert_eq!(self.recv().await, json!({"type": "public_key"}));
@@ -235,6 +241,49 @@ impl FakePrompter {
     }
 }
 
+/// The access indicator: what it says now, and its events still to give.
+#[derive(Default)]
+struct FakeIndicator {
+    shown: Mutex<Option<(Words, Events)>>,
+    /// Every line it said, in order, and `hidden`.
+    said: Mutex<Vec<String>>,
+    checks: AtomicUsize,
+}
+
+impl Indicator for FakeIndicator {
+    fn show(&self, words: Words, events: Events) {
+        self.said.lock().unwrap().push(words.line.clone());
+        *self.shown.lock().unwrap() = Some((words, events));
+    }
+
+    fn check(&self) {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn hide(&self) {
+        self.said.lock().unwrap().push("hidden".into());
+        *self.shown.lock().unwrap() = None;
+    }
+}
+
+impl FakeIndicator {
+    fn words(&self) -> Option<Words> {
+        self.shown.lock().unwrap().as_ref().map(|(w, _)| w.clone())
+    }
+
+    fn line(&self) -> String {
+        self.words().map(|w| w.line).unwrap_or_default()
+    }
+
+    fn events(&self) -> Events {
+        self.shown.lock().unwrap().as_ref().unwrap().1.clone()
+    }
+
+    fn emit(&self, event: Event) {
+        self.events()(event);
+    }
+}
+
 /// Folder pickers opened, by title, and their answers still to give.
 #[derive(Default)]
 struct FakePicker {
@@ -261,6 +310,7 @@ struct Harness {
     picker: Arc<FakePicker>,
     server: Arc<Mutex<ServerState>>,
     prompter: Arc<FakePrompter>,
+    indicator: Arc<FakeIndicator>,
     brokers: mpsc::UnboundedReceiver<FakeBroker>,
     launcher: Option<Arc<FakeLauncher>>,
     events: Arc<Mutex<Vec<ComputerUseView>>>,
@@ -289,6 +339,8 @@ struct Setup {
     consent_timeout: Duration,
     /// How often the host reads the switch on its own.
     switch_poll: Duration,
+    /// How long the indicator says how the access ended.
+    result_shown: Duration,
 }
 
 impl Default for Setup {
@@ -300,6 +352,7 @@ impl Default for Setup {
             ready_timeout: Duration::from_secs(30),
             consent_timeout: Duration::from_secs(30),
             switch_poll: Duration::from_millis(60),
+            result_shown: Duration::from_secs(30),
         }
     }
 }
@@ -338,6 +391,7 @@ fn harness(setup: Setup) -> Harness {
     }));
     let prompter = Arc::new(FakePrompter::default());
     let picker = Arc::new(FakePicker::default());
+    let indicator = Arc::new(FakeIndicator::default());
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let mut cfg = Config::new(
@@ -357,6 +411,12 @@ fn harness(setup: Setup) -> Harness {
     cfg.ticket_gap = Duration::from_millis(20);
     cfg.session_poll = Duration::from_millis(30);
     cfg.switch_poll = setup.switch_poll;
+    cfg.indicator = IndicatorTimes {
+        tick: Duration::from_millis(20),
+        wait: Duration::from_millis(100),
+        stop_confirm: Duration::from_millis(100),
+        result_shown: setup.result_shown,
+    };
     let deps = Deps {
         launcher,
         gateway: setup
@@ -364,6 +424,7 @@ fn harness(setup: Setup) -> Harness {
             .then(|| Arc::new(FakeGateway(server.clone())) as Arc<dyn Gateway>),
         prompter: prompter.clone(),
         picker: picker.clone(),
+        indicator: indicator.clone(),
         opt_in: OptInStore::new(Some(dir.join("opt-in.json"))),
         notify: Arc::new(move |view: &ComputerUseView| seen.lock().unwrap().push(view.clone())),
     };
@@ -372,6 +433,7 @@ fn harness(setup: Setup) -> Harness {
         picker,
         server,
         prompter,
+        indicator,
         brokers,
         launcher: fake,
         events,
@@ -1615,4 +1677,204 @@ async fn a_switch_read_that_failed_is_read_again() {
     let mut broker = h.switch_on().await;
     broker.start().await;
     h.wait("running", |v| v.status == Status::Running).await;
+}
+
+/// The broker's state, with `grant` live when there is one.
+fn state(grant: Option<&str>, stopped: bool) -> Value {
+    let mut state =
+        json!({"type": "state", "relay": "attached", "stopped": stopped, "paused": false});
+    if let Some(id) = grant {
+        state["active_grant"] = json!({"grant_id": id, "agent_id": "agent-1", "agent_name": "Bot",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9});
+    }
+    state
+}
+
+impl Harness {
+    async fn indicator_says(&self, what: &str) {
+        self.wait(what, |_| self.indicator.line().contains(what))
+            .await;
+    }
+
+    async fn indicator_hidden(&self) {
+        self.wait("the indicator hidden", |_| self.indicator.words().is_none())
+            .await;
+    }
+
+    /// A broker with `g-1` live, whose indicator the person can see.
+    async fn with_access(&mut self) -> FakeBroker {
+        let mut broker = self.connected().await;
+        broker.send(state(Some("g-1"), false)).await;
+        self.indicator_says("can use this computer until").await;
+        self.indicator.emit(Event::Seen(Seen::Yes));
+        assert_eq!(
+            broker.recv().await,
+            json!({"type": "indicator", "grant_id": "g-1"})
+        );
+        broker
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_broker_hears_of_the_indicator_only_once_the_person_can_see_it() {
+    let mut h = harness(only_asked_switch_reads());
+    let mut broker = h.connected().await;
+    assert_eq!(h.indicator.words(), None);
+    broker.send(state(Some("g-1"), false)).await;
+    h.indicator_says("“\u{2068}Bot\u{2069}” can use this computer until")
+        .await;
+    assert!(h.indicator.words().unwrap().can_stop);
+    assert!(broker.quiet().await, "asked for is not on screen");
+    // The page is told, and the host keeps looking.
+    let view = h.wait("not shown", |v| v.indicator.is_some()).await;
+    assert_eq!(view.indicator, Some(IndicatorNotice::NotShown));
+    assert!(h.indicator.checks.load(Ordering::SeqCst) > 0);
+
+    h.indicator.emit(Event::Seen(Seen::Yes));
+    let told = json!({"type": "indicator", "grant_id": "g-1"});
+    assert_eq!(broker.recv().await, told);
+    h.wait("shown", |v| v.indicator.is_none()).await;
+
+    // Covered or taken away: nothing runs until it is back.
+    h.indicator.emit(Event::Seen(Seen::No));
+    assert_eq!(broker.recv().await, json!({"type": "indicator"}));
+    h.wait("not shown", |v| {
+        v.indicator == Some(IndicatorNotice::NotShown)
+    })
+    .await;
+    h.indicator.emit(Event::Seen(Seen::Yes));
+    assert_eq!(broker.recv().await, told);
+
+    // Another grant is told by its own id; the same one is not told twice.
+    broker.send(state(Some("g-1"), false)).await;
+    broker.send(state(Some("g-2"), false)).await;
+    assert_eq!(
+        broker.recv().await,
+        json!({"type": "indicator", "grant_id": "g-2"})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_when_the_system_cannot_tell_whether_the_indicator_is_covered() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    broker.send(state(Some("g-1"), false)).await;
+    h.indicator_says("can use this computer").await;
+    h.indicator.emit(Event::Seen(Seen::MayBeCovered));
+    assert_eq!(broker.recv().await["grant_id"], "g-1");
+    h.wait("may be covered", |v| {
+        v.indicator == Some(IndicatorNotice::MayBeCovered)
+    })
+    .await;
+}
+
+/// On Wayland the app may still get a list of windows, of XWayland's only.
+#[tokio::test(flavor = "multi_thread")]
+async fn does_not_trust_the_window_list_where_the_broker_reads_no_windows() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.switch_on().await;
+    assert_eq!(broker.recv().await["type"], "hello");
+    broker
+        .send(json!({"type": "ready", "broker_version": "0.1.0", "actions": []}))
+        .await;
+    assert_eq!(broker.recv().await["type"], "public_key");
+    broker.send(state(Some("g-1"), false)).await;
+    h.indicator_says("can use this computer").await;
+    h.indicator.emit(Event::Seen(Seen::Yes));
+    assert_eq!(broker.recv().await["grant_id"], "g-1");
+    let view = h.wait("noticed", |v| v.indicator.is_some()).await;
+    assert_eq!(view.indicator, Some(IndicatorNotice::MayBeCovered));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_indicator_goes_with_the_last_live_grant() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.with_access().await;
+    let old = h.indicator.events();
+    broker.send(state(Some("g-2"), false)).await;
+    assert_eq!(broker.recv().await["grant_id"], "g-2");
+    assert!(h.indicator.words().is_some());
+    broker.send(state(None, false)).await;
+    h.indicator_hidden().await;
+
+    // The next grant's indicator has to be seen itself: a late word from the last is not it.
+    broker.send(state(Some("g-3"), false)).await;
+    h.indicator_says("can use this computer").await;
+    old(Event::Seen(Seen::Yes));
+    assert!(broker.quiet().await);
+    h.indicator.emit(Event::Seen(Seen::Yes));
+    assert_eq!(broker.recv().await["grant_id"], "g-3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_on_the_indicator_says_stopped_only_once_the_broker_did() {
+    let mut h = harness(Setup {
+        result_shown: Duration::from_millis(200),
+        ..Setup::default()
+    });
+    let mut broker = h.with_access().await;
+    h.indicator.emit(Event::Stop);
+    let stop = json!({"type": "stop", "scope": "all"});
+    assert_eq!(broker.recv().await, stop);
+    // A state the broker sent before it read the stop.
+    broker.send(state(Some("g-1"), false)).await;
+    h.indicator_says("not confirmed yet").await;
+    // It can be pressed again.
+    assert!(h.indicator.words().unwrap().can_stop);
+    h.indicator.emit(Event::Stop);
+    assert_eq!(broker.recv().await, stop);
+    broker.send(state(None, true)).await;
+    h.indicator_hidden().await;
+    let said = h.indicator.said.lock().unwrap().clone();
+    let after: Vec<_> = said
+        .iter()
+        .skip_while(|l| !l.starts_with("Stopping"))
+        .map(|l| l.split('.').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        after,
+        [
+            "Stopping…",
+            "Dewee asked for the stop, but it is not confirmed yet",
+            "Stopped",
+            "hidden"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_by_the_shortcut_shows_on_the_indicator_until_resumed() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.with_access().await;
+    broker.send(state(None, true)).await;
+    h.indicator_says("Stopped.").await;
+    assert!(!h.indicator.words().unwrap().can_stop);
+    broker.send(state(None, false)).await;
+    h.indicator_hidden().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_computer_use_off_keeps_the_indicator_until_the_broker_has_ended() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.with_access().await;
+    h.opt_in(false).await;
+    assert_eq!(broker.recv().await, json!({"type": "shutdown"}));
+    h.indicator_says("Ending the agent’s access").await;
+    assert!(!h.indicator.words().unwrap().can_stop);
+    drop(broker);
+    h.indicator_says("access has ended").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broker_that_ends_on_its_own_ends_the_access_it_held() {
+    let mut h = harness(Setup::default());
+    let broker = h.with_access().await;
+    drop(broker);
+    h.indicator_says("access has ended").await;
+    // The broker started next is told of its own grants, whatever their ids.
+    let mut next = h.next_broker().await;
+    next.start().await;
+    next.send(state(Some("g-1"), false)).await;
+    assert_eq!(next.recv().await["grant_id"], "g-1");
 }

@@ -35,6 +35,8 @@ struct Env {
     next_grant: u32,
     /// The policy epoch the Gateway issues grants under.
     epoch: u64,
+    /// The host's indicator shows each grant as soon as it comes.
+    indicator: bool,
     _dir: tempfile::TempDir,
 }
 
@@ -95,6 +97,7 @@ impl Env {
             next_command: 0,
             next_grant: 0,
             epoch: 3,
+            indicator: true,
             _dir: dir,
         }
     }
@@ -199,6 +202,10 @@ impl Env {
             lease_generation: self.generation(),
         };
         self.broker.accept_grant(grant, &create.consent_id).unwrap();
+        if self.indicator {
+            self.broker
+                .set_indicator(Some(&GrantId::new(id.as_str()).unwrap()));
+        }
         id
     }
 
@@ -246,6 +253,48 @@ fn no_command_runs_without_a_consented_grant() {
     let refused = env.run("g-1", "displays.list");
     assert_eq!(failure(&refused).as_deref(), Some("grant_unknown"));
     assert!(env.broker.session().provider().performed.is_empty());
+}
+
+#[test]
+fn no_command_runs_while_the_person_has_no_indicator() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let grant = env.consented_grant("req-1");
+    let id = GrantId::new(grant.as_str()).unwrap();
+    let busy = |env: &mut Env, why: &str| {
+        let refused = env.run(&grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("busy"), "{why}");
+        assert!(
+            env.broker.session().provider().performed.is_empty(),
+            "{why}"
+        );
+    };
+    busy(&mut env, "before the host says anything");
+    env.broker
+        .set_indicator(Some(&GrantId::new("g-other").unwrap()));
+    busy(&mut env, "an indicator for a grant that is not live");
+    env.broker.set_indicator(Some(&id));
+    env.broker.set_indicator(None);
+    busy(&mut env, "taken off the screen");
+    env.broker.set_indicator(Some(&id));
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+}
+
+#[test]
+fn an_indicator_does_not_outlast_the_last_live_grant() {
+    let mut env = Env::new(ON);
+    let first = env.desktop_grant(("agent-1", "One"), "control", 600);
+    env.indicator = false;
+    // While a grant stays live the indicator stays, so a second one runs at once.
+    let second = env.desktop_grant(("agent-1", "One"), "control", 600);
+    assert_eq!(failure(&env.run(&second, "displays.list")), None);
+    for id in [&first, &second] {
+        env.broker.revoke_grant(&GrantId::new(id.as_str()).unwrap());
+    }
+    // The host has taken it down; what it said for the earlier grants no longer counts.
+    let next = env.desktop_grant(("agent-1", "One"), "control", 600);
+    let refused = env.run(&next, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("busy"));
 }
 
 #[test]

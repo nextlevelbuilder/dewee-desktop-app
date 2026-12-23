@@ -141,7 +141,7 @@ fn shown_name(name: &str) -> Option<String> {
 
 /// The agent as a sentence of a prompt names it: its name in quotes and in its own
 /// direction isolate, so neither its words nor its letters change what the sentence says.
-fn quoted_agent(name: &str, locale: Locale) -> String {
+pub(super) fn quoted_agent(name: &str, locale: Locale) -> String {
     match (shown_name(name), locale) {
         (Some(name), _) => format!("“\u{2068}{name}\u{2069}”"),
         (None, Locale::En) => "An agent".to_string(),

@@ -159,6 +159,17 @@ pub fn approval(approval_id: &str, answer: Answer) -> Option<HostLine> {
     HostLine::new(json!({ "type": "approval", "approval_id": approval_id, "answer": answer }))
 }
 
+/// `indicator`: the access indicator is on screen for this grant, or is not on screen. The
+/// broker runs no command until it is.
+pub fn indicator(grant_id: Option<&str>) -> HostLine {
+    let mut line = json!({ "type": "indicator" });
+    // The broker would end on an id it refuses; without one it runs nothing.
+    if let Some(id) = grant_id.filter(|id| valid_id(id)) {
+        line["grant_id"] = json!(id);
+    }
+    HostLine(format!("{line}\n"))
+}
+
 pub fn stop() -> HostLine {
     HostLine(String::from("{\"type\":\"stop\",\"scope\":\"all\"}\n"))
 }
@@ -299,6 +310,8 @@ pub const FOLDER_PICK: &str = "folder:pick";
 pub enum BrokerEvent {
     Ready {
         broker_version: String,
+        /// Whether windows can be read in this session; false when the broker does not say.
+        reads_windows: bool,
     },
     PublicKey {
         key: String,
@@ -337,6 +350,8 @@ struct Tag {
 
 #[derive(Deserialize)]
 struct ReadyWire {
+    #[serde(default)]
+    reads_windows: bool,
     broker_version: String,
 }
 
@@ -372,6 +387,7 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
     let event = match tag.kind.as_str() {
         "ready" => body::<ReadyWire>(line).map(|w| BrokerEvent::Ready {
             broker_version: w.broker_version,
+            reads_windows: w.reads_windows,
         }),
         "public_key" => body::<KeyWire>(line).map(|w| BrokerEvent::PublicKey { key: w.key }),
         "state" => body::<BrokerState>(line).map(BrokerEvent::State),
@@ -487,7 +503,17 @@ mod tests {
         assert_eq!(
             p(json!({"type": "ready", "broker_version": "0.1.0", "actions": []})),
             BrokerEvent::Ready {
-                broker_version: "0.1.0".into()
+                broker_version: "0.1.0".into(),
+                reads_windows: false,
+            }
+        );
+        assert_eq!(
+            p(
+                json!({"type": "ready", "broker_version": "0.1.0", "actions": [], "reads_windows": true})
+            ),
+            BrokerEvent::Ready {
+                broker_version: "0.1.0".into(),
+                reads_windows: true,
             }
         );
         assert_eq!(

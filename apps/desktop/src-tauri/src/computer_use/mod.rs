@@ -11,6 +11,8 @@
 
 mod consent;
 pub(crate) mod gateway;
+mod indicator;
+mod native_indicator;
 mod native_prompt;
 mod opt_in;
 mod permissions;
@@ -31,6 +33,7 @@ use crate::auth::session::SessionManager;
 use crate::end_session::Unsent;
 use consent::Locale;
 use gateway::{Gateway, SessionGateway};
+use native_indicator::NativeIndicator;
 use native_prompt::{NativeFolderPicker, NativePrompter};
 use opt_in::OptInStore;
 use permissions::{MacPermissions, Permission, PermissionsView};
@@ -76,6 +79,7 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
             CONSENT_TIMEOUT.max(APPROVAL_TIMEOUT) + Duration::from_secs(10),
         )),
         picker: Arc::new(NativeFolderPicker::new(app.clone())),
+        indicator: Arc::new(NativeIndicator::new(app.clone())),
         opt_in: OptInStore::new(app_data.map(|dir| dir.join(opt_in::FILE_NAME))),
         notify: Arc::new(move |view: &ComputerUseView| {
             let _ = emitter.emit_to("main", EVENT, view);

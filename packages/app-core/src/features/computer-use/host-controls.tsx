@@ -197,6 +197,7 @@ function ComputerUseBarBody({ host, view }: { host: ComputerUseHost; view: Compu
           <span className={compact ? "sr" : "s13"} style={{ overflowWrap: "anywhere" }}>
             {detail}
           </span>
+          {view.indicator && !view.stopped && <span className="s13">{t(`indicator.${view.indicator}`)}</span>}
         </span>
         <span id={detailsId} className="small" hidden={compact}>
           <span aria-hidden="true">{t("stopAnywhere", { keys: global.keys })}</span>
