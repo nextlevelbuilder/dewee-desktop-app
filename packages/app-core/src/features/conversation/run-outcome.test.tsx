@@ -732,7 +732,7 @@ describe("the place of a turn read late", () => {
     await act(async () => chat.send("q1"));
     await advance(0);
     expect(waiting).toHaveLength(1);
-    expect(followedRun(OWNER)).toEqual({ runId: "r1" });
+    expect(followedRun(OWNER)).toEqual({ runId: "r1", by: "message" });
     const answer = async () => {
       await act(async () => {
         for (const resolve of waiting) resolve();
@@ -763,7 +763,7 @@ describe("the place of a turn read late", () => {
     await advance(30_000);
     expect(reads).toBe(1);
     expect(events.filter((e) => e.type !== "request-ok")).toEqual([]);
-    expect(followedRun(OWNER)).toEqual({ runId: "r1" });
+    expect(followedRun(OWNER)).toEqual({ runId: "r1", by: "message" });
   });
 
   it("does not replace a newer run once its page was closed", async () => {

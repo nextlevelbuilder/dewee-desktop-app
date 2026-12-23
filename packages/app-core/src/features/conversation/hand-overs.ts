@@ -111,6 +111,16 @@ export function settleHandOver(was: KeptHandOver, next: KeptHandOver | undefined
 
 const isKept = (was: KeptHandOver) => [...kept.values()].some((cards) => Object.values(cards).includes(was));
 
+/** The one taken by `runId` whose end the server could not tell, and which nobody handed over again. */
+const untoldOf = (runId: string | undefined) =>
+  runId ? [...kept.values()].flatMap((cards) => Object.values(cards)).find((h) => h.state === "offered" && h.runId === runId) : undefined;
+
+/** The runs hand-overs started since the app did: ids only, for a run's origin outlives what is kept of the card. */
+const runs = new Set<string>();
+
+/** Whether a setup card's answer, and no message, started this run, as far as this page saw. */
+export const isHandOverRun = (runId: string | undefined): boolean => !!runId && runs.has(runId);
+
 /** Forgets the cards the agent is known to have, once a newer list speaks for them. */
 export function forgetDone(owner: string): void {
   const cards = handOversOf(owner);
@@ -136,6 +146,7 @@ export function forgetHandOvers(owner: string): void {
 /** Drops everything this device holds, as a fresh app start does (tests start from it). */
 export function discardHandOvers(): void {
   kept.clear();
+  runs.clear();
   for (const l of listeners) l();
 }
 
@@ -192,7 +203,10 @@ export function settleTaken(owner: string, last?: { runId: string; outcome: RunO
   for (const h of Object.values(handOversOf(owner))) {
     if (h.state !== "taking") continue;
     const told = !!h.runId && last?.runId === h.runId;
-    if (told || h.cut || asked.includes(h)) settleHandOver(h, { state: told && last?.outcome === "completed" ? "done" : "offered" });
+    if (told || h.cut || asked.includes(h)) {
+      // Its run is still named, for its end may only be on its way here.
+      settleHandOver(h, told && last?.outcome === "completed" ? { state: "done" } : { state: "offered", runId: h.runId });
+    }
   }
 }
 
@@ -233,13 +247,22 @@ export function handOverNext(
       now = next;
     };
     let runId: string | undefined;
+    const ran = (id: string | undefined) => {
+      runId ??= id;
+      if (runId) runs.add(runId);
+    };
     let accepted = false;
     /** How its run ended, which may be told before the request itself is answered. */
     let ended: KeptHandOver | undefined;
     const stop = watch((event) => {
-      if (!isKept(now)) return stop();
+      if (!isKept(now)) {
+        // Offered since, only because the server did not tell of its run: its end still counts.
+        const untold = untoldOf(runId);
+        if (!untold) return stop();
+        now = untold;
+      }
       // Past the wait below, a run that starts may be a message's.
-      if (event.type === "run.started" && now.state !== "offered") runId ??= event.runId;
+      if (event.type === "run.started" && now.state !== "offered") ran(event.runId);
       // Until its own run is known, an end is another one's.
       if (!runId || (event.runId && event.runId !== runId)) return;
       if (event.type !== "run.completed" && event.type !== "run.failed" && event.type !== "run.cancelled") return;
@@ -250,7 +273,7 @@ export function handOverNext(
     const wait = setTimeout(() => step({ state: "offered" }), HAND_OVER_WAIT_MS);
     try {
       const started = await send(id);
-      runId ??= started;
+      ran(started);
       accepted = true;
       step(ended ?? { state: "taking", runId });
     } catch (error) {

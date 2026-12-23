@@ -34,6 +34,7 @@ import { announceSignOut, discardIfSignedOut } from "./verified-key";
 const KEY = "agent:helper:app:direct:usr-1-0001";
 const OTHER_KEY = "agent:helper:app:direct:usr-1-0002";
 const ID = "00000000-0000-4000-8000-0000000000a1";
+const OTHER_ID = "00000000-0000-4000-8000-0000000000a3";
 const CLOUD = "https://app.dewee.sh";
 const NOW = "2026-12-22T08:00:00Z";
 const CARD = {
@@ -97,7 +98,7 @@ async function open(
     respond?: FixtureHandler;
     send?: FixtureHandler;
     upload?: FixtureHandler;
-    history?: unknown[];
+    history?: unknown[] | (() => unknown);
     status?: FixtureHandler;
     feature?: Availability;
     /** Why the feature is not live, as a map read from the server says. */
@@ -122,7 +123,7 @@ async function open(
   const base = createFixtureTransport({
     "chat.history": (_p, e) => {
       emit = e;
-      return { messages: options.history ?? [] };
+      return typeof options.history === "function" ? options.history() : { messages: options.history ?? [] };
     },
     "chat.session.status": options.status ?? (() => ({ running: false })),
     "setup.actions.list": list,
@@ -1017,8 +1018,7 @@ describe("the run that takes an answer", () => {
     expect(screen.queryByText(MAY_NOT)).toBeNull();
     s.go(OTHER_KEY);
     await flush();
-    // The read of the opening and the one following the run are out together, and the first one
-    // answered brings the run back on screen.
+    // Only the opening asks, and its answer brings the run back on screen.
     const reads: ReturnType<typeof deferred>[] = [];
     status = () => {
       const read = deferred();
@@ -1028,7 +1028,7 @@ describe("the run that takes an answer", () => {
     s.server.cards = [DONE];
     s.go(KEY);
     await screen.findByText("Answer: Friendly");
-    await waitFor(() => expect(reads).toHaveLength(2));
+    await waitFor(() => expect(reads).toHaveLength(1));
     for (const read of reads) {
       await act(async () => read.resolve({ running: true, run_id: "r1" }));
       await flush();
@@ -1110,6 +1110,19 @@ describe("the end of an accepted hand-over that no event tells", () => {
     expect(s.send).toHaveBeenCalledTimes(1);
   });
 
+  it("is still told by an end that arrives after the server could not tell", async () => {
+    const s = await taken(() => idle());
+    s.connection("connecting");
+    s.connection("connected");
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    s.emit({ type: "run.completed", runId: "r5", payload: { content: "other" } });
+    await flush();
+    expect(screen.getByText(MAY_NOT)).toBeTruthy();
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    await flush();
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+  });
+
   it("is not told by a status asked for before it was accepted", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const before = deferred();
@@ -1126,6 +1139,10 @@ describe("the end of an accepted hand-over that no event tells", () => {
     await flush();
     expect(screen.getByText(GIVING)).toBeTruthy();
     expect(screen.queryByText(MAY_NOT)).toBeNull();
+    // The opening is through, so from here on it is asked for by itself.
+    status = () => idle();
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(screen.getByText(MAY_NOT)).toBeTruthy();
   });
 
   it("is asked for while no run is shown", async () => {
@@ -1250,6 +1267,287 @@ describe("a hand-over refused because its card is closed", () => {
   });
 });
 
+describe("reading the status for an accepted hand-over", () => {
+  const down = () => {
+    throw new RpcError({ code: "UNAVAILABLE", message: "" });
+  };
+  const taken = async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const status = vi.fn((): unknown => ({ running: false }));
+    const s = await open({ status, send: () => ({ runId: "r1" }) });
+    await pick();
+    press("Send answer");
+    await screen.findByText("Giving your answer to the agent…");
+    status.mockImplementation(down);
+    status.mockClear();
+    return { s, status };
+  };
+  const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  it("is done by one timer, also when the conversation is opened again", async () => {
+    const { s, status } = await taken();
+    s.go(OTHER_KEY);
+    await pass(100);
+    status.mockClear();
+    s.go(KEY);
+    await pass(1_000);
+    expect(status).toHaveBeenCalledTimes(1);
+    for (const [ms, reads] of [
+      [5_000, 2],
+      [10_000, 3],
+      [20_000, 4],
+      [30_000, 5],
+    ] as const) {
+      await pass(ms);
+      expect(status).toHaveBeenCalledTimes(reads);
+    }
+  });
+
+  it("goes on after the opening had its answer", async () => {
+    const { s, status } = await taken();
+    s.go(OTHER_KEY);
+    await pass(100);
+    // The opening finds another window's run, so nothing is settled; that run then ends here.
+    status.mockImplementation(() => ({ running: true, run_id: "r7" }));
+    s.go(KEY);
+    await pass(100);
+    status.mockImplementation(() => ({ running: false }));
+    s.emit({ type: "run.completed", runId: "r7", payload: { content: "ok" } });
+    await pass(6_000);
+    expect(screen.getByText(MAY_NOT)).toBeTruthy();
+  });
+
+  it("stops once the list no longer holds the card", async () => {
+    const { s, status } = await taken();
+    await pass(6_000);
+    expect(status).toHaveBeenCalledTimes(1);
+    s.server.cards = [];
+    s.emit({ type: "tool.result", runId: "r8", payload: { id: "t1", name: "ask", ui_action: card({ id: OTHER_ID }) } });
+    s.emit({ type: "run.completed", runId: "r8", payload: { content: "ok" } });
+    await pass(1_000);
+    status.mockClear();
+    await pass(120_000);
+    expect(status).not.toHaveBeenCalled();
+  });
+});
+
+describe("asking again after a failure seen once the conversation is opened again", () => {
+  const at = (minute: number) => `2026-12-22T08:0${minute}:00Z`;
+  const row = (n: number, role: string, content: string) => ({ id: `m${n}`, role, content, created_at: at(n) });
+  const stored = (...rows: object[]) => mapHistory({ messages: rows }).messages as unknown[];
+  const failed = (runId: string, payload: object = {}) => ({ type: "run.failed", runId, payload: { message: "x", ...payload } });
+  const REPLY = [row(1, "user", "set up my shop"), row(2, "assistant", "Pick one.")];
+  const TOOL = [row(1, "user", "set up my shop"), row(2, "tool", "[redacted]")];
+  const HIDDEN = row(4, "user", "[[dewee:ui-action-result v1]] choice_request c1: {}");
+  const refused = () => {
+    throw refusal("forbidden", "PERMISSION_DENIED");
+  };
+
+  describe.each([
+    ["a reply", REPLY],
+    ["a tool call", TOOL],
+  ])("the earlier turn ending in %s", (_end, rows) => {
+    it.each([
+      ["goes on", false, () => ({ running: true, run_id: "r1" })],
+      ["goes on, its turn stored", true, () => ({ running: true, run_id: "r1" })],
+      ["is not told", false, refused],
+      ["is not told, its turn stored", true, refused],
+    ])("never offers the older question for a hand-over's run that %s", async (_how, hidden, then) => {
+      const history = stored(...rows);
+      let status: () => unknown = () => ({ running: false });
+      const s = await open({
+        history,
+        status: () => status(),
+        send: (_p, out) => {
+          out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId: "r1" });
+          return { runId: "r1" };
+        },
+      });
+      await pick();
+      press("Send answer");
+      await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+      await flush();
+      s.go(OTHER_KEY);
+      await flush();
+      // Answered by this device's clock at a time the server never told: the list says nothing of it.
+      s.server.cards = [{ ...DONE, resolved_at: undefined }];
+      if (hidden) history.push(...stored(HIDDEN));
+      status = then;
+      s.go(KEY);
+      await screen.findByText("Answer: Friendly");
+      await flush();
+      s.emit(failed("r1"));
+      expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+    });
+  });
+
+  it("never offers it for a hand-over whose run started only after the return, or whose stream was cut", async () => {
+    const answer = deferred();
+    let status: () => unknown = () => ({ running: false });
+    const s = await open({ history: stored(...TOOL), status: () => status(), send: () => answer.promise });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    s.go(OTHER_KEY);
+    await flush();
+    s.go(KEY);
+    await flush();
+    s.emit({ type: "run.started", runId: "r1" });
+    await act(async () => answer.resolve({ runId: "r1" }));
+    status = () => ({ running: false, last_run: { run_id: "r1", outcome: "failed" } });
+    s.emit(failed("r1", { interrupted: true }));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it.each([
+    ["goes on", () => ({ running: true, run_id: "r0" })],
+    ["is not told", refused],
+  ])("still offers the question of an ordinary run that %s, also when a card was answered meanwhile", async (_how, then) => {
+    const history = stored(...REPLY);
+    let status: () => unknown = () => ({ running: false });
+    const s = await open({
+      history,
+      cards: [{ ...DONE, resolved_at: at(5) }],
+      status: () => status(),
+      send: (_p, out) => {
+        out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId: "r0" });
+        return { runId: "r0" };
+      },
+    });
+    await region();
+    await flush();
+    say("add a product");
+    await waitFor(() => expect(turns(s)).toEqual(["add a product"]));
+    await flush();
+    s.go(OTHER_KEY);
+    await flush();
+    history.push(...stored(row(3, "user", "add a product")));
+    status = then;
+    s.go(KEY);
+    await region();
+    await flush();
+    s.emit(failed("r0"));
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(turns(s)).toEqual(["add a product", "add a product"]));
+  });
+
+  it("never offers it when the run was seen on the return before the server named it as the hand-over's", async () => {
+    const answer = deferred();
+    let status: () => unknown = () => ({ running: false });
+    const s = await open({ history: stored(...TOOL), status: () => status(), send: () => answer.promise });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    s.go(OTHER_KEY);
+    await flush();
+    s.server.cards = [{ ...DONE, resolved_at: undefined }];
+    status = () => ({ running: true, run_id: "r1" });
+    s.go(KEY);
+    await screen.findByText("Answer: Friendly");
+    await flush();
+    await act(async () => answer.resolve({ runId: "r1" }));
+    s.emit(failed("r1"));
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it.each([
+    ["when history could not be read before", undefined, TOOL],
+    ["with a question asked elsewhere since", REPLY, [...REPLY, row(4, "user", "from my phone")]],
+  ])("never offers it after a reload %s", async (_how, before, after) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = await open({
+      history: () => {
+        if (!before) throw new RpcError({ code: "INVALID_REQUEST", message: "x" });
+        return { messages: stored(...before) };
+      },
+      send: (_p, out) => {
+        out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId: "r1" });
+        return { runId: "r1" };
+      },
+    });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    await flush();
+    cleanup();
+    discardHandOvers();
+    let status: unknown = { running: true, run_id: "r1" };
+    await open({ history: stored(...after), cards: [{ ...DONE, resolved_at: undefined }], status: () => status });
+    await screen.findByText("Answer: Friendly");
+    await flush();
+    status = { running: false, last_run: { run_id: "r1", outcome: "failed" } };
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("does not take a question asked elsewhere since for the failed one", async () => {
+    const history = stored(...REPLY);
+    const s = await open({
+      history,
+      send: (_p, out) => {
+        out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId: "r0" });
+        return { runId: "r0" };
+      },
+    });
+    await region();
+    await flush();
+    say("add a product");
+    await waitFor(() => expect(turns(s)).toEqual(["add a product"]));
+    await flush();
+    s.go(OTHER_KEY);
+    await flush();
+    history.push(...stored(row(3, "user", "add a product"), row(4, "user", "from my phone")));
+    s.go(KEY);
+    await screen.findByText("from my phone");
+    await flush();
+    s.emit(failed("r0"));
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it.each([
+    ["another run than its own", "r9", () => ({ runId: "r0" })],
+    [
+      "a run while it was refused",
+      "r9",
+      () => {
+        throw new RpcError({ code: "INVALID_REQUEST", message: "x" });
+      },
+    ],
+    ["a hand-over's run that has no id", undefined, () => ({ runId: "r0" })],
+  ])("does not take the last message sent for the question of %s", async (_how, runId, answer) => {
+    const s = await open({ send: (p) => ((p as Card).setupActionId ? {} : answer()) });
+    await region();
+    say("hello");
+    await waitFor(() => expect(turns(s)).toEqual(["hello"]));
+    await flush();
+    if (!runId) {
+      await pick();
+      press("Send answer");
+      await waitFor(() => expect(turns(s)).toEqual(["hello", ID]));
+      await flush();
+    }
+    s.emit({ ...failed("r9"), runId });
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("offers nothing for a run whose question is not known", async () => {
+    const s = await open({ history: stored(...REPLY) });
+    await region();
+    await flush();
+    s.emit(failed("r9"));
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+});
+
 describe("asking again after a run that failed unseen", () => {
   it.each([
     ["is not offered for a question with a card answered since", "2026-12-22T08:05:00Z", false],
@@ -1272,6 +1570,51 @@ describe("asking again after a run that failed unseen", () => {
     expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(!!screen.queryByRole("button", { name: "Ask again" })).toBe(offered);
   });
+});
+
+it("goes on asking about a cut run when another read put it back on screen first", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const second = card({ id: OTHER_ID, title: "Which language?" });
+  let status: () => unknown = () => ({ running: false });
+  const s = await open({
+    cards: [CARD, second],
+    status: () => status(),
+    respond: (p) => {
+      const { actionId } = p as Card;
+      const done = { ...DONE, id: actionId };
+      s.server.cards = s.server.cards.map((c) => (c.id === actionId ? done : c));
+      return { action: done, continuation: { session_key: KEY, agent_key: "helper", setup_action_id: actionId } };
+    },
+    send: (p, out) => {
+      if ((p as Card).setupActionId !== ID) throw refusal("run_in_progress", "SESSION_CONFLICT");
+      out("agent", { sessionKey: KEY, agentId: "helper", type: "run.started", runId: "r1" });
+      return { runId: "r1" };
+    },
+  });
+  for (const title of [CARD.title, "Which language?"]) {
+    const form = within(await screen.findByRole("region", { name: title }));
+    fireEvent.click(form.getByRole("radio", { name: "Friendly" }));
+    fireEvent.click(form.getByRole("button", { name: "Send answer" }));
+    await flush();
+  }
+  expect(turns(s)).toEqual([ID]);
+  const reads: ReturnType<typeof deferred>[] = [];
+  status = () => {
+    const read = deferred();
+    reads.push(read);
+    return read.promise;
+  };
+  // The cut run is asked about, and so is the run the second answer is refused for.
+  s.emit({ type: "run.failed", runId: "r1", payload: { message: "x", interrupted: true } });
+  await waitFor(() => expect(reads).toHaveLength(2));
+  expect(turns(s)).toEqual([ID, OTHER_ID]);
+  for (const read of reads) {
+    await act(async () => read.resolve({ running: true, run_id: "r1" }));
+    await flush();
+  }
+  status = () => ({ running: false, last_run: { run_id: "r1", outcome: "failed" } });
+  await act(() => vi.advanceTimersByTimeAsync(6_000));
+  expect(await screen.findByText(MAY_NOT)).toBeTruthy();
 });
 
 describe("messages around an answer being handed over", () => {

@@ -13,6 +13,8 @@ export interface FollowedRun {
    * absent while history was not read since the run was first seen.
    */
   after?: string | null;
+  /** What started it, when this page did: a message, or a setup card's answer. Absent: only the server told of the run. */
+  by?: "message" | "card";
 }
 
 /**
@@ -31,7 +33,8 @@ function read(): [string, FollowedRun][] {
     return raw.flatMap((entry): [string, FollowedRun][] => {
       const [key, run] = entry as [unknown, Partial<FollowedRun> | null | undefined];
       if (typeof key !== "string" || typeof run?.runId !== "string" || !run.runId) return [];
-      return [[key, { runId: run.runId, ...(run.after === null || typeof run.after === "string" ? { after: run.after } : {}) }]];
+      const after = run.after === null || typeof run.after === "string" ? { after: run.after } : {};
+      return [[key, { runId: run.runId, ...after, ...(run.by === "message" || run.by === "card" ? { by: run.by } : {}) }]];
     });
   } catch {
     // No storage here, or not what this app wrote: nothing is remembered.
@@ -113,7 +116,8 @@ export function askedSince(history: ChatMessage[], { after }: FollowedRun): bool
  * the server may not store the message of a run that failed, and the one above it was answered.
  * It is null too when a setup card's answer, and no message, started the run.
  */
-export function questionOf(rows: ChatMessage[], { after }: FollowedRun): string | null {
+export function questionOf(rows: ChatMessage[], { after, by }: FollowedRun): string | null {
+  if (by === "card") return null;
   // Not knowing where the turn begins, only the last row is surely unanswered.
   const turn = rowsSince(rows, after) ?? rows.slice(-1);
   const asked = turn.findLast((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");

@@ -194,6 +194,14 @@ export function useSetupActions(c: {
       if (held?.state === "offered" && isOpenCard(card) && !busy.current.has(card.id)) settleHandOver(held, undefined);
     }
   }, [query.dataUpdatedAt]);
+  // A card the list no longer holds has no hand-over left to follow.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a new read says so, not one from before the answer
+  useEffect(() => {
+    const listed = query.data;
+    if (!listed) return;
+    for (const [id, h] of Object.entries(handOvers))
+      if (h.state === "taking" && !listed.some((l) => l.card.id === id)) settleHandOver(h, undefined);
+  }, [query.dataUpdatedAt]);
   // The list read after a card was found closed says whether its answer is still owed.
   useEffect(() => {
     for (const h of Object.values(handOvers)) if (h.closed && query.dataUpdatedAt >= h.closed) settleHandOver(h, undefined);
