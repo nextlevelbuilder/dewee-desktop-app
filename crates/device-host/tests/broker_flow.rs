@@ -16,7 +16,7 @@ use dewee_device_protocol::{
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const NOW: u64 = 1_800_000_000_000;
@@ -880,6 +880,109 @@ fn the_consent_prompt_says_what_the_provider_can_tell_about_the_person() {
             .unwrap();
         assert_eq!(prompt.takeover, takeover);
     }
+}
+
+/// A broker whose provider's takeover support the test changes, starting at `takeover`.
+fn live_takeover(takeover: TakeoverSupport) -> (Env, Arc<Mutex<TakeoverSupport>>) {
+    let live = Arc::new(Mutex::new(takeover));
+    let provider = FakeProvider {
+        live_takeover: Some(Arc::clone(&live)),
+        ..FakeProvider::default()
+    };
+    (Env::with_provider(ON, provider), live)
+}
+
+fn type_hi(env: &mut Env, grant: &str) -> Option<String> {
+    let bytes = env.command_bytes(grant, "keyboard.type", json!({"text": "hi"}));
+    failure(&env.run_bytes(&bytes))
+}
+
+#[test]
+fn input_pauses_when_the_promised_takeover_is_no_longer_reliable() {
+    let (mut env, live) = live_takeover(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &grant), None);
+
+    *live.lock().unwrap() = TakeoverSupport::BestEffort;
+    // Only input needs the promise.
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+    assert!(!env.broker.is_paused());
+    let releases = env.broker.session().provider().releases;
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    assert!(env.broker.is_paused());
+    assert_eq!(env.broker.session().provider().typed.len(), 1);
+    let released = env.broker.session().provider().releases;
+    assert!(released > releases, "held input is let go");
+
+    // The pause, and then a stop, are what later input is refused for.
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("paused"));
+    env.switch.trip();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("stopped"));
+}
+
+#[test]
+fn a_grant_sent_again_keeps_the_promised_takeover() {
+    let (mut env, live) = live_takeover(TakeoverSupport::Reliable);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    let create = env.answer("req-1", Answer::Allow, Some(600));
+    let create = create.unwrap().unwrap();
+    let grant = env.gateway_grants(&create);
+    env.next_grant -= 1;
+    assert_eq!(env.gateway_grants(&create), grant);
+    *live.lock().unwrap() = TakeoverSupport::BestEffort;
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+}
+
+#[test]
+fn resuming_does_not_weaken_the_promised_takeover() {
+    let (mut env, live) = live_takeover(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    *live.lock().unwrap() = TakeoverSupport::BestEffort;
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    env.broker.resume().unwrap();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+
+    // A new prompt tells the person, and its grant runs on those words.
+    env.broker.resume().unwrap();
+    let prompt = env
+        .broker
+        .consent_request(&Env::request_bytes("req-2", "dev-1"))
+        .unwrap();
+    assert_eq!(prompt.takeover, TakeoverSupport::BestEffort);
+    let create = env.answer("req-2", Answer::Allow, Some(600));
+    let told = env.gateway_grants(&create.unwrap().unwrap());
+    assert_eq!(type_hi(&mut env, &told), None);
+
+    // The first one runs again once the watch does.
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    *live.lock().unwrap() = TakeoverSupport::Reliable;
+    env.broker.resume().unwrap();
+    assert_eq!(type_hi(&mut env, &grant), None);
+}
+
+#[test]
+fn the_promise_is_what_the_prompt_said_not_what_was_true_when_it_was_answered() {
+    let (mut env, live) = live_takeover(TakeoverSupport::Reliable);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    *live.lock().unwrap() = TakeoverSupport::BestEffort;
+    let create = env.answer("req-1", Answer::Allow, Some(600));
+    let grant = env.gateway_grants(&create.unwrap().unwrap());
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+}
+
+#[test]
+fn a_grant_that_promised_no_reliable_takeover_keeps_running_without_it() {
+    let (mut env, live) = live_takeover(TakeoverSupport::BestEffort);
+    let grant = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &grant), None);
+    *live.lock().unwrap() = TakeoverSupport::Reliable;
+    assert_eq!(type_hi(&mut env, &grant), None);
+    *live.lock().unwrap() = TakeoverSupport::BestEffort;
+    assert_eq!(type_hi(&mut env, &grant), None);
 }
 
 #[test]

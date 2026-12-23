@@ -6,7 +6,13 @@
 //! be used on macOS because WindowServer resets that timer on synthetic `CGEventPost` and
 //! `CGEventPostToPid` events too, which causes the backend to immediately trigger
 //! `taken_over` against its own clicks and keystrokes.
+//!
+//! The system can turn a tap off, because its callback was too slow
+//! (`kCGEventTapDisabledByTimeout`) or because the person asked for it
+//! (`kCGEventTapDisabledByUserInput`), and tells the callback. `CGEventTapEnable` turns it
+//! on again in both cases. Without it no event arrives, although the thread still runs.
 
+use crate::watch::{InputLog, InputWatch};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_foundation::{
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFMachPort, CFRetained, CFRunLoop,
@@ -22,10 +28,6 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
-use std::time::Instant;
-
-/// Sentinel stored in `last_human_ns` until the first human input event is seen.
-const NO_HUMAN_INPUT: u64 = u64::MAX;
 
 /// A unique non-zero `CGEventField::EventSourceUserData` tag for one [`System`](super::System)
 /// instance so the tap tells this backend's synthetic events apart from hardware input
@@ -38,19 +40,6 @@ pub(super) fn next_own_tag() -> i64 {
     let mixed = ((pid & 0xFFFF_FFFF) << 32) ^ seq.wrapping_mul(0x9E37_79B9) ^ 0x4457_4545;
     let non_zero = if mixed == 0 { 0x4457_4545 } else { mixed };
     non_zero as i64
-}
-
-fn is_human_event(event_user_data: i64, own_tag: i64) -> bool {
-    event_user_data != own_tag
-}
-
-fn elapsed_since_human(origin: Instant, last_human_ns: u64) -> Option<f64> {
-    if last_human_ns == NO_HUMAN_INPUT {
-        return None;
-    }
-    let now_ns = u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
-    let diff_ns = now_ns.saturating_sub(last_human_ns);
-    Some(diff_ns as f64 / 1_000_000_000.0)
 }
 
 fn mask_of(kind: CGEventType) -> CGEventMask {
@@ -71,11 +60,20 @@ fn watched_events() -> CGEventMask {
 }
 
 struct State {
-    own_tag: i64,
-    origin: Instant,
-    last_human_ns: AtomicU64,
+    log: InputLog,
     stopping: AtomicBool,
     port: AtomicPtr<CFMachPort>,
+}
+
+/// Turns a tap the system turned off on again, and returns whether it is on. Never without
+/// Accessibility, which the person may have taken back.
+fn turn_on(port: &CFMachPort) -> bool {
+    // SAFETY: a query with no arguments and no precondition; it never prompts.
+    if !unsafe { AXIsProcessTrusted() } {
+        return false;
+    }
+    CGEvent::tap_enable(port, true);
+    CGEvent::tap_is_enabled(port)
 }
 
 /// A `CFRetained<CFRunLoop>` sent across threads solely so `Drop` can call `CFRunLoopStop`,
@@ -100,18 +98,15 @@ unsafe extern "C-unwind" fn on_event(
     // `Watch` until after `CFRunLoop` exits and the tap port is invalidated.
     let state = unsafe { &*user_info.cast::<State>() };
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        if kind == CGEventType::TapDisabledByTimeout {
+        if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput
+        {
             if !state.stopping.load(Ordering::Acquire) {
                 let port = state.port.load(Ordering::Acquire);
-                if !port.is_null() {
-                    // SAFETY: `port` is valid while the tap thread owns the retained
-                    // `CFMachPort` and has not cleared it before teardown.
-                    CGEvent::tap_enable(unsafe { &*port }, true);
-                }
+                // SAFETY: null, or valid while the tap thread, which runs this callback,
+                // owns the retained `CFMachPort`; it clears the pointer before teardown.
+                let port = unsafe { port.as_ref() };
+                state.log.turned_off(|| port.is_some_and(turn_on));
             }
-            return;
-        }
-        if kind == CGEventType::TapDisabledByUserInput {
             return;
         }
         // SAFETY: `event` is a valid live `CGEvent` for the duration of this callback.
@@ -119,12 +114,7 @@ unsafe extern "C-unwind" fn on_event(
             Some(unsafe { event.as_ref() }),
             CGEventField::EventSourceUserData,
         );
-        if is_human_event(tag, state.own_tag) {
-            let ns = u64::try_from(state.origin.elapsed().as_nanos())
-                .unwrap_or(NO_HUMAN_INPUT - 1)
-                .min(NO_HUMAN_INPUT - 1);
-            state.last_human_ns.store(ns, Ordering::Release);
-        }
+        state.log.input(tag);
     }));
     raw
 }
@@ -154,9 +144,7 @@ impl Watch {
             return None;
         }
         let state = Arc::new(State {
-            own_tag,
-            origin: Instant::now(),
-            last_human_ns: AtomicU64::new(NO_HUMAN_INPUT),
+            log: InputLog::new(own_tag),
             stopping: AtomicBool::new(false),
             port: AtomicPtr::new(std::ptr::null_mut()),
         });
@@ -203,16 +191,28 @@ impl Watch {
                     unsafe { (kCFRunLoopCommonModes, kCFRunLoopDefaultMode) };
                 rl.add_source(Some(&source), common);
                 CGEvent::tap_enable(&port, true);
+                if CGEvent::tap_is_enabled(&port) {
+                    thread_state.log.started();
+                }
                 let _ = tx.send(Some(SendRunLoop(rl)));
                 // Run in bounded slices so `Drop` calling `CFRunLoopStop` before the first
                 // entry cannot deadlock `thread.join()`. Normal teardown wakes immediately.
-                while !thread_state.stopping.load(Ordering::Acquire) && port.is_valid() {
+                // A tap that is off and cannot be turned on again ends the watch.
+                while !thread_state.stopping.load(Ordering::Acquire)
+                    && port.is_valid()
+                    && thread_state.log.is_watching()
+                {
                     if CFRunLoop::run_in_mode(default_mode, 0.25, false)
                         == CFRunLoopRunResult::Finished
                     {
                         break;
                     }
+                    // In case the tap was turned off and the callback was not told.
+                    if !CGEvent::tap_is_enabled(&port) {
+                        thread_state.log.turned_off(|| turn_on(&port));
+                    }
                 }
+                thread_state.log.ended();
                 thread_state.stopping.store(true, Ordering::Release);
                 CGEvent::tap_enable(&port, false);
                 thread_state
@@ -234,20 +234,20 @@ impl Watch {
             }
         }
     }
+}
 
-    /// True while the event-tap thread is alive.
-    pub fn running(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+impl InputWatch for Watch {
+    /// True while the tap is on and its thread is alive. A tap turned off without a word to
+    /// the callback is found within one run loop slice (0.25 s).
+    fn running(&self) -> bool {
+        self.state.log.is_watching() && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
-    /// Seconds since the person last moved/clicked the mouse or pressed a key, or `None`
-    /// when no human input has been observed since the watch started or the watch ended.
-    pub fn seconds_since_human_input(&self) -> Option<f64> {
+    fn seconds_since_human_input(&self) -> Option<f64> {
         if !self.running() {
             return None;
         }
-        let last = self.state.last_human_ns.load(Ordering::Acquire);
-        elapsed_since_human(self.state.origin, last)
+        self.state.log.seconds_since_human_input()
     }
 }
 
@@ -266,7 +266,6 @@ impl Drop for Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn own_tags_are_non_zero_and_distinct() {
@@ -275,21 +274,5 @@ mod tests {
         assert_ne!(a, 0);
         assert_ne!(b, 0);
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn tagged_events_are_ignored_and_untagged_events_count_as_human() {
-        let own = next_own_tag();
-        assert!(!is_human_event(own, own));
-        assert!(is_human_event(0, own));
-        assert!(is_human_event(own.wrapping_add(1), own));
-    }
-
-    #[test]
-    fn elapsed_is_none_until_human_input_arrives() {
-        let origin = Instant::now() - Duration::from_millis(500);
-        assert_eq!(elapsed_since_human(origin, NO_HUMAN_INPUT), None);
-        let secs = elapsed_since_human(origin, 200_000_000).expect("recorded human input");
-        assert!((0.25..5.0).contains(&secs), "unexpected elapsed {secs}");
     }
 }

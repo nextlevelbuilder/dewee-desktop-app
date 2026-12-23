@@ -132,6 +132,9 @@ pub struct FakeProvider {
     pub supported: Vec<&'static str>,
     /// Takeover support it reports.
     pub takeover: TakeoverSupport,
+    /// When set, the takeover support it reports instead: a test changes it while the
+    /// provider runs, as a watch that ends or starts again would.
+    pub live_takeover: Option<Arc<Mutex<TakeoverSupport>>>,
     /// Whether it reports that it can tell whose window input lands in.
     pub reads_window_owners: bool,
     /// Display-configuration generation it reports; tests bump it to change displays.
@@ -235,6 +238,7 @@ impl Default for FakeProvider {
             human_idle_ms: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
+            live_takeover: None,
             reads_window_owners: true,
             display_generation: 0,
             live_displays: None,
@@ -450,7 +454,9 @@ impl DesktopProvider for FakeProvider {
         ProviderInfo {
             name: "fake",
             actions: self.supported.clone(),
-            takeover: self.takeover,
+            takeover: self.live_takeover.as_ref().map_or(self.takeover, |live| {
+                *live.lock().unwrap_or_else(PoisonError::into_inner)
+            }),
             reads_window_owners: self.reads_window_owners,
         }
     }

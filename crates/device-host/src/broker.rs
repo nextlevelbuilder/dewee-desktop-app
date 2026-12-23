@@ -17,7 +17,8 @@ use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
     parse_grant_request, ApprovalPreview, ApprovalRequest, Clock, ControlSession, DesktopAction,
     DesktopProvider, Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received,
-    Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    Request, RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS,
+    MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
@@ -95,17 +96,27 @@ struct GivenApproval {
 #[derive(Debug)]
 struct PendingConsent {
     request: GrantRequest,
+    /// What the prompt says about the person taking over.
+    takeover: TakeoverSupport,
     /// Broker time after which it has ended unanswered.
     until_ms: u64,
+}
+
+/// What the person was shown when they allowed a request.
+#[derive(Debug, Clone)]
+struct Shown {
+    /// The agent's name in the request. Untrusted text: shown, never decided on.
+    agent_name: String,
+    /// What the prompt said about the person taking over.
+    takeover: TakeoverSupport,
 }
 
 /// A grant this device holds, as the host shows it.
 #[derive(Debug)]
 struct HeldGrant {
     grant: Grant,
-    /// The agent's name in the request the person approved. Untrusted text: shown, never
-    /// decided on.
-    agent_name: Option<String>,
+    /// What the person saw when they allowed it.
+    shown: Option<Shown>,
 }
 
 /// How much `grant` lets its agent do, to show the person the strongest one they have
@@ -358,9 +369,9 @@ pub struct Broker<P: DesktopProvider> {
     approvals: VecDeque<PendingApproval>,
     /// Approvals given and not used yet.
     given: VecDeque<GivenApproval>,
-    /// The agent names of allowed requests whose grant has not come yet, by consent id,
-    /// oldest first.
-    approved_names: VecDeque<(String, String)>,
+    /// What the person saw of the allowed requests whose grant has not come yet, by
+    /// consent id, oldest first.
+    approved: VecDeque<(String, Shown)>,
     grants: Vec<HeldGrant>,
     /// What the host's access indicator says, while it is on screen. It counts only while a
     /// grant stays live: the host takes it down with the last one.
@@ -465,7 +476,7 @@ impl<P: DesktopProvider> Broker<P> {
             pending: VecDeque::new(),
             approvals: VecDeque::new(),
             given: VecDeque::new(),
-            approved_names: VecDeque::new(),
+            approved: VecDeque::new(),
             grants: Vec::new(),
             indicator: None,
             answered: VecDeque::new(),
@@ -535,7 +546,7 @@ impl<P: DesktopProvider> Broker<P> {
         self.pending.clear();
         self.approvals.clear();
         self.given.clear();
-        self.approved_names.clear();
+        self.approved.clear();
         self.grants.clear();
     }
 
@@ -597,8 +608,7 @@ impl<P: DesktopProvider> Broker<P> {
     /// and how many grants are live for how many agents. A weaker or another agent's grant
     /// never hides it and never lends it anything.
     pub fn active_grant(&self) -> Option<ActiveGrant> {
-        let HeldGrant { grant, agent_name } =
-            self.live_grants().max_by_key(|g| strength(&g.grant))?;
+        let HeldGrant { grant, shown } = self.live_grants().max_by_key(|g| strength(&g.grant))?;
         let agents: BTreeSet<&str> = self
             .live_grants()
             .map(|g| g.grant.agent_id.as_str())
@@ -606,7 +616,7 @@ impl<P: DesktopProvider> Broker<P> {
         Some(ActiveGrant {
             grant_id: grant.grant_id.clone(),
             agent_id: grant.agent_id.clone(),
-            agent_name: agent_name.clone(),
+            agent_name: shown.as_ref().map(|s| s.agent_name.clone()),
             mode: grant.mode,
             resource: grant.resource.clone(),
             actions: grant.actions.iter().cloned().collect(),
@@ -691,6 +701,7 @@ impl<P: DesktopProvider> Broker<P> {
         if self.pending.len() >= MAX_PENDING_CONSENTS {
             self.pending.pop_front();
         }
+        let takeover = self.session.provider().info().takeover;
         let prompt = ConsentRequest {
             request_id: request.request_id.clone(),
             agent_name: request.agent_name.clone(),
@@ -699,10 +710,14 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             actions: request.actions.clone(),
             folder_label,
-            takeover: self.session.provider().info().takeover,
+            takeover,
         };
         let until_ms = self.clock.now_ms().saturating_add(CONSENT_REQUEST_TTL_MS);
-        self.pending.push_back(PendingConsent { request, until_ms });
+        self.pending.push_back(PendingConsent {
+            request,
+            takeover,
+            until_ms,
+        });
         Ok(prompt)
     }
 
@@ -794,7 +809,10 @@ impl<P: DesktopProvider> Broker<P> {
         {
             return Err(ConsentAnswerError::Lifetime);
         }
-        let Some(PendingConsent { request, .. }) = self.pending.remove(index) else {
+        let Some(PendingConsent {
+            request, takeover, ..
+        }) = self.pending.remove(index)
+        else {
             return Err(ConsentAnswerError::UnknownRequest);
         };
         if answer.answer == Answer::Deny {
@@ -825,13 +843,16 @@ impl<P: DesktopProvider> Broker<P> {
             consent_id: consent.as_str().to_owned(),
         };
         create.check().map_err(ConsentAnswerError::Invalid)?;
-        // The store holds at most this many unused consents, so the oldest name beyond it
+        // The store holds at most this many unused consents, so the oldest entry beyond it
         // belongs to one that can no longer open a grant.
-        if self.approved_names.len() >= MAX_CONSENTS {
-            self.approved_names.pop_front();
+        if self.approved.len() >= MAX_CONSENTS {
+            self.approved.pop_front();
         }
-        self.approved_names
-            .push_back((create.consent_id.clone(), request.agent_name));
+        let shown = Shown {
+            agent_name: request.agent_name,
+            takeover,
+        };
+        self.approved.push_back((create.consent_id.clone(), shown));
         Ok(Some(create))
     }
 
@@ -871,6 +892,20 @@ impl<P: DesktopProvider> Broker<P> {
         });
         (!self.pending.is_empty() || asked_here)
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
+    }
+
+    /// Whether `cmd` is input under a grant whose prompt said the person can take over at
+    /// any time, while the provider can no longer tell reliably that they do.
+    fn takeover_promise_broken(&self, cmd: &CommandEnvelope) -> bool {
+        let promised = self.live_grants().any(|g| {
+            g.grant.grant_id == cmd.grant_id
+                && g.shown
+                    .as_ref()
+                    .is_some_and(|s| s.takeover == TakeoverSupport::Reliable)
+        });
+        promised
+            && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
+            && self.session.provider().info().takeover != TakeoverSupport::Reliable
     }
 
     /// The Gateway asks the person to approve one command before it sends it: the prompt
@@ -1095,20 +1130,20 @@ impl<P: DesktopProvider> Broker<P> {
         let ctx = self.context(connection, device_id);
         self.store.insert(grant.clone(), consent_id, &ctx)?;
         let approved = self
-            .approved_names
+            .approved
             .iter()
             .position(|(id, _)| id == consent_id)
-            .and_then(|i| self.approved_names.remove(i))
-            .map(|(_, name)| name);
-        // The same grant sent again finds its consent used, and keeps the name it had.
+            .and_then(|i| self.approved.remove(i))
+            .map(|(_, shown)| shown);
+        // The same grant sent again finds its consent used, and keeps what it had.
         let held = self
             .grants
             .iter()
             .position(|g| g.grant.grant_id == grant.grant_id)
-            .and_then(|i| self.grants.remove(i).agent_name);
+            .and_then(|i| self.grants.remove(i).shown);
         self.grants.push(HeldGrant {
             grant,
-            agent_name: approved.or(held),
+            shown: approved.or(held),
         });
         self.let_go_of_expired_grants();
         Ok(())
@@ -1242,6 +1277,16 @@ impl<P: DesktopProvider> Broker<P> {
             // spends nothing.
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
                 Err(RunError::Refused(FailureCode::ApprovalMismatch))
+            }
+            // The person may be using the computer unseen, so it pauses as if they were. A
+            // new grant's prompt then says what the provider can tell.
+            (Some(_), Some(_))
+                if self.store.device_lane().state() == LaneState::Running
+                    && self.takeover_promise_broken(parsed.command()) =>
+            {
+                self.store.device_lane().pause();
+                self.session.halt();
+                Err(RunError::Refused(FailureCode::TakenOver))
             }
             (Some(connection), Some(device_id)) => 'run: {
                 let ctx = self.context(&connection, &device_id);
