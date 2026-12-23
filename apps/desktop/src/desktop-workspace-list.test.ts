@@ -461,6 +461,40 @@ describe("workspace list of the desktop sign-in", () => {
     expect(list.get()).toBe(known);
   });
 
+  const MALFORMED = [
+    ["without a list", {}],
+    ["with a broken entry", { workspaces: [{ id: "ws_1", name: "One" }, ws("ws_2", "active")] }],
+  ] as const;
+  it.each(MALFORMED)("cannot read an answer %s: it keeps what it knew and opens nothing", async (_name, answer) => {
+    const { host, workspaces, list, workspace } = await boot(OPEN, OWN);
+    await list.recheck(signal());
+    const [known, offered] = [list.get(), workspaces.listWorkspaces()];
+    host.malformed = answer;
+    await expect(list.recheck(signal())).rejects.toMatchObject({ clientReason: "unexpected-answer" });
+    expect(list.get()).toBe(known);
+    expect(workspaces.listWorkspaces()).toBe(offered);
+    // A refused choice reads the list again; this answer takes nothing off the menu.
+    host.workspaces = [ws("ws_1", "active")];
+    const reads = count(host, "client_workspaces");
+    await expect(workspaces.switchWorkspace("ws_2")).rejects.toBeInstanceOf(WorkspaceSwitchRefused);
+    await vi.waitFor(() => expect(count(host, "client_workspaces")).toBe(reads + 1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(workspaces.listWorkspaces()).toBe(offered);
+    expect(workspace()?.id).toBe("ws_1");
+  });
+
+  it.each(MALFORMED)("does not say at a first sign-in that there is no workspace for an answer %s", async (_name, answer) => {
+    const host = createHost([ws("ws_1", "active")]);
+    host.malformed = answer;
+    const { capabilities, list, workspace } = await start(host);
+    await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("unreachable"));
+    expect(list.get()).toBeNull();
+    expect(count(host, "auth_open_workspace")).toBe(0);
+    host.malformed = null;
+    await list.recheck(signal());
+    expect(workspace()?.id).toBe("ws_1");
+  });
+
   it("has the capability map follow a list that can be read again", async () => {
     const host = createHost([ws("ws_s", "not_ready")]);
     host.fail = true;
