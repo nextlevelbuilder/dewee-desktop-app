@@ -26,6 +26,7 @@ export {
   type SignInAdapter,
   SignInAdapterProvider,
   type SignInSession,
+  type WorkspaceListSource,
 } from "./features/start/sign-in-adapter";
 export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure, type SignInHint } from "./features/start/sign-in-flow";
 export { parseUpdateView, type UpdaterHost, type UpdateView } from "./features/updates/host";

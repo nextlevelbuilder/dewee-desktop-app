@@ -3,12 +3,13 @@ import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
 import { type ReactNode, useEffect, useState } from "react";
 import { Link } from "react-router";
 import { DESKTOP_RELEASES_URL } from "../features/start/build-info";
+import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useLocale, useRuntime, useT } from "../runtime";
 import { useSignOutAction } from "./account-menu";
 import { LOAD_TIMEOUT_MS, rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
 import { shellMessages } from "./messages";
 import { usePwaHost } from "./pwa";
-import { type SessionWorkspace, type SwitchFailure, useSession } from "./session";
+import { type SessionWorkspace, type SwitchFailure, switchWorkspace, useClearWorkspaceData, useSession } from "./session";
 
 type ShellKey = keyof (typeof shellMessages)["en"];
 type T = (key: ShellKey, vars?: Vars) => string;
@@ -299,6 +300,39 @@ function SwitchFailedBanner() {
 }
 
 /**
+ * The first workspace that became ready while another one is in use, and that this host can switch
+ * to. An offer only: the person stays where they are until they press Open.
+ */
+function useReadyOffer(): SessionWorkspace | null {
+  const { ready } = useWorkspaceWatch();
+  const current = useSession((s) => s.workspace);
+  const switcher = useSession((s) => s.switcher);
+  if (!switcher || !current) return null;
+  return ready.find((w) => w.id !== current.id) ?? null;
+}
+
+function WorkspaceReadyBanner() {
+  const t = useT(shellMessages);
+  const offer = useReadyOffer();
+  const { dismiss } = useWorkspaceWatch();
+  const clearScopedData = useClearWorkspaceData();
+  if (!offer) return null;
+  return (
+    <div className="sysbanner">
+      <span className="grow" style={{ overflowWrap: "anywhere" }}>
+        {t("workspaceReady", { name: offer.name || t("workspaceUnnamed") })}
+      </span>
+      <Button small onClick={() => void switchWorkspace(offer, clearScopedData)}>
+        {t("openWorkspace")}
+      </Button>
+      <Button small onClick={() => dismiss(offer)}>
+        {t("close")}
+      </Button>
+    </div>
+  );
+}
+
+/**
  * A sign-out from the account menu: in progress (the menu has closed by then), or one that
  * left the account signed in, with Retry.
  */
@@ -337,6 +371,8 @@ function useAnnouncement(t: T): string {
   const current = useSession((s) => s.workspace);
   const late = useSession((s) => s.lateSwitch);
   const signOutFailed = useSession((s) => s.signOutFailed);
+  const { opened } = useWorkspaceWatch();
+  const offer = useReadyOffer();
   const [text, setText] = useState("");
   const until = rateLimit?.until;
   const auto = rateLimit?.autoRetry;
@@ -355,8 +391,10 @@ function useAnnouncement(t: T): string {
     if (signOutFailed) parts.push(signOutFailed === "timeout" ? t("signOutTimeout") : t("signOutFailed"));
     if (late) parts.push(t("switchLate", { name: late.name }));
     else if (failed) parts.push(switchFailedText(t, failed, current));
+    if (opened) parts.push(t("workspaceOpened", { name: opened.name || t("workspaceUnnamed") }));
+    if (offer) parts.push(t("workspaceReady", { name: offer.name || t("workspaceUnnamed") }));
     setText(parts.join(" "));
-  }, [until, auto, areas, failed, late, signOutFailed, locale]);
+  }, [until, auto, areas, failed, late, signOutFailed, opened, offer?.id, locale]);
   return text;
 }
 
@@ -372,6 +410,7 @@ export function SystemBanners() {
       </div>
       <SignOutBanner />
       <SwitchFailedBanner />
+      <WorkspaceReadyBanner />
       <RateLimitBanner />
       <DegradedBanner />
     </>

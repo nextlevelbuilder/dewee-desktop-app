@@ -1,0 +1,127 @@
+import { consoleNewWorkspaceUrl, consoleWorkspaceUrl, type WaitingWorkspace } from "@dewee/core";
+import { Button, Chip, StateNotice } from "@dewee/ui";
+import { type ReactNode, useId } from "react";
+import { useNamedConsoleOrigin } from "../features/start/sign-in-adapter";
+import { useWorkspaceWatch } from "../features/start/workspace-watch";
+import { useRuntime, useT } from "../runtime";
+import { shellMessages } from "./messages";
+
+type ShellKey = keyof (typeof shellMessages)["en"];
+
+/** A console page, opened outside the app however the link is pressed. */
+function ConsoleLink({ href, label, primary, children }: { href: string; label?: string; primary?: boolean; children: ReactNode }) {
+  const { openExternal } = useRuntime();
+  return (
+    <a
+      className={primary ? "btn-p" : "btn btn-sm"}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={label}
+      onClick={(e) => {
+        e.preventDefault();
+        openExternal(href);
+      }}
+      // A middle click goes the same way, not to the web view's own new-window handling.
+      onAuxClick={(e) => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        openExternal(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function wordsFor(waiting: readonly WaitingWorkspace[]): readonly [ShellKey, ShellKey] {
+  const unfinished = waiting.filter((w) => w.status === "not_ready").length;
+  const many = waiting.length > 1;
+  if (unfinished === waiting.length) return ["setupTitle", many ? "setupBodyMany" : "setupBody"];
+  if (unfinished === 0) return [many ? "inactiveManyTitle" : "capInactiveTitle", many ? "inactiveBodyMany" : "inactiveBody"];
+  return ["capNoWorkspaceTitle", "waitingBody"];
+}
+
+/**
+ * Why no workspace is open, as far as the server's list says: each workspace whose setup is not
+ * finished or that is inactive by name, with its console page, or that the person is in none, with
+ * the page that creates one. The app checks again by itself while a setup is unfinished. Without
+ * that knowledge (an older server, a status this app does not know) it shows `fallback`.
+ *
+ * The card has no live role: its automatic checks stay silent, and only the person's own check
+ * says how it ended.
+ */
+export function NoWorkspaceNotice({ fallback }: { fallback: { title: string; body: string } }) {
+  const t = useT(shellMessages);
+  const { capabilities } = useRuntime();
+  const { listing, checking, result, over, check } = useWorkspaceWatch();
+  const origin = useNamedConsoleOrigin();
+  const titleId = useId();
+  if (!listing || listing.open.length > 0 || (!listing.empty && listing.waiting.length === 0)) {
+    const { refresh } = capabilities;
+    return (
+      <StateNotice
+        title={fallback.title}
+        body={fallback.body}
+        action={
+          refresh && (
+            <button type="button" className="btn" onClick={() => refresh()}>
+              {t("retry")}
+            </button>
+          )
+        }
+      />
+    );
+  }
+  const { waiting, empty } = listing;
+  const [title, body] = empty ? (["capNoWorkspaceTitle", "noneBody"] as const) : wordsFor(waiting);
+  const mixed = title === "capNoWorkspaceTitle" && !empty;
+  const create = empty ? consoleNewWorkspaceUrl(origin) : null;
+  const automatic = waiting.some((w) => w.status === "not_ready");
+  return (
+    <section className="card pad col" aria-labelledby={titleId} style={{ maxWidth: 560 }}>
+      <div className="row" id={titleId}>
+        <Chip>{t(title)}</Chip>
+      </div>
+      {waiting.length > 0 && (
+        <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0, gap: 10 }}>
+          {waiting.map((w) => {
+            const name = w.name || t("workspaceUnnamed");
+            const href = consoleWorkspaceUrl(origin, w.id);
+            return (
+              <li key={w.id} className="row wrap" style={{ gap: "6px 12px" }}>
+                <span style={{ flex: "1 1 180px", minWidth: 0, overflowWrap: "anywhere" }}>
+                  <b>
+                    <bdi>{name}</bdi>
+                  </b>
+                  {mixed && <span className="small sub">{` · ${t(w.status === "not_ready" ? "setupStatus" : "inactiveStatus")}`}</span>}
+                </span>
+                {href && (
+                  <ConsoleLink href={href} label={t("openInConsoleNamed", { name })}>
+                    {t("openInConsole")}
+                  </ConsoleLink>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="sub s13">{t(body)}</div>
+      {automatic && <div className="sub small">{t(over ? "checksOver" : "checksItself")}</div>}
+      <div className="row wrap">
+        {create && (
+          <ConsoleLink href={create} primary>
+            {t("createWorkspace")}
+          </ConsoleLink>
+        )}
+        {/* Not disabled while it checks: that would drop the keyboard focus. */}
+        <Button aria-disabled={checking} aria-busy={checking} onClick={check}>
+          {t(empty ? "retry" : "checkAgain")}
+        </Button>
+        <span role="status" className="sub small">
+          {result && t(result === "failed" ? "checkFailed" : "checkSame")}
+        </span>
+      </div>
+    </section>
+  );
+}

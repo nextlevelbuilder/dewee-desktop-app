@@ -23,6 +23,7 @@ import {
   shellThemeFor,
   showsDock,
 } from "./nav";
+import { NoWorkspaceNotice } from "./no-workspace-notice";
 import { IosInstallHelp, PwaPrompts, useInstallAction } from "./pwa-prompts";
 import { useSession } from "./session";
 import { ShortcutHelp } from "./shortcut-help";
@@ -227,12 +228,18 @@ export function Unavailable({ dark, reason = "server" }: { dark?: boolean; reaso
     : signIn
       ? (["signInNeededTitle", "signInNeededBody"] as const)
       : UNAVAILABLE_TEXT[reason];
+  if (!dark && reason === "no-workspace")
+    return (
+      <div className="main" style={{ padding: 28 }}>
+        <NoWorkspaceNotice fallback={{ title: t(titleKey), body: t(bodyKey) }} />
+      </div>
+    );
   let action = (
     <Link className="btn" to="/">
       {t("backHome")}
     </Link>
   );
-  if (!dark && (reason === "unreachable" || reason === "no-workspace") && capabilities.refresh) {
+  if (!dark && reason === "unreachable" && capabilities.refresh) {
     const refresh = capabilities.refresh;
     action = (
       <button type="button" className="btn" onClick={() => refresh()}>
