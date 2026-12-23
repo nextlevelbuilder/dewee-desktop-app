@@ -1,6 +1,7 @@
-import { RpcError, relayCodeOf } from "@dewee/core";
+import { type AgentEvent, HAND_OVER_CONFLICT, RpcError, relayCodeOf } from "@dewee/core";
 import { useCallback, useSyncExternalStore } from "react";
 import { clampRetryAfter } from "../../shell/app-status";
+import type { RunOutcome } from "./chat-reducer";
 import { keepUntilSignOut, signOutsSettled } from "./verified-key";
 
 /**
@@ -25,6 +26,8 @@ export type HandOver =
   /** Refused because a run is in flight, maybe another window's with this very answer; tried again later. */
   | "busy"
   | "sending"
+  /** The server accepted it and its run has not been seen to end: the agent may still not get it. */
+  | "taking"
   /** The agent may not have it; a person can hand it over again. */
   | "offered"
   /** The agent has it, but its reply did not finish. */
@@ -38,6 +41,10 @@ export interface KeptHandOver {
   refused?: number;
   /** When a busy one is tried again (epoch ms). */
   until?: number;
+  /** The run it started, once known. */
+  runId?: string;
+  /** That run's stream was cut: only the server can still tell how it ended (`settleTaken`). */
+  cut?: boolean;
 }
 
 type Kept = Readonly<Record<string, KeptHandOver>>;
@@ -50,6 +57,12 @@ const listeners = new Set<() => void>();
 const MAX_REFUSED = 5;
 const RETRY_FIRST_MS = 5_000;
 const RETRY_MAX_MS = 30_000;
+/**
+ * How long a hand-over may wait for the server's first word. The web relay sets no bound on a
+ * streamed turn, and messages wait meanwhile; past this a person is asked. The desktop host gives
+ * up after the same time.
+ */
+export const HAND_OVER_WAIT_MS = 90_000;
 
 function put(owner: string, cards: Kept): void {
   if (Object.keys(cards).length) kept.set(owner, cards);
@@ -131,14 +144,24 @@ export function isHandingOver(owner: string | undefined): boolean {
   return Object.values(handOversOf(owner)).some((c) => c.state === "sending");
 }
 
+/** The server's reason for refusing a hand-over: its code, or what a general conflict says beside it. */
+function reasonOf(error: unknown): string | undefined {
+  const code = relayCodeOf(error);
+  if (code !== HAND_OVER_CONFLICT || !(error instanceof RpcError)) return code;
+  const { reason } = (error.details ?? {}) as { reason?: unknown };
+  return typeof reason === "string" ? reason : code;
+}
+
 /**
- * What a refused hand-over leaves, by the server's code. Only a code that says the agent has the
+ * What a refused hand-over leaves, by the server's reason. Only a code that says the agent has the
  * answer ends it. Refused for a run in flight, nothing was started and it is tried again: the
  * server takes each card's answer once, so an answer another window handed over is then refused as sent.
  */
 function afterRefusal(error: unknown, refused = 0): KeptHandOver {
-  const code = relayCodeOf(error);
-  if (code === "continuation_sent") return { state: "done" };
+  const code = reasonOf(error);
+  // A card with nothing to hand over is not offered again either; as a bare code the words say less.
+  const closed = code === "action_closed" && relayCodeOf(error) === HAND_OVER_CONFLICT;
+  if (code === "continuation_sent" || closed) return { state: "done" };
   if (code === "setup_result_delivered") return { state: "unanswered" };
   if ((code === "run_in_progress" || code === "continuation_in_progress") && refused + 1 < MAX_REFUSED) {
     const asked = error instanceof RpcError && error.retryAfterMs !== undefined ? clampRetryAfter(error.retryAfterMs) : 0;
@@ -148,29 +171,90 @@ function afterRefusal(error: unknown, refused = 0): KeptHandOver {
   return { state: "offered" };
 }
 
+/** What the end of the run that took an answer leaves. A failed run may have ended before the agent had it. */
+function afterRun(event: AgentEvent): KeptHandOver {
+  const code = event.type === "run.failed" ? event.payload?.code : undefined;
+  if (event.type === "run.completed" || code === "continuation_sent") return { state: "done" };
+  return { state: code === "setup_result_delivered" ? "unanswered" : "offered" };
+}
+
+/**
+ * The server says that no run is in flight in `owner`'s conversation, and how the last one ended
+ * (`last`), or it does not tell at all. An answer accepted there whose run ended unseen follows
+ * that; when nothing speaks of its run it is offered again, which is safe: the server takes each
+ * card's answer once.
+ */
+export function settleTaken(owner: string, last?: { runId: string; outcome: RunOutcome }): void {
+  for (const h of Object.values(handOversOf(owner))) {
+    if (h.state !== "taking") continue;
+    const told = !!h.runId && last?.runId === h.runId;
+    if (told || h.cut) settleHandOver(h, { state: told && last?.outcome === "completed" ? "done" : "offered" });
+  }
+}
+
 /**
  * Hands the next waiting answer of `owner` over with `send`, one at a time. It counts as being
- * handed over (`isHandingOver`) at once.
+ * handed over (`isHandingOver`) at once, until the server accepts it. That does not mean the agent
+ * has it: its run is followed to its end with `watch`, also while another conversation is open.
  * `free`: no message is being sent. `here`: this conversation is still the one on screen.
+ * True while an answer is on its way or waits its turn, so the messages waiting go after it.
  */
 export function handOverNext(
   owner: string,
-  { free, here, send }: { free: boolean; here: () => boolean; send: (id: string) => Promise<unknown> },
-): void {
-  if (!free || isHandingOver(owner)) return;
+  {
+    free,
+    here,
+    send,
+    watch,
+  }: {
+    free: boolean;
+    here: () => boolean;
+    send: (id: string) => Promise<string | undefined>;
+    watch: (listener: (event: AgentEvent) => void) => () => void;
+  },
+): boolean {
+  if (isHandingOver(owner)) return true;
   const [id, waiting] = Object.entries(handOversOf(owner)).find(([, c]) => c.state === "queued") ?? [];
-  if (!id || !waiting) return;
+  if (!id || !waiting) return false;
+  if (!free) return true;
   const sending = keepHandOver(owner, id, { ...waiting, state: "sending" });
   void (async () => {
     // A sign-out being confirmed now may discard it: let that finish first.
     await signOutsSettled();
     if (!isKept(sending)) return;
     if (!here()) return settleHandOver(sending, waiting);
+    let now = sending;
+    const step = (next: KeptHandOver) => {
+      settleHandOver(now, next);
+      now = next;
+    };
+    let runId: string | undefined;
+    let accepted = false;
+    /** How its run ended, which may be told before the request itself is answered. */
+    let ended: KeptHandOver | undefined;
+    const stop = watch((event) => {
+      if (!isKept(now)) return stop();
+      // Past the wait below, a run that starts may be a message's.
+      if (event.type === "run.started" && now.state !== "offered") runId ??= event.runId;
+      if (runId ? !!event.runId && event.runId !== runId : now.state === "offered") return;
+      if (event.type !== "run.completed" && event.type !== "run.failed" && event.type !== "run.cancelled") return;
+      stop();
+      ended = event.payload?.interrupted === true ? { state: "taking", runId, cut: true } : afterRun(event);
+      if (accepted) step(ended);
+    });
+    const wait = setTimeout(() => step({ state: "offered" }), HAND_OVER_WAIT_MS);
     try {
-      await send(id);
-      settleHandOver(sending, { state: "done" });
+      const started = await send(id);
+      runId ??= started;
+      accepted = true;
+      step(ended ?? { state: "taking", runId });
     } catch (error) {
-      settleHandOver(sending, afterRefusal(error, waiting.refused));
+      stop();
+      const known = ended?.state === "done" || ended?.state === "unanswered";
+      step(ended && known ? ended : afterRefusal(error, waiting.refused));
+    } finally {
+      clearTimeout(wait);
     }
   })();
+  return true;
 }

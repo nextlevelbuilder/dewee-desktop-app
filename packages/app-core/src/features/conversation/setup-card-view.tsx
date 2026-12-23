@@ -54,9 +54,11 @@ function AnswerNote({ state, wait }: { state: AnswerState | undefined; wait: num
 /**
  * How handing the card's stored answer to the agent stands; undefined when nothing is to be said.
  * An answer the server says is owed is not spoken of during a run: that run may be the one taking it.
+ * Neither is one the server accepted, until its run ended without a word of how.
  */
 function shownHandOver(card: SetupCard, setup: SetupAnswering) {
   const state = setup.handOvers[card.id]?.state ?? (card.supported && card.owed && !setup.running ? "offered" : undefined);
+  if (state === "taking") return setup.running ? undefined : "sending";
   return state === "answering" || state === "done" ? undefined : state;
 }
 
@@ -109,17 +111,18 @@ export function SetupCardView({ card }: { card: SetupCard }) {
 
   const handOver = setup && status === "resolved" ? shownHandOver(card, setup) : undefined;
   const signIn = answering === "sign-in" && open && card.supported && ANSWERED_KINDS.has(card.kind);
-  /** The card has controls of its own that go once used: its fields, or the button that tells the agent. */
-  const usable = asking || handOver === "offered";
+  /** The card's own controls, which go once used: its fields, or the button that tells the agent. */
+  const controls = asking ? "fields" : handOver === "offered" ? "tell" : null;
 
-  // When they go (used here, or answered elsewhere) while focus was in them, focus stays on the card.
+  // When they go (used here, or answered elsewhere), also for the other kind, while focus was in
+  // them, focus stays on the card.
   const section = useRef<HTMLElement>(null);
   const focused = useRef(false);
-  const wasUsable = useRef(usable);
+  const had = useRef(controls);
   useLayoutEffect(() => {
-    if (wasUsable.current && !usable && focused.current) section.current?.focus();
-    wasUsable.current = usable;
-  }, [usable]);
+    if (had.current && had.current !== controls && focused.current) section.current?.focus();
+    had.current = controls;
+  }, [controls]);
 
   const note = !card.supported
     ? t("unsupportedBody")

@@ -630,6 +630,44 @@ describe("a later turn of the same page", () => {
   });
 });
 
+describe("a run that took a setup card's answer", () => {
+  const cardTurn = (n: number) => turn(n, "user", "[[dewee:ui-action-result v1]] choice_request c1: {}");
+  /** Asked, and answered with a card only: the turn ends in a tool call. */
+  const asked = () => [turn(1, "user", "Q"), turn(2, "assistant", "Pick one."), turn(3, "tool", "[redacted]")];
+
+  it.each(["it was in flight when the page opened", "a reload"])("never offers the older question again after %s", async (how) => {
+    rows = [...asked(), cardTurn(4)];
+    await open();
+    status = ended("failed");
+    if (how === "a reload") await open();
+    else await advance(RUN_RECHECK_FIRST_MS);
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+    expect(chat.run?.ask).toBeNull();
+    expect(chat.messages.map((m) => m.text)).toEqual(["Q", "Pick one."]);
+  });
+
+  it("does not hide the question asked after it", async () => {
+    rows = [...asked(), cardTurn(4), turn(5, "assistant", "Noted."), turn(6, "user", "next")];
+    await open();
+    status = ended("failed");
+    await open();
+    expect(failure()).not.toBeNull();
+    fireEvent.click(again() as HTMLElement);
+    await advance(0);
+    expect(sent.mock.calls.at(-1)).toEqual(["next"]);
+  });
+
+  it("says nothing of its failure once a newer question was asked elsewhere", async () => {
+    rows = [...asked(), cardTurn(4)];
+    await open();
+    rows = [...rows, turn(5, "user", "next")];
+    status = ended("failed");
+    await open();
+    expect(failure()).toBeNull();
+  });
+});
+
 describe("a turn after rows this page never read", () => {
   /** Another device asked and was answered; this page then sends its own, first message. */
   const behindOthers = async () => {

@@ -73,12 +73,15 @@ const isReply = (m: ChatMessage) => m.author.kind === "agent" && !m.midTurn;
  * The row right before the turn of a run still in flight, as `FollowedRun.after` keeps it, or null
  * when the turn is the first. The turn begins at the run's own question, once `history` holds it:
  * the one typed here, or for a run this page did not start the newest one. A question that was
- * answered already is an earlier turn's, and then the turn has no row yet.
+ * answered already is an earlier turn's, and then the turn has no row yet. `handedOver`: the run
+ * was started here with a setup card's answer, so no message typed here is its question.
  */
-export function rowBeforeRun(history: ChatMessage[], run: Pick<RunState, "question" | "resumed">): string | null {
+export function rowBeforeRun(history: ChatMessage[], run: Pick<RunState, "question" | "resumed">, handedOver = false): string | null {
   const { question, resumed } = run;
+  const newest = history.findLastIndex((m) => m.author.kind !== "agent");
+  const card = history[newest]?.cardTurn ? newest : -1;
   const copy = question && ownCopies(history, question.words)[question.before];
-  const at = copy ? history.indexOf(copy) : !question && resumed ? history.findLastIndex((m) => m.author.kind !== "agent") : -1;
+  const at = handedOver ? card : copy ? Math.max(history.indexOf(copy), card) : !question && resumed ? newest : -1;
   const row = history[at >= 0 && !history.slice(at + 1).some(isReply) ? at - 1 : history.length - 1];
   return row ? copyKey(row) : null;
 }
@@ -108,6 +111,7 @@ export function askedSince(history: ChatMessage[], { after }: FollowedRun): bool
 /**
  * The person's own message the run answered, among `rows` as shown, or null when that is a guess:
  * the server may not store the message of a run that failed, and the one above it was answered.
+ * It is null too when a setup card's answer, and no message, started the run.
  */
 export function questionOf(rows: ChatMessage[], { after }: FollowedRun): string | null {
   // Not knowing where the turn begins, only the last row is surely unanswered.

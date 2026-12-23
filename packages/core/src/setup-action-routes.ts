@@ -27,6 +27,14 @@ const LONE_SURROGATE = /\p{Cs}/u;
 export const SETUP_ACTIONS_SCOPE = "actions";
 /** The relay code of a card that is finished in the console; `details.console_url` says where. */
 export const CONSOLE_REQUIRED = "console_required";
+/** The relay code of a refused hand-over (a turn naming a card's answer) that `details.reason` explains. */
+export const HAND_OVER_CONFLICT = "conflict";
+/**
+ * The reasons beside it, and the only ones a host passes on: the agent has the answer, another
+ * request is handing it over right now, or the card has nothing to hand over. A server that gives
+ * none leaves an unknown conflict.
+ */
+export const HAND_OVER_REASONS: ReadonlySet<string> = new Set(["continuation_sent", "continuation_in_progress", "action_closed"]);
 /** The upstream's longest session key in the list's query, in characters. */
 export const SETUP_SESSION_KEY_MAX = 256;
 /** The upstream's largest answer, in bytes of `response`. */

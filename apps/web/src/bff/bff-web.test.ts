@@ -1703,11 +1703,29 @@ describe("transport", () => {
       code: "FAILED_PRECONDITION",
       details: { relayCode: "console_required", console_url: "https://c.example/x" },
     });
+    // Why an answer was not handed over: only a known reason is passed on.
+    const handOver = { agentId: "helper", sessionKey: KEY, message: "", setupActionId: DOC };
+    for (const [reason, kept] of [
+      ["continuation_sent", "continuation_sent"],
+      ["continuation_in_progress", "continuation_in_progress"],
+      ["action_closed", "action_closed"],
+      ["Ask Bob", undefined],
+      [undefined, undefined],
+    ]) {
+      answer = () => Response.json({ error: { code: "conflict", message: "", details: { reason } } }, { status: 409 });
+      const refused = await t.request("chat.send", handOver).catch((e: unknown) => e as RpcError);
+      expect(refused).toMatchObject({ code: "SESSION_CONFLICT", details: { relayCode: "conflict" } });
+      expect(((refused as RpcError).details as { reason?: string }).reason).toBe(kept);
+    }
     await expect(t.request("chat.send", { agentId: "helper", sessionKey: KEY, message: "", setupActionId: DOC })).rejects.toBeTruthy();
     const posts = bff.calls.filter((c) => c.method === "POST" && c.path.startsWith(WS));
     expect(posts.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf")])).toEqual([
       ...Array.from({ length: 3 }, () => [`${WS}/actions/${DOC}/respond`, { response: { selected: ["friendly"] } }, CSRF]),
-      [`${WS}/chat/stream`, { agent_key: "helper", session_key: KEY, message: "", setup_action_id: DOC }, CSRF],
+      ...Array.from({ length: 6 }, () => [
+        `${WS}/chat/stream`,
+        { agent_key: "helper", session_key: KEY, message: "", setup_action_id: DOC },
+        CSRF,
+      ]),
     ]);
     const before = bff.calls.length;
     for (const [method, bad] of [

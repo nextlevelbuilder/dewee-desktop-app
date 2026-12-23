@@ -881,6 +881,16 @@ const INTERACTION_FORBIDDEN_REASONS: [&str; 3] = [
     "forbidden",
 ];
 
+/// The relay code of a refused hand-over of a setup card's answer; `HAND_OVER_CONFLICT` in
+/// packages/core/src/setup-action-routes.ts.
+const HAND_OVER_CONFLICT: &str = "conflict";
+/// `HAND_OVER_REASONS` in packages/core/src/setup-action-routes.ts.
+const HAND_OVER_REASONS: [&str; 3] = [
+    "continuation_sent",
+    "continuation_in_progress",
+    "action_closed",
+];
+
 /// The relay code of a connected source with no usable connection.
 pub const SOURCE_NOT_CONNECTED: &str = "source_not_connected";
 
@@ -896,8 +906,9 @@ const NOT_CONNECTED_REASONS: [&str; 6] = [
 ];
 
 /// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
-/// why an approval or an interaction case no longer takes a decision, why a case was refused, or
-/// why a source is not connected), never the server's text.
+/// why an approval or an interaction case no longer takes a decision, why a case was refused, why a
+/// source is not connected, or why a setup card's answer was not handed over), never the server's
+/// text.
 fn known_reason(code: &str, reason: &str) -> bool {
     if code == SOURCE_NOT_CONNECTED {
         NOT_CONNECTED_REASONS.contains(&reason)
@@ -909,6 +920,8 @@ fn known_reason(code: &str, reason: &str) -> bool {
         TEAM_REVIEW_CLOSED_REASONS.contains(&reason)
     } else if code == INTERACTION_FORBIDDEN {
         INTERACTION_FORBIDDEN_REASONS.contains(&reason)
+    } else if code == HAND_OVER_CONFLICT {
+        HAND_OVER_REASONS.contains(&reason)
     } else {
         MEDIA_REFUSAL_REASONS.contains(&reason)
     }
@@ -1182,6 +1195,57 @@ connection: close
             other,
             ApiError::Status { status: 400, ref code, reason: None, .. } if code == "invalid_request"
         ));
+    }
+
+    #[tokio::test]
+    async fn a_refused_hand_over_keeps_only_a_known_reason() {
+        for (answer, kept) in [
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"continuation_sent\"}}}"[..],
+                Some("continuation_sent"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"continuation_in_progress\"}}}"[..],
+                Some("continuation_in_progress"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"action_closed\"}}}"[..],
+                Some("action_closed"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"Ask Bob\"}}}"[..],
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\"}}"[..],
+                None,
+            ),
+        ] {
+            let mapped = crate::auth::session::map_api_error(&error_of(answer).await, false);
+            let details = mapped.details.expect("details");
+            assert_eq!(details["relay_code"], "conflict");
+            assert_eq!(details.get("reason").and_then(Value::as_str), kept);
+        }
     }
 
     #[tokio::test]

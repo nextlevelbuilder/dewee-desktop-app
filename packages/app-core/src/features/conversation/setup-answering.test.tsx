@@ -21,7 +21,7 @@ import { useSession } from "../../shell/session";
 import { type SignInAdapter, SignInAdapterProvider } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
 import { ConversationView } from "./conversation-view";
-import { discardHandOvers } from "./hand-overs";
+import { discardHandOvers, HAND_OVER_WAIT_MS } from "./hand-overs";
 import { parseHistoryPage } from "./parse";
 import { parseListedCard, parseSetupList, trustedConsoleUrl } from "./setup-card";
 import { fileAccepted } from "./setup-card-form";
@@ -141,6 +141,13 @@ async function open(
     "setup-actions": options.feature ?? "live",
     ...(options.upload ? { attachments: "live" as const } : {}),
   });
+  const live = capabilities.get;
+  const changes = new Emitter<void>();
+  let revision = 0;
+  let off = false;
+  capabilities.get = (id) => (off && id === "setup-actions" ? "gated" : live(id));
+  capabilities.subscribe = (l) => changes.on(l);
+  capabilities.revision = () => revision;
   if (options.reason) capabilities.reason = (id) => (id === "setup-actions" ? options.reason : undefined);
   const preferences = createPreferences(memoryStorage(), options.locale ?? "en");
   const tree = (sessionKey: string) => (
@@ -164,6 +171,13 @@ async function open(
       act(() => {
         session = known ? SIGNED_IN : { status: "signed-out" };
         sessions.emit();
+      }),
+    /** The workspace switches its setup cards off. */
+    switchOff: () =>
+      act(() => {
+        off = true;
+        revision += 1;
+        changes.emit();
       }),
     go: (sessionKey: string) => view.rerender(tree(sessionKey)),
     connection: (s: ConnectionState) =>
@@ -641,8 +655,11 @@ describe("telling the agent", () => {
       expect(s.send).not.toHaveBeenCalled();
       press("Tell the agent");
       await waitFor(() => expect(turns(s)).toEqual([ID]));
-      // The list still says owed until it is read again.
-      await waitFor(() => expect(screen.queryByText(/Giving your answer/)).toBeNull());
+      s.emit({ type: "run.started", runId: "r1" });
+      s.server.cards = [owed];
+      s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+      await flush();
+      expect(screen.queryByText(/Giving your answer/)).toBeNull();
       expect(screen.queryByText(MAY_NOT)).toBeNull();
       cleanup();
       discardHandOvers();
@@ -651,7 +668,12 @@ describe("telling the agent", () => {
 
   it("is offered again on return when the list still says owed, and not spoken of during a run", async () => {
     const owed = { ...DONE, continuation_owed: true };
-    const s = await openBeside({ list: (p) => forKey(p, [owed]) });
+    const s = await openBeside({
+      list: (p) => forKey(p, [owed]),
+      send: () => {
+        throw refusal("continuation_sent", "FAILED_PRECONDITION");
+      },
+    });
     await screen.findByText(MAY_NOT);
     s.emit({ type: "run.started", runId: "r1" });
     expect(screen.queryByText(MAY_NOT)).toBeNull();
@@ -808,15 +830,18 @@ describe("telling the agent", () => {
   });
 
   it("is over only when the server says the agent has the answer", async () => {
-    for (const [code, over] of [
+    for (const [code, over, reason] of [
       ["continuation_sent", true],
       ["conflict", false],
       ["action_closed", false],
       ["not_found", false],
+      // The reason a general conflict gives beside its code; a made-up one never passes a host.
+      ["conflict", true, "continuation_sent"],
+      ["conflict", true, "action_closed"],
     ] as const) {
       const s = await open({
         send: () => {
-          throw refusal(code, "FAILED_PRECONDITION");
+          throw refusal(code, "FAILED_PRECONDITION", { reason });
         },
       });
       await pick();
@@ -853,11 +878,14 @@ describe("telling the agent", () => {
     expect(screen.queryByText(MAY_NOT)).toBeNull();
   });
 
-  it("stops trying by itself after a few refusals and offers it", async () => {
+  it.each([
+    ["continuation_in_progress", undefined],
+    ["conflict", "continuation_in_progress"],
+  ])("stops trying by itself after a few refusals as %s and offers it", async (code, reason) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const s = await open({
       send: () => {
-        throw refusal("continuation_in_progress", "FAILED_PRECONDITION");
+        throw refusal(code, "FAILED_PRECONDITION", { reason });
       },
     });
     await pick();
@@ -866,6 +894,259 @@ describe("telling the agent", () => {
     await act(() => vi.advanceTimersByTimeAsync(300_000));
     expect(await screen.findByText(MAY_NOT)).toBeTruthy();
     expect(s.send).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("the run that takes an answer", () => {
+  const GIVING = "Giving your answer to the agent…";
+  const HAS_IT = /its reply didn't finish/;
+  const started = { type: "run.started", runId: "r1" };
+  const end = (type: string, payload: object = {}) => ({ type, runId: "r1", payload });
+  const cut = end("run.failed", { message: "x", interrupted: true });
+  /** A server that accepts each hand-over and starts `r1` with it, as the hosts report it. */
+  const accept: FixtureHandler = (p, out) => {
+    if (!(p as Card).setupActionId) return {};
+    out("agent", { sessionKey: KEY, agentId: "helper", ...started });
+    return { runId: "r1", sessionKey: KEY };
+  };
+  const handedOver = async (options: Parameters<typeof open>[0] = {}) => {
+    const s = await open({ send: accept, ...options });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(s.send).toHaveBeenCalledTimes(1));
+    await flush();
+    return s;
+  };
+  const lastRun = (outcome: string, run_id = "r1") => ({ running: false, last_run: { run_id, outcome } });
+
+  it.each([
+    ["fails", end("run.failed", { message: "x", code: "internal" }), MAY_NOT],
+    ["is stopped", end("run.cancelled"), MAY_NOT],
+    ["fails once the agent has it", end("run.failed", { message: "x", code: "setup_result_delivered" }), HAS_IT],
+    ["ends well", end("run.completed", { content: "ok" }), null],
+  ])("decides whether the agent has it: it %s", async (_how, event, says) => {
+    const s = await handedOver();
+    // While it runs nothing is claimed either way.
+    for (const words of [MAY_NOT, HAS_IT, GIVING]) expect(screen.queryByText(words)).toBeNull();
+    s.emit(event);
+    await flush();
+    if (says) expect(screen.getByText(says)).toBeTruthy();
+    else for (const words of [MAY_NOT, HAS_IT, GIVING]) expect(screen.queryByText(words)).toBeNull();
+    expect(!!screen.queryByRole("button", { name: "Tell the agent" })).toBe(says === MAY_NOT);
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("decides it also when it ends before the request is answered", async () => {
+    const answer = deferred();
+    const s = await handedOver({ send: () => answer.promise });
+    s.emit(started);
+    s.emit(end("run.failed", { message: "x" }));
+    await act(async () => answer.resolve({ runId: "r1" }));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+  });
+
+  it("is followed while another conversation is open", async () => {
+    for (const [event, offered] of [
+      [end("run.cancelled"), true],
+      [end("run.completed", { content: "ok" }), false],
+    ] as const) {
+      const s = await handedOver({ list: (p) => ({ actions: (p as Card).sessionKey === KEY ? [CARD] : [] }) });
+      s.go(OTHER_KEY);
+      await flush();
+      s.server.cards = [DONE];
+      s.list.mockImplementation((p) => ({ actions: (p as Card).sessionKey === KEY ? [DONE] : [] }));
+      s.emit(event);
+      s.go(KEY);
+      await screen.findByText("Answer: Friendly");
+      await flush();
+      expect(!!screen.queryByText(MAY_NOT)).toBe(offered);
+      cleanup();
+      discardHandOvers();
+    }
+  });
+
+  it("is not decided by another run's end", async () => {
+    const s = await handedOver();
+    s.emit({ type: "run.completed", runId: "r0", payload: { content: "old" } });
+    s.emit(end("run.cancelled"));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+  });
+
+  it.each([
+    ["completed", () => lastRun("completed"), false],
+    ["failed", () => lastRun("failed"), true],
+    ["was stopped", () => lastRun("cancelled"), true],
+    ["is not told", () => ({ running: false }), true],
+    ["is another run's to tell", () => lastRun("completed", "r5"), true],
+    [
+      "is refused",
+      () => {
+        throw refusal("forbidden", "PERMISSION_DENIED");
+      },
+      true,
+    ],
+  ])("asks the server once its stream is cut: the run %s", async (_how, answer, offered) => {
+    let status: () => unknown = () => ({ running: false });
+    const s = await handedOver({ status: () => status() });
+    status = answer;
+    s.emit(cut);
+    await flush();
+    expect(!!screen.queryByText(MAY_NOT)).toBe(offered);
+    expect(screen.queryByText(GIVING)).toBeNull();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the end of a cut run the server still has, also when it was dismissed or left", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let status: () => unknown = () => ({ running: false });
+    const s = await handedOver({ status: () => status() });
+    status = () => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "" });
+    };
+    s.emit(cut);
+    expect(await screen.findByText(GIVING)).toBeTruthy();
+    press("Dismiss");
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    s.go(OTHER_KEY);
+    await flush();
+    // The read of the opening and the one following the run are out together, and the first one
+    // answered brings the run back on screen.
+    const reads: ReturnType<typeof deferred>[] = [];
+    status = () => {
+      const read = deferred();
+      reads.push(read);
+      return read.promise;
+    };
+    s.server.cards = [DONE];
+    s.go(KEY);
+    await screen.findByText("Answer: Friendly");
+    await waitFor(() => expect(reads).toHaveLength(2));
+    for (const read of reads) {
+      await act(async () => read.resolve({ running: true, run_id: "r1" }));
+      await flush();
+    }
+    expect(screen.queryByText(MAY_NOT)).toBeNull();
+    status = () => lastRun("failed");
+    await act(() => vi.advanceTimersByTimeAsync(40_000));
+    expect(await screen.findByText(MAY_NOT)).toBeTruthy();
+    expect(s.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("is given up on when the server never answers the request, and lets the messages go", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = await handedOver({ send: (p) => ((p as Card).setupActionId ? new Promise(() => {}) : {}) });
+    say("hello");
+    await act(() => vi.advanceTimersByTimeAsync(HAND_OVER_WAIT_MS - 5_000));
+    expect(turns(s)).toEqual([ID]);
+    expect(screen.getByText(GIVING)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(turns(s)).toEqual([ID, "hello"]);
+    expect(screen.getByText(MAY_NOT)).toBeTruthy();
+    // The message's own run says nothing of the answer.
+    s.emit({ type: "run.started", runId: "r2" });
+    s.emit({ type: "run.completed", runId: "r2", payload: { content: "hi" } });
+    await flush();
+    expect(screen.getByText(MAY_NOT)).toBeTruthy();
+  });
+});
+
+describe("messages around an answer being handed over", () => {
+  it("go out although the setup cards were switched off and the answer refused", async () => {
+    const first = deferred();
+    const s = await open({ send: (p) => ((p as Card).setupActionId ? first.promise : {}) });
+    await pick();
+    press("Send answer");
+    await waitFor(() => expect(turns(s)).toEqual([ID]));
+    say("hello");
+    s.switchOff();
+    await flush();
+    expect(turns(s)).toEqual([ID]);
+    await act(async () => first.reject(refusal("not_found", "NOT_FOUND")));
+    await waitFor(() => expect(turns(s)).toEqual([ID, "hello"]));
+  });
+
+  it("are not held by an answer that waits while the setup cards are off", async () => {
+    const s = await open();
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("The agent gets your answer once it is free.");
+    s.connection("connecting");
+    s.emit({ type: "run.completed", runId: "r1", payload: { content: "ok" } });
+    say("hello");
+    s.switchOff();
+    s.connection("connected");
+    await waitFor(() => expect(turns(s)).toEqual(["hello"]));
+  });
+
+  it("wait for it one turn at a time when one was sent while the status was being read", async () => {
+    let status: () => unknown = () => ({ running: false });
+    const message = deferred();
+    const s = await open({
+      status: () => status(),
+      send: (p, out) => {
+        const { message: words, setupActionId } = p as Card;
+        const runId = `run-${setupActionId ?? words}`;
+        const start = () => out("agent", { type: "run.started", sessionKey: KEY, agentId: "helper", runId });
+        const accepted = () => {
+          start();
+          return { runId };
+        };
+        return words === "A" ? message.promise.then(accepted) : accepted();
+      },
+    });
+    const finish = (runId: string) => s.emit({ type: "run.completed", runId, payload: { content: "ok" } });
+    await pick();
+    s.emit({ type: "run.started", runId: "r1" });
+    press("Send answer");
+    await screen.findByText("The agent gets your answer once it is free.");
+    s.connection("connecting");
+    finish("r1");
+    say("B");
+    const read = deferred();
+    status = () => read.promise;
+    s.connection("connected");
+    say("A");
+    await flush();
+    await act(async () => read.resolve({ running: false }));
+    await flush();
+    expect(turns(s)).toEqual(["A"]);
+    await act(async () => message.resolve(undefined));
+    await flush();
+    expect(turns(s)).toEqual(["A"]);
+    finish("run-A");
+    await waitFor(() => expect(turns(s)).toEqual(["A", ID]));
+    await flush();
+    expect(turns(s)).toEqual(["A", ID]);
+    finish(`run-${ID}`);
+    await waitFor(() => expect(turns(s)).toEqual(["A", ID, "B"]));
+  });
+
+  it.each([true, false])("are checked again right before one of unknown outcome goes out (stored meanwhile: %s)", async (stored) => {
+    const first = deferred();
+    const history: unknown[] = [];
+    let lost = false;
+    const s = await open({
+      history,
+      send: (p) => {
+        if ((p as Card).setupActionId) return first.promise;
+        if (lost) return {};
+        lost = true;
+        throw new RpcError({ code: "UNAVAILABLE", message: "" });
+      },
+    });
+    await pick();
+    say("hello");
+    const check = await screen.findByRole("button", { name: "Check and retry" });
+    press("Send answer");
+    await waitFor(() => expect(turns(s)).toEqual(["hello", ID]));
+    fireEvent.click(check);
+    expect(await screen.findByText("Waiting on this device · sends once the agent is free")).toBeTruthy();
+    if (stored) history.push({ id: "m1", role: "user", content: "hello" });
+    await act(async () => first.resolve({}));
+    await flush();
+    expect(turns(s)).toEqual(stored ? ["hello", ID] : ["hello", ID, "hello"]);
+    expect(screen.getAllByText("hello")).toHaveLength(1);
   });
 });
 
@@ -932,6 +1213,21 @@ describe("an answer that was not taken", () => {
     expect(await screen.findByText("Answer: Friendly")).toBeTruthy();
     expect(screen.getByText("The agent may not have this answer yet.")).toBeTruthy();
     expect(s.send).not.toHaveBeenCalled();
+  });
+
+  it("keeps focus on the card when its fields give way to telling the agent", async () => {
+    const s = await open({
+      respond: () => {
+        s.server.cards = [DONE];
+        throw refusal("decision_outcome_unknown", "UNAVAILABLE");
+      },
+    });
+    await pick();
+    const send = screen.getByRole("button", { name: "Send answer" });
+    send.focus();
+    fireEvent.click(send);
+    await screen.findByRole("button", { name: "Tell the agent" });
+    expect(document.activeElement).toBe(await region());
   });
 
   it("offers only a check while the card cannot be read either", async () => {
@@ -1310,9 +1606,11 @@ describe("reading the list", () => {
       { role: "assistant", content: "Friendly it is" },
       { role: "user", content: "what is [[dewee:ui-action-result v1]]?" },
     ];
-    expect(parseHistoryPage({ messages }, { ownSession: true }).messages.map((m) => m.text)).toEqual([
-      "Friendly it is",
-      "what is [[dewee:ui-action-result v1]]?",
+    expect(parseHistoryPage({ messages }, { ownSession: true }).messages).toMatchObject([
+      // Its place is kept, not its words.
+      { text: "", cardTurn: true },
+      { text: "Friendly it is" },
+      { text: "what is [[dewee:ui-action-result v1]]?" },
     ]);
   });
 

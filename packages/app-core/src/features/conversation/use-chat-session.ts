@@ -1,4 +1,13 @@
-import { classifyError, type MediaRef, type RequestOptions, RpcError, relayCodeOf, routeMissing, type Transport } from "@dewee/core";
+import {
+  type AgentEvent,
+  classifyError,
+  type MediaRef,
+  type RequestOptions,
+  RpcError,
+  relayCodeOf,
+  routeMissing,
+  type Transport,
+} from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useAvailability, useConnectionState, useGateReason, useRuntime } from "../../runtime";
@@ -12,6 +21,7 @@ import {
   hasLanded,
   initialChatState,
   isRunActive,
+  messageRows,
   type RunOutcome,
   type RunState,
   visibleMessages,
@@ -20,7 +30,7 @@ import {
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
 import { askedSince, type FollowedRun, followedRun, followRun, questionOf, replyStored, rowBeforeRun } from "./followed-run";
-import { forgetHandOvers, handOverNext, isHandingOver, moveHandOvers } from "./hand-overs";
+import { forgetHandOvers, handOverNext, isHandingOver, moveHandOvers, settleTaken, useHandOvers } from "./hand-overs";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
@@ -219,6 +229,8 @@ export function useChatSession(target: ChatTarget | null) {
   const lastAsk = useRef<{ text: string; to: string } | null>(null);
   /** The last turn sent from here handed over a setup card's answer: there is no message to ask again. */
   const [handedOver, setHandedOver] = useState(false);
+  const handedOverRef = useRef(handedOver);
+  handedOverRef.current = handedOver;
   const agentId = target?.agentId;
   const sessionKey = target?.sessionKey;
   const ownSession = !!target?.ownSession;
@@ -230,6 +242,8 @@ export function useChatSession(target: ChatTarget | null) {
   // Also while the view is unverified for now: what it shows still belongs to that account.
   const account = keepKey ?? state.verified;
   const signOuts = useSignOutCount(account ?? null);
+  /** What is left to hand over here, also while the setup cards are switched off. */
+  const handOvers = useHandOvers(owner);
   /** The owner on screen now, read after an await to tell whether the user switched away meanwhile. */
   const ownerNow = useRef(owner);
   ownerNow.current = owner;
@@ -482,7 +496,7 @@ export function useChatSession(target: ChatTarget | null) {
     const follow = (messages?: ChatMessage[]) => {
       if (signedOutSince(verified, signOuts)) return;
       const now = stateRef.current.run;
-      if (messages && now) run.after = rowBeforeRun(messages, now);
+      if (messages && now) run.after = rowBeforeRun(messages, now, handedOverRef.current && !now.resumed);
       following.current = { owner: from, run };
       if (keep) followRun(from, run);
     };
@@ -541,7 +555,7 @@ export function useChatSession(target: ChatTarget | null) {
       const unsure = !!shown?.cut && run.after === undefined;
       const answered = last.outcome === "failed" && !unsure && replyStored(messages, run);
       const outcome = answered || askedSince(messages, run) ? "completed" : last.outcome;
-      const ask = questionOf(visibleMessages({ ...stateRef.current, history: messages }), run);
+      const ask = questionOf(messageRows({ ...stateRef.current, history: messages }), run);
       forgetFollowed();
       dispatch({ type: "settled", runId: last.runId, outcome, ask });
       return true;
@@ -551,8 +565,11 @@ export function useChatSession(target: ChatTarget | null) {
 
   const checkRun = useCallback(
     async (signal?: AbortSignal): Promise<RunCheck> => {
-      if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
       const from = ownerNow.current;
+      if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) {
+        if (from) settleTaken(from);
+        return "refused";
+      }
       const asked = activeRunKey(stateRef.current.run);
       const cancel = signal ?? statusReads.current?.signal;
       let raw: unknown;
@@ -563,6 +580,7 @@ export function useChatSession(target: ChatTarget | null) {
         if (cancel?.aborted) return "stale";
         if (statusOff(error)) {
           statusRefused.current.add(base);
+          if (from) settleTaken(from);
           if (ownerNow.current === from) dropResumed();
           return "refused";
         }
@@ -594,6 +612,7 @@ export function useChatSession(target: ChatTarget | null) {
         }
         return "running";
       }
+      if (from) settleTaken(from, status.lastRun);
       const active = isRunActive(run);
       // Only the outcome of the run followed here counts, never one whose id this page does not know.
       const known = from && (!active || run?.runId) ? followedBy(from)?.runId : undefined;
@@ -681,12 +700,17 @@ export function useChatSession(target: ChatTarget | null) {
   // could not be had or read. One timer, stopped when the conversation, account or workspace
   // changes, the connection drops, the status read is refused or no longer reported, or the page
   // closes. A run whose stream was cut is asked about the same way, at once the first time: the
-  // server may still be answering, or know that it ended otherwise.
-  const cut = !!state.run?.cut;
+  // server may still be answering, or know that it ended otherwise. So is a cut run that took a
+  // card's answer, also once it is off the screen: whether the agent has the answer hangs on it.
+  const taken = Object.values(handOvers).find((h) => h.state === "taking" && h.cut);
+  const cut = !!state.run?.cut || !!taken;
   const followed =
     current && statusOn && connection === "connected" && (cut || (state.run?.resumed && isRunActive(state.run)))
-      ? (state.run?.runId ?? "")
+      ? (state.run?.runId ?? taken?.runId ?? "")
       : null;
+  useEffect(() => {
+    if (owner && taken && !statusOn) settleTaken(owner);
+  }, [owner, taken, statusOn]);
   useEffect(() => {
     if (followed === null) return;
     // The conversation is part of what is followed, not only the run's id.
@@ -698,7 +722,9 @@ export function useChatSession(target: ChatTarget | null) {
       timer = setTimeout(async () => {
         const result = await checkRun(reads.signal);
         if (stopped) return;
-        if (result === "running" || result === "unknown") after(Math.min(Math.max(delay * 2, RUN_RECHECK_FIRST_MS), RUN_RECHECK_MAX_MS));
+        // Another read put the run on screen meanwhile: what is followed is the same, so go on.
+        const again = result === "running" || result === "unknown" || result === "stale";
+        if (again) after(Math.min(Math.max(delay * 2, RUN_RECHECK_FIRST_MS), RUN_RECHECK_MAX_MS));
         else if (typeof result === "object") after(Math.max(delay, result.waitMs));
       }, delay);
     };
@@ -757,7 +783,7 @@ export function useChatSession(target: ChatTarget | null) {
       const to = (routing && toAgentId) || agentId;
       if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
       // A card's answer is being handed over: the message goes after it.
-      if (isHandingOver(from)) return settleSend(from, id, { delivery: "queued" });
+      if (isHandingOver(from)) return settleSend(from, id, { delivery: "queued", ...(afterUnknown ? { afterUnknown } : {}) });
       sendsInFlight.add(id);
       lastAsk.current = { text, to };
       setHandedOver(false);
@@ -866,74 +892,48 @@ export function useChatSession(target: ChatTarget | null) {
     running: !current || runInFlight,
     streamed: current ? (state.cards?.length ?? 0) : 0,
   });
-  const handOvers = setup?.handOvers;
   // Refused for a run in flight, which another window may have started: it is followed to its end.
-  const refusals = Object.values(handOvers ?? {})
+  const refusals = Object.values(handOvers)
     .filter((h) => h.state === "busy")
     .map((h) => h.until)
     .join();
   useEffect(() => {
     if (refusals) void checkRun();
   }, [refusals, checkRun]);
+  const answersHere = !!setup;
   const sending = state.local.some((m) => m.delivery === "sending");
   /** Hands a card's stored answer to the agent: a turn without words that names the card. */
   const sendHandOver = useCallback(
     async (id: string) => {
       setHandedOver(true);
-      await transport.request("chat.send", { agentId, sessionKey, message: "", stream: true, setupActionId: id });
+      const answer = await transport.request("chat.send", { agentId, sessionKey, message: "", stream: true, setupActionId: id });
       refreshTitles();
+      const { runId } = (answer ?? {}) as { runId?: unknown };
+      return typeof runId === "string" ? runId : undefined;
     },
     [transport, agentId, sessionKey, refreshTitles],
   );
-  // Answers waiting to be handed over go in the same queue, first and one at a time: never beside
-  // a message being sent, and the waiting messages follow once each is through.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends, handOvers once one is queued or through
-  useEffect(() => {
-    if (!runInFlight) readAnswered(false);
-    const failingSince = readsFailingSince.current;
-    const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
-    if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
-    if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
-    const from = state.owner;
-    const here = () => mounted.current && ownerNow.current === from;
-    // First, so that the messages after it wait (`dispatchSend`).
-    if (handOvers && current) handOverNext(from, { free: !sending, here, send: sendHandOver });
-    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(from, m.id, m.text, m.toAgentId, m.media);
-  }, [
-    state.owner,
-    state.verified,
-    state.signOuts,
-    current,
-    connection,
-    runInFlight,
-    outboxTick,
-    dispatchSend,
-    handOvers,
-    sending,
-    sendHandOver,
-  ]);
-
+  /** This conversation's agent events, whichever conversation is open. */
+  const watchRuns = useCallback(
+    (listener: (event: AgentEvent) => void) =>
+      transport.subscribe("agent", (raw) => {
+        const event = parseAgentEvent(raw);
+        if (event && event.sessionKey === sessionKey) listener(event);
+      }),
+    [transport, sessionKey],
+  );
   /**
-   * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.
+   * Sends a message whose last attempt had an unknown outcome, once a check shows it did not land.
    * The check captures the message's owner and conversation first, reads that
    * conversation's history (never whatever is open once it returns), applies every outcome
    * under that owner, and never resends once the user has switched away meanwhile.
    */
-  const retry = useCallback(
-    async (id: string) => {
+  const checkAndSend = useCallback(
+    async (m: ChatMessage) => {
+      const { id } = m;
       const { owner: from, verified, signOuts } = stateRef.current;
       const kept = !!stateRef.current.keep;
-      const m = stateRef.current.local.find((x) => x.id === id);
-      if (!m || !from || !agentId || !sessionKey) return;
-      if (signedOutSince(verified, signOuts)) return;
-      // Not before the wait a rate limit asked for, whether the message was refused or its
-      // outcome is unknown. Checked before anything settles, which would clear the wait.
-      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
-      if (m.delivery === "failed") {
-        if (m.failure?.retryable === false) return;
-        return dispatchSend(from, id, m.text, m.toAgentId, m.media);
-      }
-      if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
+      if (!from || !agentId || !sessionKey || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
       if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Read the same window the screen shows, so the answer can stand in for its newest read.
@@ -969,6 +969,57 @@ export function useChatSession(target: ChatTarget | null) {
     },
     [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
   );
+
+  /** "Retry" for a refused message, "Check and retry" for one whose outcome is unknown. */
+  const retry = useCallback(
+    async (id: string) => {
+      const { owner: from, verified, signOuts } = stateRef.current;
+      const m = stateRef.current.local.find((x) => x.id === id);
+      if (!m || !from || signedOutSince(verified, signOuts)) return;
+      // Not before the wait a rate limit asked for, whether the message was refused or its
+      // outcome is unknown. Checked before anything settles, which would clear the wait.
+      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
+      if (m.delivery === "unknown") return checkAndSend(m);
+      if (m.delivery === "failed" && m.failure?.retryable !== false) return dispatchSend(from, id, m.text, m.toAgentId, m.media);
+    },
+    [checkAndSend, dispatchSend],
+  );
+
+  // Answers waiting to be handed over go in the same queue, first and one at a time: never beside
+  // a message being sent, and the waiting messages follow once none is left. While the setup cards
+  // are switched off no answer starts, and none holds the messages.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends, handOvers once one is queued or through
+  useEffect(() => {
+    if (!runInFlight) readAnswered(false);
+    const failingSince = readsFailingSince.current;
+    const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
+    if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
+    if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
+    const from = state.owner;
+    const here = () => mounted.current && ownerNow.current === from;
+    if (answersHere && current && handOverNext(from, { free: !sending, here, send: sendHandOver, watch: watchRuns })) return;
+    for (const m of stateRef.current.local) {
+      if (m.delivery !== "queued") continue;
+      // Its earlier attempt may have reached the server: looked for again right before it goes out.
+      if (m.afterUnknown) void checkAndSend(m);
+      else void dispatchSend(from, m.id, m.text, m.toAgentId, m.media);
+    }
+  }, [
+    state.owner,
+    state.verified,
+    state.signOuts,
+    current,
+    connection,
+    runInFlight,
+    outboxTick,
+    dispatchSend,
+    answersHere,
+    handOvers,
+    sending,
+    sendHandOver,
+    watchRuns,
+    checkAndSend,
+  ]);
 
   const stop = useCallback(async () => {
     if (!agentId || !sessionKey || !isRunActive(stateRef.current.run)) return;

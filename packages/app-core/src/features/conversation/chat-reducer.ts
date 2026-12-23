@@ -173,6 +173,7 @@ export type ChatAction =
       delivery: DeliveryState;
       failure?: ChatMessage["failure"];
       checkFailed?: boolean;
+      afterUnknown?: true;
     }
   | { type: "remove"; id: string }
   | { type: "event"; event: AgentEvent; sessionKey: string; agentName: string; at: number }
@@ -381,7 +382,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const local = state.local.flatMap((m) => {
         if (m.id !== action.id) return [m];
         const kept = reconcileLocal(
-          { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed },
+          {
+            ...m,
+            delivery: action.delivery,
+            failure: action.failure,
+            checkFailed: action.checkFailed,
+            ...(action.afterUnknown ? { afterUnknown: true } : {}),
+          },
           state.history,
         );
         if (!kept) retired.push(m);
@@ -752,13 +759,14 @@ function withFileNames(history: ChatMessage[], sent: SentFiles[] | undefined): C
 
 /**
  * Messages in display order: earlier pages read on request, confirmed history, then this device's
- * local tail, with setup cards in their turns.
+ * local tail, with setup cards in their turns. A turn that only carried a card's answer is not shown.
  */
 export function visibleMessages(state: ChatState): ChatMessage[] {
-  return withCards(messageRows(state), state.cards);
+  return withCards(messageRows(state), state.cards).filter((m) => !m.cardTurn);
 }
 
-function messageRows(state: ChatState): ChatMessage[] {
+/** The messages behind `visibleMessages`, with the turns that are not shown and without the cards. */
+export function messageRows(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
   // A send still in flight that history already shows lends that copy its files too, so an
   // image's preview never blinks out while the send settles.
