@@ -4,7 +4,10 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays};
+use dewee_desktop_control::{
+    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays, LiveTakeover,
+    TakeoverSupport,
+};
 use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
@@ -936,13 +939,32 @@ fn a_cancelled_command_never_starts_and_a_revoked_grant_stops_authorizing() {
     broker.finish();
 }
 
-#[test]
-fn stop_takeover_and_resume_are_reported_as_the_control_state() {
+/// A provider whose watch reports the person, who has been still, and the person.
+fn watched_person() -> (FakeProvider, Arc<Mutex<LiveTakeover>>) {
+    let person = Arc::new(Mutex::new(LiveTakeover {
+        support: TakeoverSupport::Reliable,
+        human_idle_ms: Some(60_000),
+    }));
     let provider = FakeProvider {
-        // The person is always active, so the second input finds a takeover.
-        human_idle_ms: Some(0),
+        live_takeover: Some(Arc::clone(&person)),
         ..FakeProvider::default()
     };
+    (provider, person)
+}
+
+/// The person uses the mouse or keyboard from now on.
+fn acts(person: &Mutex<LiveTakeover>) {
+    person.lock().unwrap().human_idle_ms = Some(0);
+}
+
+/// The person has left the mouse and keyboard alone for a second.
+fn is_still(person: &Mutex<LiveTakeover>) {
+    person.lock().unwrap().human_idle_ms = Some(1_000);
+}
+
+#[test]
+fn stop_takeover_and_resume_are_reported_as_the_control_state() {
+    let (provider, person) = watched_person();
     let (mut broker, _gateway, mut peer, _key) = attached(provider);
 
     broker.host(json!({"type": "stop", "scope": "all"}));
@@ -990,8 +1012,15 @@ fn stop_takeover_and_resume_are_reported_as_the_control_state() {
             GENERATION + 1,
         )
     };
+    // Until the person is still, the first input is refused as retryable, and no control
+    // state is reported: the next one below is the takeover's.
+    acts(&person);
+    let outcome = run_command(&mut peer, typed("cmd-early"));
+    refused(&outcome, "busy");
+    is_still(&person);
     let outcome = run_command(&mut peer, typed("cmd-1"));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    acts(&person);
     let outcome = run_command(&mut peer, typed("cmd-2"));
     refused(&outcome, "taken_over");
     let state = peer.expect("computer.control.state");
@@ -2020,11 +2049,7 @@ fn approval_request(id: &str, resource: &str) -> Value {
 
 #[test]
 fn a_takeover_pause_closes_approval_prompts_and_opens_none() {
-    let provider = FakeProvider {
-        // The person is always active, so the second input finds a takeover.
-        human_idle_ms: Some(0),
-        ..FakeProvider::default()
-    };
+    let (provider, person) = watched_person();
     let (mut broker, _gateway, mut peer, _key) = attached(provider);
     let dir = tempfile::tempdir().unwrap();
     let resource = picked_folder(&mut broker, &mut peer, dir.path());
@@ -2057,6 +2082,7 @@ fn a_takeover_pause_closes_approval_prompts_and_opens_none() {
     };
     let outcome = run_command(&mut peer, typed("cmd-1"));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    acts(&person);
     let outcome = run_command(&mut peer, typed("cmd-2"));
     refused(&outcome, "taken_over");
     broker.expect(&mut Some(&mut peer), |l| {

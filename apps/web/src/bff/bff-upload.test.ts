@@ -156,6 +156,46 @@ describe("chat file upload on the web", () => {
     await expect(twice).resolves.toMatchObject({ details: { relayCode: "upload_retry" } });
   });
 
+  it("sends the file once more after a refused CSRF token, and never a third time", async () => {
+    let csrf = CSRF;
+    const reads = vi.fn();
+    const fetch: typeof globalThis.fetch = async () => {
+      reads();
+      return Response.json({ ...SESSION, csrfToken: csrf });
+    };
+    const client = new BffClient({ fetch, xhr: () => new FakeXhr() as unknown as XMLHttpRequest });
+    await client.session();
+    const transport = new BffTransport(client, { workspaceId: () => "ws_1", getSession: () => ({ status: "signed-in" }) });
+    csrf = "n".repeat(43);
+    const refusal = { error: { code: "csrf_failed", message: "Refused." } };
+    const upload = () => transport.request("chat.media.upload", { file, fileName: "a.txt" }).catch((e: unknown) => e);
+    // The Worker's own refusal names no account.
+    const refuse = (xhr: FakeXhr) => xhr.answer(403, refusal, { [ACCOUNT_HEADER]: null as unknown as string });
+
+    const done = upload();
+    await tick();
+    const first = sent();
+    refuse(first);
+    await tick();
+    const second = sent();
+    expect(second).not.toBe(first);
+    expect(second.headers["x-dewee-csrf"]).toBe(csrf);
+    expect(await (second.body!.get("file") as File).text()).toBe("hello");
+    second.answer(409, { error: { code: "upload_retry", message: "Send the file again." } });
+    await expect(done).resolves.toMatchObject({ details: { relayCode: "upload_retry" } });
+    expect(sent()).toBe(second);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    // The same code relayed from the server says nothing about what ran: never sent again.
+    const relayed = upload();
+    await tick();
+    const only = sent();
+    only.answer(403, refusal);
+    await expect(relayed).resolves.toMatchObject({ code: "PERMISSION_DENIED" });
+    expect(sent()).toBe(only);
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
   it("discards an answer for another account", async () => {
     const { transport } = await setup();
     const other = transport.request("chat.media.upload", { file, fileName: "a.txt" });

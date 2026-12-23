@@ -960,6 +960,93 @@ describe("CSRF and origin checks on state-changing requests", () => {
   });
 });
 
+describe("a state-changing request whose CSRF token is stale", () => {
+  const WS = "/bff/api/workspaces/ws_1";
+  const HASH = "a".repeat(64);
+  /** Every state-changing route the app uses: the page sends one again after this refusal. */
+  const ROUTES: Array<[string, string, unknown]> = [
+    ["history", `${WS}/chat/history`, { session_key: "k", limit: 50 }],
+    ["stream", `${WS}/chat/stream`, { agent_key: "super-agent", message: "Hi", session_key: "k" }],
+    ["abort", `${WS}/chat/abort`, { session_key: "k" }],
+    ["file open", `${WS}/chat/files/open`, { session_key: "k", path: "/v1/files/app/report.pdf" }],
+    ["knowledge search", `${WS}/knowledge/search`, { query: "returns" }],
+    ["workspace search", `${WS}/search`, { q: "returns" }],
+    ["connector reconnect", `${WS}/connectors/${MCP}/reconnect`, {}],
+    ["Google connect", `${WS}/connectors/google/connect`, {}],
+    ["Google confirm", `${WS}/connectors/google/confirm`, {}],
+    ["Google cancel", `${WS}/connectors/google/cancel`, {}],
+    ["Google sheets pick", `${WS}/connectors/google/sheets/pick`, { name: "stock", preset: "stock" }],
+    ["device revoke", `${WS}/devices/${DOC}/revoke`, {}],
+    ["device grant revoke", `${WS}/devices/grants/${DOC}/revoke`, {}],
+    ["approval approve", `${WS}/approvals/${DOC}/approve`, { command_hash: HASH }],
+    ["approval deny", `${WS}/approvals/${DOC}/deny`, { command_hash: HASH, reason: "Not now" }],
+    ["task stop", `${WS}/tasks/${DOC}/stop`, {}],
+    ["team task approve", `${WS}/teams/${DOC}/tasks/${DOC}/approve`, {}],
+    ["team task reject", `${WS}/teams/${DOC}/tasks/${DOC}/reject`, { reason: "Not yet" }],
+    ["interaction resolve", `${WS}/interactions/${DOC}/resolve`, { decision: "approve", expected_action_hash: HASH }],
+    ["logout", "/bff/auth/logout", {}],
+  ];
+  const STALE = "f".repeat(43);
+  const upload = () => {
+    const form = new FormData();
+    form.append("file", new Blob(["hello"], { type: "text/plain" }), "a.txt");
+    return form;
+  };
+  const REQUESTS: Array<[string, (c: { session: string; csrf: string }) => Request]> = [
+    ...ROUTES.map(([name, path, body]): [string, (c: { session: string; csrf: string }) => Request] => [
+      name,
+      (c) => postJson(path, body, c, { "idempotency-key": DOC }),
+    ]),
+    ...(
+      [
+        ["Google disconnect", "DELETE", `${WS}/connectors/google`, () => undefined],
+        ["upload", "POST", `${WS}/chat/media`, upload],
+      ] as const
+    ).map(([name, method, path, body]): [string, (c: { session: string; csrf: string }) => Request] => [
+      name,
+      (c) =>
+        req(path, {
+          method,
+          headers: { origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, "sec-fetch-site": "same-origin" },
+          body: body(),
+          cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+        }),
+    ]),
+  ];
+
+  it.each(REQUESTS)("refuses %s before any effect, in an answer that names no account", async (_name, make) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    // The access token is due for a refresh, so even a refresh would show up as an upstream call.
+    h.clock.now += 16 * 60_000;
+    const before = h.upstream.calls.length;
+    // The browser sends the current cookies; only the page's own copy of the token is stale.
+    const stale = make(c);
+    stale.headers.set(CSRF_HEADER, STALE);
+    const res = await handle(stale, h.deps);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: { code: "csrf_failed" } });
+    // The page tells this refusal from a relayed answer by the missing account.
+    expect(res.headers.get(ACCOUNT_HEADER)).toBeNull();
+    expect(h.upstream.calls).toHaveLength(before);
+    // The session is as it was: the same request under the current token passes these checks.
+    const again = await handle(make(c), h.deps);
+    expect(again.status === 403 ? await again.json() : null).toBeNull();
+    expect(h.upstream.calls.length).toBeGreaterThan(before);
+  });
+
+  it("names the account on a refusal of that name relayed from the server, which may follow an effect", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/abort", () =>
+      Response.json({ error: { code: "csrf_failed", message: "Refused." } }, { status: 403 }),
+    );
+    const res = await handle(postJson(`${WS}/chat/abort`, { session_key: "k" }, c), h.deps);
+    expect(res.status).toBe(403);
+    expect(res.headers.get(ACCOUNT_HEADER)).toBe(ACCOUNT);
+  });
+});
+
 describe("the account a state-changing request acts for", () => {
   const B = "u_2";
   const ROUTES: Array<[string, string, Record<string, unknown>]> = [
