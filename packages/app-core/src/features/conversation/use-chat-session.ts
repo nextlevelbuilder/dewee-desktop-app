@@ -475,7 +475,9 @@ export function useChatSession(target: ChatTarget | null) {
     let over = false;
     // The screen's history may lack rows stored before this turn: another device's, or a turn that
     // just ended here. Read beside it, so that it keeps the replies streamed here as they are.
-    const read = readHistory(transport, { scope, agentId, sessionKey, meId: me?.id, ownSession, since }, { fresh: true });
+    // Nobody asked for this read, so one refused is not tried again and raises no app-wide banner.
+    const conversation = { scope, agentId, sessionKey, meId: me?.id, ownSession, since };
+    const read = readHistory(transport, conversation, { fresh: true, background: true });
     void read.then(
       ({ messages }) => {
         if (!over) follow(messages);

@@ -8,11 +8,14 @@ import {
   type FixtureHandler,
   mapHistory,
   memoryStorage,
+  RpcError,
+  type Transport,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
+import { type AppStatusEvent, withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
@@ -83,7 +86,12 @@ function Screen() {
 }
 
 /** Opens the page. The state of one opened before is gone, as after a reload; the tab's storage stays. */
-async function open({ verified = true, handlers = {} as Record<string, FixtureHandler>, locale = "en" as "en" | "vi" } = {}) {
+async function open({
+  verified = true,
+  handlers = {} as Record<string, FixtureHandler>,
+  locale = "en" as "en" | "vi",
+  wrap = (t: Transport): Transport => t,
+} = {}) {
   cleanup();
   const base = createFixtureTransport({
     "chat.history": () => mapHistory({ messages: rows }),
@@ -114,7 +122,7 @@ async function open({ verified = true, handlers = {} as Record<string, FixtureHa
       runtime={{
         platform: "web",
         demo: false,
-        transport: { ...base, state: () => state, onState: (l) => states.on(l) },
+        transport: wrap({ ...base, state: () => state, onState: (l) => states.on(l) }),
         capabilities,
         preferences: createPreferences(memoryStorage(), locale),
         openExternal: () => {},
@@ -680,6 +688,30 @@ describe("the place of a turn read late", () => {
     };
     return { ...page, answer };
   };
+
+  it.each(["RATE_LIMITED", "UNAVAILABLE"] as const)("is read once and raises no app-wide banner when refused with %s", async (code) => {
+    status = IDLE;
+    const events: AppStatusEvent[] = [];
+    let refused = false;
+    let reads = 0;
+    await open({
+      handlers: {
+        "chat.history": () => {
+          if (!refused) return history();
+          reads++;
+          throw new RpcError({ code, message: "refused", retryable: true });
+        },
+      },
+      wrap: (t) => withAppStatus(t, { dispatch: (e) => events.push(e), getStatus: () => ({ unsupported: null }) }),
+    });
+    refused = true;
+    events.length = 0;
+    await act(async () => chat.send("hello"));
+    await advance(30_000);
+    expect(reads).toBe(1);
+    expect(events.filter((e) => e.type !== "request-ok")).toEqual([]);
+    expect(followedRun(OWNER)).toEqual({ runId: "r1" });
+  });
 
   it("does not replace a newer run once its page was closed", async () => {
     const { answer } = await waitingForPlace();
