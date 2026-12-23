@@ -931,8 +931,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       } catch (error) {
         console.warn("The host did not open the workspace", error);
         await sync();
-        // What can be opened now; the refusal is what the person hears of either way.
-        if (OPEN_REFUSED.has(relayCodeOf(error) ?? "")) await refreshList().catch(() => undefined);
+        // What can be opened now. The refusal does not wait for it: a slow read would have the shell
+        // give up on a switch that is already answered.
+        if (OPEN_REFUSED.has(relayCodeOf(error) ?? "")) void refreshList().catch(() => undefined);
         throw new WorkspaceSwitchRefused();
       }
       await sync();
