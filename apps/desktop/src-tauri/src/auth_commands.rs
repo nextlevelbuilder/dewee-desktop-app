@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::auth::api::{Api, Progress, StreamFrame};
+use crate::auth::devbox_control::DevboxControlRequest;
 use crate::auth::files;
 use crate::auth::issuer::{self, Issuer};
 use crate::auth::loopback::{PageLocale, WaitHint};
@@ -867,6 +868,16 @@ pub async fn client_devbox_tasks(
         .relay()?
         .devbox_tasks(&workspace_id, &devbox_id, request_id.as_deref())
         .await
+}
+
+/// Wake, put to sleep or stop one DevBox: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_devbox_control(
+    session: State<'_, Session>,
+    request: DevboxControlRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.devbox_control(&request).await
 }
 
 /// The setup cards of one conversation.

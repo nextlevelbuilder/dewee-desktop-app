@@ -29,6 +29,7 @@ use super::api::{
     Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, CONSOLE_REQUIRED,
     SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
 };
+use super::devbox_control::server_knows_devbox_control_scope;
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
@@ -312,6 +313,19 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// This failure as the reason a side effect certainly had no effect: `relay_code` says so.
+    /// An ended sign-in, a rate limit and a changed certificate say it themselves and stay.
+    fn without_effect(self, relay_code: &str) -> Self {
+        let certificate = self
+            .details
+            .as_ref()
+            .is_some_and(|d| d["certificate_changed"] == json!(true));
+        if certificate || matches!(self.code, "UNAUTHENTICATED" | "RATE_LIMITED") {
+            return self;
+        }
+        self.with_relay_code(relay_code)
+    }
+
     /// The server does not list this workspace as open for this person.
     fn workspace_not_open() -> Self {
         Self::new("NOT_FOUND", "This workspace is not open.").with_relay_code("workspace_not_open")
@@ -368,6 +382,10 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
             refused.details = Some(json!({ "relay_code": NO_ANSWER, "certificate_changed": true }));
             return refused;
         }
+        if matches!(error, ApiError::NotSent) {
+            return ClientError::new("UNAVAILABLE", "The server could not be reached.")
+                .with_relay_code(NOT_SENT);
+        }
         let (read, effect, relay_code) = if matches!(error, ApiError::Unreadable) {
             (
                 "The server gave an unexpected answer.",
@@ -408,6 +426,11 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // A setup card that is answered in the console, was answered otherwise, or is being
         // answered now.
         (409, CONSOLE_REQUIRED | "response_conflict" | "action_in_progress") => {
+            "FAILED_PRECONDITION"
+        }
+        // A DevBox that is not in the state the person saw, is busy, has running tasks or has no
+        // room to wake in.
+        (409, "devbox_changed" | "devbox_busy" | "devbox_tasks_running" | "devbox_capacity") => {
             "FAILED_PRECONDITION"
         }
         (429, _) => "RATE_LIMITED",
@@ -461,8 +484,9 @@ pub const NO_ANSWER: &str = "no_answer";
 /// Relay code of a call whose answer came but could not be read (see `map_api_error`).
 pub const UNEXPECTED_ANSWER: &str = "unexpected_answer";
 
-/// Relay code of a side effect this host refused itself before sending anything (its params
-/// were not ones the server takes), so the app never presents it as the server's refusal.
+/// Relay code of a side effect that never left this host (its params were not ones the server
+/// takes, or the way to the server failed first), so the app never presents it as the server's
+/// refusal or as an unknown outcome.
 pub const NOT_SENT: &str = "not_sent";
 
 /// What a relay call is. Only a read can be cancelled; a side effect that was sent
@@ -1084,6 +1108,10 @@ impl SessionManager {
         if meta.as_ref().is_some_and(server_knows_devbox_scope) {
             scope.push_str(" devbox");
         }
+        // `devbox_control` (wake, sleep and stop) has a word of its own beside it.
+        if meta.as_ref().is_some_and(server_knows_devbox_control_scope) {
+            scope.push_str(" devbox_control");
+        }
         // `actions` (setup cards) is asked for only when the check says the server has them.
         if meta.as_ref().is_some_and(server_knows_actions_scope) {
             scope.push_str(" actions");
@@ -1183,7 +1211,9 @@ impl SessionManager {
             .exchange(issuer, code, verifier, redirect_uri)
             .await
             .map_err(|e| match e {
-                ApiError::Network | ApiError::Unreadable => AuthFailure::Unreachable,
+                ApiError::Network | ApiError::NotSent | ApiError::Unreadable => {
+                    AuthFailure::Unreachable
+                }
                 ApiError::CertificateChanged => AuthFailure::CertificateChanged,
                 ApiError::Status { status: 404, .. } => AuthFailure::NotOffered,
                 ApiError::Status { .. } => AuthFailure::Failed,
@@ -1648,6 +1678,59 @@ impl SessionManager {
         };
         self.check_unchanged(generation)?;
         answer.map_err(|e| map_api_error(&e, side_effect))
+    }
+
+    /// Send a side effect that must never go out twice, not even after a 401: the refused token is
+    /// exchanged for a new one, as the same account only, and the call ends with `not_repeated` as
+    /// its relay code. `timeout` replaces the usual one for this request alone.
+    ///
+    /// The outcome is unknown only once the request may have left and no refusal came back. A
+    /// failure before that carries `not_sent`; a 401 whose token cannot be exchanged, `not_done`.
+    pub(crate) async fn relay_once(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+        not_repeated: &str,
+        not_done: &str,
+    ) -> Result<Value, ClientError> {
+        let (issuer, token, generation) = self
+            .bearer(None)
+            .await
+            .map_err(|e| e.without_effect(NOT_SENT))?;
+        let api = &self.host.api;
+        let answer = api
+            .post_json_within(&issuer, path, body, &token, timeout)
+            .await;
+        if answer.as_ref().is_err_and(|e| e.status() == Some(401)) {
+            self.bearer(Some((generation, &token)))
+                .await
+                .map_err(|e| e.without_effect(not_done))?;
+            self.check_unchanged(generation)
+                .map_err(|e| e.without_effect(not_done))?;
+            return Err(ClientError::new(
+                "FAILED_PRECONDITION",
+                "Your sign-in was renewed. The request was not sent again.",
+            )
+            .with_relay_code(not_repeated));
+        }
+        if matches!(
+            answer,
+            Err(ApiError::NotSent | ApiError::CertificateChanged)
+        ) {
+            return answer.map_err(|e| map_api_error(&e, true));
+        }
+        // The answer is dropped, so what came of the action stays unknown. "Sign in to continue"
+        // would say that nothing happened.
+        self.check_unchanged(generation)
+            .map_err(|_| ClientError::account_changed())?;
+        // A redirect is not followed and refuses nothing: the request was sent, and what came of
+        // it is not known.
+        let answer = answer.map_err(|e| match e.status() {
+            Some(status) if !(400..600).contains(&status) => ApiError::Unreadable,
+            _ => e,
+        });
+        answer.map_err(|e| map_api_error(&e, true))
     }
 
     pub async fn workspaces(&self, id: Option<&str>) -> Result<Value, ClientError> {

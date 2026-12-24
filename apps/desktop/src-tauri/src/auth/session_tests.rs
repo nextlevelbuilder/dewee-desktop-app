@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
+use super::devbox_control::{DevboxAction, DevboxControlRequest};
 use super::fake_server::{
     FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DEVBOX, FAKE_DEVICE, FAKE_DOCUMENT, FAKE_TRACE,
 };
@@ -1682,6 +1683,28 @@ async fn sign_in_asks_for_the_devbox_scope_only_from_a_server_that_says_it_knows
             format!("{base} devices search"),
         ),
         (json!({ "devbox": "true" }), base.to_string()),
+        (
+            json!({ "workspace_search": true, "devbox": true, "devbox_control": true }),
+            format!("{base} devices search devbox devbox_control"),
+        ),
+        (
+            json!({ "devbox": true, "devbox_control": true, "setup_actions": true }),
+            format!("{base} devbox devbox_control actions"),
+        ),
+        (
+            json!({ "devbox": true, "devbox_control": false }),
+            format!("{base} devbox"),
+        ),
+        (
+            json!({ "devbox": true, "devbox_control": "true" }),
+            format!("{base} devbox"),
+        ),
+        // The server takes the actions' scope only together with the reads'.
+        (
+            json!({ "devbox": false, "devbox_control": true }),
+            base.to_string(),
+        ),
+        (json!({ "devbox_control": true }), base.to_string()),
     ] {
         let h = Harness::new(Browser::Approve).await;
         h.server
@@ -4856,6 +4879,327 @@ async fn devboxes_and_their_tasks_are_read_on_one_route_each() {
     }
     assert!(h.manager.devboxes("../x", None).await.is_err());
     assert_eq!(h.server.with(|s| s.work_reads.clone()), reads);
+}
+
+fn devbox_control(action: DevboxAction, interrupt_tasks: Option<bool>) -> DevboxControlRequest {
+    DevboxControlRequest {
+        workspace_id: "ws_acme".into(),
+        devbox_id: FAKE_DEVBOX.into(),
+        action,
+        revision: "r1".into(),
+        interrupt_tasks,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_is_one_post_with_the_revision_and_only_a_confirmed_interruption() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let woken = h
+        .manager
+        .devbox_control(&devbox_control(DevboxAction::Wake, None))
+        .await
+        .unwrap();
+    assert_eq!(woken["devbox"]["state"], json!("provisioning"));
+    for interrupt in [None, Some(true)] {
+        let request = devbox_control(DevboxAction::Sleep, interrupt);
+        h.manager.devbox_control(&request).await.unwrap();
+    }
+    h.manager
+        .devbox_control(&devbox_control(DevboxAction::Stop, None))
+        .await
+        .unwrap();
+    let base = format!("/api/client/v1/workspaces/ws_acme/devboxes/{FAKE_DEVBOX}");
+    let sent = |action: &str, body: Value| (format!("{base}/{action}"), None, body.to_string());
+    let expected = vec![
+        sent("wake", json!({ "revision": "r1" })),
+        sent("sleep", json!({ "revision": "r1" })),
+        sent(
+            "sleep",
+            json!({ "revision": "r1", "interrupt_tasks": true }),
+        ),
+        sent("stop", json!({ "revision": "r1" })),
+    ];
+    assert_eq!(h.server.with(|s| s.decisions.clone()), expected);
+
+    // What this host refuses never reaches the server, and says so.
+    let ok = || devbox_control(DevboxAction::Stop, None);
+    for bad in [
+        DevboxControlRequest {
+            devbox_id: "build".into(),
+            ..ok()
+        },
+        DevboxControlRequest {
+            devbox_id: format!("{FAKE_DEVBOX}/x"),
+            ..ok()
+        },
+        DevboxControlRequest {
+            workspace_id: "../x".into(),
+            ..ok()
+        },
+        DevboxControlRequest {
+            revision: "a b".into(),
+            ..ok()
+        },
+        devbox_control(DevboxAction::Wake, Some(true)),
+        devbox_control(DevboxAction::Stop, Some(false)),
+    ] {
+        let refused = h.manager.devbox_control(&bad).await.unwrap_err();
+        assert_eq!(refused.details, Some(json!({ "relay_code": "not_sent" })));
+    }
+    assert_eq!(h.server.with(|s| s.decisions.clone()), expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_refused_for_its_token_is_not_sent_again() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let calls = |h: &Harness| {
+        h.server.with(|s| {
+            s.calls
+                .iter()
+                .filter(|(route, _)| route.ends_with("/stop"))
+                .count()
+        })
+    };
+    h.server.with(|s| s.hold_once = Some(401));
+    let manager = h.manager.clone();
+    let stop = tokio::spawn(async move {
+        manager
+            .devbox_control(&devbox_control(DevboxAction::Stop, None))
+            .await
+    });
+    h.server.arrived.notified().await;
+    h.server.proceed.notify_one();
+    let refused = stop.await.unwrap().unwrap_err();
+    assert_eq!(refused.code, "FAILED_PRECONDITION");
+    assert_eq!(
+        refused.details,
+        Some(json!({ "relay_code": "devbox_not_repeated" }))
+    );
+    assert_eq!(calls(&h), 1);
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+    // The person's next press goes out with the new token.
+    h.manager
+        .devbox_control(&devbox_control(DevboxAction::Stop, None))
+        .await
+        .unwrap();
+    assert_eq!(calls(&h), 2);
+    assert_eq!(h.server.with(|s| s.refresh_calls), 1);
+}
+
+/// How many times the server got the stop.
+fn stops(h: &Harness) -> usize {
+    h.server.with(|s| {
+        s.calls
+            .iter()
+            .filter(|(route, _)| route.ends_with("/stop"))
+            .count()
+    })
+}
+
+/// A stop the server holds, to be answered with `status` once told to proceed.
+async fn held_stop(
+    h: &Harness,
+    status: u16,
+) -> tokio::task::JoinHandle<Result<Value, ClientError>> {
+    h.server.with(|s| s.hold_once = Some(status));
+    let manager = h.manager.clone();
+    let stop = tokio::spawn(async move {
+        manager
+            .devbox_control(&devbox_control(DevboxAction::Stop, None))
+            .await
+    });
+    h.server.arrived.notified().await;
+    stop
+}
+
+/// Leaves the signed-in account without an access token: the one it had was refused, and the
+/// renewal failed. The next call has to renew the sign-in before it can send anything.
+async fn lose_access_token(h: &Harness) {
+    h.server.with(|s| {
+        s.expire_access_tokens();
+        s.refresh_status = Some(503);
+    });
+    h.manager.workspaces(None).await.unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_that_could_not_leave_says_it_was_not_sent() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    lose_access_token(&h).await;
+    // The server still fails to renew the sign-in, which has to come first.
+    let failed = h
+        .manager
+        .devbox_control(&devbox_control(DevboxAction::Stop, None))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "UNAVAILABLE");
+    assert_eq!(failed.details.unwrap()["relay_code"], json!("not_sent"));
+    assert_eq!(stops(&h), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_before_which_the_sign_in_ended_keeps_that_reason() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    lose_access_token(&h).await;
+    h.server.with(|s| {
+        s.refresh_status = None;
+        s.revoke_all();
+    });
+    let ended = h
+        .manager
+        .devbox_control(&devbox_control(DevboxAction::Stop, None))
+        .await
+        .unwrap_err();
+    assert_eq!((ended.code, ended.details), ("UNAUTHENTICATED", None));
+    assert_eq!(stops(&h), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_devbox_action_whose_sign_in_cannot_be_renewed_says_it_was_not_done() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let stop = held_stop(&h, 401).await;
+    h.server.with(|s| s.refresh_status = Some(503));
+    h.server.proceed.notify_one();
+    let failed = stop.await.unwrap().unwrap_err();
+    assert_eq!(failed.code, "UNAVAILABLE");
+    assert_eq!(
+        failed.details.unwrap()["relay_code"],
+        json!("devbox_not_done")
+    );
+    assert_eq!(stops(&h), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_devbox_action_whose_account_changed_says_it_was_not_done() {
+    let (h, _, minh) = lan_then_minh().await;
+    let stop = held_stop(&h, 401).await;
+    h.manager.switch_to(&minh.id).await.unwrap();
+    h.server.proceed.notify_one();
+    let failed = stop.await.unwrap().unwrap_err();
+    assert_eq!(failed.code, "ACCOUNT_CHANGED");
+    assert_eq!(
+        failed.details.unwrap()["relay_code"],
+        json!("devbox_not_done")
+    );
+    assert_eq!(stops(&h), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_carried_out_as_the_person_signed_out_is_not_called_refused() {
+    let h = Harness::new(Browser::Approve).await;
+    let account = h.sign_in().await;
+    let stop = held_stop(&h, 200).await;
+    h.manager.sign_out(&account.id).await.unwrap();
+    h.server.proceed.notify_one();
+    // "Sign in to continue" would say that nothing happened.
+    let dropped = stop.await.unwrap().unwrap_err();
+    assert_eq!(dropped.code, "ACCOUNT_CHANGED");
+    assert_eq!(
+        dropped.details.unwrap()["relay_code"],
+        json!("account_changed")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_without_a_usable_answer_is_sent_once_and_its_result_is_not_known() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let to = format!("http://127.0.0.1:{}/followed", h.server.port);
+    for (raw, relay_code) in [
+        (String::new(), "no_answer"),
+        (
+            format!("HTTP/1.1 307 Moved\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            "unexpected_answer",
+        ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>".to_string(),
+            "unexpected_answer",
+        ),
+    ] {
+        h.server.with(|s| {
+            s.decisions.clear();
+            s.devbox_answer = Some(raw.into_bytes());
+        });
+        let lost = h
+            .manager
+            .devbox_control(&devbox_control(DevboxAction::Sleep, None))
+            .await
+            .unwrap_err();
+        assert_eq!(lost.details.unwrap()["relay_code"], json!(relay_code));
+        assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+    }
+    assert!(!h.server.with(|s| s.followed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_refusal_keeps_its_code_and_only_a_known_reason() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    for (status, code, reason, mapped, kept) in [
+        (409, "devbox_changed", None, "FAILED_PRECONDITION", None),
+        (409, "devbox_busy", None, "FAILED_PRECONDITION", None),
+        (
+            409,
+            "devbox_tasks_running",
+            None,
+            "FAILED_PRECONDITION",
+            None,
+        ),
+        (409, "devbox_capacity", None, "FAILED_PRECONDITION", None),
+        (
+            503,
+            "runtime_unavailable",
+            Some("devbox_unavailable"),
+            "INTERNAL",
+            Some("devbox_unavailable"),
+        ),
+        (
+            503,
+            "runtime_unavailable",
+            Some("devbox_result_unknown"),
+            "INTERNAL",
+            Some("devbox_result_unknown"),
+        ),
+        (503, "runtime_unavailable", Some("host-7"), "INTERNAL", None),
+    ] {
+        let mut error = json!({ "error": { "code": code, "message": "m" } });
+        if let Some(reason) = reason {
+            error["error"]["details"] = json!({ "reason": reason });
+        }
+        let body = error.to_string();
+        let raw = format!("HTTP/1.1 {status} No\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        h.server.with(|s| s.devbox_answer = Some(raw.into_bytes()));
+        let refused = h
+            .manager
+            .devbox_control(&devbox_control(DevboxAction::Wake, None))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, mapped, "{code}");
+        let details = refused.details.unwrap();
+        assert_eq!(details["relay_code"], json!(code));
+        assert_eq!(details.get("reason").and_then(Value::as_str), kept);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_devbox_action_answered_after_the_account_changed_is_not_handed_back() {
+    let (h, _, minh) = lan_then_minh().await;
+    h.server.with(|s| s.hold_once = Some(200));
+    let manager = h.manager.clone();
+    let stop = tokio::spawn(async move {
+        manager
+            .devbox_control(&devbox_control(DevboxAction::Stop, None))
+            .await
+    });
+    h.server.arrived.notified().await;
+    h.manager.switch_to(&minh.id).await.unwrap();
+    h.server.proceed.notify_one();
+    assert_eq!(code(stop.await.unwrap()), "ACCOUNT_CHANGED");
 }
 
 #[tokio::test(flavor = "multi_thread")]

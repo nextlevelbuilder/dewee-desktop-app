@@ -16,7 +16,7 @@ import {
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
-import { isDevboxId } from "@dewee/core/devbox-routes";
+import { DEVBOX_ACTION_BODY_MAX, devboxActionBody, isDevboxAction, isDevboxId } from "@dewee/core/devbox-routes";
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
@@ -68,8 +68,10 @@ export type RelayOperation = {
   /**
    * The chat file open only: the answer is a file's bytes, not JSON. The handler passes it on
    * only as a counted download with headers it builds itself (`fileResponse`).
+   * A DevBox action: it is sent once whatever comes back, waits longer than any other call, and
+   * its failures say whether the result is known (`devboxActionResponse`).
    */
-  kind?: "file";
+  kind?: "file" | "devbox-action";
 };
 
 export const MAX_BODY_BYTES = 64 * 1024;
@@ -579,7 +581,7 @@ export async function resolveOperation(request: Request, path: string, search: U
   const devices = await deviceOperation(request, parts, base, search);
   if (devices) return devices;
   // The DevBox reads: the boxes this person may read and one box's recent tasks.
-  const devboxes = devboxOperation(method, parts, base, search);
+  const devboxes = await devboxOperation(request, parts, base, search);
   if (devboxes) return devboxes;
   // The setup action cards of one conversation, and answering one of them.
   const actions = await setupActionOperation(request, parts, base, search);
@@ -819,20 +821,41 @@ async function deviceOperation(
 }
 
 /**
- * The two DevBox reads (`@dewee/core/devbox-routes`), or undefined when `parts` names neither. Both
- * are GET only and take no query. The id is decoded once, checked as a UUID (never trimmed) and
- * encoded again as one upstream path segment.
+ * The DevBox routes (`@dewee/core/devbox-routes`), or undefined when `parts` names none: two reads,
+ * and one action per box (wake, sleep, stop). None takes a query. The id is decoded once, checked
+ * as a UUID (never trimmed) and encoded again as one upstream path segment. An action's body is
+ * built again from its two fields; `interrupt_tasks` is passed on only when the page sent it. The
+ * session, origin and CSRF checks of every POST apply, and an action is never sent again here.
  */
-function devboxOperation(method: string, parts: string[], base: string, search: URLSearchParams): RelayOperation | Response | undefined {
+async function devboxOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
   if (parts[2] !== "devboxes") return undefined;
   const [raw, child, ...more] = parts.slice(3);
-  if (raw !== undefined && (child !== "tasks" || more.length)) return undefined;
-  if (method !== "GET") return wrongMethod();
+  const action = isDevboxAction(child) ? child : undefined;
+  if (raw !== undefined && ((child !== "tasks" && !action) || more.length)) return undefined;
+  if (request.method !== (action ? "POST" : "GET")) return wrongMethod();
   if ([...search.keys()].length) return badRequest();
   if (raw === undefined) return { name: "devboxes", method: "GET", upstreamPath: `${base}/devboxes`, stream: false };
   const id = segment(raw, isDevboxId);
   if (id === null) return badRequest();
-  return { name: "devbox.tasks", method: "GET", upstreamPath: `${base}/devboxes/${encodeURIComponent(id)}/tasks`, stream: false };
+  const path = `${base}/devboxes/${encodeURIComponent(id)}`;
+  if (!action) return { name: "devbox.tasks", method: "GET", upstreamPath: `${path}/tasks`, stream: false };
+  const sent = await readBody(request, DEVBOX_ACTION_BODY_MAX);
+  if (sent instanceof Response) return sent;
+  const body = devboxActionBody(action, sent);
+  if (!body) return badRequest();
+  return {
+    name: `devbox.${action}`,
+    method: "POST",
+    upstreamPath: `${path}/${action}`,
+    body: { ...body },
+    stream: false,
+    kind: "devbox-action",
+  };
 }
 
 /**

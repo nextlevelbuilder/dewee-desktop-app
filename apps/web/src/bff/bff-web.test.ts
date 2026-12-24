@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchIncomplete, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, NoAnswerError, RpcError, relayCodeOf, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -1639,6 +1639,84 @@ describe("transport", () => {
     for (const devboxId of [undefined, "build", `${DOC}/tasks`])
       await expect(t.request("devboxes.tasks", { devboxId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(bff.calls).toHaveLength(asked);
+  });
+
+  it("says a DevBox action was not sent when the workspace could not be read first", async () => {
+    let posts = 0;
+    const lost = new BffTransport(
+      new BffClient({
+        fetch: async (_url, init) => {
+          if (init?.method === "POST") posts++;
+          throw new TypeError("offline");
+        },
+      }),
+      {
+        workspaceId: () => null,
+        ensureWorkspace: () => Promise.reject(new NoAnswerError({ code: "UNAVAILABLE", message: "lost" })),
+        getSession: () => ({ status: "signed-in" }),
+      },
+    );
+    const failed = await lost.request("devboxes.stop", { devboxId: DOC, revision: "r1" }).catch((e: unknown) => e);
+    expect(relayCodeOf(failed)).toBe("not_sent");
+    expect(posts).toBe(0);
+    // A lost answer to the action itself stays unknown.
+    const sent = new BffTransport(new BffClient({ fetch: () => Promise.reject(new TypeError("offline")) }), {
+      workspaceId: () => "ws_1",
+      getSession: () => ({ status: "signed-in" }),
+    });
+    await expect(sent.request("devboxes.stop", { devboxId: DOC, revision: "r1" })).rejects.toMatchObject({ name: "NoAnswerError" });
+  });
+
+  it("wakes, sleeps and stops a box with one POST each that follows no redirect", async () => {
+    const answer = { devbox: { id: DOC, name: "build", state: "ready", preset: "small", revision: "r2", can_control: true } };
+    const { bff, parts } = await boot({
+      [`POST ${WS}/devboxes/${DOC}/wake`]: () => Response.json(answer, { status: 202 }),
+      [`POST ${WS}/devboxes/${DOC}/sleep`]: () => Response.json(answer),
+      [`POST ${WS}/devboxes/${DOC}/stop`]: () => Response.json(answer),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("devboxes.wake", { devboxId: DOC, revision: "r1" })).toEqual(answer);
+    await t.request("devboxes.sleep", { devboxId: DOC, revision: "r1" });
+    await t.request("devboxes.stop", { devboxId: DOC, revision: "r1", interruptTasks: true });
+    const sent = bff.calls.filter((c) => c.method === "POST" && c.path.includes("/devboxes/"));
+    expect(sent.map((c) => [c.path.split("/").at(-1), c.body, c.headers.get("x-dewee-csrf")])).toEqual([
+      ["wake", { revision: "r1" }, CSRF],
+      ["sleep", { revision: "r1" }, CSRF],
+      ["stop", { revision: "r1", interrupt_tasks: true }, CSRF],
+    ]);
+    const before = bff.calls.length;
+    for (const [method, params] of [
+      ["devboxes.wake", { devboxId: DOC }],
+      ["devboxes.wake", { devboxId: DOC, revision: "r1", interruptTasks: true }],
+      ["devboxes.sleep", { devboxId: "../x", revision: "r1" }],
+      ["devboxes.stop", { devboxId: DOC, revision: "r1", interruptTasks: "true" }],
+    ] as const)
+      await expect(t.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls).toHaveLength(before);
+  });
+
+  it.each([
+    [409, "devbox_changed", undefined, "FAILED_PRECONDITION"],
+    [409, "devbox_busy", undefined, "FAILED_PRECONDITION"],
+    [409, "devbox_tasks_running", undefined, "FAILED_PRECONDITION"],
+    [409, "devbox_capacity", undefined, "FAILED_PRECONDITION"],
+    [409, "devbox_not_repeated", undefined, "FAILED_PRECONDITION"],
+    [503, "runtime_unavailable", "devbox_result_unknown", "UNAVAILABLE"],
+    [503, "runtime_unavailable", "devbox_unavailable", "UNAVAILABLE"],
+    [503, "runtime_unavailable", "Pod 7 died", "UNAVAILABLE"],
+  ])("hands on a refused DevBox action (%i %s %s) after one request", async (status, code, reason, expected) => {
+    const { bff, parts } = await boot({
+      [`POST ${WS}/devboxes/${DOC}/stop`]: () =>
+        Response.json({ error: { code, message: "m", ...(reason ? { details: { reason, host: "x" } } : {}) } }, { status }),
+    });
+    const known = reason?.startsWith("devbox_") ? { reason } : {};
+    await expect(parts.parts.transport.request("devboxes.stop", { devboxId: DOC, revision: "r1" })).rejects.toMatchObject({
+      code: expected,
+      details: { relayCode: code, ...known },
+    });
+    const error = toRpcError(status, { error: { code, details: { reason } } });
+    expect((error.details as { reason?: string }).reason).toBe(known.reason);
+    expect(bff.calls.filter((c) => c.path.endsWith("/stop"))).toHaveLength(1);
   });
 
   it("reads devices and their grants, and revokes each as one keyed POST that is never sent again", async () => {

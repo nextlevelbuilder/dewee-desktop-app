@@ -8,7 +8,7 @@
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
-import { isDevboxId } from "./devbox-routes";
+import { DEVBOX_NOT_SENT, type DevboxAction, type DevboxActionBody, devboxActionBody, isDevboxId } from "./devbox-routes";
 import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
@@ -19,7 +19,7 @@ import {
 } from "./knowledge-search";
 import { isSessionKey, sessionKeySegment } from "./session-key";
 import { isSetupActionId, SETUP_SESSION_KEY_MAX, type SetupResponse, setupResponseOf } from "./setup-action-routes";
-import { ClientError } from "./transport";
+import { ClientError, RpcError } from "./transport";
 import { isWorkUuid } from "./work-routes";
 import {
   SEARCH_BODY_MAX,
@@ -1165,6 +1165,40 @@ export function devboxIdOf(raw: unknown): string {
   const id = isRec(raw) ? raw.devboxId : undefined;
   if (!isDevboxId(id)) throw invalidRead("A DevBox is required.");
   return id;
+}
+
+/** The failures before an action that say more than "not sent", and also that nothing happened. */
+const SAYS_MORE: ReadonlySet<string> = new Set(["UNAUTHENTICATED", "RATE_LIMITED"]);
+
+/**
+ * Runs what a host has to do before it can send an action, such as finding the workspace. If that
+ * fails, the action was certainly not sent: the failure says so (`DEVBOX_NOT_SENT`) instead of
+ * reading like a lost answer to the action.
+ */
+export async function beforeDevboxAction<T>(step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (err) {
+    if (err instanceof RpcError && SAYS_MORE.has(err.code)) throw err;
+    const shape = err instanceof RpcError ? err.toJSON() : { code: "UNAVAILABLE", message: "The action was not sent." };
+    throw new RpcError({ ...shape, details: { ...(err instanceof RpcError ? err.details : {}), relayCode: DEVBOX_NOT_SENT } });
+  }
+}
+
+/**
+ * `devboxes.wake`, `devboxes.sleep` and `devboxes.stop` params (`{devboxId, revision,
+ * interruptTasks?}`), checked before any request, and the body to send. `interruptTasks` is only
+ * ever what the caller passed: nothing here sets it.
+ */
+export function devboxActionOf(action: DevboxAction, raw: unknown): { devboxId: string; body: DevboxActionBody } {
+  const devboxId = devboxIdOf(raw);
+  const p = isRec(raw) ? raw : {};
+  const body = devboxActionBody(action, {
+    revision: p.revision,
+    ...(p.interruptTasks === undefined ? {} : { interrupt_tasks: p.interruptTasks }),
+  });
+  if (!body) throw invalidRead("The DevBox's current state is required.");
+  return { devboxId, body };
 }
 
 /** `idempotencyKey` and the one id a device revoke names (`device-routes.ts`), or a refusal before any request. */

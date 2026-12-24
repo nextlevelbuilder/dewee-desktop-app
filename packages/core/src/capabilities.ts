@@ -65,7 +65,8 @@ export type FeatureId =
   | "run-status"
   | "desktop-grants"
   | "device-grants"
-  | "setup-actions";
+  | "setup-actions"
+  | "devbox-control";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -220,4 +221,6 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "device-grants": "dark",
   // Answering setup cards: live only where the server reports its `actions` route group on.
   "setup-actions": "dark",
+  // Waking, sleeping and stopping a DevBox: live only where the server reports its own entry on.
+  "devbox-control": "dark",
 };

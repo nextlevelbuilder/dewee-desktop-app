@@ -11,7 +11,16 @@
 
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
 import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
-import { serverKnowsDevboxScope } from "@dewee/core/devbox-routes";
+import {
+  DEVBOX_ACTION_TIMEOUT_MS,
+  DEVBOX_NOT_REPEATED,
+  DEVBOX_REFUSAL_MAX,
+  DEVBOX_RESULT_UNKNOWN,
+  DEVBOX_RUNTIME_UNAVAILABLE,
+  DEVBOX_UNAVAILABLE_REASONS,
+  serverKnowsDevboxControlScope,
+  serverKnowsDevboxScope,
+} from "@dewee/core/devbox-routes";
 import { SETUP_ACTIONS_SCOPE, serverKnowsActionsScope } from "@dewee/core/setup-action-routes";
 import { readWorkspaceListing } from "@dewee/core/workspace-list";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
@@ -43,6 +52,7 @@ import {
   CLIENT_API,
   createTokenClient,
   DEVBOX_SCOPE,
+  DEVBOX_SCOPE_WITH_CONTROL,
   loggableCode,
   pkceChallenge,
   redirectUriFor,
@@ -88,6 +98,9 @@ export interface Deps {
 
 const LOGIN_TTL_MS = 10 * 60_000;
 const RELAY_TIMEOUT_MS = 30_000;
+/** How long one upstream call may take: a file's bytes and a DevBox action need longer than the rest. */
+const timeoutOf = (op: RelayOperation) =>
+  op.kind === "file" ? FILE_TIMEOUT_MS : op.kind === "devbox-action" ? DEVBOX_ACTION_TIMEOUT_MS : RELAY_TIMEOUT_MS;
 /**
  * An upload streams from the browser through to the server, so its time is the person's own
  * connection. It is given up when no bytes moved for `UPLOAD_IDLE_MS` (after the last byte,
@@ -377,7 +390,8 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const known = url.searchParams.get(WORKSPACE_CONTROLS_PARAM) === "1" ? SCOPE_WITH_WORKSPACE_CONTROLS : SCOPE_WITH_DEVICES_AND_SEARCH;
   const base = serverKnowsSearchScope(check?.meta) ? known : SCOPE;
   // `devbox` has its own word in the check. An earlier sign-in without it reads "sign in again".
-  const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${base} ${DEVBOX_SCOPE}` : base;
+  const devbox = serverKnowsDevboxControlScope(check?.meta) ? DEVBOX_SCOPE_WITH_CONTROL : DEVBOX_SCOPE;
+  const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${base} ${devbox}` : base;
   // `actions` (setup cards) is asked for only when the check says the server has them.
   const scope = serverKnowsActionsScope(check?.meta) ? `${withDevbox} ${SETUP_ACTIONS_SCOPE}` : withDevbox;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
@@ -499,7 +513,7 @@ async function callUpstream(op: RelayOperation, issuer: string, token: string, d
     redirect: "manual",
     // A stream runs as long as the answer; it ends when either side closes it. A file's bytes
     // still arrive after its headers, so the deadline covers the whole download.
-    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(op.kind === "file" ? FILE_TIMEOUT_MS : RELAY_TIMEOUT_MS)),
+    signal: op.stream ? undefined : (deadline?.signal ?? AbortSignal.timeout(timeoutOf(op))),
   };
   if (op.uploadBody) init.duplex = "half";
   try {
@@ -705,6 +719,38 @@ async function reconnectResponse(upstream: Response, issuer: string, doFetch: ty
   return jsonResponse(handoff);
 }
 
+/**
+ * A DevBox action the server could not carry out. `devbox_result_unknown` says it may or may not
+ * have happened, so the page reads the box again; `devbox_unavailable` says nothing changed.
+ */
+const devboxUnavailable = (reason: string) =>
+  jsonResponse({ error: { code: DEVBOX_RUNTIME_UNAVAILABLE, message: "The DevBox could not be reached.", details: { reason } } }, 503);
+
+/**
+ * Relays a DevBox action's answer. A JSON success and a refusal (4xx) pass as any other answer.
+ * Of a server failure only a known reason passes (read up to `DEVBOX_REFUSAL_MAX`). Everything
+ * else, a redirect and an answer that is not JSON included, came after the action was sent, so
+ * its result is not known.
+ */
+async function devboxActionResponse(upstream: Response): Promise<Response> {
+  const json = /^application\/json\b/i.test(upstream.headers.get("content-type") ?? "");
+  if (upstream.status >= 400 && upstream.status < 500) return relayResponse(upstream);
+  if (upstream.ok && json) return relayResponse(upstream);
+  if (upstream.status < 500 || !json || Number(upstream.headers.get("content-length") ?? "0") > DEVBOX_REFUSAL_MAX) {
+    void upstream.body?.cancel();
+    return devboxUnavailable(DEVBOX_RESULT_UNKNOWN);
+  }
+  const text = await upstream.text().catch(() => "");
+  let error: { code?: unknown; details?: { reason?: unknown } | null } | undefined;
+  try {
+    if (text.length <= DEVBOX_REFUSAL_MAX) error = (JSON.parse(text) as { error?: typeof error } | null)?.error;
+  } catch {
+    // Not readable: the result stays unknown.
+  }
+  const reason = error?.code === DEVBOX_RUNTIME_UNAVAILABLE ? error.details?.reason : undefined;
+  return devboxUnavailable(typeof reason === "string" && DEVBOX_UNAVAILABLE_REASONS.has(reason) ? reason : DEVBOX_RESULT_UNKNOWN);
+}
+
 /** Largest workspace list read to decide whether to cache it; larger lists are passed through uncached. */
 const MAX_WORKSPACES_BYTES = 256 * 1024;
 
@@ -767,8 +813,11 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
     op.uploadBody = body;
   }
 
+  const action = op.kind === "devbox-action";
+  /** No token to send with, or none after a refused one: a DevBox action did not run. */
+  const noToken = () => (action ? devboxUnavailable("devbox_unavailable") : upstreamUnavailable());
   let access = await session.accessToken();
-  if (!access.ok) return access.reason === "ended" ? sessionEnded() : upstreamUnavailable();
+  if (!access.ok) return access.reason === "ended" ? sessionEnded() : noToken();
   if (op.name === "workspaces") {
     // An explicit retry reads the upstream again; otherwise a recent "no open workspace" answer is reused.
     if (op.fresh) await session.forgetWorkspaces();
@@ -787,7 +836,9 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
     // The access token was refused before anything ran: refresh once (unless another request did) and retry.
     void upstream.body?.cancel();
     access = await session.refreshAfterReject(access.token);
-    if (!access.ok) return access.reason === "ended" ? sessionEnded() : upstreamUnavailable();
+    if (!access.ok) return access.reason === "ended" ? sessionEnded() : noToken();
+    // A DevBox action is sent once: the person presses again, under the new token, if they still want it.
+    if (action) return errorResponse(409, DEVBOX_NOT_REPEATED, "Your sign-in was renewed. Nothing was sent again.");
     // An upload's body went with the refused call: the page sends the file again, once, under the new token.
     if (op.upload) return errorResponse(409, "upload_retry", "Send the file again.");
     upstream = await callUpstream(op, config.signIn.issuer, access.token, deps);
@@ -797,7 +848,7 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
       return sessionEnded();
     }
   }
-  if (!upstream) return upstreamUnavailable();
+  if (!upstream) return action ? devboxUnavailable(DEVBOX_RESULT_UNKNOWN) : upstreamUnavailable();
   if (upstream.status >= 500) console.warn(JSON.stringify({ event: "bff.relay", op: op.name, status: upstream.status }));
   return forAccount(
     op.name === "workspaces"
@@ -806,12 +857,14 @@ async function relay(request: Request, url: URL, config: BffConfig, deps: Deps):
         ? await capabilitiesResponse(upstream)
         : op.name === "connector.reconnect"
           ? await reconnectResponse(upstream, config.signIn.issuer, deps.fetch)
-          : op.kind === "file"
-            ? fileResponse(upstream, deps.maxFileBytes ?? MAX_FILE_BYTES)
-            : // A chat answer may carry the server's file tokens: none of them reaches the browser.
-              op.name === "chat.stream" || op.name === "chat.history"
-              ? await withoutFileTokensResponse(relayResponse(upstream))
-              : relayResponse(upstream),
+          : action
+            ? await devboxActionResponse(upstream)
+            : op.kind === "file"
+              ? fileResponse(upstream, deps.maxFileBytes ?? MAX_FILE_BYTES)
+              : // A chat answer may carry the server's file tokens: none of them reaches the browser.
+                op.name === "chat.stream" || op.name === "chat.history"
+                ? await withoutFileTokensResponse(relayResponse(upstream))
+                : relayResponse(upstream),
     account,
   );
 }

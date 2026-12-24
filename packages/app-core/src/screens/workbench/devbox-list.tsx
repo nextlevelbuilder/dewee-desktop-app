@@ -4,11 +4,15 @@ import { type ComponentProps, type ReactNode, useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { LoadError } from "../../features/agents/ui";
 import { formatRelative } from "../../features/sharing/format";
-import { useLocale, useT } from "../../runtime";
+import { useAvailability, useLocale, useT } from "../../runtime";
 import { ReadRetry } from "../../shared/retry-action";
+import { isolatedName } from "../../shell/isolated-name";
 import { shellMessages } from "../../shell/messages";
+import { devboxControlMessages } from "./devbox-control-messages";
+import { DevboxControls, KeepFocus } from "./devbox-controls";
 import { devboxMessages } from "./devbox-messages";
-import { useDevboxes, useDevboxOwner, useDevboxTasks } from "./use-devboxes";
+import { type DevboxControl, useDevboxControl } from "./use-devbox-control";
+import { useDevboxOwner, useDevboxTasks } from "./use-devboxes";
 
 type Tone = ComponentProps<typeof Chip>["tone"];
 
@@ -176,11 +180,11 @@ function Tasks({ devboxId }: { devboxId: string }) {
   );
 }
 
-function BoxDetail({ box }: { box: Devbox }) {
+function BoxDetail({ box, control }: { box: Devbox; control: DevboxControl }) {
   const t = useT(devboxMessages);
   return (
     <>
-      <section className="card pad col" style={{ gap: 8 }} aria-labelledby="devbox-name">
+      <KeepFocus key={box.id} labelledBy="devbox-name">
         <div className="row wrap">
           <h2 id="devbox-name" className="h2 grow" style={{ margin: 0, overflowWrap: "anywhere" }}>
             <BoxName name={box.name} />
@@ -189,14 +193,24 @@ function BoxDetail({ box }: { box: Devbox }) {
         </div>
         <div>{isKnown(BOX_TONE, box.state) ? t(`about.${box.state}`) : t("aboutUnknown")}</div>
         <BoxSize preset={box.preset} />
-      </section>
+        <DevboxControls box={box} control={control} />
+      </KeepFocus>
       <Tasks devboxId={box.id} />
     </>
   );
 }
 
-function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: string | null; onChoose: (id: string) => void }) {
+interface PickerProps {
+  boxes: Devbox[];
+  chosen: string | null;
+  /** The boxes that wait for the person's decision while another one is shown. */
+  undecided: readonly Devbox[];
+  onChoose: (id: string) => void;
+}
+
+function BoxPicker({ boxes, chosen, undecided, onChoose }: PickerProps) {
   const t = useT(devboxMessages);
+  const tc = useT(devboxControlMessages);
   return (
     <nav className="side ak-side ak-w280" aria-label={t("choose")}>
       <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -214,6 +228,12 @@ function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: strin
                   <BoxName name={box.name} />
                 </span>{" "}
                 <BoxState state={box.state} />
+                {undecided.includes(box) && (
+                  <>
+                    {" "}
+                    <Chip tone="warn">{tc("decide")}</Chip>
+                  </>
+                )}
               </button>
             </li>
           );
@@ -225,13 +245,18 @@ function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: strin
 
 function DevboxList() {
   const t = useT(devboxMessages);
-  const list = useDevboxes();
+  const tc = useT(devboxControlMessages);
+  const controllable = useAvailability("devbox-control") === "live";
+  const control = useDevboxControl();
+  const { list } = control;
   const boxes = list.data?.devboxes ?? [];
   // The first box is kept as the choice once shown, so a refresh that reorders the list or drops
   // the box never swaps another one in without a word.
   const [chosen, setChosen] = useState<string | null>(null);
   if (chosen === null && boxes[0]) setChosen(boxes[0].id);
   const box = boxes.find((b) => b.id === chosen);
+  // Asked only on the box itself, never over another one, so the list says where a decision waits.
+  const undecided = controllable ? boxes.filter((b) => b.id !== chosen && control.of(b.id).confirm) : [];
   let body: ReactNode;
   if (list.failed) body = <Failed {...list} />;
   else if (!list.data) body = <Loading label={t("loading")} lines={5} />;
@@ -245,7 +270,7 @@ function DevboxList() {
           </div>
         )}
         {box ? (
-          <BoxDetail box={box} />
+          <BoxDetail box={box} control={control} />
         ) : boxes.length > 0 ? (
           <StateNotice title={t("goneTitle")} body={t("goneBody")} />
         ) : (
@@ -256,7 +281,13 @@ function DevboxList() {
   }
   return (
     <main className="main ak-screen">
-      {(boxes.length > 1 || (boxes.length === 1 && !box)) && <BoxPicker boxes={boxes} chosen={chosen} onChoose={setChosen} />}
+      {(boxes.length > 1 || (boxes.length === 1 && !box)) && (
+        <BoxPicker boxes={boxes} chosen={chosen} undecided={undecided} onChoose={setChosen} />
+      )}
+      {/* Always there, so a screen reader hears what is put into it. */}
+      <div role="status" className="sr">
+        {undecided.map((b) => tc("decideAbout", { name: isolatedName(b.name.trim() || t("unnamed")) })).join(" ")}
+      </div>
       <div className="ak-page">
         <div>
           <div className="eyebrow">{t("eyebrow")}</div>
@@ -274,8 +305,9 @@ function DevboxList() {
 
 /**
  * The Workbench on a server that serves DevBoxes: the boxes this person may read, one of them with
- * its state and recent tasks. Read-only: the server serves no wake, stop or terminal, so none is
- * offered. The choice belongs to one workspace and account and starts over when either changes.
+ * its state and recent tasks. Waking, putting to sleep and stopping one are offered where the server
+ * and the sign-in cover them; there is no terminal. The choice and any action belong to one
+ * workspace and account and start over when either changes.
  */
 export function LiveDevboxes() {
   return <DevboxList key={useDevboxOwner().join(" ")} />;

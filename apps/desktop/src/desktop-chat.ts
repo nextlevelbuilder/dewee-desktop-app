@@ -11,13 +11,16 @@ import {
   activityQuery,
   approvalDecisionOf,
   approvalStatusOf,
+  beforeDevboxAction,
   ClientError,
   type ClientMethod,
   chatErrorShape,
   chatFileOpenOf,
   chatTurnOf,
   connectorReconnectOf,
+  type DevboxAction,
   defineMessages,
+  devboxActionOf,
   devboxIdOf,
   deviceGrantRevokeOf,
   deviceRevokeOf,
@@ -310,6 +313,13 @@ export function createDesktopChat(
     return id;
   };
 
+  const devboxControl = async <T>(action: DevboxAction, raw: unknown): Promise<T> => {
+    const { devboxId, body } = devboxActionOf(action, raw);
+    const interrupt = body.interrupt_tasks ? { interruptTasks: true as const } : {};
+    const workspaceId = await beforeDevboxAction(sideEffectWorkspace);
+    return (await relay.devboxControl({ workspaceId, devboxId, action, revision: body.revision, ...interrupt })) as T;
+  };
+
   /**
    * Sends a message and delivers the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that, or
@@ -589,6 +599,14 @@ export function createDesktopChat(
           const id = devboxIdOf(raw);
           return (await relay.devboxTasks(await workspace(signal), id, { signal })) as T;
         }
+        // Waking, putting to sleep and stopping one box: a side effect sent once. The screen reads
+        // the boxes again after anything but a clear answer.
+        case "devboxes.wake":
+          return await devboxControl<T>("wake", raw);
+        case "devboxes.sleep":
+          return await devboxControl<T>("sleep", raw);
+        case "devboxes.stop":
+          return await devboxControl<T>("stop", raw);
         // The setup cards of one conversation, and answering one: a side effect sent once. The
         // screen reads the list again after anything but a clear answer.
         case "setup.actions.list": {

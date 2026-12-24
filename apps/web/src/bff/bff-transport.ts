@@ -17,6 +17,7 @@ import {
   agentFileBaseName,
   approvalDecisionOf,
   approvalStatusOf,
+  beforeDevboxAction,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -27,6 +28,7 @@ import {
   chatTurnOf,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
+  devboxActionOf,
   devboxIdOf,
   deviceGrantRevokeOf,
   deviceRevokeOf,
@@ -107,7 +109,7 @@ import {
   workTaskIdOf,
   workTeamIdOf,
 } from "@dewee/core";
-import type { BffClient } from "./bff-client";
+import { accountChangedError, type BffClient } from "./bff-client";
 
 /** The largest conversation list offset the BFF reads. */
 const MAX_OFFSET = 1_000_000;
@@ -512,6 +514,20 @@ export class BffTransport implements Transport {
       case "devboxes.tasks": {
         const id = devboxIdOf(raw);
         return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes/${id}/tasks`, undefined, signal)) as T;
+      }
+      // Waking a box, putting it to sleep or stopping it: a side effect sent once, so no signal. An
+      // unknown outcome is re-read by the screen, never sent again here.
+      case "devboxes.wake":
+      case "devboxes.sleep":
+      case "devboxes.stop": {
+        const action = method === "devboxes.wake" ? "wake" : method === "devboxes.sleep" ? "sleep" : "stop";
+        const { devboxId, body } = devboxActionOf(action, raw);
+        const workspace = await beforeDevboxAction(async () => {
+          if (this.client.accountChanged) throw accountChangedError();
+          return this.workspacePath();
+        });
+        const path = `${workspace}/devboxes/${devboxId}/${action}`;
+        return (await this.client.json("POST", path, body, undefined, { once: true })) as T;
       }
       // The setup cards of one conversation, and answering one: a side effect, so no signal. The
       // screen reads the list again after anything but a clear answer; nothing is sent again here.
