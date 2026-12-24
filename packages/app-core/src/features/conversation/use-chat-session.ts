@@ -706,6 +706,8 @@ export function useChatSession(target: ChatTarget | null) {
       }
       readAnswered(false);
       if (followed) forgetFollowed();
+      // Over, and shown as failed since its stream was cut: that was its end.
+      if (run?.cut) seeFirstRun(run.runId);
       if (followed && run?.cut && !status.lastRun) void clearAnswered(run, followed);
       if (active) {
         dispatch({ type: "serverIdle" });
@@ -862,8 +864,8 @@ export function useChatSession(target: ChatTarget | null) {
       dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
       // Seen to end here: there is nothing left to learn about it. A cut stream is no end.
       const ends = event.type === "run.completed" || event.type === "run.cancelled" || event.type === "run.failed";
-      if (ends && event.sessionKey === sessionKey) seeFirstRun(event.runId ?? seen?.runId);
       if (ends && event.payload?.interrupted !== true && event.sessionKey === sessionKey) {
+        seeFirstRun(event.runId ?? seen?.runId);
         const known = ownerNow.current && followedBy(ownerNow.current);
         if (known && (!event.runId || event.runId === known.runId)) forgetFollowed();
       }
@@ -1194,7 +1196,10 @@ export function useChatSession(target: ChatTarget | null) {
 
   const dismissRun = useCallback(() => {
     // Read and put away: an answer about it still on its way does not bring it back.
-    if (!isRunActive(stateRef.current.run)) forgetFollowed();
+    if (!isRunActive(stateRef.current.run)) {
+      forgetFollowed();
+      seeFirstRun(stateRef.current.run?.runId);
+    }
     dispatch({ type: "dismissRun" });
   }, [forgetFollowed]);
 

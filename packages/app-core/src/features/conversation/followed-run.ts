@@ -91,7 +91,7 @@ export function noteFirstRun(runId: string, verified: string | null): void {
   }
 }
 
-/** The conversation showed how the run ended: there is nothing left to tell. */
+/** The conversation showed how the run ended, or its failure was put away: there is nothing left to tell. A cut stream alone is no end. */
 export function seeFirstRun(runId: string | undefined): void {
   const noted = runId && firstRuns.get(runId);
   if (noted) noted.seen = true;
