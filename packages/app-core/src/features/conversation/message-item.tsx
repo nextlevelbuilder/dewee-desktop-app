@@ -1,7 +1,7 @@
 import { formatTime, isRunId, mayBeChatImage, withoutFileTokens } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { memo, useId } from "react";
-import { useLocale, useT } from "../../runtime";
+import { useConnectionState, useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
 import { useServerOrigin } from "../start/sign-in-adapter";
@@ -106,6 +106,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
   const tr = useT(readMessages);
   const tc = useT(clientReasonMessages);
   const waitId = useId();
+  const online = useConnectionState() === "connected";
   // A rate limit's wait, whether it refused the message or left its outcome unknown: Retry
   // and "Check and retry" stay focusable but inert, with the time left as their reason.
   const settledBadly = m.delivery === "failed" || m.delivery === "unknown";
@@ -122,7 +123,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
     case "queued":
-      return <div className="small muted">{t("queued")}</div>;
+      return <div className="small muted">{t(online ? "queuedOnline" : "queued")}</div>;
     case "unknown":
     case "failed": {
       // A refusal that trying again cannot fix offers no Retry; its reason is the next step.

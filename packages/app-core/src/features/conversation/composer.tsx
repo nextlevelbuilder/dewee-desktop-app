@@ -88,7 +88,7 @@ const REFUSED_COPY = {
 } as const satisfies Record<Refusal, ConvKey>;
 
 /** Whole seconds until `at`, ticking each second while there are any; 0 once it has passed. */
-function useSecondsUntil(at: number | undefined): number {
+export function useSecondsUntil(at: number | undefined): number {
   const left = () => (at === undefined ? 0 : Math.max(0, Math.ceil((at - Date.now()) / 1000)));
   const [seconds, setSeconds] = useState(left);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `left` reads only `at`
@@ -111,7 +111,7 @@ const problemCopy = (t: ConvT, file: Attachment) => t(PROBLEM_COPY[file.problem 
 const percentOf = (file: Attachment) => (file.size > 0 ? Math.min(100, Math.floor((file.sent / file.size) * 100)) : 0);
 
 /** One attached file: its name, size and state, with Stop, Retry or Remove. */
-function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): void; onRetry(): void }) {
+export function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): void; onRetry(): void }) {
   const t = useT(convMessages);
   const locale = useLocale();
   const moving = file.state === "waiting" || file.state === "uploading" || file.state === "finishing";

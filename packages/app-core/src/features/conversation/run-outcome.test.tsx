@@ -19,8 +19,9 @@ import { type AppStatusEvent, withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { followedRun, followRun } from "./followed-run";
+import { askedSince, followedRun, followRun, rowBeforeRun } from "./followed-run";
 import { MessageList } from "./message-list";
+import { parseHistoryPage } from "./parse";
 import { discardUnsettled } from "./unsettled";
 import { type ChatSession, RUN_RECHECK_FIRST_MS, useChatSession } from "./use-chat-session";
 import { announceSignOut, verifiedKey } from "./verified-key";
@@ -321,7 +322,7 @@ describe("an outcome beside what is already here", () => {
     await open();
     expect(failure()).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
-    act(() => chat.retryRun());
+    act(() => chat.retryRun?.());
     await advance(0);
     expect(sent).not.toHaveBeenCalled();
   });
@@ -630,6 +631,58 @@ describe("a later turn of the same page", () => {
   });
 });
 
+describe("a run that took a setup card's answer", () => {
+  const cardTurn = (n: number) => turn(n, "user", "[[dewee:ui-action-result v1]] choice_request c1: {}");
+  /** Asked, and answered with a card only: the turn ends in a tool call. */
+  const asked = () => [turn(1, "user", "Q"), turn(2, "assistant", "Pick one."), turn(3, "tool", "[redacted]")];
+
+  it.each(["it was in flight when the page opened", "a reload"])("never offers the older question again after %s", async (how) => {
+    rows = [...asked(), cardTurn(4)];
+    await open();
+    status = ended("failed");
+    if (how === "a reload") await open();
+    else await advance(RUN_RECHECK_FIRST_MS);
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+    expect(chat.run?.ask).toBeNull();
+    expect(chat.messages.map((m) => m.text)).toEqual(["Q", "Pick one."]);
+  });
+
+  it("does not hide the question asked after it", async () => {
+    rows = [...asked(), cardTurn(4), turn(5, "assistant", "Noted."), turn(6, "user", "next")];
+    await open();
+    status = ended("failed");
+    await open();
+    expect(failure()).not.toBeNull();
+    fireEvent.click(again() as HTMLElement);
+    await advance(0);
+    expect(sent.mock.calls.at(-1)).toEqual(["next"]);
+  });
+
+  it("begins at that answer when it was handed over here, also below a question typed here", () => {
+    const read = (messages: unknown[]) => parseHistoryPage(mapHistory({ messages })).messages;
+    const stored = read([...asked(), cardTurn(4)]);
+    const later = read([...asked(), cardTurn(4), turn(5, "user", "next")]);
+    for (const [question, handedOver] of [
+      [undefined, true],
+      [{ id: "m1", words: "Q", before: 0 }, false],
+    ] as const) {
+      const after = rowBeforeRun(stored, { question, resumed: false }, handedOver);
+      expect(askedSince(stored, { runId: "r1", after })).toBe(false);
+      expect(askedSince(later, { runId: "r1", after })).toBe(true);
+    }
+  });
+
+  it("says nothing of its failure once a newer question was asked elsewhere", async () => {
+    rows = [...asked(), cardTurn(4)];
+    await open();
+    rows = [...rows, turn(5, "user", "next")];
+    status = ended("failed");
+    await open();
+    expect(failure()).toBeNull();
+  });
+});
+
 describe("a turn after rows this page never read", () => {
   /** Another device asked and was answered; this page then sends its own, first message. */
   const behindOthers = async () => {
@@ -679,7 +732,7 @@ describe("the place of a turn read late", () => {
     await act(async () => chat.send("q1"));
     await advance(0);
     expect(waiting).toHaveLength(1);
-    expect(followedRun(OWNER)).toEqual({ runId: "r1" });
+    expect(followedRun(OWNER)).toEqual({ runId: "r1", by: "message" });
     const answer = async () => {
       await act(async () => {
         for (const resolve of waiting) resolve();
@@ -710,7 +763,7 @@ describe("the place of a turn read late", () => {
     await advance(30_000);
     expect(reads).toBe(1);
     expect(events.filter((e) => e.type !== "request-ok")).toEqual([]);
-    expect(followedRun(OWNER)).toEqual({ runId: "r1" });
+    expect(followedRun(OWNER)).toEqual({ runId: "r1", by: "message" });
   });
 
   it("does not replace a newer run once its page was closed", async () => {
@@ -950,4 +1003,177 @@ it.each(["Ask again", "Dismiss"])("%s leaves focus on the conversation, not on t
   await act(async () => fireEvent.click(button));
   expect(button.isConnected).toBe(false);
   expect(document.activeElement).toBe(screen.getByRole("region", { name: "Conversation" }));
+});
+
+describe("a failed run and the message it answered", () => {
+  /** Opens the page idle; every message waits for `answer(n, runId)`, the server's word on the nth one. */
+  const waiting = async () => {
+    status = IDLE;
+    rows = rows.slice(0, 2);
+    const answers: ((v: unknown) => void)[] = [];
+    let refuse = () => {};
+    let out: (event: string, payload: unknown) => void = () => {};
+    await open({
+      handlers: {
+        "chat.send": (params, send) => {
+          sent((params as { message: string }).message);
+          out = send;
+          return new Promise((resolve, reject) => {
+            answers.push(resolve);
+            refuse = () => reject(new RpcError({ code: "INVALID_REQUEST", message: "x" }));
+          });
+        },
+      },
+    });
+    return {
+      refuse: () => act(async () => refuse()),
+      say: (text: string) => act(async () => chat.send(text)),
+      answer: (n: number, runId: string) => act(async () => answers[n]?.({ runId })),
+      tell: (event: object) => act(async () => out("agent", { sessionKey: target.sessionKey, agentId: target.agentId, ...event })),
+    };
+  };
+  const started = (runId: string) => ({ type: "run.started", runId });
+  const failed = (runId: string) => ({ type: "run.failed", runId, payload: { message: "x" } });
+  const pressed = async () => {
+    sent.mockClear();
+    const button = again();
+    if (button) await act(async () => fireEvent.click(button));
+    return sent.mock.calls.flat();
+  };
+  /** Leaves for another conversation and comes back while `runId` is in flight. */
+  const comeBack = async (runId: string) => {
+    act(() => visit("agent:a1:app:direct:u_1-2"));
+    await advance(0);
+    status = { running: true, run_id: runId };
+    act(() => visit(target.sessionKey));
+    await advance(0);
+  };
+
+  it.each([
+    ["with no event before", false],
+    ["seen to start", true],
+  ])("is told from a message sent after it, %s", async (_how, start) => {
+    const { say, answer, tell } = await waiting();
+    await say("one");
+    await say("two");
+    await answer(0, "x1");
+    await answer(1, "x2");
+    if (start) await tell(started("x1"));
+    await tell(failed("x1"));
+    expect(await pressed()).toEqual(["one"]);
+  });
+
+  it("is still the first one's when it started before the server answered, and the second one keeps its own", async () => {
+    const { say, answer, tell } = await waiting();
+    await say("one");
+    await say("two");
+    await tell(started("x1"));
+    await answer(0, "x1");
+    await tell(failed("x1"));
+    expect(again()).not.toBeNull();
+    await tell(started("x2"));
+    await tell(failed("x2"));
+    expect(await pressed()).toEqual(["two"]);
+  });
+
+  it.each(["failed after", "failed before"])("offers nothing for a run the server's answer tells apart, %s it", async (when) => {
+    const { say, answer, tell } = await waiting();
+    await say("mine");
+    await tell(started("other"));
+    if (when === "failed after") await answer(0, "x1");
+    await tell(failed("other"));
+    if (when === "failed before") {
+      expect(again()).not.toBeNull();
+      await answer(0, "x1");
+    }
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it.each([
+    ["its start, answered here", started("other"), true],
+    ["a chunk, answered here", { type: "chunk", runId: "other", payload: { content: "a" } }, true],
+    ["its start, answered while away", started("other"), false],
+  ])("offers nothing for it after coming back either, seen by %s", async (_how, event, here) => {
+    const { say, answer, tell } = await waiting();
+    await say("mine");
+    await tell(event);
+    rows = [...rows, turn(3, "user", "mine")];
+    if (here) await answer(0, "x1");
+    await comeBack("other");
+    if (!here) await answer(0, "x1");
+    await tell(failed("other"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it.each([
+    ["before the answers", true],
+    ["after them", false],
+  ])("offers no later message after coming back, its start seen %s", async (_how, early) => {
+    const { say, answer, tell } = await waiting();
+    await say("one");
+    await say("two");
+    if (early) await tell(started("x1"));
+    await answer(0, "x1");
+    if (!early) {
+      await answer(1, "x2");
+      await tell(started("x1"));
+    }
+    // The server keeps the second one only.
+    rows = [...rows, turn(3, "user", "two")];
+    await comeBack("x1");
+    await tell(failed("x1"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it("offers nothing after coming back for a run that began once the last message was answered", async () => {
+    const { say, answer, tell } = await waiting();
+    await say("mine");
+    await answer(0, "x1");
+    await tell(started("other"));
+    rows = [...rows, turn(3, "user", "mine")];
+    await comeBack("other");
+    await tell(failed("other"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it("offers nothing after a reload for a run the server's answer told apart", async () => {
+    const { say, answer, tell } = await waiting();
+    await say("mine");
+    await tell(started("other"));
+    await answer(0, "x1");
+    rows = [...rows, turn(3, "user", "mine")];
+    status = ended("failed", "other");
+    await open();
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it("offers nothing after coming back for a run seen while the message was refused", async () => {
+    const { say, refuse, tell } = await waiting();
+    await say("mine");
+    await tell(started("other"));
+    await refuse();
+    const refused = chat.messages.find((m) => m.text === "mine");
+    act(() => chat.discard(refused?.id ?? ""));
+    expect(screen.queryByText("mine")).toBeNull();
+    rows = [...rows, turn(3, "user", "from elsewhere")];
+    await comeBack("other");
+    await tell(failed("other"));
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(again()).toBeNull();
+  });
+
+  it("does not go by the place in history for a run known not to be the last message's", async () => {
+    const { say, answer, tell } = await waiting();
+    await say("mine");
+    await answer(0, "x1");
+    await tell(started("other"));
+    await tell(failed("other"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
 });

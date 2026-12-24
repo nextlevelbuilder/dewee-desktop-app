@@ -37,6 +37,7 @@ use super::session::{
     TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
     WorkTaskRequest, WorkTaskStopRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
+use super::setup_actions::{SetupActionRespondRequest, SetupActionsRequest};
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
 use super::tls_pins::PinStore;
@@ -1695,6 +1696,45 @@ async fn sign_in_asks_for_the_devbox_scope_only_from_a_server_that_says_it_knows
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_the_setup_cards_scope_only_when_the_check_says_exactly_true() {
+    let base = "workspaces chat computer work usage knowledge activity connectors";
+    for (supports, expected) in [
+        (
+            json!({ "workspace_search": true, "setup_actions": true }),
+            format!("{base} devices search actions"),
+        ),
+        (json!({ "setup_actions": true }), format!("{base} actions")),
+        (
+            json!({ "workspace_search": true, "devbox": true, "setup_actions": true }),
+            format!("{base} devices search devbox actions"),
+        ),
+        (
+            json!({ "devbox": true, "setup_actions": true }),
+            format!("{base} devbox actions"),
+        ),
+        (
+            json!({ "devbox": true, "setup_actions": false }),
+            format!("{base} devbox"),
+        ),
+        (
+            json!({ "workspace_search": true, "setup_actions": false }),
+            format!("{base} devices search"),
+        ),
+        (json!({ "setup_actions": "true" }), base.to_string()),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server
+            .with(|s| s.meta = Some(json!({ "supports": supports.clone() })));
+        h.sign_in().await;
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{supports}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sign_in_asks_for_workspace_controls_only_when_told_and_the_server_knows_search() {
     let base = "workspaces chat computer work usage knowledge activity connectors";
     for (meta, controls, expected) in [
@@ -3031,6 +3071,7 @@ fn chat() -> StreamRequest {
         agent_key: Some("super-agent".into()),
         session_key: None,
         media: None,
+        setup_action_id: None,
     }
 }
 
@@ -4892,6 +4933,119 @@ async fn devices_and_their_grants_are_read_and_revoked_on_one_route_each() {
         assert_eq!(error.details.unwrap()["relay_code"], json!("not_sent"));
     }
     assert_eq!(h.server.with(|s| s.decisions.len()), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_cards_are_listed_for_one_conversation_and_answered_once() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let base = "/api/client/v1/workspaces/ws_acme/actions";
+    let list = |key: &str, status: Option<&str>| SetupActionsRequest {
+        workspace_id: "ws_acme".into(),
+        session_key: key.into(),
+        status: status.map(str::to_owned),
+    };
+    h.manager
+        .setup_actions(&list("agent:a:app", None), None)
+        .await
+        .unwrap();
+    h.manager
+        .setup_actions(&list("agent:a:app", Some("pending")), None)
+        .await
+        .unwrap();
+    let asked = format!("{base}?session_key=agent%3Aa%3Aapp");
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![asked.clone(), format!("{asked}&status=pending")]
+    );
+    let long = "k".repeat(257);
+    for (key, status) in [
+        ("", None),
+        ("a/b", None),
+        (long.as_str(), None),
+        ("k", Some("resolved")),
+    ] {
+        assert!(h
+            .manager
+            .setup_actions(&list(key, status), None)
+            .await
+            .is_err());
+    }
+
+    let answer = |id: &str, response: serde_json::Value| SetupActionRespondRequest {
+        workspace_id: "ws_acme".into(),
+        action_id: id.into(),
+        response,
+    };
+    // The fake server answers every card "finish this in the console".
+    let refused = h
+        .manager
+        .setup_action_respond(&answer(WORK_UUID, json!({ "decision": "confirm" })))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "FAILED_PRECONDITION");
+    let details = refused.details.unwrap();
+    assert_eq!(details["relay_code"], json!("console_required"));
+    assert_eq!(
+        details["console_url"],
+        json!("https://console.example/workspaces/ws_acme")
+    );
+    let sent = vec![(
+        format!("{base}/{WORK_UUID}/respond"),
+        None,
+        r#"{"response":{"decision":"confirm"}}"#.to_string(),
+    )];
+    assert_eq!(h.server.with(|s| s.decisions.clone()), sent);
+
+    // A malformed id or an answer this app never sends stays here.
+    for bad in [
+        answer("../x", json!({})),
+        answer(WORK_UUID, json!({ "secret": "x" })),
+        answer(WORK_UUID, json!(null)),
+    ] {
+        let error = h.manager.setup_action_respond(&bad).await.unwrap_err();
+        assert_eq!(error.details.unwrap()["relay_code"], json!("not_sent"));
+    }
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_hands_over_a_setup_card_names_it_and_says_nothing() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let hand_over = || StreamRequest {
+        message: String::new(),
+        session_key: Some("agent:a:app".into()),
+        setup_action_id: Some(WORK_UUID.into()),
+        ..chat()
+    };
+    h.manager.stream(&hand_over(), &mut |_| {}).await.unwrap();
+    let calls = h.server.with(|s| s.calls.len());
+    for bad in [
+        StreamRequest {
+            message: "hi".into(),
+            ..hand_over()
+        },
+        StreamRequest {
+            session_key: None,
+            ..hand_over()
+        },
+        StreamRequest {
+            setup_action_id: Some("../x".into()),
+            ..hand_over()
+        },
+        StreamRequest {
+            media: Some(Vec::new()),
+            ..hand_over()
+        },
+        StreamRequest {
+            setup_action_id: None,
+            ..hand_over()
+        },
+    ] {
+        assert!(h.manager.stream(&bad, &mut |_| {}).await.is_err());
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), calls);
 }
 
 const DECISION_KEY: &str = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";

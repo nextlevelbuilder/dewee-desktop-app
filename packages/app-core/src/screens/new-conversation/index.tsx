@@ -4,6 +4,7 @@ import { type FormEvent, useCallback, useEffect, useId, useRef, useState, useSyn
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../../features/conversation/drafts";
 import { sendFailure } from "../../features/conversation/errors";
+import { noteFirstRun, startedRun } from "../../features/conversation/followed-run";
 import { REFUSED_COPY } from "../../features/conversation/message-item";
 import { clientReasonMessages, convMessages } from "../../features/conversation/messages";
 import { conversationWith } from "../../features/conversation/new-conversation-link";
@@ -133,6 +134,8 @@ export default function NewConversationScreen() {
       const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
       const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
       settleFirstMessage(send, null);
+      const runId = startedRun(sent);
+      if (runId && !signedOut()) noteFirstRun(runId, verified);
       // The run has started: open it now; the list catches up on its own.
       void queryClient.invalidateQueries({ queryKey: listKey });
       // Another account or workspace is open now: the conversation is not one of its own.

@@ -27,6 +27,8 @@ export interface DeliveryPatch {
   delivery: DeliveryState;
   failure?: ChatMessage["failure"];
   checkFailed?: boolean;
+  /** Set once an attempt had an unknown outcome; it stays. */
+  afterUnknown?: true;
 }
 
 /** The outcome of a send or a check: a new delivery state, or retired (history holds it, or its account signed out). */

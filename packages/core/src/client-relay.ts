@@ -17,7 +17,8 @@ import {
   knowledgeSearchBody,
   knowledgeSearchBodySize,
 } from "./knowledge-search";
-import { sessionKeySegment } from "./session-key";
+import { isSessionKey, sessionKeySegment } from "./session-key";
+import { isSetupActionId, SETUP_SESSION_KEY_MAX, type SetupResponse, setupResponseOf } from "./setup-action-routes";
 import { ClientError } from "./transport";
 import { isWorkUuid } from "./work-routes";
 import {
@@ -881,8 +882,11 @@ const SEGMENT_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const SEGMENT_FORMAT =
   /[\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc01\udc20-\udc7f]/g;
 
-/** A segment's text as this client shows it: no control or bidi formatting character survives. */
-function segmentText(text: string): string {
+/**
+ * Server text as this client shows it on one line (a search segment, a setup card's words): no
+ * control or bidi formatting character survives.
+ */
+export function segmentText(text: string): string {
   return text.replace(SEGMENT_FORMAT, "").replace(SEGMENT_CONTROL, " ");
 }
 
@@ -1181,6 +1185,42 @@ export function deviceRevokeOf(raw: unknown): { deviceId: string; idempotencyKey
 export function deviceGrantRevokeOf(raw: unknown): { grantId: string; idempotencyKey: string } {
   const { id, idempotencyKey } = revokeOf(raw, "grantId", "A device grant is required.");
   return { grantId: id, idempotencyKey };
+}
+
+/** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */
+export function setupActionsOf(raw: unknown): { sessionKey: string; status?: "pending" } {
+  const p = isRec(raw) ? raw : {};
+  if (!isSessionKey(p.sessionKey) || p.sessionKey.length > SETUP_SESSION_KEY_MAX) throw invalidRead("A conversation is required.");
+  if (p.status !== undefined && p.status !== "pending") throw invalidRead("Unknown card status.");
+  return { sessionKey: p.sessionKey, ...(p.status ? { status: p.status } : {}) };
+}
+
+/**
+ * `setup.actions.respond` params (`{actionId, response}`), checked before any request. The answer
+ * is built again from its known fields (`setupResponseOf`), so nothing else is ever sent.
+ */
+export function setupRespondOf(raw: unknown): { actionId: string; response: SetupResponse } {
+  const p = isRec(raw) ? raw : {};
+  if (!isSetupActionId(p.actionId)) throw invalidRead("A setup card is required.");
+  const response = setupResponseOf(p.response);
+  if (!response) throw invalidRead("The answer is not valid.");
+  return { actionId: p.actionId, response };
+}
+
+/**
+ * What a `chat.send` turn says: the person's message, or the hand-over of an answered setup card
+ * (`setupActionId`), whose message is empty, which belongs to a conversation that exists and
+ * carries no files.
+ */
+export function chatTurnOf(raw: unknown): { message: string; setupActionId?: string } {
+  const p = isRec(raw) ? raw : {};
+  if (p.setupActionId === undefined) {
+    if (typeof p.message !== "string" || !p.message) throw invalidRead("A message and an agent are required.");
+    return { message: p.message };
+  }
+  if (!isSetupActionId(p.setupActionId) || p.message || p.media !== undefined || !isSessionKey(p.sessionKey))
+    throw invalidRead("The setup card can't be handed over like this.");
+  return { message: "", setupActionId: p.setupActionId };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { type AgentEvent, type HistoryAttachment, historyAttachments, isRunId, type MediaRef } from "@dewee/core";
 import { contentText, parseWidget } from "./parse";
-import { parseSetupCard } from "./setup-card";
+import { type ListedCard, parseSetupCard, type SetupCard } from "./setup-card";
 import type { Author, ChatMessage, DeliveryState } from "./types";
 
 /** How a run ended, as the status read reports it. */
@@ -173,6 +173,7 @@ export type ChatAction =
       delivery: DeliveryState;
       failure?: ChatMessage["failure"];
       checkFailed?: boolean;
+      afterUnknown?: true;
     }
   | { type: "remove"; id: string }
   | { type: "event"; event: AgentEvent; sessionKey: string; agentName: string; at: number }
@@ -381,7 +382,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const local = state.local.flatMap((m) => {
         if (m.id !== action.id) return [m];
         const kept = reconcileLocal(
-          { ...m, delivery: action.delivery, failure: action.failure, checkFailed: action.checkFailed },
+          {
+            ...m,
+            delivery: action.delivery,
+            failure: action.failure,
+            checkFailed: action.checkFailed,
+            ...(action.afterUnknown ? { afterUnknown: true } : {}),
+          },
           state.history,
         );
         if (!kept) retired.push(m);
@@ -419,13 +426,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   }
 }
 
+const cardRow = (card: SetupCard, name: string, at?: number): ChatMessage => ({
+  id: `card:${card.id}`,
+  author: { kind: "agent", name },
+  text: "",
+  at,
+  setupCard: card,
+});
+
 /** `state` with the setup card a tool result carries, if any. A card shown again updates in place. */
 function withCard(state: ChatState, a: Extract<ChatAction, { type: "event" }>, question?: AskedHere): ChatState {
   const card = parseSetupCard(a.event.payload, a.sessionKey);
   if (!card) return state;
   const cards = state.cards ?? [];
-  const id = `card:${card.id}`;
-  const row: ChatMessage = { id, author: { kind: "agent", name: a.agentName }, text: "", at: a.at, setupCard: card };
+  const row = cardRow(card, a.agentName, a.at);
+  const { id } = row;
   if (cards.some((c) => c.row.id === id)) {
     return { ...state, cards: cards.map((c) => (c.row.id === id ? { ...c, row: { ...row, at: c.row.at } } : c)) };
   }
@@ -493,6 +508,41 @@ function withCards(rows: ChatMessage[], cards: PlacedCard[] | undefined): ChatMe
     if (m) out.push(m);
   }
   return out;
+}
+
+/** The card to show of a streamed one and the listed one with its id: the list knows more, but a card once closed stays closed. */
+function newer(streamed: SetupCard, listed: SetupCard): SetupCard {
+  if (!listed.supported) return streamed;
+  return streamed.supported && streamed.status !== "pending" && listed.status === "pending" ? streamed : listed;
+}
+
+/**
+ * `state` as shown with the cards the server lists for this conversation: a streamed card takes the
+ * listed one's words in place, and one this device never saw goes by the server's own times, below
+ * the last message stored before it was made. A closed card older than the messages read so far
+ * waits for them (`more`: there are earlier pages); an open one is always shown. Derived for each
+ * render and never kept.
+ */
+export function withListedCards(state: ChatState, listed: readonly ListedCard[], agentName: string, more: boolean): ChatState {
+  if (!listed.length) return state;
+  const byId = new Map(listed.map((l) => [l.card.id, l]));
+  const placed = (state.cards ?? []).map((c): PlacedCard => {
+    const match = c.row.setupCard && byId.get(c.row.setupCard.id);
+    if (!match || !c.row.setupCard) return c;
+    byId.delete(match.card.id);
+    return { ...c, row: { ...c.row, setupCard: newer(c.row.setupCard, match.card) } };
+  });
+  const rows = messageRows(state).filter((m) => !m.delivery);
+  const timed = rows.some((m) => m.at !== undefined);
+  const added = [...byId.values()]
+    .sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    .flatMap(({ card, at, open }): PlacedCard[] => {
+      const row = cardRow(card, agentName, at);
+      const before = at === undefined || !timed ? rows.at(-1) : rows.findLast((m) => m.at !== undefined && m.at <= at);
+      if (!before && rows.length && more && !open) return [];
+      return [{ row, ...(before ? { after: copyKey(before) } : {}) }];
+    });
+  return { ...state, cards: [...placed, ...added] };
 }
 
 /**
@@ -709,13 +759,14 @@ function withFileNames(history: ChatMessage[], sent: SentFiles[] | undefined): C
 
 /**
  * Messages in display order: earlier pages read on request, confirmed history, then this device's
- * local tail, with setup cards in their turns.
+ * local tail, with setup cards in their turns. A turn that only carried a card's answer is not shown.
  */
 export function visibleMessages(state: ChatState): ChatMessage[] {
-  return withCards(messageRows(state), state.cards);
+  return withCards(messageRows(state), state.cards).filter((m) => !m.cardTurn);
 }
 
-function messageRows(state: ChatState): ChatMessage[] {
+/** The messages behind `visibleMessages`, with the turns that are not shown and without the cards. */
+export function messageRows(state: ChatState): ChatMessage[] {
   const shown = state.local.filter((m) => !m.landed);
   // A send still in flight that history already shows lends that copy its files too, so an
   // image's preview never blinks out while the send settles.

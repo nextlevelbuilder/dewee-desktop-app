@@ -13,6 +13,11 @@ export interface FollowedRun {
    * absent while history was not read since the run was first seen.
    */
   after?: string | null;
+  /**
+   * What started it, when this page did: a message, or a setup card's answer. "other" when the
+   * question `after` was placed by turned out not to be the run's. Absent: only the server told of the run.
+   */
+  by?: "message" | "card" | "other";
 }
 
 /**
@@ -24,6 +29,8 @@ const STORE = "dewee:followed-runs";
 /** The most conversations remembered; the oldest go first. */
 const MAX_FOLLOWED = 20;
 
+const ORIGINS: readonly unknown[] = ["message", "card", "other"];
+
 function read(): [string, FollowedRun][] {
   try {
     const raw: unknown = JSON.parse(globalThis.sessionStorage.getItem(STORE) ?? "[]");
@@ -31,7 +38,8 @@ function read(): [string, FollowedRun][] {
     return raw.flatMap((entry): [string, FollowedRun][] => {
       const [key, run] = entry as [unknown, Partial<FollowedRun> | null | undefined];
       if (typeof key !== "string" || typeof run?.runId !== "string" || !run.runId) return [];
-      return [[key, { runId: run.runId, ...(run.after === null || typeof run.after === "string" ? { after: run.after } : {}) }]];
+      const after = run.after === null || typeof run.after === "string" ? { after: run.after } : {};
+      return [[key, { runId: run.runId, ...after, ...(ORIGINS.includes(run.by) ? { by: run.by } : {}) }]];
     });
   } catch {
     // No storage here, or not what this app wrote: nothing is remembered.
@@ -61,9 +69,35 @@ export function followRun(owner: string, run: FollowedRun | undefined): void {
   else if (others.length < entries.length) write(others);
 }
 
+/** The run a `chat.send` says it started, if it does. */
+export function startedRun(answer: unknown): string | undefined {
+  const { runId } = (answer ?? {}) as { runId?: unknown };
+  return typeof runId === "string" && runId ? runId : undefined;
+}
+
+/**
+ * The runs that began a conversation from the new-conversation screen, each with a key of its
+ * account when that was verified. In memory and ids only: it says what started a run, and never
+ * that one is still to be followed, so one that already ended leaves nothing to ask about.
+ */
+const firstRuns = new Map<string, string | null>();
+
+/** Remembers that `runId` was started by the first message of its conversation. */
+export function noteFirstRun(runId: string, verified: string | null): void {
+  firstRuns.set(runId, verified);
+}
+
+/** The run as its conversation's first turn, when this app started it so. */
+export function firstRun(runId: string | undefined): FollowedRun | undefined {
+  return runId && firstRuns.has(runId) ? { runId, after: null, by: "message" } : undefined;
+}
+
 keepUntilSignOut({
-  keys: () => read().map(([key]) => key),
-  discard: (keys) => write(read().filter(([key]) => !keys.includes(key))),
+  keys: () => [...read().map(([key]) => key), ...[...firstRuns.values()].filter((key) => key !== null)],
+  discard: (keys) => {
+    write(read().filter(([key]) => !keys.includes(key)));
+    for (const [runId, key] of firstRuns) if (key && keys.includes(key)) firstRuns.delete(runId);
+  },
 });
 
 /** A reply that ends a turn: words an agent wrote before using a tool are not one. */
@@ -73,12 +107,15 @@ const isReply = (m: ChatMessage) => m.author.kind === "agent" && !m.midTurn;
  * The row right before the turn of a run still in flight, as `FollowedRun.after` keeps it, or null
  * when the turn is the first. The turn begins at the run's own question, once `history` holds it:
  * the one typed here, or for a run this page did not start the newest one. A question that was
- * answered already is an earlier turn's, and then the turn has no row yet.
+ * answered already is an earlier turn's, and then the turn has no row yet. `handedOver`: the run
+ * was started here with a setup card's answer, so no message typed here is its question.
  */
-export function rowBeforeRun(history: ChatMessage[], run: Pick<RunState, "question" | "resumed">): string | null {
+export function rowBeforeRun(history: ChatMessage[], run: Pick<RunState, "question" | "resumed">, handedOver = false): string | null {
   const { question, resumed } = run;
+  const newest = history.findLastIndex((m) => m.author.kind !== "agent");
+  const card = history[newest]?.cardTurn ? newest : -1;
   const copy = question && ownCopies(history, question.words)[question.before];
-  const at = copy ? history.indexOf(copy) : !question && resumed ? history.findLastIndex((m) => m.author.kind !== "agent") : -1;
+  const at = handedOver ? card : copy ? Math.max(history.indexOf(copy), card) : !question && resumed ? newest : -1;
   const row = history[at >= 0 && !history.slice(at + 1).some(isReply) ? at - 1 : history.length - 1];
   return row ? copyKey(row) : null;
 }
@@ -108,8 +145,10 @@ export function askedSince(history: ChatMessage[], { after }: FollowedRun): bool
 /**
  * The person's own message the run answered, among `rows` as shown, or null when that is a guess:
  * the server may not store the message of a run that failed, and the one above it was answered.
+ * It is null too when a setup card's answer, or a question not known here, started the run.
  */
-export function questionOf(rows: ChatMessage[], { after }: FollowedRun): string | null {
+export function questionOf(rows: ChatMessage[], { after, by }: FollowedRun): string | null {
+  if (by === "card" || by === "other") return null;
   // Not knowing where the turn begins, only the last row is surely unanswered.
   const turn = rowsSince(rows, after) ?? rows.slice(-1);
   const asked = turn.findLast((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");

@@ -62,6 +62,11 @@ export interface ChatMessage {
   };
   /** An "unknown" send whose check against history could not be completed. */
   checkFailed?: boolean;
+  /**
+   * An earlier attempt to send it ended with an unknown outcome, so when it waits ("queued") it is
+   * checked against history before it goes out.
+   */
+  afterUnknown?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */
   toAgentId?: string;
   /**
@@ -107,6 +112,11 @@ export interface ChatMessage {
   widget?: WidgetData;
   /** A setup card the agent showed, as a row of its own (display only). Memory only: history lists none. */
   setupCard?: SetupCard;
+  /**
+   * The turn that hands an answered setup card to the agent: kept so that the card's run is not
+   * taken for an earlier question's, and never shown (`visibleMessages`). It carries no words.
+   */
+  cardTurn?: boolean;
   thread?: ThreadSummary;
   seenBy?: string;
   edited?: boolean;

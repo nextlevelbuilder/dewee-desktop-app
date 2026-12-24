@@ -1,7 +1,16 @@
-import { classifyError, type MediaRef, type RequestOptions, RpcError, relayCodeOf, routeMissing, type Transport } from "@dewee/core";
+import {
+  type AgentEvent,
+  classifyError,
+  type MediaRef,
+  type RequestOptions,
+  RpcError,
+  relayCodeOf,
+  routeMissing,
+  type Transport,
+} from "@dewee/core";
 import { type QueryFunctionContext, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useAvailability, useConnectionState, useRuntime } from "../../runtime";
+import { useAvailability, useConnectionState, useGateReason, useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { clampRetryAfter } from "../../shell/app-status";
@@ -12,13 +21,35 @@ import {
   hasLanded,
   initialChatState,
   isRunActive,
+  messageRows,
   type RunOutcome,
   type RunState,
   visibleMessages,
+  withListedCards,
 } from "./chat-reducer";
 import { clearDeliveredImages } from "./delivered-image-store";
 import { sendFailure } from "./errors";
-import { askedSince, type FollowedRun, followedRun, followRun, questionOf, replyStored, rowBeforeRun } from "./followed-run";
+import {
+  askedSince,
+  type FollowedRun,
+  firstRun,
+  followedRun,
+  followRun,
+  questionOf,
+  replyStored,
+  rowBeforeRun,
+  startedRun,
+} from "./followed-run";
+import {
+  forgetHandOvers,
+  handOverNext,
+  handOversOf,
+  isHandingOver,
+  isHandOverRun,
+  moveHandOvers,
+  settleTaken,
+  useHandOvers,
+} from "./hand-overs";
 import { keepCards, keptCards } from "./kept-cards";
 import { clearLocalPreviews } from "./local-image-previews";
 import { type HistoryPage, parseAgentEvent, parseHistoryPage } from "./parse";
@@ -35,7 +66,11 @@ import {
   settleSend,
 } from "./unsettled";
 import { typeRefusal } from "./use-attachments";
+import { useSetupActions } from "./use-setup-actions";
 import { signOutCount, signOutsSettled, useSignOutCount, useVerifiedKey } from "./verified-key";
+
+/** A message sent from here: the run chat.send named for it, or else the one seen to start meanwhile, which is a guess. */
+type Asked = { id: string; text: string; to: string; runId?: string; seen?: string };
 
 /** How long after a turn the conversation list is read again for the name the Gateway gives it. */
 const TITLE_SETTLE_MS = 8_000;
@@ -212,8 +247,12 @@ export function useChatSession(target: ChatTarget | null) {
   const [stopError, setStopError] = useState(false);
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
-  /** What the user last asked and of whom, so "Ask again" reaches the same agent. */
-  const lastAsk = useRef<{ text: string; to: string } | null>(null);
+  /**
+   * What was sent in the conversation on screen, so "Ask again" repeats the question of the run
+   * that failed: `last` the message that was the last turn, null when a setup card's answer was,
+   * and `named` every message by the run the server says it started.
+   */
+  const asked = useRef<{ last: Asked | null; named: Map<string, Asked> }>({ last: null, named: new Map() });
   const agentId = target?.agentId;
   const sessionKey = target?.sessionKey;
   const ownSession = !!target?.ownSession;
@@ -223,7 +262,10 @@ export function useChatSession(target: ChatTarget | null) {
   const keepKey = useVerifiedKey(conversation);
   const owner = keepKey ?? (conversation ? JSON.stringify(["unverified", scope, conversation]) : undefined);
   // Also while the view is unverified for now: what it shows still belongs to that account.
-  const signOuts = useSignOutCount(keepKey ?? state.verified ?? null);
+  const account = keepKey ?? state.verified;
+  const signOuts = useSignOutCount(account ?? null);
+  /** What is left to hand over here, also while the setup cards are switched off. */
+  const handOvers = useHandOvers(owner);
   /** The owner on screen now, read after an await to tell whether the user switched away meanwhile. */
   const ownerNow = useRef(owner);
   ownerNow.current = owner;
@@ -254,6 +296,24 @@ export function useChatSession(target: ChatTarget | null) {
     if (following.current?.owner === from) return following.current.run;
     return stateRef.current.keep && stateRef.current.owner === from ? followedRun(from) : undefined;
   }, []);
+  /** The run followed last, so that a failure on screen can still be told apart once nothing is left to follow. */
+  const lastFollowed = useRef<FollowedRun | undefined>(undefined);
+  /** Whether the last message sent from here is known to have started another run than `runId`. */
+  const askedOther = useCallback((runId: string | undefined) => {
+    const known = asked.current.last?.runId ?? asked.current.last?.seen;
+    return !!known && !!runId && known !== runId;
+  }, []);
+  /** The message sent from here that started `run`: the one the server named it for, or else the last one, unless that started another. */
+  const askedBy = useCallback(
+    ({ runId, resumed }: Pick<RunState, "runId" | "resumed">): Asked | null => {
+      const named = runId ? asked.current.named.get(runId) : undefined;
+      if (named) return named;
+      const mine = asked.current.last;
+      if (!mine || isHandOverRun(runId) || firstRun(runId) || askedOther(runId)) return null;
+      return (runId && mine.seen === runId) || !resumed ? mine : null;
+    },
+    [askedOther],
+  );
   /** Only this owner's state is ever shown, so nothing from a previous conversation or identity flashes by. */
   const current = state.owner === owner;
 
@@ -325,12 +385,18 @@ export function useChatSession(target: ChatTarget | null) {
     const noted = { owner, verified, signOuts: verified ? signOuts : 0 };
     loaded.current = noted;
     const signedOut = signedOutSince(prev.verified, prev.signOuts);
+    // What was left to hand over goes too, also what was noted while the view was unverified.
+    if (signedOut && prev.owner && !prev.keep) forgetHandOvers(prev.owner);
     const followed = prev.owner && prev.owner !== owner ? followedBy(prev.owner) : undefined;
     if (prev.owner && prev.owner !== owner) {
       // Without a verified key nothing is kept: leaving the conversation ends its messages
       // (the leave prompt asked first). A kept entry stays, unless the state moves with it.
-      if (!prev.keep) forgetUnkept(prev.owner);
-      else if (base === lastBase.current) {
+      // What is left to hand over follows the same rule, and a kept one waits under its own key.
+      if (!prev.keep) {
+        forgetUnkept(prev.owner);
+        if (base === lastBase.current) moveHandOvers(prev.owner, owner);
+        else forgetHandOvers(prev.owner);
+      } else if (base === lastBase.current) {
         recordUnsettled(prev.owner, [], true);
         keepCards(prev.owner, undefined);
         followRun(prev.owner, undefined);
@@ -354,19 +420,23 @@ export function useChatSession(target: ChatTarget | null) {
       openedFor.current = null;
       if (signedOut) following.current = null;
       setStopError(false);
-      lastAsk.current = null;
+      asked.current = { last: null, named: new Map() };
     }
     lastBase.current = base;
   }, [owner, keepKey, base, signOuts, followedBy]);
 
   // Closing the screen ends a conversation without a verified key; a kept one stays.
-  useEffect(
-    () => () => {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       const s = stateRef.current;
-      if (s.owner && !s.keep) forgetUnkept(s.owner);
-    },
-    [],
-  );
+      if (!s.owner || s.keep) return;
+      forgetUnkept(s.owner);
+      forgetHandOvers(s.owner);
+    };
+  }, []);
 
   // A send or check outcome reaches the conversation it belongs to, even after a switch and back,
   // and while that conversation is still opening with a copy older than the outcome.
@@ -452,20 +522,32 @@ export function useChatSession(target: ChatTarget | null) {
   useEffect(() => () => clearTimeout(readsFailingTimer.current), []);
 
   const forgetFollowed = useCallback(() => {
+    const from = stateRef.current.owner;
+    lastFollowed.current = (from && followedBy(from)) || lastFollowed.current;
     following.current = null;
     if (stateRef.current.owner && stateRef.current.keep) followRun(stateRef.current.owner, undefined);
-  }, []);
+  }, [followedBy]);
   const inFlightId = isRunActive(state.run) ? state.run?.runId : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: a turn is placed once, as the run is first seen
   useEffect(() => {
     if (!state.owner || !inFlightId) return;
     const { owner: from, keep, verified, signOuts } = state;
     const known = followedBy(from);
-    const run: FollowedRun = known?.runId === inFlightId ? { ...known } : { runId: inFlightId };
+    const run: FollowedRun = known?.runId === inFlightId ? { ...known } : (firstRun(inFlightId) ?? { runId: inFlightId });
+    if (isHandOverRun(inFlightId)) run.by = "card";
+    else if (!run.by && state.run) {
+      // The turn is placed by the newest message sent from here, which may not be the one that started the run.
+      const placedBy = state.run.question?.id;
+      const mine = askedBy(state.run);
+      // Not named for this run yet, it is a guess the server's answer may still undo.
+      if (mine && !mine.runId) mine.seen ??= inFlightId;
+      if (mine) run.by = placedBy && placedBy !== mine.id ? "other" : "message";
+      else if (placedBy && placedBy === asked.current.last?.id && askedOther(inFlightId)) run.by = "other";
+    }
     const follow = (messages?: ChatMessage[]) => {
       if (signedOutSince(verified, signOuts)) return;
       const now = stateRef.current.run;
-      if (messages && now) run.after = rowBeforeRun(messages, now);
+      if (messages && now) run.after = rowBeforeRun(messages, now, run.by === "card");
       following.current = { owner: from, run };
       if (keep) followRun(from, run);
     };
@@ -524,7 +606,7 @@ export function useChatSession(target: ChatTarget | null) {
       const unsure = !!shown?.cut && run.after === undefined;
       const answered = last.outcome === "failed" && !unsure && replyStored(messages, run);
       const outcome = answered || askedSince(messages, run) ? "completed" : last.outcome;
-      const ask = questionOf(visibleMessages({ ...stateRef.current, history: messages }), run);
+      const ask = questionOf(messageRows({ ...stateRef.current, history: messages }), run);
       forgetFollowed();
       dispatch({ type: "settled", runId: last.runId, outcome, ask });
       return true;
@@ -534,9 +616,13 @@ export function useChatSession(target: ChatTarget | null) {
 
   const checkRun = useCallback(
     async (signal?: AbortSignal): Promise<RunCheck> => {
-      if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) return "refused";
       const from = ownerNow.current;
+      if (!agentId || !sessionKey || !base || !statusOnRef.current || statusRefused.current.has(base)) {
+        if (from) settleTaken(from);
+        return "refused";
+      }
       const asked = activeRunKey(stateRef.current.run);
+      const taking = Object.values(handOversOf(from));
       const cancel = signal ?? statusReads.current?.signal;
       let raw: unknown;
       try {
@@ -546,6 +632,7 @@ export function useChatSession(target: ChatTarget | null) {
         if (cancel?.aborted) return "stale";
         if (statusOff(error)) {
           statusRefused.current.add(base);
+          if (from) settleTaken(from);
           if (ownerNow.current === from) dropResumed();
           return "refused";
         }
@@ -577,6 +664,7 @@ export function useChatSession(target: ChatTarget | null) {
         }
         return "running";
       }
+      if (from) settleTaken(from, status.lastRun, taking);
       const active = isRunActive(run);
       // Only the outcome of the run followed here counts, never one whose id this page does not know.
       const known = from && (!active || run?.runId) ? followedBy(from)?.runId : undefined;
@@ -602,6 +690,9 @@ export function useChatSession(target: ChatTarget | null) {
   // limit's wait is honoured. Leaving the conversation cancels the read in flight; going offline
   // before an answer pauses it, and it asks again once back online.
   const openedFor = useRef<string | null>(null);
+  /** The opening read goes on asking: what it learns settles a card's answer too, so nothing else asks for one. */
+  const openAsking = useRef(false);
+  const [openTick, openAsked] = useReducer((n: number) => n + 1, 0);
   /** The opening read is still to be answered: coming back online leaves the asking to it. */
   const openPending = useRef(false);
   const online = connection === "connected";
@@ -630,6 +721,7 @@ export function useChatSession(target: ChatTarget | null) {
     if (openedFor.current === opening) return;
     openedFor.current = opening;
     openPending.current = true;
+    openAsking.current = true;
     const reads = new AbortController();
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -644,6 +736,8 @@ export function useChatSession(target: ChatTarget | null) {
       const again = result === "unknown" || result === "stale" || typeof result === "object";
       if (!again || isRunActive(stateRef.current.run)) {
         settled = true;
+        openAsking.current = false;
+        openAsked();
         return;
       }
       const wait = typeof result === "object" ? Math.max(delay, result.waitMs) : delay;
@@ -654,6 +748,7 @@ export function useChatSession(target: ChatTarget | null) {
       reads.abort();
       clearTimeout(timer);
       openPending.current = false;
+      openAsking.current = false;
       // Cut short (the owner was retagged, the connection dropped): this conversation asks again.
       if (!settled) openedFor.current = null;
     };
@@ -664,14 +759,22 @@ export function useChatSession(target: ChatTarget | null) {
   // could not be had or read. One timer, stopped when the conversation, account or workspace
   // changes, the connection drops, the status read is refused or no longer reported, or the page
   // closes. A run whose stream was cut is asked about the same way, at once the first time: the
-  // server may still be answering, or know that it ended otherwise.
-  const cut = !!state.run?.cut;
+  // server may still be answering, or know that it ended otherwise. So is a run that took a card's
+  // answer, once it was cut or is off the screen, unless the opening read is still asking: whether
+  // the agent has the answer hangs on it.
+  const taken = Object.values(handOvers).find((h) => h.state === "taking" && (h.cut || !isRunActive(state.run)));
+  const cut = !!state.run?.cut || !!taken?.cut;
   const followed =
-    current && statusOn && connection === "connected" && (cut || (state.run?.resumed && isRunActive(state.run)))
-      ? (state.run?.runId ?? "")
+    current && statusOn && connection === "connected" && (cut || taken || (state.run?.resumed && isRunActive(state.run)))
+      ? (state.run?.runId ?? taken?.runId ?? "")
       : null;
   useEffect(() => {
-    if (followed === null) return;
+    if (owner && taken && !statusOn) settleTaken(owner);
+  }, [owner, taken, statusOn]);
+  const onlyTaken = !!taken && !state.run?.cut && !isRunActive(state.run);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: openTick re-runs this once the opening read is through
+  useEffect(() => {
+    if (followed === null || (onlyTaken && openAsking.current)) return;
     // The conversation is part of what is followed, not only the run's id.
     void owner;
     let stopped = false;
@@ -681,7 +784,9 @@ export function useChatSession(target: ChatTarget | null) {
       timer = setTimeout(async () => {
         const result = await checkRun(reads.signal);
         if (stopped) return;
-        if (result === "running" || result === "unknown") after(Math.min(Math.max(delay * 2, RUN_RECHECK_FIRST_MS), RUN_RECHECK_MAX_MS));
+        // Another read put the run on screen meanwhile: what is followed is the same, so go on.
+        const again = result === "running" || result === "unknown" || result === "stale";
+        if (again) after(Math.min(Math.max(delay * 2, RUN_RECHECK_FIRST_MS), RUN_RECHECK_MAX_MS));
         else if (typeof result === "object") after(Math.max(delay, result.waitMs));
       }, delay);
     };
@@ -691,7 +796,7 @@ export function useChatSession(target: ChatTarget | null) {
       reads.abort();
       clearTimeout(timer);
     };
-  }, [followed, cut, owner, checkRun]);
+  }, [followed, cut, owner, checkRun, onlyTaken, openTick]);
 
   const nameFor = useRef<(id?: string) => string>(() => "");
   nameFor.current = (id?: string) => {
@@ -729,6 +834,14 @@ export function useChatSession(target: ChatTarget | null) {
     });
   }, [transport, sessionKey, followedBy, forgetFollowed]);
 
+  /** `runId` was taken for a message's that did not start it, and placed by that message, which is not its question. */
+  const misplaced = useCallback((from: string, runId: string | undefined) => {
+    const known = following.current?.owner === from ? following.current.run : undefined;
+    if (runId && known?.runId === runId) known.by = "other";
+    const stored = followedRun(from);
+    if (runId && stored?.runId === runId) followRun(from, { ...stored, by: "other" });
+  }, []);
+
   /**
    * Sends one message of the conversation this callback was made for. `from` is the owner
    * the message belongs to, captured by the caller before any await; every outcome is
@@ -739,17 +852,36 @@ export function useChatSession(target: ChatTarget | null) {
     async (from: string | undefined, id: string, text: string, toAgentId?: string, media?: MediaRef[], afterUnknown = false) => {
       const to = (routing && toAgentId) || agentId;
       if (!to || !sessionKey || !from || sendsInFlight.has(id)) return;
+      // A card's answer is being handed over: the message goes after it.
+      if (isHandingOver(from)) return settleSend(from, id, { delivery: "queued", ...(afterUnknown ? { afterUnknown } : {}) });
       sendsInFlight.add(id);
-      lastAsk.current = { text, to };
+      const mine: Asked = { id, text, to };
+      asked.current.last = mine;
+      const here = asked.current;
       settleSend(from, id, { delivery: "sending" });
       try {
         // A plain turn never names `media`: a server without attachments refuses the key.
         const files = media?.length ? { media } : {};
-        await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true, ...files });
+        const answer = await transport.request("chat.send", { agentId: to, sessionKey, message: text, stream: true, ...files });
+        const runId = startedRun(answer);
+        if (runId) {
+          mine.runId = runId;
+          here.named.set(runId, mine);
+          if (mine.seen !== runId) misplaced(from, mine.seen);
+          if (here.last !== mine && here.last?.seen === runId) {
+            misplaced(from, runId);
+            here.last.seen = undefined;
+          }
+        }
         settleSend(from, id, { delivery: "sent" });
         refreshTitles();
       } catch (err) {
         const f = sendFailure(err, transport.state());
+        // Refused, it started no run.
+        if (f.delivery === "failed") {
+          misplaced(from, mine.seen);
+          if (here.last === mine) here.last = null;
+        }
         // A rate limit's wait, bounded as for every other request (`clampRetryAfter`). It holds
         // whether the message was refused or its outcome is unknown: neither Retry nor
         // "Check and retry" sends it again before then.
@@ -780,7 +912,7 @@ export function useChatSession(target: ChatTarget | null) {
         sendsInFlight.delete(id);
       }
     },
-    [transport, agentId, sessionKey, routing, refreshTitles],
+    [transport, agentId, sessionKey, routing, refreshTitles, misplaced],
   );
 
   /**
@@ -834,37 +966,83 @@ export function useChatSession(target: ChatTarget | null) {
   // read of it has failed for `OUTBOX_RUN_UNKNOWN_MS`. Only the current identity's messages ever
   // reach this transport; a message already being sent is never sent twice (`dispatchSend`).
   const runInFlight = isRunActive(state.run);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends
+  const setup = useSetupActions({
+    scope,
+    owner,
+    account,
+    signOuts,
+    agentId,
+    sessionKey: ownSession ? sessionKey : undefined,
+    connected: connection === "connected",
+    // Until this conversation's own state is on screen, whether a run is in flight is not known.
+    running: !current || runInFlight,
+    streamed: current ? (state.cards?.length ?? 0) : 0,
+  });
+  // Refused for a run in flight, which another window may have started: it is followed to its end.
+  const refusals = Object.values(handOvers)
+    .filter((h) => h.state === "busy")
+    .map((h) => h.until)
+    .join();
   useEffect(() => {
-    if (!runInFlight) readAnswered(false);
-    const failingSince = readsFailingSince.current;
-    const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
-    if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
-    if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
-    for (const m of stateRef.current.local) if (m.delivery === "queued") void dispatchSend(state.owner, m.id, m.text, m.toAgentId, m.media);
-  }, [state.owner, state.verified, state.signOuts, connection, runInFlight, outboxTick, dispatchSend]);
-
+    if (refusals) void checkRun();
+  }, [refusals, checkRun]);
+  const answersHere = !!setup;
   /**
-   * "Retry" for a refused message, "Check and retry" for one whose outcome is unknown.
+   * What "Ask again" repeats: only the question known to have started the run that ended. That is the
+   * message sent from here for it, or else the one its turn begins with, by where that turn begins.
+   */
+  const askAgain = (): { text: string; to?: string } | undefined => {
+    const run = state.run;
+    if (!run || isRunActive(run) || isHandOverRun(run.runId)) return;
+    const mine = askedBy(run);
+    if (mine && (run.ask === undefined || (run.runId && mine.runId === run.runId))) return { text: mine.text, to: run.agentId ?? mine.to };
+    // The place in history is no answer for a run known not to be the last message's.
+    if (askedOther(run.runId)) return;
+    const turn =
+      [owner && followedBy(owner), lastFollowed.current].find((r) => r && !!r.runId && r.runId === run.runId) || firstRun(run.runId);
+    const rows = messageRows(state);
+    const text = run.ask !== undefined ? run.ask : turn && !askedSince(rows, turn) ? questionOf(rows, turn) : null;
+    if (!text) return;
+    if (turn?.by !== "message" || turn.after === undefined) {
+      // Only the place says so. A card answered since may have started the run, in a turn the server did not store.
+      const at = rows.findLast((m) => m.author.kind === "me" && m.text === text)?.at ?? 0;
+      if (setup && (setup.loading || setup.cards.some((l) => l.answeredAt !== undefined && l.answeredAt > at))) return;
+    }
+    return { text, to: run.agentId };
+  };
+  const again = askAgain();
+  const sending = state.local.some((m) => m.delivery === "sending");
+  /** Hands a card's stored answer to the agent: a turn without words that names the card. */
+  const sendHandOver = useCallback(
+    async (id: string) => {
+      asked.current.last = null;
+      const answer = await transport.request("chat.send", { agentId, sessionKey, message: "", stream: true, setupActionId: id });
+      refreshTitles();
+      return startedRun(answer);
+    },
+    [transport, agentId, sessionKey, refreshTitles],
+  );
+  /** This conversation's agent events, whichever conversation is open. */
+  const watchRuns = useCallback(
+    (listener: (event: AgentEvent) => void) =>
+      transport.subscribe("agent", (raw) => {
+        const event = parseAgentEvent(raw);
+        if (event && event.sessionKey === sessionKey) listener(event);
+      }),
+    [transport, sessionKey],
+  );
+  /**
+   * Sends a message whose last attempt had an unknown outcome, once a check shows it did not land.
    * The check captures the message's owner and conversation first, reads that
    * conversation's history (never whatever is open once it returns), applies every outcome
    * under that owner, and never resends once the user has switched away meanwhile.
    */
-  const retry = useCallback(
-    async (id: string) => {
+  const checkAndSend = useCallback(
+    async (m: ChatMessage) => {
+      const { id } = m;
       const { owner: from, verified, signOuts } = stateRef.current;
       const kept = !!stateRef.current.keep;
-      const m = stateRef.current.local.find((x) => x.id === id);
-      if (!m || !from || !agentId || !sessionKey) return;
-      if (signedOutSince(verified, signOuts)) return;
-      // Not before the wait a rate limit asked for, whether the message was refused or its
-      // outcome is unknown. Checked before anything settles, which would clear the wait.
-      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
-      if (m.delivery === "failed") {
-        if (m.failure?.retryable === false) return;
-        return dispatchSend(from, id, m.text, m.toAgentId, m.media);
-      }
-      if (m.delivery !== "unknown" || checksInFlight.has(id)) return;
+      if (!from || !agentId || !sessionKey || checksInFlight.has(id)) return;
       // Never replay an uncertain side effect: only a successful history check may lead to a resend.
       if (transport.state() !== "connected") return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Read the same window the screen shows, so the answer can stand in for its newest read.
@@ -901,6 +1079,57 @@ export function useChatSession(target: ChatTarget | null) {
     [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
   );
 
+  /** "Retry" for a refused message, "Check and retry" for one whose outcome is unknown. */
+  const retry = useCallback(
+    async (id: string) => {
+      const { owner: from, verified, signOuts } = stateRef.current;
+      const m = stateRef.current.local.find((x) => x.id === id);
+      if (!m || !from || signedOutSince(verified, signOuts)) return;
+      // Not before the wait a rate limit asked for, whether the message was refused or its
+      // outcome is unknown. Checked before anything settles, which would clear the wait.
+      if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
+      if (m.delivery === "unknown") return checkAndSend(m);
+      if (m.delivery === "failed" && m.failure?.retryable !== false) return dispatchSend(from, id, m.text, m.toAgentId, m.media);
+    },
+    [checkAndSend, dispatchSend],
+  );
+
+  // Answers waiting to be handed over go in the same queue, first and one at a time: never beside
+  // a message being sent, and the waiting messages follow once none is left. While the setup cards
+  // are switched off no answer starts, and none holds the messages.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: outboxTick re-runs this once a hold ends, handOvers once one is queued or through
+  useEffect(() => {
+    if (!runInFlight) readAnswered(false);
+    const failingSince = readsFailingSince.current;
+    const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
+    if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
+    if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
+    const from = state.owner;
+    const here = () => mounted.current && ownerNow.current === from;
+    if (answersHere && current && handOverNext(from, { free: !sending, here, send: sendHandOver, watch: watchRuns })) return;
+    for (const m of stateRef.current.local) {
+      if (m.delivery !== "queued") continue;
+      // Its earlier attempt may have reached the server: looked for again right before it goes out.
+      if (m.afterUnknown) void checkAndSend(m);
+      else void dispatchSend(from, m.id, m.text, m.toAgentId, m.media);
+    }
+  }, [
+    state.owner,
+    state.verified,
+    state.signOuts,
+    current,
+    connection,
+    runInFlight,
+    outboxTick,
+    dispatchSend,
+    answersHere,
+    handOvers,
+    sending,
+    sendHandOver,
+    watchRuns,
+    checkAndSend,
+  ]);
+
   const stop = useCallback(async () => {
     if (!agentId || !sessionKey || !isRunActive(stateRef.current.run)) return;
     setStopError(false);
@@ -923,19 +1152,15 @@ export function useChatSession(target: ChatTarget | null) {
   }, [forgetFollowed]);
 
   /**
-   * After a failed run: ask the agent that failed again, with what the user last asked. The
+   * After a failed run: ask the agent that failed again, with the question of that run. The
    * words only: files sent with it were used by the run that failed, so they are not attached
    * again (a file reference is good for one turn).
    */
+  const { text: againText, to: againTo } = again ?? {};
   const retryRun = useCallback(() => {
-    const failed = stateRef.current.run;
-    const lastMine = [...visibleMessages(stateRef.current)].reverse().find((m) => m.author.kind === "me");
-    // For an outcome read back from the server, what this page asked last may be another turn's.
-    const text = failed?.ask !== undefined ? failed.ask : (lastAsk.current?.text ?? lastMine?.text);
-    const to = failed?.agentId ?? lastAsk.current?.to;
     dismissRun();
-    if (text) send(text, to && to !== agentId ? to : undefined);
-  }, [send, agentId, dismissRun]);
+    if (againText) send(againText, againTo && againTo !== agentId ? againTo : undefined);
+  }, [send, agentId, dismissRun, againText, againTo]);
 
   /**
    * Reads the page before the earliest message shown. The first read pins where the newest
@@ -972,7 +1197,12 @@ export function useChatSession(target: ChatTarget | null) {
 
   const hasOlder = current && (state.older ? state.older.before !== undefined : !!history.data?.before);
 
-  const messages = useMemo(() => (current ? visibleMessages(state) : NO_MESSAGES), [state, current]);
+  const signInForSetup = useGateReason("setup-actions") === "scope-required" && ownSession;
+  const agentName = target?.agentName ?? "";
+  const messages = useMemo(
+    () => (current ? visibleMessages(withListedCards(state, setup?.cards ?? [], agentName, hasOlder)) : NO_MESSAGES),
+    [state, current, setup?.cards, agentName, hasOlder],
+  );
   /** Unsettled messages that leaving this conversation would discard: none once a verified key keeps them. */
   const unkept = useMemo(() => (state.keep ? 0 : state.local.filter(isUnsettled).length), [state.keep, state.local]);
   /** The user chose to leave without them ("Discard and leave"): the only path that drops them. */
@@ -1007,8 +1237,10 @@ export function useChatSession(target: ChatTarget | null) {
     retry,
     discard,
     stop,
-    retryRun,
+    retryRun: again ? retryRun : undefined,
     dismissRun,
+    setup,
+    signInForSetup,
   };
 }
 

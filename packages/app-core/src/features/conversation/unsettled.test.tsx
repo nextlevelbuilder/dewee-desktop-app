@@ -839,6 +839,16 @@ describe.each([
     expect(keptUnsettled(keyOf(ACC_A)).map((m) => m.text)).toEqual(["trước đó"]);
   });
 
+  it("loses nothing of another conversation opened before the identity was verified again", async () => {
+    const { result, rerender, unverify } = await open();
+    unverify();
+    rerender(ROOM_2);
+    await waitFor(() => expect(texts(result.current.messages)).toEqual(["Chào bạn"]));
+    act(() => result.current.send("chưa rõ của ai"));
+    await act(() => announceSignOut(ACC_A));
+    expect(texts(result.current.messages)).toEqual(["Chào bạn", "chưa rõ của ai"]);
+  });
+
   it("asks again whether a run is in flight, since the one on screen went too", async () => {
     const status = vi.fn(() => ({ running: true, run_id: "r1" }));
     const { result } = await open({ "chat.session.status": status }, "connected", "live");

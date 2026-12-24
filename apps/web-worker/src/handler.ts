@@ -12,6 +12,7 @@
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
 import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import { serverKnowsDevboxScope } from "@dewee/core/devbox-routes";
+import { SETUP_ACTIONS_SCOPE, serverKnowsActionsScope } from "@dewee/core/setup-action-routes";
 import { readWorkspaceListing } from "@dewee/core/workspace-list";
 import { serverKnowsSearchScope } from "@dewee/core/workspace-search";
 import { ACCOUNT_CHANGED_CODE, ACCOUNT_HEADER, accountHeaderValue, CLIENT_OUTDATED_CODE } from "./account-header";
@@ -376,7 +377,9 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const known = url.searchParams.get(WORKSPACE_CONTROLS_PARAM) === "1" ? SCOPE_WITH_WORKSPACE_CONTROLS : SCOPE_WITH_DEVICES_AND_SEARCH;
   const base = serverKnowsSearchScope(check?.meta) ? known : SCOPE;
   // `devbox` has its own word in the check. An earlier sign-in without it reads "sign in again".
-  const scope = serverKnowsDevboxScope(check?.meta) ? `${base} ${DEVBOX_SCOPE}` : base;
+  const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${base} ${DEVBOX_SCOPE}` : base;
+  // `actions` (setup cards) is asked for only when the check says the server has them.
+  const scope = serverKnowsActionsScope(check?.meta) ? `${withDevbox} ${SETUP_ACTIONS_SCOPE}` : withDevbox;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });

@@ -64,7 +64,8 @@ export type FeatureId =
   | "spend-caps"
   | "run-status"
   | "desktop-grants"
-  | "device-grants";
+  | "device-grants"
+  | "setup-actions";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -217,4 +218,6 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   // Device grants read and revoke: live only where the server reports its `devices` route
   // group on, never from a demo or fixed map.
   "device-grants": "dark",
+  // Answering setup cards: live only where the server reports its `actions` route group on.
+  "setup-actions": "dark",
 };

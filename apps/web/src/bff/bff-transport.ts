@@ -24,6 +24,7 @@ import {
   chatFileOpenBody,
   chatFileOpenOf,
   chatImageType,
+  chatTurnOf,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
   devboxIdOf,
@@ -91,6 +92,8 @@ import {
   SESSIONS_PAGE,
   servedFileType,
   sessionKeySegment,
+  setupActionsOf,
+  setupRespondOf,
   sourcesCall,
   type Transport,
   takeFrame,
@@ -129,7 +132,6 @@ const invalid = (message: string) => new ClientError("incomplete-request", { cod
 interface Params {
   agentId?: string;
   sessionKey?: string;
-  message?: string;
   /** `chat.history`: read the page that ends right before this position. */
   before?: string;
   /** `chat.history`: read from this position to the newest message. */
@@ -146,7 +148,6 @@ function params(v: unknown): Params {
     media: mediaOfParams(v),
     agentId: str(v.agentId),
     sessionKey: str(v.sessionKey),
-    message: str(v.message),
     before: str(v.before),
     since: str(v.since),
     cursor: str(v.cursor),
@@ -338,7 +339,7 @@ export class BffTransport implements Transport {
       case "chat.history":
         return (await this.history(p, options)) as T;
       case "chat.send":
-        return (await this.send(p)) as T;
+        return (await this.send(p, chatTurnOf(raw))) as T;
       case "chat.session.status": {
         // The relay answers `{running, run_id}`; `parseRunStatus` reads it as it comes.
         const segment = sessionKeySegment(p.sessionKey);
@@ -512,6 +513,17 @@ export class BffTransport implements Transport {
         const id = devboxIdOf(raw);
         return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes/${id}/tasks`, undefined, signal)) as T;
       }
+      // The setup cards of one conversation, and answering one: a side effect, so no signal. The
+      // screen reads the list again after anything but a clear answer; nothing is sent again here.
+      case "setup.actions.list": {
+        const { sessionKey, status } = setupActionsOf(raw);
+        const query = new URLSearchParams({ session_key: sessionKey, ...(status ? { status } : {}) });
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/actions?${query}`, undefined, signal)) as T;
+      }
+      case "setup.actions.respond": {
+        const { actionId, response } = setupRespondOf(raw);
+        return (await this.client.json("POST", `${await this.workspacePath()}/actions/${actionId}/respond`, { response })) as T;
+      }
       // Interaction cases: the pending questions and approvals an agent asked this person, one
       // read per kind shown (a takeover is answered in the console), and one decision.
       case "interaction.list": {
@@ -646,10 +658,11 @@ export class BffTransport implements Transport {
    * Sends a message and streams the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that.
    * Without `sessionKey` the turn starts a new conversation: the server makes its key and
-   * names it in `chat.started`, and the answer carries it.
+   * names it in `chat.started`, and the answer carries it. A turn that hands over an answered
+   * setup card names it and says nothing itself (`chatTurnOf`).
    */
-  private async send(p: Params): Promise<{ runId?: string; sessionKey?: string }> {
-    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+  private async send(p: Params, turn: ReturnType<typeof chatTurnOf>): Promise<{ runId?: string; sessionKey?: string }> {
+    if (!p.agentId || !AGENT_KEY.test(p.agentId)) throw invalid("A message and an agent are required.");
     if (p.media === null) throw invalid("The attached files are not valid.");
     const path = `${await this.workspacePath()}/chat/stream`;
     const controller = new AbortController();
@@ -662,7 +675,8 @@ export class BffTransport implements Transport {
         {
           agent_key: p.agentId,
           ...(p.sessionKey ? { session_key: p.sessionKey } : {}),
-          message: p.message,
+          message: turn.message,
+          ...(turn.setupActionId ? { setup_action_id: turn.setupActionId } : {}),
           ...(p.media ? { media: mediaWire(p.media) } : {}),
         },
         controller.signal,

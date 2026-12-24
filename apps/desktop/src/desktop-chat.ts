@@ -15,6 +15,7 @@ import {
   type ClientMethod,
   chatErrorShape,
   chatFileOpenOf,
+  chatTurnOf,
   connectorReconnectOf,
   defineMessages,
   devboxIdOf,
@@ -75,6 +76,8 @@ import {
   runTimelineOf,
   SESSIONS_PAGE,
   sessionKeySegment,
+  setupActionsOf,
+  setupRespondOf,
   takeFrame,
   taskStopOf,
   teamReviewOf,
@@ -210,7 +213,6 @@ const SESSION_ENDS: ReadonlySet<string> = new Set(["ACCOUNT_CHANGED", "UNAUTHENT
 interface Params {
   agentId?: string;
   sessionKey?: string;
-  message?: string;
   /** `chat.history`: read the page that ends right before this position. */
   before?: string;
   /** `chat.history`: read from this position to the newest message. */
@@ -227,7 +229,6 @@ function params(v: unknown): Params {
     media: mediaOfParams(v),
     agentId: str(v.agentId),
     sessionKey: str(v.sessionKey),
-    message: str(v.message),
     before: str(v.before),
     since: str(v.since),
     cursor: str(v.cursor),
@@ -314,12 +315,13 @@ export function createDesktopChat(
    * started (the message was accepted); fails when the server refused it before that, or
    * when no answer came, in which case the outcome is unknown and the turn is never resent.
    * Without `sessionKey` the turn starts a new conversation: the server makes its key and
-   * names it in `chat.started`, and the answer carries it.
+   * names it in `chat.started`, and the answer carries it. A turn that hands over an answered
+   * setup card names it and says nothing itself (`chatTurnOf`).
    */
-  const send = async (p: Params): Promise<{ runId?: string; sessionKey?: string }> => {
-    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+  const send = async (p: Params, said: ReturnType<typeof chatTurnOf>): Promise<{ runId?: string; sessionKey?: string }> => {
+    if (!p.agentId || !AGENT_KEY.test(p.agentId)) throw invalid("A message and an agent are required.");
     if (p.media === null) throw invalid("The attached files are not valid.");
-    const { agentId, sessionKey, message } = p;
+    const { agentId, sessionKey } = p;
     const media = p.media ? { media: mediaWire(p.media) } : {};
     const workspaceId = await sideEffectWorkspace();
     const turn = { cut: false };
@@ -366,7 +368,7 @@ export function createDesktopChat(
         if (wasEnded || turn.cut) return;
         agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted.", interrupted: true } });
       };
-      void relay.stream({ workspaceId, message, agentKey: agentId, ...(sessionKey ? { sessionKey } : {}), ...media }, onFrame).then(
+      void relay.stream({ workspaceId, ...said, agentKey: agentId, ...(sessionKey ? { sessionKey } : {}), ...media }, onFrame).then(
         () => finish(),
         (error: unknown) => finish(error),
       );
@@ -406,7 +408,7 @@ export function createDesktopChat(
         case "chat.history":
           return (await history(p, signal)) as T;
         case "chat.send":
-          return (await send(p)) as T;
+          return (await send(p, chatTurnOf(raw))) as T;
         case "chat.session.status": {
           // The host checks and encodes the key too; refusing here first spares a request.
           const sessionKey = p.sessionKey;
@@ -586,6 +588,16 @@ export function createDesktopChat(
         case "devboxes.tasks": {
           const id = devboxIdOf(raw);
           return (await relay.devboxTasks(await workspace(signal), id, { signal })) as T;
+        }
+        // The setup cards of one conversation, and answering one: a side effect sent once. The
+        // screen reads the list again after anything but a clear answer.
+        case "setup.actions.list": {
+          const query = setupActionsOf(raw);
+          return (await relay.setupActions({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        case "setup.actions.respond": {
+          const answer = setupRespondOf(raw);
+          return (await relay.setupActionRespond({ workspaceId: await sideEffectWorkspace(), ...answer })) as T;
         }
         // Interaction cases: the pending questions and approvals an agent asked this person, one
         // read per kind shown (a takeover is answered in the console). Params are checked here

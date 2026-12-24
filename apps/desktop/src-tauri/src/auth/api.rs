@@ -52,7 +52,9 @@ pub enum ApiError {
         /// The case a refused interaction decision answers as it stands (409
         /// `interaction_conflict`, the body's `case` beside `error`), or the team task a closed
         /// review answers (409 `action_closed`, `details.task`), passed on for the app to rebuild
-        /// from named fields; None for any other answer. Boxed to keep the error small.
+        /// from named fields; or the link of a setup card finished in the console (409
+        /// `console_required`, `details.console_url`, a string), which the app checks before it
+        /// opens anything. None for any other answer. Boxed to keep the error small.
         conflict_case: Option<Box<Value>>,
         /// `details.owner_can_reconnect` of a connected source with no usable connection
         /// (`source_not_connected`): whether this person may reconnect it themselves.
@@ -853,6 +855,10 @@ pub const INTERACTION_FORBIDDEN: &str = "interaction_forbidden";
 /// stands. Keep in step with `TEAM_REVIEW_CLOSED` in packages/core/src/work-routes.ts.
 pub const TEAM_REVIEW_CLOSED: &str = "action_closed";
 
+/// The relay code of a setup card that is finished in the console (409); `details.console_url` says
+/// where. Keep in step with `CONSOLE_REQUIRED` in packages/core/src/setup-action-routes.ts.
+pub const CONSOLE_REQUIRED: &str = "console_required";
+
 /// The codes a closed review gives as `details.reason`. Keep in step with
 /// `TEAM_REVIEW_CLOSED_REASONS` in packages/core/src/work-routes.ts.
 const TEAM_REVIEW_CLOSED_REASONS: [&str; 2] = ["state_changed", "retry_budget_exhausted"];
@@ -875,6 +881,16 @@ const INTERACTION_FORBIDDEN_REASONS: [&str; 3] = [
     "forbidden",
 ];
 
+/// The relay code of a refused hand-over of a setup card's answer; `HAND_OVER_CONFLICT` in
+/// packages/core/src/setup-action-routes.ts.
+const HAND_OVER_CONFLICT: &str = "conflict";
+/// `HAND_OVER_REASONS` in packages/core/src/setup-action-routes.ts.
+const HAND_OVER_REASONS: [&str; 3] = [
+    "continuation_sent",
+    "continuation_in_progress",
+    "action_closed",
+];
+
 /// The relay code of a connected source with no usable connection.
 pub const SOURCE_NOT_CONNECTED: &str = "source_not_connected";
 
@@ -890,8 +906,9 @@ const NOT_CONNECTED_REASONS: [&str; 6] = [
 ];
 
 /// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
-/// why an approval or an interaction case no longer takes a decision, why a case was refused, or
-/// why a source is not connected), never the server's text.
+/// why an approval or an interaction case no longer takes a decision, why a case was refused, why a
+/// source is not connected, or why a setup card's answer was not handed over), never the server's
+/// text.
 fn known_reason(code: &str, reason: &str) -> bool {
     if code == SOURCE_NOT_CONNECTED {
         NOT_CONNECTED_REASONS.contains(&reason)
@@ -903,6 +920,8 @@ fn known_reason(code: &str, reason: &str) -> bool {
         TEAM_REVIEW_CLOSED_REASONS.contains(&reason)
     } else if code == INTERACTION_FORBIDDEN {
         INTERACTION_FORBIDDEN_REASONS.contains(&reason)
+    } else if code == HAND_OVER_CONFLICT {
+        HAND_OVER_REASONS.contains(&reason)
     } else {
         MEDIA_REFUSAL_REASONS.contains(&reason)
     }
@@ -932,11 +951,21 @@ async fn read_error(resp: reqwest::Response) -> ApiError {
         Some(Envelope { error, case }) => ApiError::Status {
             status,
             conflict_case: match error.code.as_str() {
-                INTERACTION_CONFLICT => case,
-                TEAM_REVIEW_CLOSED => error.details.as_ref().and_then(|d| d.get("task")).cloned(),
+                INTERACTION_CONFLICT => case.filter(Value::is_object),
+                TEAM_REVIEW_CLOSED => error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("task"))
+                    .filter(|v| v.is_object())
+                    .cloned(),
+                CONSOLE_REQUIRED => error
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.get("console_url"))
+                    .filter(|v| v.is_string())
+                    .cloned(),
                 _ => None,
             }
-            .filter(Value::is_object)
             .map(Box::new),
             reason: error
                 .details
@@ -1169,6 +1198,57 @@ connection: close
     }
 
     #[tokio::test]
+    async fn a_refused_hand_over_keeps_only_a_known_reason() {
+        for (answer, kept) in [
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"continuation_sent\"}}}"[..],
+                Some("continuation_sent"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"continuation_in_progress\"}}}"[..],
+                Some("continuation_in_progress"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"action_closed\"}}}"[..],
+                Some("action_closed"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\",\"details\":{\"reason\":\"Ask Bob\"}}}"[..],
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"conflict\"}}"[..],
+                None,
+            ),
+        ] {
+            let mapped = crate::auth::session::map_api_error(&error_of(answer).await, false);
+            let details = mapped.details.expect("details");
+            assert_eq!(details["relay_code"], "conflict");
+            assert_eq!(details.get("reason").and_then(Value::as_str), kept);
+        }
+    }
+
+    #[tokio::test]
     async fn a_source_not_connected_keeps_its_reason_and_owner_flag_through_to_the_app() {
         let refused = error_of(
             b"HTTP/1.1 409 Conflict
@@ -1240,6 +1320,85 @@ connection: close
             (mapped.code, mapped.retry_after_ms),
             ("RATE_LIMITED", Some(12_000))
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_setup_answer_keeps_its_code_and_only_a_console_link_that_is_text() {
+        for (answer, code, kept) in [
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"console_required\",\"details\":{\"console_url\":\"https://console.example/a\"}}}"[..],
+                "console_required",
+                Some("console_url"),
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"console_required\",\"details\":{\"console_url\":{\"href\":\"https://console.example/a\"}}}}"[..],
+                "console_required",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"console_required\"}}"[..],
+                "console_required",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"response_conflict\",\"details\":{\"console_url\":\"https://console.example/a\"}}}"[..],
+                "response_conflict",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"action_in_progress\"}}"[..],
+                "action_in_progress",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"action_closed\",\"details\":{\"task\":\"text\"}}}"[..],
+                "action_closed",
+                None,
+            ),
+            (
+                &b"HTTP/1.1 409 Conflict
+content-type: application/json
+connection: close
+
+              {\"error\":{\"code\":\"interaction_conflict\"},\"case\":\"text\"}"[..],
+                "interaction_conflict",
+                None,
+            ),
+        ] {
+            let mapped = crate::auth::session::map_api_error(&error_of(answer).await, true);
+            // The server refused it, so it is not an unknown outcome.
+            assert_eq!(mapped.code, "FAILED_PRECONDITION", "{code}");
+            let details = mapped.details.unwrap();
+            assert_eq!(details["relay_code"], serde_json::json!(code));
+            for field in ["console_url", "task", "case"] {
+                let is = details.get(field).is_some();
+                assert_eq!(is, kept == Some(field), "{code}: {field}");
+            }
+        }
     }
 
     #[tokio::test]

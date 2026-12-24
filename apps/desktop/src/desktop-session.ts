@@ -30,6 +30,7 @@ import {
   recheckOnRefusal,
   relayCodeOf,
   type ServerCapabilities,
+  type SetupResponse,
   sameWorkspaceListing,
   type Transport,
   translate,
@@ -294,6 +295,12 @@ export interface ClientRelay {
   devboxes(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   devboxTasks(workspaceId: string, devboxId: string, options?: ReadOptions): Promise<unknown>;
   /**
+   * The setup cards of one conversation, and answering one of them (a side effect). The host
+   * checks both again; the server's JSON is returned unchanged.
+   */
+  setupActions(request: { workspaceId: string; sessionKey: string; status?: "pending" }, options?: ReadOptions): Promise<unknown>;
+  setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
+  /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
    */
@@ -309,6 +316,8 @@ export interface ClientRelay {
       agentKey?: string;
       sessionKey?: string;
       media?: { path: string; filename: string; mime_type?: string }[];
+      /** The answered setup card this turn hands over; the message is then empty. */
+      setupActionId?: string;
     },
     onFrame: (frame: StreamFrame) => void,
   ): Promise<void>;
@@ -781,6 +790,8 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     deviceGrantRevoke: (request) => relay("client_device_grant_revoke", { request }),
     devboxes: (workspaceId, options) => read("client_devboxes", { workspaceId }, options?.signal),
     devboxTasks: (workspaceId, devboxId, options) => read("client_devbox_tasks", { workspaceId, devboxId }, options?.signal),
+    setupActions: (request, options) => read("client_setup_actions", { request }, options?.signal),
+    setupActionRespond: (request) => relay("client_setup_action_respond", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,

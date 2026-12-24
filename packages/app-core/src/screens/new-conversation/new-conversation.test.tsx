@@ -15,10 +15,13 @@ import type { ReactNode } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { draftCount } from "../../features/conversation/drafts";
+import { firstRun } from "../../features/conversation/followed-run";
 import { ChatRoom } from "../../features/conversation/room";
 import { RoomSidebar } from "../../features/conversation/room-sidebar";
+import { startedState } from "../../features/conversation/started-conversation";
 import { announceSignOut, verifiedKey } from "../../features/conversation/verified-key";
 import { SessionScoped } from "../../features/start/session-observer";
+import { type SignInAdapter, SignInAdapterProvider } from "../../features/start/sign-in-adapter";
 import type { SignedInAccount } from "../../features/start/sign-in-flow";
 import {
   createFakeAdapter,
@@ -66,6 +69,8 @@ function renderAt(
   demo = false,
   room: ReactNode = <p>conversation open</p>,
   onSubscribe?: (event: string) => void,
+  capabilities: Parameters<typeof createCapabilities>[0] = { chat: "live" },
+  adapter?: SignInAdapter,
 ) {
   useSession.getState().setSession({ id: "me-1", name: "Duy" }, { id: "ws-live", name: "Live" });
   const router = createMemoryRouter(
@@ -82,12 +87,14 @@ function renderAt(
         platform: "web",
         demo,
         transport: watched(createFixtureTransport(handlers), onSubscribe),
-        capabilities: createCapabilities({ chat: "live" }),
+        capabilities: createCapabilities(capabilities),
         preferences: createPreferences(memoryStorage(), "en"),
         openExternal: () => {},
       }}
     >
-      <RouterProvider router={router} />
+      <SignInAdapterProvider adapter={adapter ?? createFakeAdapter({}, { status: "signed-out" }).adapter}>
+        <RouterProvider router={router} />
+      </SignInAdapterProvider>
     </RuntimeProvider>,
   );
   return router;
@@ -689,6 +696,153 @@ describe("landing in the conversation just started", () => {
     });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("Orphan answer")).toBeNull();
+  });
+});
+
+describe("a first message whose run fails", () => {
+  beforeAll(stubMatchMedia);
+  afterEach(async () => {
+    cleanup();
+    await announceSignOut(TEST_ACCOUNT);
+    useSession.getState().setSession(null, null);
+    sessionStorage.clear();
+  });
+
+  const WORDS = "Draft a launch post";
+  const ASKED = { id: "u1", role: "user", content: WORDS, createdAt: "2026-12-21T10:00:00Z" };
+  const AGAIN = { name: "Ask again" };
+  const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 20))));
+  const STATUS: Record<string, FixtureHandler> = {
+    pending: () => new Promise(() => {}),
+    refused: () => {
+      throw new RpcError({ code: "METHOD_NOT_FOUND", message: "x" });
+    },
+    idle: () => ({ running: false, run_id: null }),
+    running: () => ({ running: true, run_id: "first" }),
+  };
+  const BEFORE: Record<string, object | null> = {
+    nothing: null,
+    "a chunk": { type: "chunk", payload: { content: "Here is " } },
+    "its start": { type: "run.started" },
+    "a tool call": { type: "tool.call", payload: { id: "t1", name: "search" } },
+  };
+
+  /** Starts a conversation through the form and waits until it is open. */
+  async function start({
+    silent = false,
+    status = "idle",
+    messages = [ASKED] as object[],
+    verified = true,
+    early = null as object | null,
+  } = {}) {
+    const sends: unknown[] = [];
+    let out: (event: string, payload: unknown) => void = () => {};
+    let listening = false;
+    const emit = (event: object) => out("agent", { sessionKey: NEW_KEY, agentId: "writer", runId: "first", ...event });
+    const adapter = createFakeAdapter({}, verified ? { status: "signed-in", account: TEST_ACCOUNT } : { status: "signed-out" }).adapter;
+    const router = renderAt(
+      "/chat/new",
+      <NewConversationScreen />,
+      {
+        "agents.list": () => AGENTS,
+        "sessions.list": () => ({ sessions: [] }),
+        "chat.history": () => ({ messages }),
+        "chat.session.status": STATUS[status] as FixtureHandler,
+        "chat.send": (p, send) => {
+          sends.push(p);
+          out = send;
+          if (sends.length > 1 && silent) return new Promise(() => {});
+          if (sends.length > 1) return { runId: `later-${sends.length}`, sessionKey: NEW_KEY };
+          if (early) emit(early);
+          return { runId: "first", sessionKey: NEW_KEY };
+        },
+      },
+      false,
+      <ChatRoom forceCompact />,
+      (event) => {
+        if (event === "agent") listening = true;
+      },
+      { chat: "live", "run-status": "live" },
+      adapter,
+    );
+    act(() => useSession.getState().setSession(TEST_ACCOUNT.user, TEST_ACCOUNT.workspace));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Agent" }), { target: { value: "writer" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: WORDS } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await vi.waitFor(() => expect(listening).toBe(true));
+    await flush();
+    return { sends, router, emit: (event: object) => act(() => emit(event)) };
+  }
+  const FAILED = { type: "run.failed", payload: { message: "x" } };
+
+  it.each(
+    Object.keys(STATUS).flatMap((status) =>
+      Object.keys(BEFORE).flatMap((before) => [true, false].map((verified) => ({ status, before, verified }))),
+    ),
+  )("offers it again with the status $status after $before (verified: $verified)", async ({ status, before, verified }) => {
+    const { sends, emit } = await start({ status, verified });
+    const event = BEFORE[before];
+    if (event) emit(event);
+    await flush();
+    emit(FAILED);
+    await flush();
+    fireEvent.click(await screen.findByRole("button", AGAIN));
+    await flush();
+    expect(sends.slice(1)).toEqual([{ agentId: "writer", sessionKey: NEW_KEY, message: WORDS, stream: true }]);
+  });
+
+  it("offers it again after leaving and coming back meanwhile", async () => {
+    const { sends, emit, router } = await start({ status: "running" });
+    await act(() => router.navigate("/rooms/new"));
+    await act(() =>
+      router.navigate(`/chat/${encodeURIComponent(NEW_KEY)}`, { state: startedState({ agentId: "writer", sessionKey: NEW_KEY }) }),
+    );
+    await flush();
+    emit(FAILED);
+    fireEvent.click(await screen.findByRole("button", AGAIN));
+    await flush();
+    expect(sends.slice(1)).toMatchObject([{ message: WORDS }]);
+  });
+
+  it.each([
+    ["the server did not store the message", [], "first"],
+    ["another question came after it", [ASKED, { ...ASKED, id: "u2", content: "from my phone" }], "first"],
+    ["another run failed", [ASKED], "other"],
+  ])("offers nothing when %s", async (_why, messages, runId) => {
+    const { emit } = await start({ messages });
+    emit({ ...FAILED, runId });
+    await flush();
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", AGAIN)).toBeNull();
+  });
+
+  it.each([
+    ["answered", false],
+    ["not answered yet", true],
+  ])("is not taken for the question of a message sent after it, %s", async (_how, silent) => {
+    const { sends, emit } = await start({ silent });
+    const box = screen.getByRole("textbox");
+    fireEvent.change(box, { target: { value: "and a second one" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await flush();
+    expect(sends).toHaveLength(2);
+    emit(FAILED);
+    await flush();
+    expect(await screen.findByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", AGAIN)).toBeNull();
+  });
+
+  it("leaves no run to follow when it had already ended", async () => {
+    await start({ early: { type: "run.completed", payload: { content: "Here is the post." } } });
+    expect(sessionStorage).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+  });
+
+  it("is forgotten when its account signs out on purpose", async () => {
+    await start();
+    expect(firstRun("first")).toBeDefined();
+    await act(() => announceSignOut(TEST_ACCOUNT));
+    expect(firstRun("first")).toBeUndefined();
   });
 });
 

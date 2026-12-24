@@ -17,9 +17,11 @@ import type { MessageHandlers } from "./message-item";
 import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
 import { SelectProvider } from "./select-messages";
+import { SetupAnsweringContext } from "./setup-answering";
 import { SignInLink } from "./sign-in-link";
 import type { ChatMessage } from "./types";
 import { WidgetActionsContext } from "./ui-helpers";
+import type { SetupAnswering } from "./use-setup-actions";
 import "./conversation.css";
 
 /** What a conversation surface needs, whether backed by an agent session or local demo data. */
@@ -39,7 +41,8 @@ export interface ConversationModel {
   retry?(id: string): void;
   discard?(id: string): void;
   stop(): void;
-  retryRun(): void;
+  /** Absent when the run was not asked by a message, so there is nothing to ask again. */
+  retryRun?(): void;
   dismissRun(): void;
   /** Earlier messages the person can ask for; absent when there are none or the transport cannot page. */
   older?: OlderMessages;
@@ -50,6 +53,10 @@ export interface ConversationModel {
    * room. Agent file links in it open (`chat.file.open`) while the capability is on.
    */
   ownSessionKey?: string;
+  /** Answering the setup cards of the person's own conversation; absent, they are only shown. */
+  setup?: SetupAnswering;
+  /** Cards here take answers once the person signs in again, which asks for the permission. */
+  signInForSetup?: boolean;
 }
 
 /** Person-to-person conversation from demo samples; there is no client RPC method for it yet. */
@@ -282,11 +289,14 @@ export function ConversationView({
       </WidgetActionsContext.Provider>
     </AgentFileOpening.Provider>
   );
+  const answering = (
+    <SetupAnsweringContext.Provider value={model.setup ?? (model.signInForSetup ? "sign-in" : null)}>{view}</SetupAnsweringContext.Provider>
+  );
   const available = listShown && model.messages.length > 0;
   return (
     <FindProvider available={available}>
       <SelectProvider conversation={draftKey} available={available}>
-        {view}
+        {answering}
       </SelectProvider>
     </FindProvider>
   );

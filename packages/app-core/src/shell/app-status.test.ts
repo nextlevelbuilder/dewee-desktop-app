@@ -101,7 +101,14 @@ describe("method classification", () => {
     // A read: it goes out while the workspace is being confirmed, and its wait is bounded.
     expect(isReadMethod("knowledge.documents.search")).toBe(true);
     expect(isReadMethod("search.query")).toBe(true);
-    for (const m of ["activity.list", "connectors.list", "installed.list", "devboxes.list", "devboxes.tasks"] as const)
+    for (const m of [
+      "activity.list",
+      "connectors.list",
+      "installed.list",
+      "devboxes.list",
+      "devboxes.tasks",
+      "setup.actions.list",
+    ] as const)
       expect(isReadMethod(m), m).toBe(true);
     for (const m of [
       "chat.send",
@@ -113,12 +120,14 @@ describe("method classification", () => {
       "devices.revoke",
       // A side effect: held while the workspace is being confirmed.
       "connectors.reconnect",
+      "setup.actions.respond",
     ] as ClientMethod[]) {
       expect(isReadMethod(m)).toBe(false);
     }
   });
   it("maps methods to human areas", () => {
     expect(areaForMethod("chat.send")).toBe("chat");
+    expect(areaForMethod("setup.actions.respond")).toBe("chat");
     expect(areaForMethod("exec.approval.list")).toBe("approvals");
     expect(areaForMethod("quota.usage")).toBe("usage");
     expect(areaForMethod("devices.grants.list")).toBe("devices");
@@ -155,6 +164,10 @@ function harness(handler: (method: ClientMethod) => unknown, unsupported = false
     "connectors.reconnect": () => {
       calls.push("connectors.reconnect");
       return handler("connectors.reconnect");
+    },
+    "setup.actions.respond": () => {
+      calls.push("setup.actions.respond");
+      return handler("setup.actions.respond");
     },
   });
   const sleep = vi.fn(async () => {});
@@ -252,6 +265,17 @@ describe("withAppStatus", () => {
       expect(h.sleep).not.toHaveBeenCalled();
       expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
     }
+  });
+
+  it("never sends a rate-limited setup answer again by itself, whatever the failure says", async () => {
+    const error = rateLimited({ retryable: true });
+    const h = harness(() => {
+      throw error;
+    });
+    const params = { actionId: "00000000-0000-4000-8000-0000000000a1", response: { selected: ["friendly"] } };
+    await expect(h.transport.request("setup.actions.respond", params)).rejects.toBe(error);
+    expect(h.calls).toEqual(["setup.actions.respond"]);
+    expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
   });
 
   it("retries a side effect only when the server marks it retryable, and gives up after two retries", async () => {

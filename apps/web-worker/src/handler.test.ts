@@ -463,6 +463,28 @@ describe("sign-in", () => {
     expect(new URL(res.headers.get("location")!).searchParams.get("scope")).toBe(asked ? `${base} workspace_controls` : base);
   });
 
+  it.each([
+    ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions"],
+    ["the check says so, without workspace search", { setup_actions: true }, " actions"],
+    [
+      "the check says so, with DevBoxes too",
+      { workspace_search: true, devbox: true, setup_actions: true },
+      " devices search devbox actions",
+    ],
+    ["the check says so for both, without workspace search", { devbox: true, setup_actions: true }, " devbox actions"],
+    ["the check says they are off, with DevBoxes on", { devbox: true, setup_actions: false }, " devbox"],
+    ["the check says they are off", { workspace_search: true, setup_actions: false }, " devices search"],
+    ["the check says something else", { workspace_search: true, setup_actions: "true" }, " devices search"],
+    ["an older server", { workspace_search: true }, " devices search"],
+  ])("asks for the setup cards' scope only when the check says exactly true: %s", async (_label, supports, added) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports }));
+    const res = await handle(req("/bff/auth/login"), h.deps);
+    expect(new URL(res.headers.get("location")!).searchParams.get("scope")).toBe(
+      `workspaces chat work usage knowledge activity connectors${added}`,
+    );
+  });
+
   it("refuses a sign-in started from another site", async () => {
     const res = await handle(req("/bff/auth/login", { headers: { "sec-fetch-site": "cross-site" } }), createHarness().deps);
     expect(res.status).toBe(403);
@@ -1283,7 +1305,7 @@ describe("the account a state-changing request acts for", () => {
 
 describe("relay allowlist", () => {
   it.each([
-    ["GET", "/bff/api/workspaces/ws_1/actions", 404],
+    ["GET", "/bff/api/workspaces/ws_1/actions", 400],
     ["POST", "/bff/api/workspaces/ws_1/sessions/k/status", 405],
     ["GET", "/bff/api/workspaces/ws_1/sessions/k/status?agent_key=a", 400],
     ["GET", "/bff/api/workspaces/ws_1/sessions/a%2Fb/status", 400],
@@ -3482,5 +3504,100 @@ describe("file tokens in a chat answer", () => {
     expect(res.status).toBe(200);
     expect(body.messages[0]?.content).toBe("[a](/v1/files/ws/a.pdf)");
     expect(body.messages[0]?.media_refs[0]?.path).toBe("/v1/files/ws/a.pdf");
+  });
+});
+
+describe("setup action relay (the cards of one conversation, and answering one)", () => {
+  const W = "/api/client/v1/workspaces/ws_1/actions";
+  const ID = "00000000-0000-4000-8000-0000000000a1";
+  const KEY = "agent:helper:app:direct:usr-1-0001";
+  const Q = `session_key=${encodeURIComponent(KEY)}`;
+  const get = (c: { session: string }, path: string) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const post = (c: { session: string; csrf: string }, path: string, raw: string, headers: Record<string, string> = {}) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+      body: raw,
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it("relays the list of one conversation with its query built again", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${W}`, () => Response.json({ actions: [] }));
+    const c = await signIn(h);
+    for (const [path, query] of [
+      [`actions?${Q}`, { session_key: KEY }],
+      [`actions?status=pending&${Q}`, { session_key: KEY, status: "pending" }],
+    ] as const) {
+      const res = await handle(get(c, path), h.deps);
+      expect([res.status, await res.json()]).toEqual([200, { actions: [] }]);
+      const call = h.upstream.calls.at(-1);
+      const [route, search] = (call?.path ?? "").split("?");
+      expect(route).toBe(W);
+      expect(Object.fromEntries(new URLSearchParams(search))).toEqual(query);
+    }
+  });
+
+  it("relays an answer once, as built again, and passes a conflict on whole", async () => {
+    const h = createHarness();
+    const conflict = { error: { code: "console_required", message: "m", details: { kind: "secret_request", console_url: null } } };
+    h.upstream.routes.set(`POST ${W}/${ID}/respond`, () => Response.json(conflict, { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(post(c, `actions/${ID}/respond`, '{"response":{"selected":["friendly"]}}'), h.deps);
+    expect([res.status, await res.json()]).toEqual([409, conflict]);
+    const sent = h.upstream.callsTo(`${W}/${ID}/respond`);
+    expect(sent.map((x) => [x.method, x.body, x.headers.get("idempotency-key")])).toEqual([
+      ["POST", { response: { selected: ["friendly"] } }, null],
+    ]);
+  });
+
+  it("never sends an answer again when the server fails", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${W}/${ID}/respond`, () => new Response("down", { status: 503 }));
+    const c = await signIn(h);
+    expect((await handle(post(c, `actions/${ID}/respond`, '{"response":{}}'), h.deps)).status).toBe(503);
+    expect(h.upstream.callsTo(`${W}/${ID}/respond`)).toHaveLength(1);
+  });
+
+  it("refuses anything else, a secret above all, before the upstream is asked", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const status = async (request: Request) => (await handle(request, h.deps)).status;
+    for (const [path, expected] of [
+      ["actions", 400],
+      ["actions?session_key=", 400],
+      [`actions?session_key=${"k".repeat(257)}`, 400],
+      [`actions?${Q}&${Q}`, 400],
+      [`actions?${Q}&status=resolved`, 400],
+      [`actions?${Q}&limit=5`, 400],
+      [`actions/${ID}`, 404],
+      [`actions/${ID}/respond`, 405],
+    ] as const)
+      expect(await status(get(c, path)), `GET ${path}`).toBe(expected);
+    const ok = '{"response":{}}';
+    for (const [path, expected] of [
+      [`actions?${Q}`, 405],
+      ["actions/not-a-uuid/respond", 400],
+      ["actions/..%2Fx/respond", 400],
+      [`actions/${ID}/respond?force=1`, 400],
+      [`actions/${ID}/cancel`, 404],
+      [`actions/${ID}/respond/again`, 404],
+    ] as const)
+      expect(await status(post(c, path, ok)), `POST ${path}`).toBe(expected);
+    const path = `actions/${ID}/respond`;
+    for (const raw of [
+      "{}",
+      "[]",
+      "not json",
+      '{"response":{"secret":"x"}}',
+      '{"response":{},"secret":{"key":"x"}}',
+      '{"response":{"fields":{"a":"b"}}}',
+    ])
+      expect(await status(post(c, path, raw)), raw).toBe(400);
+    expect(await status(post(c, path, `{"response":{"free_text":"${"x".repeat(9000)}"}}`))).toBe(413);
+    expect(await status(post(c, path, ok, { [CSRF_HEADER]: "wrong" }))).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
   });
 });
