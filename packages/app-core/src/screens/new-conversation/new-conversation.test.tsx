@@ -955,6 +955,85 @@ describe("a first message whose run fails", () => {
     expect(failure()).toBeNull();
   });
 
+  describe("whose stream was cut", () => {
+    const CUT = { type: "run.failed", payload: { message: "x", interrupted: true } };
+    const cases = (whys: string[]) => whys.flatMap((why) => [true, false].map((verified) => ({ why, verified })));
+
+    /** Cuts the stream while the server answers `status`, and returns a way to change that answer. */
+    async function cutOff(status: string, verified: boolean) {
+      let now = STATUS.running as FixtureHandler;
+      const started = await start({ status: (p, send) => now(p, send), verified });
+      const answer = (next: string) => {
+        now = STATUS[next] as FixtureHandler;
+      };
+      answer(status);
+      started.emit(CUT);
+      await flush();
+      return { ...started, answer };
+    }
+
+    it.each(cases(["running", "pending"]))(
+      "shows on coming back that it failed meanwhile, once, when left with the status $why (verified: $verified)",
+      async ({ why, verified }) => {
+        const { router, answer } = await cutOff(why, verified);
+        if (why === "running") expect(failure()).toBeNull();
+        await act(() => router.navigate("/rooms/new"));
+        answer("failed");
+        await reopen(router);
+        expect(failure()).not.toBeNull();
+        expect(screen.getByRole("button", AGAIN)).toBeTruthy();
+        await reopen(router);
+        expect(screen.getByText(WORDS)).toBeTruthy();
+        expect(failure()).toBeNull();
+      },
+    );
+
+    it.each(cases(["pending", "idle"]))(
+      "does not bring back the failure once put away with the status $why (verified: $verified)",
+      async ({ why, verified }) => {
+        const { router, answer } = await cutOff(why, verified);
+        fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+        answer("failed");
+        for (const _visit of [1, 2]) {
+          await reopen(router);
+          expect(screen.getByText(WORDS)).toBeTruthy();
+          expect(failure()).toBeNull();
+        }
+      },
+    );
+
+    it.each([true, false])("does not bring back a failure put away after it went on (verified: %s)", async (verified) => {
+      const { emit, router, answer } = await cutOff("running", verified);
+      emit(FAILED);
+      await flush();
+      fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+      answer("failed");
+      await reopen(router);
+      expect(screen.getByText(WORDS)).toBeTruthy();
+      expect(failure()).toBeNull();
+    });
+
+    it.each([true, false])("does not repeat a failure seen here after it went on (verified: %s)", async (verified) => {
+      const { emit, router, answer } = await cutOff("running", verified);
+      emit(FAILED);
+      await flush();
+      expect(failure()).not.toBeNull();
+      answer("failed");
+      await reopen(router);
+      expect(screen.getByText(WORDS)).toBeTruthy();
+      expect(failure()).toBeNull();
+    });
+
+    it.each([true, false])("does not repeat the failure shown once the server said it was over (verified: %s)", async (verified) => {
+      const { router, answer } = await cutOff("idle", verified);
+      expect(failure()).not.toBeNull();
+      answer("failed");
+      await reopen(router);
+      expect(screen.getByText(WORDS)).toBeTruthy();
+      expect(failure()).toBeNull();
+    });
+  });
+
   it.each([true, false])("is forgotten when an account signs out on purpose (verified: %s)", async (verified) => {
     await start({ verified });
     expect(firstRun("first")).toBeDefined();
