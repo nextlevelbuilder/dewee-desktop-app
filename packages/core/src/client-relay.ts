@@ -130,7 +130,7 @@ export function mapSessionsPage(
  * would drop it, so a page counts as showing something only when it does. A row without an id
  * gets one from its log position (`start` is the position of the page's first row), which
  * stays the same on every read, so pages never collide. Words an agent wrote before using a tool
- * carry `midTurn`, as the tool's own row is not shown: they are not the reply its turn ended with.
+ * carry `midTurn`, and so does the row of a tool's files: they are not the reply a turn ended with.
  */
 export function mapHistory(raw: unknown, start?: number): { messages: Record<string, unknown>[] } {
   const rows = list(raw, "messages");
@@ -149,7 +149,8 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
       if (!content && !attachments.length) return [];
       const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
       const next = rows[i + 1];
-      const midTurn = m.role === "assistant" && isRec(next) && next.role === "tool" ? { midTurn: true } : {};
+      const usedTool = m.role === "assistant" && (list(m, "tool_calls").length > 0 || (isRec(next) && next.role === "tool"));
+      const midTurn = m.role === "tool" || usedTool ? { midTurn: true } : {};
       return [{ id, role, content, createdAt: str(m.created_at), ...midTurn, ...(attachments.length ? { attachments } : {}) }];
     }),
   };
