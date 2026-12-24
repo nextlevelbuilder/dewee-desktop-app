@@ -1,6 +1,6 @@
-import { copyKey, ownCopies, type RunState } from "./chat-reducer";
+import { copyKey, ownCopies, type RunState, sameWords } from "./chat-reducer";
 import type { ChatMessage } from "./types";
-import { keepUntilSignOut } from "./verified-key";
+import { keepUntilSignOut, onSignOut } from "./verified-key";
 
 /**
  * The run a conversation was last seen answering, so that its outcome, once the server tells it,
@@ -78,13 +78,28 @@ export function startedRun(answer: unknown): string | undefined {
 /**
  * The runs that began a conversation from the new-conversation screen, each with a key of its
  * account when that was verified. In memory and ids only: it says what started a run, and never
- * that one is still to be followed, so one that already ended leaves nothing to ask about.
+ * that one is still to be followed. `seen`: its conversation showed how it ended.
  */
-const firstRuns = new Map<string, string | null>();
+const firstRuns = new Map<string, { verified: string | null; seen?: boolean }>();
 
 /** Remembers that `runId` was started by the first message of its conversation. */
 export function noteFirstRun(runId: string, verified: string | null): void {
-  firstRuns.set(runId, verified);
+  firstRuns.set(runId, { verified });
+  for (const oldest of firstRuns.keys()) {
+    if (firstRuns.size <= MAX_FOLLOWED) break;
+    firstRuns.delete(oldest);
+  }
+}
+
+/** The conversation showed how the run ended: there is nothing left to tell. */
+export function seeFirstRun(runId: string | undefined): void {
+  const noted = runId && firstRuns.get(runId);
+  if (noted) noted.seen = true;
+}
+
+/** `firstRun` of a run whose end its conversation did not show yet: it is still to be told, once. */
+export function unseenFirstRun(runId: string | undefined): FollowedRun | undefined {
+  return runId && !firstRuns.get(runId)?.seen ? firstRun(runId) : undefined;
 }
 
 /** The run as its conversation's first turn, when this app started it so. */
@@ -93,14 +108,18 @@ export function firstRun(runId: string | undefined): FollowedRun | undefined {
 }
 
 keepUntilSignOut({
-  keys: () => [...read().map(([key]) => key), ...[...firstRuns.values()].filter((key) => key !== null)],
+  keys: () => [...read().map(([key]) => key), ...[...firstRuns.values()].flatMap(({ verified }) => verified ?? [])],
   discard: (keys) => {
     write(read().filter(([key]) => !keys.includes(key)));
-    for (const [runId, key] of firstRuns) if (key && keys.includes(key)) firstRuns.delete(runId);
+    for (const [runId, { verified }] of firstRuns) if (verified && keys.includes(verified)) firstRuns.delete(runId);
   },
 });
+// Whose the ones without a verified key are is not known, so they go with any account.
+onSignOut(() => {
+  for (const [runId, { verified }] of firstRuns) if (!verified) firstRuns.delete(runId);
+});
 
-/** A reply that ends a turn: words an agent wrote before using a tool are not one. */
+/** A reply that ends a turn: words an agent wrote before using a tool, or a tool's files, are not one. */
 const isReply = (m: ChatMessage) => m.author.kind === "agent" && !m.midTurn;
 
 /**
@@ -137,6 +156,18 @@ export function replyStored(history: ChatMessage[], { after }: FollowedRun): boo
   return !!last && isReply(last);
 }
 
+/**
+ * True when `history` surely holds the reply to `words`, the message sent from here that started the
+ * run: it is the only question of the run's turn, and a reply ends that turn.
+ */
+export function questionAnswered(history: ChatMessage[], { after, by }: FollowedRun, words: string | undefined): boolean {
+  const turn = rowsSince(history, after);
+  const last = turn?.at(-1);
+  if (by !== "message" || !words || !last || !isReply(last)) return false;
+  const asked = turn?.filter((m) => m.author.kind !== "agent") ?? [];
+  return asked.length === 1 && sameWords(asked[0]?.text ?? "") === sameWords(words);
+}
+
 /** True when `history` holds a question newer than the run's: how the run ended is no longer the last word. */
 export function askedSince(history: ChatMessage[], { after }: FollowedRun): boolean {
   return (rowsSince(history, after) ?? []).filter((m) => m.author.kind !== "agent").length > 1;
@@ -145,12 +176,15 @@ export function askedSince(history: ChatMessage[], { after }: FollowedRun): bool
 /**
  * The person's own message the run answered, among `rows` as shown, or null when that is a guess:
  * the server may not store the message of a run that failed, and the one above it was answered.
- * It is null too when a setup card's answer, or a question not known here, started the run.
+ * It is null too when a setup card's answer, or a question not known here, started the run, and when
+ * a whole reply is stored below the message.
  */
 export function questionOf(rows: ChatMessage[], { after, by }: FollowedRun): string | null {
   if (by === "card" || by === "other") return null;
   // Not knowing where the turn begins, only the last row is surely unanswered.
   const turn = rowsSince(rows, after) ?? rows.slice(-1);
-  const asked = turn.findLast((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
+  const at = turn.findLastIndex((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
+  if (turn.slice(at + 1).some((m) => isReply(m) && !m.interrupted)) return null;
+  const asked = turn[at];
   return asked?.author.kind === "me" && asked.text.trim() ? asked.text : null;
 }

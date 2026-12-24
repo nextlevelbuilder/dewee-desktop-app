@@ -40,7 +40,7 @@ export interface ChatMessage {
   text: string;
   /** Epoch milliseconds; undefined when the server sent no usable time (shown without one). */
   at?: number;
-  /** An agent's words before it used a tool, not the reply its turn ended with. */
+  /** An agent's words before it used a tool, or a tool's files: not the reply its turn ended with. */
   midTurn?: boolean;
   /** Only for messages typed on this device that are not yet confirmed. */
   delivery?: DeliveryState;

@@ -719,7 +719,14 @@ describe("a first message whose run fails", () => {
     },
     idle: () => ({ running: false, run_id: null }),
     running: () => ({ running: true, run_id: "first" }),
+    failed: () => ended("failed"),
+    cancelled: () => ended("cancelled"),
+    completed: () => ended("completed"),
+    "failed, another run": () => ended("failed", "other"),
   };
+  const ended = (outcome: string, run_id = "first") => ({ running: false, run_id: null, last_run: { run_id, outcome } });
+  /** What the conversation's page can meet while its run is still going or no longer known. */
+  const LIVE = ["pending", "refused", "idle", "running"];
   const BEFORE: Record<string, object | null> = {
     nothing: null,
     "a chunk": { type: "chunk", payload: { content: "Here is " } },
@@ -730,12 +737,14 @@ describe("a first message whose run fails", () => {
   /** Starts a conversation through the form and waits until it is open. */
   async function start({
     silent = false,
-    status = "idle",
+    status = "idle" as string | FixtureHandler,
     messages = [ASKED] as object[],
+    history = (() => ({ messages })) as FixtureHandler,
     verified = true,
     early = null as object | null,
   } = {}) {
     const sends: unknown[] = [];
+    const answer = typeof status === "string" ? (STATUS[status] as FixtureHandler) : status;
     let out: (event: string, payload: unknown) => void = () => {};
     let listening = false;
     const emit = (event: object) => out("agent", { sessionKey: NEW_KEY, agentId: "writer", runId: "first", ...event });
@@ -746,8 +755,8 @@ describe("a first message whose run fails", () => {
       {
         "agents.list": () => AGENTS,
         "sessions.list": () => ({ sessions: [] }),
-        "chat.history": () => ({ messages }),
-        "chat.session.status": STATUS[status] as FixtureHandler,
+        "chat.history": history,
+        "chat.session.status": answer,
         "chat.send": (p, send) => {
           sends.push(p);
           out = send;
@@ -774,11 +783,17 @@ describe("a first message whose run fails", () => {
     return { sends, router, emit: (event: object) => act(() => emit(event)) };
   }
   const FAILED = { type: "run.failed", payload: { message: "x" } };
+  const failure = () => screen.queryByRole("alert");
+  const reopen = async (router: Awaited<ReturnType<typeof start>>["router"]) => {
+    await act(() => router.navigate("/rooms/new"));
+    await act(() =>
+      router.navigate(`/chat/${encodeURIComponent(NEW_KEY)}`, { state: startedState({ agentId: "writer", sessionKey: NEW_KEY }) }),
+    );
+    await flush();
+  };
 
   it.each(
-    Object.keys(STATUS).flatMap((status) =>
-      Object.keys(BEFORE).flatMap((before) => [true, false].map((verified) => ({ status, before, verified }))),
-    ),
+    LIVE.flatMap((status) => Object.keys(BEFORE).flatMap((before) => [true, false].map((verified) => ({ status, before, verified })))),
   )("offers it again with the status $status after $before (verified: $verified)", async ({ status, before, verified }) => {
     const { sends, emit } = await start({ status, verified });
     const event = BEFORE[before];
@@ -793,11 +808,7 @@ describe("a first message whose run fails", () => {
 
   it("offers it again after leaving and coming back meanwhile", async () => {
     const { sends, emit, router } = await start({ status: "running" });
-    await act(() => router.navigate("/rooms/new"));
-    await act(() =>
-      router.navigate(`/chat/${encodeURIComponent(NEW_KEY)}`, { state: startedState({ agentId: "writer", sessionKey: NEW_KEY }) }),
-    );
-    await flush();
+    await reopen(router);
     emit(FAILED);
     fireEvent.click(await screen.findByRole("button", AGAIN));
     await flush();
@@ -838,8 +849,114 @@ describe("a first message whose run fails", () => {
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 
-  it("is forgotten when its account signs out on purpose", async () => {
-    await start();
+  describe("before its page opened", () => {
+    it.each([
+      ["and its event was missed", null, true],
+      ["and its event came first", FAILED, true],
+      ["without a verified identity", null, false],
+    ])("shows the failure and offers it again, %s", async (_how, early, verified) => {
+      const { sends } = await start({ status: "failed", early, verified });
+      expect(failure()).not.toBeNull();
+      expect(sessionStorage).toHaveLength(0);
+      fireEvent.click(screen.getByRole("button", AGAIN));
+      await flush();
+      expect(sends.slice(1)).toMatchObject([{ message: WORDS }]);
+    });
+
+    it("shows that it was stopped", async () => {
+      await start({ status: "cancelled" });
+      expect(screen.getByText(/won't continue this answer/)).toBeTruthy();
+    });
+
+    it("shows the failure without offering a message the server did not store", async () => {
+      await start({ status: "failed", messages: [] });
+      expect(failure()).not.toBeNull();
+      expect(screen.queryByRole("button", AGAIN)).toBeNull();
+    });
+
+    it.each([
+      ["it was answered", "completed", [ASKED]],
+      ["another run failed", "failed, another run", [ASKED]],
+      ["history holds its reply", "failed", [ASKED, { id: "a1", role: "assistant", content: "Here is the post." }]],
+      ["another question came after it", "failed", [ASKED, { ...ASKED, id: "u2", content: "from my phone" }]],
+    ])("shows no failure when %s", async (_why, status, messages) => {
+      await start({ status, messages });
+      expect(failure()).toBeNull();
+      expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    });
+
+    it.each([true, false])("shows the failure on coming back when it was left before history arrived (verified: %s)", async (verified) => {
+      let slow = true;
+      const waiting: (() => void)[] = [];
+      const page = { messages: [ASKED] };
+      const { router, sends } = await start({
+        status: "failed",
+        verified,
+        history: () => (slow ? new Promise((resolve) => waiting.push(() => resolve(page))) : page),
+      });
+      expect(failure()).toBeNull();
+      await act(() => router.navigate("/rooms/new"));
+      slow = false;
+      await act(async () => {
+        for (const release of waiting) release();
+      });
+      await flush();
+      await reopen(router);
+      expect(failure()).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", AGAIN));
+      await flush();
+      expect(sends.slice(1)).toMatchObject([{ message: WORDS }]);
+    });
+
+    it("shows the failure once: not again when the conversation is opened later", async () => {
+      const { router } = await start({ status: "failed" });
+      expect(failure()).not.toBeNull();
+      await reopen(router);
+      expect(screen.getByText(WORDS)).toBeTruthy();
+      expect(failure()).toBeNull();
+    });
+  });
+
+  it.each(["pending", "idle"])("does not bring back a failure seen here and put away, with the status %s before", async (status) => {
+    let now = STATUS[status] as FixtureHandler;
+    const { emit, router } = await start({ status: (p, send) => now(p, send) });
+    emit(FAILED);
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    now = STATUS.failed as FixtureHandler;
+    await reopen(router);
+    expect(screen.getByText(WORDS)).toBeTruthy();
+    expect(failure()).toBeNull();
+  });
+
+  it.each([true, false])("shows on coming back that a run seen in flight failed meanwhile, once (verified: %s)", async (verified) => {
+    let now = STATUS.running as FixtureHandler;
+    const { router } = await start({ status: (p, send) => now(p, send), verified });
+    await act(() => router.navigate("/rooms/new"));
+    now = STATUS.failed as FixtureHandler;
+    await reopen(router);
+    expect(failure()).not.toBeNull();
+    expect(screen.getByRole("button", AGAIN)).toBeTruthy();
+    await reopen(router);
+    expect(screen.getByText(WORDS)).toBeTruthy();
+    expect(failure()).toBeNull();
+  });
+
+  it.each([true, false])("does not bring back a failure put away after the run was seen in flight (verified: %s)", async (verified) => {
+    let now = STATUS.running as FixtureHandler;
+    const { emit, router } = await start({ status: (p, send) => now(p, send), verified });
+    // An older server's events name no run.
+    emit({ ...FAILED, runId: undefined });
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    now = STATUS.failed as FixtureHandler;
+    await reopen(router);
+    expect(screen.getByText(WORDS)).toBeTruthy();
+    expect(failure()).toBeNull();
+  });
+
+  it.each([true, false])("is forgotten when an account signs out on purpose (verified: %s)", async (verified) => {
+    await start({ verified });
     expect(firstRun("first")).toBeDefined();
     await act(() => announceSignOut(TEST_ACCOUNT));
     expect(firstRun("first")).toBeUndefined();
