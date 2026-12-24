@@ -281,7 +281,7 @@ function onEvent(state: ChatState, a: Extract<ChatAction, { type: "event" }>): C
         ...state,
         local: commit({ ...state, run: cur }, cur.text, agentName, at, { interrupted: "failed" }),
         run: {
-          ...emptyRun(cur.runId),
+          ...emptyRun(cur.runId ?? event.runId),
           agentName,
           agentId,
           status: "failed",
