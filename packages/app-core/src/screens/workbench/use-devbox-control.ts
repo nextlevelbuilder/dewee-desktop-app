@@ -282,7 +282,8 @@ export function useDevboxControl() {
     /** The person let the work go on. A box that moved on meanwhile is not called unchanged. */
     keep: (id: string) => {
       const box = shownBox(id);
-      const same = box && box.state === controls[id]?.confirm?.state;
+      const asked = controls[id]?.confirm;
+      const same = box && asked && !movedOn({ kind: "kept", state: asked.state, revision: asked.revision }, box);
       set(id, same ? { note: { kind: "kept", state: box.state, revision: box.revision } } : {});
     },
   };

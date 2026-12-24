@@ -412,6 +412,17 @@ describe("How long a note stays", () => {
     expect(note()).toBe("");
   });
 
+  it("does not say nothing was changed when the box went down and came back while the question was open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = server([box("ready")], { "devboxes.stop": refuse("devbox_tasks_running") });
+    fireEvent.click(await button("Stop"));
+    const dialog = await screen.findByRole("dialog");
+    await reread(s, box("ready", { revision: "r-ready-again" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+    await button("Stop");
+    expect(note()).toBe("");
+  });
+
   it("drops what it said about the result once the box changes again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const s = server([box("ready")], { "devboxes.sleep": () => ({ devbox: box("sleeping") }) });
