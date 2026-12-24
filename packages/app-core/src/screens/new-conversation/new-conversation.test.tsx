@@ -719,6 +719,7 @@ describe("a first message whose run fails", () => {
     },
     idle: () => ({ running: false, run_id: null }),
     running: () => ({ running: true, run_id: "first" }),
+    "running, unnamed": () => ({ running: true, run_id: null }),
     failed: () => ended("failed"),
     cancelled: () => ended("cancelled"),
     completed: () => ended("completed"),
@@ -960,8 +961,8 @@ describe("a first message whose run fails", () => {
     const cases = (whys: string[]) => whys.flatMap((why) => [true, false].map((verified) => ({ why, verified })));
 
     /** Cuts the stream while the server answers `status`, and returns a way to change that answer. */
-    async function cutOff(status: string, verified: boolean) {
-      let now = STATUS.running as FixtureHandler;
+    async function cutOff(status: string, verified: boolean, before = "running") {
+      let now = STATUS[before] as FixtureHandler;
       const started = await start({ status: (p, send) => now(p, send), verified });
       const answer = (next: string) => {
         now = STATUS[next] as FixtureHandler;
@@ -999,6 +1000,19 @@ describe("a first message whose run fails", () => {
           expect(screen.getByText(WORDS)).toBeTruthy();
           expect(failure()).toBeNull();
         }
+      },
+    );
+
+    it.each(cases(["put away", "shown once the server said it was over"]))(
+      "does not bring back the failure $why when only the cut named the run (verified: $verified)",
+      async ({ why, verified }) => {
+        const { router, answer } = await cutOff(why === "put away" ? "pending" : "idle", verified, "running, unnamed");
+        expect(failure()).not.toBeNull();
+        if (why === "put away") fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+        answer("failed");
+        await reopen(router);
+        expect(screen.getByText(WORDS)).toBeTruthy();
+        expect(failure()).toBeNull();
       },
     );
 
