@@ -19,7 +19,7 @@ import { type AppStatusEvent, withAppStatus } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { SignInAdapterProvider } from "../start/sign-in-adapter";
 import { createFakeAdapter, TEST_ACCOUNT } from "../start/test-runtime.test-utils";
-import { askedSince, followedRun, followRun, rowBeforeRun } from "./followed-run";
+import { askedSince, followedRun, followRun, noteFirstRun, rowBeforeRun } from "./followed-run";
 import { MessageList } from "./message-list";
 import { parseHistoryPage } from "./parse";
 import { discardUnsettled } from "./unsettled";
@@ -453,6 +453,57 @@ describe("an answer whose stream was cut", () => {
     expect(sent).toHaveBeenCalledTimes(1);
   });
 
+  describe("and the server does not say how it ended", () => {
+    const cutOff = async (stored: Record<string, unknown>[]) => {
+      await begin();
+      rows = [...rows, ...stored];
+      await act(async () => emit(cut("r1")));
+      await advance(0);
+    };
+
+    it("shows no failure once history holds the reply to its question", async () => {
+      await cutOff([turn(3, "user", "hello"), turn(4, "assistant", "whole")]);
+      expect(screen.getByText("whole")).toBeTruthy();
+      expect(chat.run).toBeNull();
+      expect(failure()).toBeNull();
+    });
+
+    it.each([
+      ["no reply is stored", [turn(3, "user", "hello")]],
+      ["its question is not stored", []],
+      ["the question stored is another one", [turn(3, "user", "from my phone"), turn(4, "assistant", "whole")]],
+      ["another question came after it", [turn(3, "user", "hello"), turn(4, "user", "from my phone"), turn(5, "assistant", "whole")]],
+      [
+        "the agent only spoke before using a tool",
+        [turn(3, "user", "hello"), turn(4, "assistant", "let me look"), turn(5, "tool", "[redacted]")],
+      ],
+    ])("keeps the failure when %s", async (_why, stored) => {
+      await cutOff(stored);
+      expect(failure()).not.toBeNull();
+    });
+
+    it("keeps the failure when history cannot be read after the cut", async () => {
+      status = IDLE;
+      let fail = false;
+      await open({ handlers: { "chat.history": () => (fail ? down() : history()) } });
+      await act(async () => chat.send("hello"));
+      await advance(0);
+      fail = true;
+      await act(async () => emit(cut("r1")));
+      await advance(60_000);
+      expect(failure()).not.toBeNull();
+    });
+
+    it("keeps the failure when the server names another run", async () => {
+      await begin();
+      status = ended("completed", "r9");
+      rows = [...rows, turn(3, "user", "hello"), turn(4, "assistant", "whole")];
+      await act(async () => emit(cut("r1")));
+      await advance(0);
+      expect(failure()).not.toBeNull();
+    });
+  });
+
   it("does not come back once put away, whatever the server tells later", async () => {
     await begin();
     status = { status: "queued" };
@@ -473,6 +524,26 @@ describe("an answer whose stream was cut", () => {
     await open();
     expect(failure()).not.toBeNull();
   });
+});
+
+it("clears a run whose events name none, although the conversation's first run is told to have failed", async () => {
+  noteFirstRun("first", null);
+  status = IDLE;
+  const { connection } = await open({
+    handlers: {
+      "chat.send": (_params, out) => {
+        emit = (event) => out("agent", { sessionKey: target.sessionKey, ...event });
+        return {};
+      },
+    },
+  });
+  await act(async () => chat.send("hello"));
+  act(() => emit({ type: "run.started" }));
+  connection("offline");
+  status = ended("failed", "first");
+  connection("connected");
+  await advance(0);
+  expect(chat.run).toBeNull();
 });
 
 describe("an outcome while history cannot be read", () => {
@@ -1007,7 +1078,7 @@ it.each(["Ask again", "Dismiss"])("%s leaves focus on the conversation, not on t
 
 describe("a failed run and the message it answered", () => {
   /** Opens the page idle; every message waits for `answer(n, runId)`, the server's word on the nth one. */
-  const waiting = async () => {
+  const waiting = async (handlers: Record<string, FixtureHandler> = {}) => {
     status = IDLE;
     rows = rows.slice(0, 2);
     const answers: ((v: unknown) => void)[] = [];
@@ -1023,6 +1094,7 @@ describe("a failed run and the message it answered", () => {
             refuse = () => reject(new RpcError({ code: "INVALID_REQUEST", message: "x" }));
           });
         },
+        ...handlers,
       },
     });
     return {
@@ -1072,6 +1144,56 @@ describe("a failed run and the message it answered", () => {
     await tell(failed("x1"));
     expect(again()).not.toBeNull();
     await tell(started("x2"));
+    await tell(failed("x2"));
+    expect(await pressed()).toEqual(["two"]);
+  });
+
+  it.each([
+    ["with no event before", false],
+    ["seen to start", true],
+  ])("offers neither of two messages until the server names its run, %s", async (_how, start) => {
+    const { say, answer, tell } = await waiting();
+    await say("one");
+    await say("two");
+    if (start) await tell(started("x1"));
+    await tell(failed("x1"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+    await answer(0, "x1");
+    expect(await pressed()).toEqual(["one"]);
+  });
+
+  it.each([
+    ["", false],
+    [" and placed nowhere", true],
+  ])("offers no later message for a run seen to start before that one was sent%s", async (_how, unplaced) => {
+    let reads = 0;
+    const { say, tell } = await waiting(unplaced ? { "chat.history": () => (reads++ ? down() : history()) } : {});
+    await say("one");
+    await tell(started("x1"));
+    await say("two");
+    await tell(failed("x1"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it("offers nothing after coming back for a run seen while neither message was answered", async () => {
+    const { say, tell } = await waiting();
+    await say("one");
+    await say("two");
+    await tell(started("x1"));
+    rows = [...rows, turn(3, "user", "two")];
+    await comeBack("x1");
+    await tell(failed("x1"));
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
+  });
+
+  it("offers the second message again once only that one is unanswered", async () => {
+    const { say, answer, tell } = await waiting();
+    await say("one");
+    await say("two");
+    await answer(0, "x1");
     await tell(failed("x2"));
     expect(await pressed()).toEqual(["two"]);
   });

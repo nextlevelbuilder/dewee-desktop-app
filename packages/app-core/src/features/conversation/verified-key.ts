@@ -103,7 +103,8 @@ export function useSignedOutCheck(key: string | null): () => boolean {
   return useCallback(() => signOutCount(key) !== signOuts, [key, signOuts]);
 }
 
-function onSignOut(listener: () => void): () => void {
+/** Calls `listener` whenever an account was signed out on purpose, here or in another window. */
+export function onSignOut(listener: () => void): () => void {
   signOutListeners.add(listener);
   return () => {
     signOutListeners.delete(listener);
