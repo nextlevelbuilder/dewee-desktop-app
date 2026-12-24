@@ -538,7 +538,6 @@ export function useChatSession(target: ChatTarget | null) {
   useEffect(() => {
     if (!state.owner || !inFlightId) return;
     const { owner: from, keep, verified, signOuts } = state;
-    seeFirstRun(inFlightId);
     const known = followedBy(from);
     const run: FollowedRun = known?.runId === inFlightId ? { ...known } : (firstRun(inFlightId) ?? { runId: inFlightId });
     if (isHandOverRun(inFlightId)) run.by = "card";
@@ -590,17 +589,19 @@ export function useChatSession(target: ChatTarget | null) {
   }, [history.refetch]);
 
   /**
-   * Shows how the followed run ended, or a conversation's first one that ended before its page
-   * opened, once history is read: a reply it already holds is never contradicted. Nothing is shown
-   * when the person switched away or anything newer began meanwhile. False when history could not be
-   * read: the run is still to be told, and is asked about again.
+   * Shows how the followed run ended, or a conversation's first one whose end was not shown yet,
+   * once history is read: a reply it already holds is never contradicted. Nothing is shown
+   * when anything newer began meanwhile. Once the person left, the run is still to be told when they
+   * come back. False when history could not be read: it is asked about again.
    */
   const settleRun = useCallback(
     async (from: string, last: LastRun): Promise<boolean> => {
       const left = () =>
         stateRef.current.local.filter((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
       const before = new Set(left().map((m) => m.id));
+      const opening = statusReads.current?.signal;
       const messages = await readAfresh();
+      if (opening?.aborted) return true;
       const run = ownerNow.current === from ? (followedBy(from) ?? unseenFirstRun(last.runId)) : undefined;
       if (run?.runId !== last.runId) return true;
       const shown = stateRef.current.run;
@@ -861,7 +862,7 @@ export function useChatSession(target: ChatTarget | null) {
       dispatch({ type: "event", event, sessionKey, agentName: nameFor.current(event.agentId), at: Date.now() });
       // Seen to end here: there is nothing left to learn about it. A cut stream is no end.
       const ends = event.type === "run.completed" || event.type === "run.cancelled" || event.type === "run.failed";
-      if (ends && event.sessionKey === sessionKey) seeFirstRun(event.runId);
+      if (ends && event.sessionKey === sessionKey) seeFirstRun(event.runId ?? seen?.runId);
       if (ends && event.payload?.interrupted !== true && event.sessionKey === sessionKey) {
         const known = ownerNow.current && followedBy(ownerNow.current);
         if (known && (!event.runId || event.runId === known.runId)) forgetFollowed();

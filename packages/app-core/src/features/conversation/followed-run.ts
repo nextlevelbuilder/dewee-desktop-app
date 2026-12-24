@@ -78,7 +78,7 @@ export function startedRun(answer: unknown): string | undefined {
 /**
  * The runs that began a conversation from the new-conversation screen, each with a key of its
  * account when that was verified. In memory and ids only: it says what started a run, and never
- * that one is still to be followed. `seen`: its conversation showed it in flight or how it ended.
+ * that one is still to be followed. `seen`: its conversation showed how it ended.
  */
 const firstRuns = new Map<string, { verified: string | null; seen?: boolean }>();
 
@@ -91,13 +91,13 @@ export function noteFirstRun(runId: string, verified: string | null): void {
   }
 }
 
-/** The conversation showed the run: from here on it is followed like any other, or its end was seen. */
+/** The conversation showed how the run ended: there is nothing left to tell. */
 export function seeFirstRun(runId: string | undefined): void {
   const noted = runId && firstRuns.get(runId);
   if (noted) noted.seen = true;
 }
 
-/** `firstRun` of a run its conversation never showed: how it ended is still to be told, once. */
+/** `firstRun` of a run whose end its conversation did not show yet: it is still to be told, once. */
 export function unseenFirstRun(runId: string | undefined): FollowedRun | undefined {
   return runId && !firstRuns.get(runId)?.seen ? firstRun(runId) : undefined;
 }
@@ -119,7 +119,7 @@ onSignOut(() => {
   for (const [runId, { verified }] of firstRuns) if (!verified) firstRuns.delete(runId);
 });
 
-/** A reply that ends a turn: words an agent wrote before using a tool are not one. */
+/** A reply that ends a turn: words an agent wrote before using a tool, or a tool's files, are not one. */
 const isReply = (m: ChatMessage) => m.author.kind === "agent" && !m.midTurn;
 
 /**
@@ -176,12 +176,15 @@ export function askedSince(history: ChatMessage[], { after }: FollowedRun): bool
 /**
  * The person's own message the run answered, among `rows` as shown, or null when that is a guess:
  * the server may not store the message of a run that failed, and the one above it was answered.
- * It is null too when a setup card's answer, or a question not known here, started the run.
+ * It is null too when a setup card's answer, or a question not known here, started the run, and when
+ * a whole reply is stored below the message.
  */
 export function questionOf(rows: ChatMessage[], { after, by }: FollowedRun): string | null {
   if (by === "card" || by === "other") return null;
   // Not knowing where the turn begins, only the last row is surely unanswered.
   const turn = rowsSince(rows, after) ?? rows.slice(-1);
-  const asked = turn.findLast((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
+  const at = turn.findLastIndex((m) => m.author.kind !== "agent" && m.delivery !== "queued" && m.delivery !== "failed");
+  if (turn.slice(at + 1).some((m) => isReply(m) && !m.interrupted)) return null;
+  const asked = turn[at];
   return asked?.author.kind === "me" && asked.text.trim() ? asked.text : null;
 }

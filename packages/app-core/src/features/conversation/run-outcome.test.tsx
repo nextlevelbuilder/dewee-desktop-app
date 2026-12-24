@@ -40,6 +40,12 @@ const asked = vi.fn();
 const sent = vi.fn();
 
 const turn = (n: number, role: string, content: string) => ({ id: `m${n}`, role, content, created_at: `2026-01-01T00:0${n}:00Z` });
+/** A tool's result that made a file, and an agent's words that called a tool. */
+const made = (n: number) => ({
+  ...turn(n, "tool", "[redacted]"),
+  media_refs: [{ kind: "image", mime_type: "image/png", path: "/v1/files/ws/shot.png" }],
+});
+const calling = (n: number) => ({ ...turn(n, "assistant", "let me look"), tool_calls: [{ id: "t1", name: "search" }] });
 const RUNNING = { running: true, run_id: "r1" };
 const IDLE = { running: false, run_id: null };
 const ended = (outcome: string, run_id = "r1") => ({ ...IDLE, last_run: { run_id, outcome, ended_at: "2026-01-01T00:09:00Z" } });
@@ -306,13 +312,27 @@ describe("an outcome beside what is already here", () => {
     expect(chat.run).toBeNull();
   });
 
-  it("still shows the failure when the agent only spoke before using a tool", async () => {
+  it.each([
+    ["spoke before using a tool", [turn(3, "assistant", "let me look"), turn(4, "tool", "[redacted]")]],
+    ["spoke before a tool that made a file", [turn(3, "assistant", "let me look"), made(4)]],
+    ["called a tool whose result was not stored", [calling(3)]],
+  ])("still shows the failure when the agent only %s", async (_what, stored) => {
     await open();
     status = ended("failed");
-    rows = [...rows, turn(3, "assistant", "let me look"), turn(4, "tool", "[redacted]")];
+    rows = [...rows, ...stored];
     await open();
     expect(screen.getByText("let me look")).toBeTruthy();
     expect(failure()).not.toBeNull();
+    expect(again()).not.toBeNull();
+  });
+
+  it("offers no Ask again for a question that has its reply, although the agent went on using tools", async () => {
+    await open();
+    status = ended("failed");
+    rows = [...rows, turn(3, "assistant", "the answer"), calling(4), made(5)];
+    await open();
+    expect(failure()).not.toBeNull();
+    expect(again()).toBeNull();
   });
 
   it("offers no Ask again when the failed question was not stored, rather than ask the one before it", async () => {
@@ -477,6 +497,8 @@ describe("an answer whose stream was cut", () => {
         "the agent only spoke before using a tool",
         [turn(3, "user", "hello"), turn(4, "assistant", "let me look"), turn(5, "tool", "[redacted]")],
       ],
+      ["a tool only made a file", [turn(3, "user", "hello"), turn(4, "assistant", "let me look"), made(5)]],
+      ["the tool's result is not stored", [turn(3, "user", "hello"), calling(4)]],
     ])("keeps the failure when %s", async (_why, stored) => {
       await cutOff(stored);
       expect(failure()).not.toBeNull();
@@ -502,6 +524,31 @@ describe("an answer whose stream was cut", () => {
       await advance(0);
       expect(failure()).not.toBeNull();
     });
+  });
+
+  it("keeps a failure told by its own event while history was read for a run the server no longer names", async () => {
+    status = IDLE;
+    let slow = false;
+    const waiting: (() => void)[] = [];
+    const { connection } = await open({
+      handlers: { "chat.history": () => (slow ? new Promise((resolve) => waiting.push(() => resolve(history()))) : history()) },
+    });
+    await act(async () => chat.send("hello"));
+    await advance(0);
+    connection("offline");
+    slow = true;
+    connection("connected");
+    await advance(0);
+    await act(async () => emit({ type: "run.failed", runId: "r1", payload: { message: "x" } }));
+    expect(failure()).not.toBeNull();
+    rows = [...rows, turn(3, "user", "hello"), turn(4, "assistant", "whole")];
+    slow = false;
+    await act(async () => {
+      for (const release of waiting) release();
+    });
+    await advance(0);
+    expect(screen.getByText("whole")).toBeTruthy();
+    expect(failure()).not.toBeNull();
   });
 
   it("does not come back once put away, whatever the server tells later", async () => {
@@ -547,6 +594,32 @@ it("clears a run whose events name none, although the conversation's first run i
 });
 
 describe("an outcome while history cannot be read", () => {
+  it.each(["the page is closed", "another conversation is opened"])(
+    "is told on coming back when %s before history arrived",
+    async (how) => {
+      await open();
+      status = ended("failed");
+      let slow = true;
+      const waiting: (() => void)[] = [];
+      const held = () => (slow ? new Promise((resolve) => waiting.push(() => resolve(history()))) : history());
+      await open({ handlers: { "chat.history": held } });
+      expect(failure()).toBeNull();
+      if (how === "the page is closed") cleanup();
+      else act(() => visit("agent:a1:app:direct:u_1-2"));
+      slow = false;
+      await act(async () => {
+        for (const release of waiting) release();
+      });
+      await advance(0);
+      expect(followedRun(OWNER)).toMatchObject({ runId: "r1" });
+      if (how === "the page is closed") await open();
+      else act(() => visit(target.sessionKey));
+      await advance(0);
+      expect(failure()).not.toBeNull();
+      expect(again()).not.toBeNull();
+    },
+  );
+
   it.each([
     ["at all", 0],
     ["again after the first read", 1],

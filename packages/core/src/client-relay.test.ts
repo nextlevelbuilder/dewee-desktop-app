@@ -376,7 +376,7 @@ describe("history paging", () => {
         attachments: [{ ...image, path: "/v1/files/ws/shot.png" }],
       },
       // A tool's file is shown, never opened: only an agent's own turn delivered it.
-      { id: "p1", role: "assistant", content: "", createdAt: undefined, attachments: [image] },
+      { id: "p1", role: "assistant", content: "", midTurn: true, createdAt: undefined, attachments: [image] },
       {
         id: "p2",
         role: "assistant",
@@ -430,6 +430,15 @@ describe("files a person's history turn carried", () => {
       ["Let me look", true],
       ["Here it is", undefined],
     ]);
+  });
+
+  it("marks an agent's words as mid-turn by the tools it called, also when no tool's row follows", () => {
+    const call = { id: "t1", name: "search" };
+    const marks = (extra: object) =>
+      mapHistory({ messages: [{ role: "assistant", content: "Let me look", ...extra }] }).messages[0]?.midTurn;
+    expect(marks({ tool_calls: [call] })).toBe(true);
+    for (const tool_calls of [[], null, "search"]) expect(marks({ tool_calls })).toBeUndefined();
+    expect(mapHistory({ messages: [{ role: "user", content: "hi", tool_calls: [call] }] }).messages[0]?.midTurn).toBeUndefined();
   });
 
   it("keeps a turn that only carried files, and names a file without a name by nothing (its kind shows)", () => {
