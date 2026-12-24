@@ -14,7 +14,8 @@
  * Another tab may also have signed the same person in again, which replaces the CSRF token this
  * page holds. The BFF checks the token before it does anything for a request, so a request it
  * refuses for the token did not run: the session is read once, and while it is still this
- * page's account's, the request is sent once more with the new token (`sendRepeatable`).
+ * page's account's, the request is sent once more with the new token (`sendRepeatable`). A request
+ * made with `once` is the exception: it fails as not sent, and the person presses again.
  */
 import {
   APPROVAL_CONFLICT_CODES,
@@ -22,6 +23,9 @@ import {
   ClientError,
   CONSOLE_REQUIRED,
   consoleOriginOf,
+  DEVBOX_NOT_REPEATED,
+  DEVBOX_RUNTIME_UNAVAILABLE,
+  DEVBOX_UNAVAILABLE_REASONS,
   HAND_OVER_CONFLICT,
   HAND_OVER_REASONS,
   INTERACTION_CONFLICT,
@@ -159,6 +163,12 @@ const CODE_MAP: Record<string, string> = {
   [CONSOLE_REQUIRED]: "FAILED_PRECONDITION",
   response_conflict: "FAILED_PRECONDITION",
   action_in_progress: "FAILED_PRECONDITION",
+  // A DevBox that no longer takes the action as asked. The relay code says which of these it is.
+  devbox_changed: "FAILED_PRECONDITION",
+  devbox_busy: "FAILED_PRECONDITION",
+  devbox_tasks_running: "FAILED_PRECONDITION",
+  devbox_capacity: "FAILED_PRECONDITION",
+  [DEVBOX_NOT_REPEATED]: "FAILED_PRECONDITION",
   // The desktop host's code for the same outcome: the request was not made for this account.
   [ACCOUNT_CHANGED_CODE]: ACCOUNT_CHANGED,
   [CLIENT_OUTDATED_CODE]: CLIENT_OUTDATED,
@@ -216,7 +226,7 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
   const message = str(e.message) ?? "";
   // Only a known refusal code is passed on, never the server's text: why a file was refused, why
   // an approval or an interaction case no longer takes the decision as asked, why a case was refused,
-  // or why a setup card's answer was not handed over.
+  // why a setup card's answer was not handed over, or whether a DevBox action's result is known.
   const given = isRec(e.details) ? str(e.details.reason) : undefined;
   const notConnected = relayCode === "source_not_connected";
   const known = notConnected
@@ -225,7 +235,9 @@ export function toRpcError(status: number, body: unknown, retryAfterHeader?: str
       ? APPROVAL_CONFLICT_REASONS
       : relayCode === HAND_OVER_CONFLICT
         ? HAND_OVER_REASONS
-        : (interactionReasonsFor(relayCode) ?? MEDIA_REFUSAL_REASONS);
+        : relayCode === DEVBOX_RUNTIME_UNAVAILABLE
+          ? DEVBOX_UNAVAILABLE_REASONS
+          : (interactionReasonsFor(relayCode) ?? MEDIA_REFUSAL_REASONS);
   const reason = given !== undefined && known.has(given) ? given : undefined;
   // A source with no usable connection also says whether this person can reconnect it.
   const owner = notConnected && isRec(e.details) ? { owner_can_reconnect: e.details.owner_can_reconnect === true } : {};
@@ -295,6 +307,11 @@ export interface CallOptions {
   idempotencyKey?: string;
   /** The request signs the account out: work still waiting to be sent again for it is not sent. */
   signsOut?: boolean;
+  /**
+   * The request goes out at most once: not again after a refused CSRF token (it then fails as not
+   * sent, with the new token ready for the next press), and not to wherever a redirect points.
+   */
+  once?: true;
 }
 
 /** How an upload reports and stops. */
@@ -490,12 +507,13 @@ export class BffClient {
    * signed out after it was made (even if the same person is signed in again), its caller cancelled,
    * or the session belongs to someone else or cannot be read. While the page is still signed in it
    * then fails as not sent (`notSentError`): the refusal says nothing ran. `signsOut`: the request is the
-   * sign-out itself, which another sign-out does not make unwanted.
+   * sign-out itself, which another sign-out does not make unwanted. `once`: the token is read again
+   * for the next request, but this one is not sent again; it fails as not sent.
    */
   private async sendRepeatable(
     send: () => Promise<Response>,
     signal?: AbortSignal,
-    signsOut = false,
+    { signsOut = false, once }: CallOptions = {},
   ): Promise<{ res: Response; repeated: boolean }> {
     const { csrf: token, account, signOuts } = this;
     const res = await send();
@@ -515,6 +533,7 @@ export class BffClient {
       throw error;
     }
     check();
+    if (once) throw notSentError();
     return { res: await send(), repeated: true };
   }
 
@@ -551,7 +570,7 @@ export class BffClient {
     // Written once, so a request sent again is the same request.
     const payload = method === "POST" ? JSON.stringify(body ?? {}) : undefined;
     const send = () => this.sendCall(method, path, payload, signal, options);
-    return this.answer(method === "GET" ? await send() : (await this.sendRepeatable(send, signal, options.signsOut)).res);
+    return this.answer(method === "GET" ? await send() : (await this.sendRepeatable(send, signal, options)).res);
   }
 
   /** Sends one call under the session as it is now; resolves with the raw answer. */
@@ -571,7 +590,15 @@ export class BffClient {
     // Every state change (a POST, or the one DELETE: the person's own Google disconnect) carries the CSRF token.
     if (method !== "GET" && this.csrf) headers["x-dewee-csrf"] = this.csrf;
     try {
-      return await this.fetchFn(path, { method, headers, body: payload, credentials: "same-origin", cache: "no-store", signal });
+      return await this.fetchFn(path, {
+        method,
+        headers,
+        body: payload,
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+        ...(options.once ? { redirect: "error" } : {}),
+      });
     } catch (error) {
       // The caller cancelled: not a failure of the request. Anything else (no network, a
       // deadline's TimeoutError) means no answer arrived.

@@ -1,5 +1,6 @@
 import { appViewProxyHeaders, fillAppViewProxy } from "@dewee/core/app-view";
-import { describe, expect, it, vi } from "vitest";
+import { DEVBOX_ACTION_TIMEOUT_MS } from "@dewee/core/devbox-routes";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import proxyTemplate from "../../../contracts/app-view/proxy.html";
 import { ACCOUNT_HEADER } from "./account-header";
 import type { WorkerVars } from "./config";
@@ -437,6 +438,22 @@ describe("sign-in", () => {
       " devices search workspace_controls devbox",
     ],
     ["served by a server without workspace search", { devbox: true }, "", " devbox"],
+    [
+      "served with its actions",
+      { workspace_search: true, devbox: true, devbox_control: true },
+      "",
+      " devices search devbox devbox_control",
+    ],
+    [
+      "served with its actions and setup cards",
+      { workspace_search: true, devbox: true, devbox_control: true, setup_actions: true },
+      "?controls=1",
+      " devices search workspace_controls devbox devbox_control actions",
+    ],
+    ["served with its actions switched off", { devbox: true, devbox_control: false }, "", " devbox"],
+    ["served with an answer about its actions that is not a boolean", { devbox: true, devbox_control: "true" }, "", " devbox"],
+    ["not served, though its actions are", { workspace_search: true, devbox: false, devbox_control: true }, "", " devices search"],
+    ["not named, though its actions are", { devbox_control: true }, "", ""],
     ["switched off", { workspace_search: true, devbox: false }, "", " devices search"],
     ["not a boolean", { workspace_search: true, devbox: "true" }, "", " devices search"],
     ["not named", { workspace_search: true }, "", " devices search"],
@@ -3371,13 +3388,148 @@ describe("DevBox relay (the boxes this person may read and their recent tasks)",
     [`devboxes/${ID}/tasks/1`, "GET", 404],
     ["devboxes", "POST", 405],
     [`devboxes/${ID}/tasks`, "POST", 405],
-    [`devboxes/${ID}/wake`, "POST", 404],
+    [`devboxes/${ID}/restart`, "POST", 404],
+    [`devboxes/${ID}/wake/now`, "POST", 404],
+    [`devboxes/${ID}/wake`, "GET", 405],
+    [`devboxes/${ID}/stop?interrupt_tasks=true`, "POST", 400],
+    ["devboxes/build/sleep", "POST", 400],
+    ["devboxes/..%2Fx/sleep", "POST", 400],
   ])("refuses %s (%s) with %i before the upstream is asked", async (path, method, expected) => {
     const h = createHarness();
     const c = await signIn(h);
     const before = h.upstream.calls.length;
     expect((await handle(send(c, path, method), h.deps)).status).toBe(expected);
     expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("DevBox action relay (wake, sleep and stop)", () => {
+  const ID = "00000000-0000-4000-8000-0000000000b1";
+  const upstreamPath = (action: string) => `/api/client/v1/workspaces/ws_1/devboxes/${ID}/${action}`;
+  const REVISION = "5f2b8c0d9e1a4b7c8d6e5f4a3b2c1d0e";
+  const post = (c: { session: string; csrf: string }, action: string, body: unknown = { revision: REVISION }, headers = {}) =>
+    req(`/bff/api/workspaces/ws_1/devboxes/${ID}/${action}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+  const answered = { devbox: { id: ID, name: "build", state: "provisioning", preset: "small", revision: "r2", can_control: true } };
+  const refusal = (code: string, reason?: string) => ({ error: { code, message: "m", ...(reason ? { details: { reason } } : {}) } });
+  const UNKNOWN = { code: "runtime_unavailable", details: { reason: "devbox_result_unknown" } };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["wake", "sleep", "stop"])("sends %s once with the page's revision and passes on a 202", async (action) => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstreamPath(action)}`, () => Response.json(answered, { status: 202 }));
+    const c = await signIn(h);
+    const res = await handle(post(c, action), h.deps);
+    expect([res.status, await res.json()]).toEqual([202, answered]);
+    const calls = h.upstream.callsTo(upstreamPath(action));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ body: { revision: REVISION }, redirect: "manual" });
+    expect(calls[0]?.headers.has("idempotency-key")).toBe(false);
+  });
+
+  it("passes interrupt_tasks on only when the page sent it", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstreamPath("stop")}`, () => Response.json(refusal("devbox_tasks_running"), { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(post(c, "stop"), h.deps);
+    expect([res.status, await res.json()]).toEqual([409, refusal("devbox_tasks_running")]);
+    expect(h.upstream.callsTo(upstreamPath("stop")).map((call) => call.body)).toEqual([{ revision: REVISION }]);
+    await handle(post(c, "stop", { revision: REVISION, interrupt_tasks: true }), h.deps);
+    expect(h.upstream.callsTo(upstreamPath("stop"))[1]?.body).toEqual({ revision: REVISION, interrupt_tasks: true });
+  });
+
+  it.each([
+    ["no revision", "sleep", {}, 400],
+    ["a revision that is not one", "sleep", { revision: "a b" }, 400],
+    ["an unknown field", "sleep", { revision: REVISION, force: true }, 400],
+    ["interrupt_tasks that is not true", "sleep", { revision: REVISION, interrupt_tasks: false }, 400],
+    ["a wake that interrupts tasks", "wake", { revision: REVISION, interrupt_tasks: true }, 400],
+    ["a body that is too large", "sleep", { revision: REVISION, x: "a".repeat(1100) }, 413],
+  ])("refuses %s before the upstream is asked", async (_label, action, body, status) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(post(c, action, body), h.deps)).status).toBe(status);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it.each([
+    ["another account", { [ACCOUNT_HEADER]: "other" }],
+    ["no CSRF token", { [CSRF_HEADER]: "" }],
+    ["another origin", { origin: "https://elsewhere.example" }],
+  ])("refuses an action from %s", async (_label, headers) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(post(c, "stop", undefined, headers), h.deps)).status).toBeGreaterThanOrEqual(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("renews a refused token but does not send the action again", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstreamPath("sleep")}`, () => Response.json(refusal("unauthenticated"), { status: 401 }));
+    const c = await signIn(h);
+    const res = await handle(post(c, "sleep"), h.deps);
+    expect([res.status, ((await res.json()) as { error: { code: string } }).error.code]).toEqual([409, "devbox_not_repeated"]);
+    expect(h.upstream.callsTo(upstreamPath("sleep"))).toHaveLength(1);
+    // The next press goes out under the new token.
+    h.upstream.routes.set(`POST ${upstreamPath("sleep")}`, () => Response.json(answered));
+    expect((await handle(post(c, "sleep"), h.deps)).status).toBe(200);
+    const [first, second] = h.upstream.callsTo(upstreamPath("sleep"));
+    expect(second?.headers.get("authorization")).not.toBe(first?.headers.get("authorization"));
+  });
+
+  it("gives an action longer than the server's own 90 seconds, and every other call what it had", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    await handle(post(c, "stop"), h.deps);
+    expect(timeout.mock.calls).toEqual([[DEVBOX_ACTION_TIMEOUT_MS]]);
+    timeout.mockClear();
+    await handle(req("/bff/api/workspaces/ws_1/devboxes", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+    expect(timeout.mock.calls).toEqual([[30_000]]);
+  });
+
+  it.each([
+    ["a lost connection", () => Promise.reject(new TypeError("lost"))],
+    ["a redirect", () => new Response(null, { status: 307, headers: { location: "https://elsewhere.example/" } })],
+    ["a success that is not JSON", () => new Response("<p>ok</p>", { headers: { "content-type": "text/html" } })],
+    ["a gateway error page", () => new Response("<p>bad</p>", { status: 502, headers: { "content-type": "text/html" } })],
+    ["a server error", () => Response.json(refusal("internal"), { status: 500 })],
+    ["a failure with a reason it does not know", () => Response.json(refusal("runtime_unavailable", "Pod 7 died"), { status: 503 })],
+    ["a known reason under another code", () => Response.json(refusal("internal", "devbox_unavailable"), { status: 503 })],
+    [
+      "a failure that is too long",
+      () => Response.json({ ...refusal("runtime_unavailable", "devbox_unavailable"), x: "a".repeat(17_000) }, { status: 503 }),
+    ],
+    ["the server's own word", () => Response.json(refusal("runtime_unavailable", "devbox_result_unknown"), { status: 503 })],
+  ])("says the result is not known after %s, having sent once", async (_label, route) => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstreamPath("stop")}`, route as never);
+    const c = await signIn(h);
+    const res = await handle(post(c, "stop"), h.deps);
+    expect(res.status).toBe(503);
+    expect(((await res.json()) as { error: unknown }).error).toMatchObject(UNKNOWN);
+    expect(h.upstream.callsTo(upstreamPath("stop"))).toHaveLength(1);
+  });
+
+  it("passes on that the DevBox was not available, without the server's words", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstreamPath("wake")}`, () =>
+      Response.json(
+        { error: { code: "runtime_unavailable", message: "host 10.0.0.7", details: { reason: "devbox_unavailable", host: "x" } } },
+        { status: 503 },
+      ),
+    );
+    const c = await signIn(h);
+    const text = await (await handle(post(c, "wake"), h.deps)).text();
+    expect(JSON.parse(text)).toMatchObject({ error: { code: "runtime_unavailable", details: { reason: "devbox_unavailable" } } });
+    expect(text).not.toContain("host");
   });
 });
 

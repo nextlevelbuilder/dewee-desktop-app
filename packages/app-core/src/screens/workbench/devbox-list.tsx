@@ -7,8 +7,10 @@ import { formatRelative } from "../../features/sharing/format";
 import { useLocale, useT } from "../../runtime";
 import { ReadRetry } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
+import { DevboxControls, KeepFocus } from "./devbox-controls";
 import { devboxMessages } from "./devbox-messages";
-import { useDevboxes, useDevboxOwner, useDevboxTasks } from "./use-devboxes";
+import { type DevboxControl, useDevboxControl } from "./use-devbox-control";
+import { useDevboxOwner, useDevboxTasks } from "./use-devboxes";
 
 type Tone = ComponentProps<typeof Chip>["tone"];
 
@@ -176,11 +178,11 @@ function Tasks({ devboxId }: { devboxId: string }) {
   );
 }
 
-function BoxDetail({ box }: { box: Devbox }) {
+function BoxDetail({ box, control }: { box: Devbox; control: DevboxControl }) {
   const t = useT(devboxMessages);
   return (
     <>
-      <section className="card pad col" style={{ gap: 8 }} aria-labelledby="devbox-name">
+      <KeepFocus key={box.id} labelledBy="devbox-name">
         <div className="row wrap">
           <h2 id="devbox-name" className="h2 grow" style={{ margin: 0, overflowWrap: "anywhere" }}>
             <BoxName name={box.name} />
@@ -189,7 +191,8 @@ function BoxDetail({ box }: { box: Devbox }) {
         </div>
         <div>{isKnown(BOX_TONE, box.state) ? t(`about.${box.state}`) : t("aboutUnknown")}</div>
         <BoxSize preset={box.preset} />
-      </section>
+        <DevboxControls box={box} control={control} />
+      </KeepFocus>
       <Tasks devboxId={box.id} />
     </>
   );
@@ -225,7 +228,8 @@ function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: strin
 
 function DevboxList() {
   const t = useT(devboxMessages);
-  const list = useDevboxes();
+  const control = useDevboxControl();
+  const { list } = control;
   const boxes = list.data?.devboxes ?? [];
   // The first box is kept as the choice once shown, so a refresh that reorders the list or drops
   // the box never swaps another one in without a word.
@@ -245,7 +249,7 @@ function DevboxList() {
           </div>
         )}
         {box ? (
-          <BoxDetail box={box} />
+          <BoxDetail box={box} control={control} />
         ) : boxes.length > 0 ? (
           <StateNotice title={t("goneTitle")} body={t("goneBody")} />
         ) : (
@@ -274,8 +278,9 @@ function DevboxList() {
 
 /**
  * The Workbench on a server that serves DevBoxes: the boxes this person may read, one of them with
- * its state and recent tasks. Read-only: the server serves no wake, stop or terminal, so none is
- * offered. The choice belongs to one workspace and account and starts over when either changes.
+ * its state and recent tasks. Waking, putting to sleep and stopping one are offered where the server
+ * and the sign-in cover them; there is no terminal. The choice and any action belong to one
+ * workspace and account and start over when either changes.
  */
 export function LiveDevboxes() {
   return <DevboxList key={useDevboxOwner().join(" ")} />;

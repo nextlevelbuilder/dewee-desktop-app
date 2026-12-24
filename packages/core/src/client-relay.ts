@@ -8,7 +8,7 @@
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
-import { isDevboxId } from "./devbox-routes";
+import { type DevboxAction, type DevboxActionBody, devboxActionBody, isDevboxId } from "./devbox-routes";
 import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
@@ -1164,6 +1164,22 @@ export function devboxIdOf(raw: unknown): string {
   const id = isRec(raw) ? raw.devboxId : undefined;
   if (!isDevboxId(id)) throw invalidRead("A DevBox is required.");
   return id;
+}
+
+/**
+ * `devboxes.wake`, `devboxes.sleep` and `devboxes.stop` params (`{devboxId, revision,
+ * interruptTasks?}`), checked before any request, and the body to send. `interruptTasks` is only
+ * ever what the caller passed: nothing here sets it.
+ */
+export function devboxActionOf(action: DevboxAction, raw: unknown): { devboxId: string; body: DevboxActionBody } {
+  const devboxId = devboxIdOf(raw);
+  const p = isRec(raw) ? raw : {};
+  const body = devboxActionBody(action, {
+    revision: p.revision,
+    ...(p.interruptTasks === undefined ? {} : { interrupt_tasks: p.interruptTasks }),
+  });
+  if (!body) throw invalidRead("The DevBox's current state is required.");
+  return { devboxId, body };
 }
 
 /** `idempotencyKey` and the one id a device revoke names (`device-routes.ts`), or a refusal before any request. */

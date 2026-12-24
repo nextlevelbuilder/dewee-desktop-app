@@ -172,13 +172,17 @@ export function isReadMethod(method: ClientMethod): boolean {
  * every rate limit retryable): the Knowledge search and the workspace search are POSTs the
  * server does not mark idempotent, and each one spends a search budget; a connector reconnect is
  * a side effect the person confirmed once; a setup card's answer is sent again only after the card
- * was read again. A person's Try again sends any of them again.
+ * was read again, and a DevBox is woken, put to sleep or stopped once for each press. A person's Try
+ * again sends any of them again.
  */
 const NEVER_AUTO_RETRIED = new Set<ClientMethod>([
   "knowledge.documents.search",
   "search.query",
   "connectors.reconnect",
   "setup.actions.respond",
+  "devboxes.wake",
+  "devboxes.sleep",
+  "devboxes.stop",
 ]);
 
 /** Whether a failed `method` may be sent again without a person asking. */

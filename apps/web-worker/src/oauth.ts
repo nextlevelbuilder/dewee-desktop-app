@@ -3,6 +3,7 @@
  * client contract (`/api/client/v1/auth/*`). The client secret and every token stay in
  * this Worker; results carry only what the session store needs, never a raw upstream body.
  */
+import { DEVBOX_CONTROL_SCOPE } from "@dewee/core/devbox-routes";
 import { base64url } from "./http";
 
 export const CLIENT_ID = "dewee-chat-web";
@@ -32,6 +33,11 @@ export const SCOPE_WITH_WORKSPACE_CONTROLS = `${SCOPE_WITH_DEVICES_AND_SEARCH} w
  * it knows it (`serverKnowsDevboxScope`).
  */
 export const DEVBOX_SCOPE = "devbox";
+/**
+ * `DEVBOX_SCOPE` with the scope of waking, sleeping and stopping a DevBox, which the server takes
+ * only together with it, on a server whose check says it knows both (`serverKnowsDevboxControlScope`).
+ */
+export const DEVBOX_SCOPE_WITH_CONTROL = `${DEVBOX_SCOPE} ${DEVBOX_CONTROL_SCOPE}`;
 /** The login query flag (`1`) a page sends when the server it was signed in to takes `workspace_controls`. */
 export const WORKSPACE_CONTROLS_PARAM = "controls";
 export const CALLBACK_PATH = "/bff/auth/callback";

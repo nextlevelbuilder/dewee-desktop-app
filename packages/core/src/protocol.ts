@@ -110,6 +110,13 @@ export const CLIENT_METHODS = [
   // names. Both answer the server's JSON unchanged (`devbox-routes.ts` reads it); neither wakes a box.
   "devboxes.list",
   "devboxes.tasks",
+  // Waking a DevBox, putting it to sleep and stopping it (`POST .../devboxes/{id}/wake|sleep|stop`),
+  // under this client's own method names. Each takes `{devboxId, revision}`, and sleep and stop also
+  // `interruptTasks: true` once the person agreed to it (see `devboxActionOf`). They answer the
+  // server's JSON unchanged (`parseDevboxActionResult`) and are sent once, never again on their own.
+  "devboxes.wake",
+  "devboxes.sleep",
+  "devboxes.stop",
   // The setup cards of one conversation and answering one (`GET .../actions`, `POST
   // .../actions/{id}/respond`): served routes under this client's own method names. The list takes
   // `{sessionKey, status?: "pending"}` (see `setupActionsOf`), the answer `{actionId, response}`

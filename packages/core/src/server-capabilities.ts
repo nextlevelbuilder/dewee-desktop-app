@@ -107,6 +107,8 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // The Workbench screen: the DevBox reads (the boxes this person may read and their recent
   // tasks). The server leaves the entry out while DevBoxes are off.
   workbench: ["devbox"],
+  // Waking, sleeping and stopping a DevBox: the server's own entry, beside the reads it needs.
+  "devbox-control": ["devbox", "devbox_control"],
   // Answering setup cards in a conversation: the server's one `actions` entry for both routes.
   "setup-actions": ["actions"],
 };

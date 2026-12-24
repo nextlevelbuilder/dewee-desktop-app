@@ -130,7 +130,7 @@ async function page() {
   if (probe.status !== "ready") throw new Error(`BFF probe: ${probe.status}`);
   const { adapter, parts } = probe.bff;
   browser.reads.length = 0;
-  const request = (method: "chat.send" | "devices.revoke" | "chat.history", params: unknown, signal?: AbortSignal) =>
+  const request = (method: "chat.send" | "devices.revoke" | "devboxes.stop" | "chat.history", params: unknown, signal?: AbortSignal) =>
     parts.transport.request(method, params, { signal }).then(
       (value) => ({ value }),
       (reason: unknown) => ({ reason }),
@@ -241,6 +241,27 @@ describe("a request refused because another tab signed in again", () => {
 });
 
 describe("a refused request that is not repeated", () => {
+  it("leaves a DevBox action to the person's next press, which goes out with the new token", async () => {
+    const { browser, request } = await page();
+    browser.signIn(AN);
+    const params = { devboxId: DEVICE, revision: "r1" };
+    expect(await request("devboxes.stop", params)).toMatchObject(NOT_SENT);
+    expect(browser.sent).toHaveLength(1);
+    expect(browser.taken).toEqual([]);
+    expect(browser.reads).toHaveLength(1);
+    expect(await request("devboxes.stop", params)).toEqual({ value: { ok: true } });
+    expect(browser.sent.map((s) => s.csrf)).toEqual([token(1), token(2)]);
+    expect(browser.reads).toHaveLength(1);
+  });
+
+  it("follows no redirect with a request that goes out once, and reads one as no answer", async () => {
+    const fetched = vi.fn<typeof fetch>(() => Promise.reject(new TypeError("redirect")));
+    const client = new BffClient({ fetch: fetched });
+    await expect(client.json("POST", REVOKE, {}, undefined, { once: true })).rejects.toMatchObject({ name: "NoAnswerError" });
+    expect(fetched).toHaveBeenCalledOnce();
+    expect(fetched.mock.calls[0]?.[1]).toMatchObject({ redirect: "error" });
+  });
+
   it("sends nothing for another account that signed in meanwhile", async () => {
     const { browser, send, adapter } = await page();
     browser.signIn(AN);

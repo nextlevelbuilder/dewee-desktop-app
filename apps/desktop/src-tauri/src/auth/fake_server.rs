@@ -128,6 +128,8 @@ pub struct State {
     pub approval_conflict: Option<String>,
     /// Each decision as it arrived: its route, its `Idempotency-Key` and its body.
     pub decisions: Vec<(String, Option<String>, String)>,
+    /// The raw HTTP answer to a DevBox action; None answers the box, starting, with a 202.
+    pub devbox_answer: Option<Vec<u8>>,
     /// A case decision answers 409 `interaction_conflict` with this `details.reason`, and the
     /// case as it stands, when set.
     pub interaction_conflict: Option<String>,
@@ -321,6 +323,7 @@ impl FakeServer {
                 file_answer: None,
                 file_opens: Vec::new(),
                 followed: false,
+                devbox_answer: None,
                 work_reads: Vec::new(),
                 approvals_decider: true,
                 approval_conflict: None,
@@ -407,7 +410,11 @@ impl FakeServer {
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").is_some_and(|scope| {
                 let scope = scope.strip_suffix(" actions").unwrap_or(scope);
-                let scope = scope.strip_suffix(" devbox").unwrap_or(scope);
+                // The actions' scope is known only together with the reads'.
+                let scope = scope
+                    .strip_suffix(" devbox devbox_control")
+                    .or_else(|| scope.strip_suffix(" devbox"))
+                    .unwrap_or(scope);
                 scope == "workspaces chat computer work usage knowledge activity connectors"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
                     || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls"
@@ -823,6 +830,27 @@ impl FakeServer {
             {
                 self.with(|s| s.work_reads.push(target.to_string()));
                 respond(stream, 200, &json!({ "tasks": [] })).await
+            }
+            ("POST", Some(t))
+                if query.is_empty()
+                    && t.starts_with("devboxes/")
+                    && ["/wake", "/sleep", "/stop"].iter().any(|a| t.ends_with(a)) =>
+            {
+                let answer = self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                    s.devbox_answer.clone()
+                });
+                if let Some(raw) = answer {
+                    let _ = stream.write_all(&raw).await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+                let devbox = json!({ "id": FAKE_DEVBOX, "name": "build", "state": "provisioning", "preset": "small", "revision": "r2", "can_control": true });
+                respond(stream, 202, &json!({ "devbox": devbox })).await
             }
             // The setup cards of one conversation, and an answer to one, which this server always
             // sends to the console.

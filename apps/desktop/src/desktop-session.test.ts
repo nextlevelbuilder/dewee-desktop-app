@@ -1537,6 +1537,39 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.length).toBe(before);
   });
 
+  it("wakes, puts to sleep and stops a DevBox as one host side effect each, and never sends one again", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_devbox_control: reject({
+        code: "FAILED_PRECONDITION",
+        message: "",
+        details: { relay_code: "devbox_tasks_running", status: 409 },
+      }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    for (const [method, params] of [
+      ["devboxes.wake", { devboxId: DOC, revision: "r1" }],
+      ["devboxes.sleep", { devboxId: DOC, revision: "r1" }],
+      ["devboxes.stop", { devboxId: DOC, revision: "r1", interruptTasks: true }],
+    ] as const)
+      await expect(transport.request(method, params)).rejects.toMatchObject({ details: { relay_code: "devbox_tasks_running" } });
+    const asked = (action: string) => ({ workspaceId: "ws_acme", devboxId: DOC, action, revision: "r1" });
+    expect(host.calls.filter((c) => c.command === "client_devbox_control").map((c) => c.args)).toEqual([
+      { request: asked("wake") },
+      { request: asked("sleep") },
+      { request: { ...asked("stop"), interruptTasks: true } },
+    ]);
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["devboxes.stop", { devboxId: "build", revision: "r1" }],
+      ["devboxes.stop", { devboxId: DOC }],
+      ["devboxes.stop", { devboxId: DOC, revision: "r1", interruptTasks: false }],
+      ["devboxes.wake", { devboxId: DOC, revision: "r1", interruptTasks: true }],
+    ] as const)
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
+  });
+
   it("reads devices and their grants, and revokes each as one keyed host side effect with no request id", async () => {
     const devices = { devices: [{ kind: "browser", id: DOC, name: "Chrome", state: "online" }] };
     const host = fakeHost({

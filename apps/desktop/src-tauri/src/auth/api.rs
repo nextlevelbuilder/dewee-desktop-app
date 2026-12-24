@@ -518,6 +518,27 @@ impl Api {
         json_answer(resp).await
     }
 
+    /// `post_json` with `timeout` in place of the client's own, for a step that can take longer.
+    pub async fn post_json_within(
+        &self,
+        issuer: &Issuer,
+        path: &str,
+        body: &Value,
+        token: &Secret,
+        timeout: Duration,
+    ) -> Result<Value, ApiError> {
+        let resp = self
+            .http(issuer)?
+            .post(issuer.url(path))
+            .timeout(timeout)
+            .bearer_auth(token.expose())
+            .json(body)
+            .send()
+            .await
+            .map_err(send_error)?;
+        json_answer(resp).await
+    }
+
     /// A `DELETE` with no body, reading the JSON answer.
     pub async fn delete_json(
         &self,
@@ -905,10 +926,15 @@ const NOT_CONNECTED_REASONS: [&str; 6] = [
     "scope_missing",
 ];
 
+/// The code of a server that could not reach or use a DevBox, and why: nothing was changed, or it
+/// is not known whether anything was.
+const DEVBOX_UNAVAILABLE: &str = "runtime_unavailable";
+const DEVBOX_UNAVAILABLE_REASONS: [&str; 2] = ["devbox_unavailable", "devbox_result_unknown"];
+
 /// The `details.reason` passed on for `code`: only a known refusal code (why a file was refused,
 /// why an approval or an interaction case no longer takes a decision, why a case was refused, why a
-/// source is not connected, or why a setup card's answer was not handed over), never the server's
-/// text.
+/// source is not connected, why a setup card's answer was not handed over, or whether a DevBox may
+/// have changed), never the server's text.
 fn known_reason(code: &str, reason: &str) -> bool {
     if code == SOURCE_NOT_CONNECTED {
         NOT_CONNECTED_REASONS.contains(&reason)
@@ -922,6 +948,8 @@ fn known_reason(code: &str, reason: &str) -> bool {
         INTERACTION_FORBIDDEN_REASONS.contains(&reason)
     } else if code == HAND_OVER_CONFLICT {
         HAND_OVER_REASONS.contains(&reason)
+    } else if code == DEVBOX_UNAVAILABLE {
+        DEVBOX_UNAVAILABLE_REASONS.contains(&reason)
     } else {
         MEDIA_REFUSAL_REASONS.contains(&reason)
     }

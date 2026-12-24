@@ -121,6 +121,9 @@ describe("method classification", () => {
       // A side effect: held while the workspace is being confirmed.
       "connectors.reconnect",
       "setup.actions.respond",
+      "devboxes.wake",
+      "devboxes.sleep",
+      "devboxes.stop",
     ] as ClientMethod[]) {
       expect(isReadMethod(m)).toBe(false);
     }
@@ -128,6 +131,7 @@ describe("method classification", () => {
   it("maps methods to human areas", () => {
     expect(areaForMethod("chat.send")).toBe("chat");
     expect(areaForMethod("setup.actions.respond")).toBe("chat");
+    expect(areaForMethod("devboxes.stop")).toBe(areaForMethod("devboxes.list"));
     expect(areaForMethod("exec.approval.list")).toBe("approvals");
     expect(areaForMethod("quota.usage")).toBe("usage");
     expect(areaForMethod("devices.grants.list")).toBe("devices");
@@ -168,6 +172,10 @@ function harness(handler: (method: ClientMethod) => unknown, unsupported = false
     "setup.actions.respond": () => {
       calls.push("setup.actions.respond");
       return handler("setup.actions.respond");
+    },
+    "devboxes.stop": () => {
+      calls.push("devboxes.stop");
+      return handler("devboxes.stop");
     },
   });
   const sleep = vi.fn(async () => {});
@@ -275,6 +283,17 @@ describe("withAppStatus", () => {
     const params = { actionId: "00000000-0000-4000-8000-0000000000a1", response: { selected: ["friendly"] } };
     await expect(h.transport.request("setup.actions.respond", params)).rejects.toBe(error);
     expect(h.calls).toEqual(["setup.actions.respond"]);
+    expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
+  });
+
+  it("never sends a rate-limited DevBox stop again by itself, whatever the failure says", async () => {
+    const error = rateLimited({ retryable: true });
+    const h = harness(() => {
+      throw error;
+    });
+    await expect(h.transport.request("devboxes.stop", { devboxId: "b1", revision: "r1" })).rejects.toBe(error);
+    expect(h.calls).toEqual(["devboxes.stop"]);
+    expect(h.sleep).not.toHaveBeenCalled();
     expect(h.events[0]).toMatchObject({ type: "rate-limited", autoRetry: false });
   });
 

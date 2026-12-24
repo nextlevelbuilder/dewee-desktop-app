@@ -29,6 +29,7 @@ use super::api::{
     Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, CONSOLE_REQUIRED,
     SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
 };
+use super::devbox_control::server_knows_devbox_control_scope;
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
@@ -408,6 +409,11 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         // A setup card that is answered in the console, was answered otherwise, or is being
         // answered now.
         (409, CONSOLE_REQUIRED | "response_conflict" | "action_in_progress") => {
+            "FAILED_PRECONDITION"
+        }
+        // A DevBox that is not in the state the person saw, is busy, has running tasks or has no
+        // room to wake in.
+        (409, "devbox_changed" | "devbox_busy" | "devbox_tasks_running" | "devbox_capacity") => {
             "FAILED_PRECONDITION"
         }
         (429, _) => "RATE_LIMITED",
@@ -1084,6 +1090,10 @@ impl SessionManager {
         if meta.as_ref().is_some_and(server_knows_devbox_scope) {
             scope.push_str(" devbox");
         }
+        // `devbox_control` (wake, sleep and stop) has a word of its own beside it.
+        if meta.as_ref().is_some_and(server_knows_devbox_control_scope) {
+            scope.push_str(" devbox_control");
+        }
         // `actions` (setup cards) is asked for only when the check says the server has them.
         if meta.as_ref().is_some_and(server_knows_actions_scope) {
             scope.push_str(" actions");
@@ -1648,6 +1658,40 @@ impl SessionManager {
         };
         self.check_unchanged(generation)?;
         answer.map_err(|e| map_api_error(&e, side_effect))
+    }
+
+    /// Send a side effect that must never go out twice, not even after a 401: the refused token is
+    /// exchanged for a new one, as the same account only, and the call ends with `not_repeated` as
+    /// its relay code. `timeout` replaces the usual one for this request alone.
+    pub(crate) async fn relay_once(
+        &self,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+        not_repeated: &str,
+    ) -> Result<Value, ClientError> {
+        let (issuer, token, generation) = self.bearer(None).await?;
+        let api = &self.host.api;
+        let answer = api
+            .post_json_within(&issuer, path, body, &token, timeout)
+            .await;
+        if answer.as_ref().is_err_and(|e| e.status() == Some(401)) {
+            self.bearer(Some((generation, &token))).await?;
+            self.check_unchanged(generation)?;
+            return Err(ClientError::new(
+                "FAILED_PRECONDITION",
+                "Your sign-in was renewed. The request was not sent again.",
+            )
+            .with_relay_code(not_repeated));
+        }
+        self.check_unchanged(generation)?;
+        // A redirect is not followed and refuses nothing: the request was sent, and what came of
+        // it is not known.
+        let answer = answer.map_err(|e| match e.status() {
+            Some(status) if !(400..600).contains(&status) => ApiError::Unreadable,
+            _ => e,
+        });
+        answer.map_err(|e| map_api_error(&e, true))
     }
 
     pub async fn workspaces(&self, id: Option<&str>) -> Result<Value, ClientError> {
