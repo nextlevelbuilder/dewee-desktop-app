@@ -1,5 +1,5 @@
 import { SignInFailure, WorkspaceSwitchIncomplete, WorkspaceSwitchRefused } from "@dewee/app-core";
-import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
+import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, NoAnswerError, RpcError, relayCodeOf, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
 import { type BffParts, probeBff } from "./bff-runtime";
@@ -1639,6 +1639,32 @@ describe("transport", () => {
     for (const devboxId of [undefined, "build", `${DOC}/tasks`])
       await expect(t.request("devboxes.tasks", { devboxId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(bff.calls).toHaveLength(asked);
+  });
+
+  it("says a DevBox action was not sent when the workspace could not be read first", async () => {
+    let posts = 0;
+    const lost = new BffTransport(
+      new BffClient({
+        fetch: async (_url, init) => {
+          if (init?.method === "POST") posts++;
+          throw new TypeError("offline");
+        },
+      }),
+      {
+        workspaceId: () => null,
+        ensureWorkspace: () => Promise.reject(new NoAnswerError({ code: "UNAVAILABLE", message: "lost" })),
+        getSession: () => ({ status: "signed-in" }),
+      },
+    );
+    const failed = await lost.request("devboxes.stop", { devboxId: DOC, revision: "r1" }).catch((e: unknown) => e);
+    expect(relayCodeOf(failed)).toBe("not_sent");
+    expect(posts).toBe(0);
+    // A lost answer to the action itself stays unknown.
+    const sent = new BffTransport(new BffClient({ fetch: () => Promise.reject(new TypeError("offline")) }), {
+      workspaceId: () => "ws_1",
+      getSession: () => ({ status: "signed-in" }),
+    });
+    await expect(sent.request("devboxes.stop", { devboxId: DOC, revision: "r1" })).rejects.toMatchObject({ name: "NoAnswerError" });
   });
 
   it("wakes, sleeps and stops a box with one POST each that follows no redirect", async () => {

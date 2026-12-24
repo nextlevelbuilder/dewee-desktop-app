@@ -4,9 +4,11 @@ import { type ComponentProps, type ReactNode, useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { LoadError } from "../../features/agents/ui";
 import { formatRelative } from "../../features/sharing/format";
-import { useLocale, useT } from "../../runtime";
+import { useAvailability, useLocale, useT } from "../../runtime";
 import { ReadRetry } from "../../shared/retry-action";
+import { isolatedName } from "../../shell/isolated-name";
 import { shellMessages } from "../../shell/messages";
+import { devboxControlMessages } from "./devbox-control-messages";
 import { DevboxControls, KeepFocus } from "./devbox-controls";
 import { devboxMessages } from "./devbox-messages";
 import { type DevboxControl, useDevboxControl } from "./use-devbox-control";
@@ -198,8 +200,17 @@ function BoxDetail({ box, control }: { box: Devbox; control: DevboxControl }) {
   );
 }
 
-function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: string | null; onChoose: (id: string) => void }) {
+interface PickerProps {
+  boxes: Devbox[];
+  chosen: string | null;
+  /** The boxes that wait for the person's decision while another one is shown. */
+  undecided: readonly Devbox[];
+  onChoose: (id: string) => void;
+}
+
+function BoxPicker({ boxes, chosen, undecided, onChoose }: PickerProps) {
   const t = useT(devboxMessages);
+  const tc = useT(devboxControlMessages);
   return (
     <nav className="side ak-side ak-w280" aria-label={t("choose")}>
       <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -217,6 +228,12 @@ function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: strin
                   <BoxName name={box.name} />
                 </span>{" "}
                 <BoxState state={box.state} />
+                {undecided.includes(box) && (
+                  <>
+                    {" "}
+                    <Chip tone="warn">{tc("decide")}</Chip>
+                  </>
+                )}
               </button>
             </li>
           );
@@ -228,6 +245,8 @@ function BoxPicker({ boxes, chosen, onChoose }: { boxes: Devbox[]; chosen: strin
 
 function DevboxList() {
   const t = useT(devboxMessages);
+  const tc = useT(devboxControlMessages);
+  const controllable = useAvailability("devbox-control") === "live";
   const control = useDevboxControl();
   const { list } = control;
   const boxes = list.data?.devboxes ?? [];
@@ -236,6 +255,8 @@ function DevboxList() {
   const [chosen, setChosen] = useState<string | null>(null);
   if (chosen === null && boxes[0]) setChosen(boxes[0].id);
   const box = boxes.find((b) => b.id === chosen);
+  // Asked only on the box itself, never over another one, so the list says where a decision waits.
+  const undecided = controllable ? boxes.filter((b) => b.id !== chosen && control.of(b.id).confirm) : [];
   let body: ReactNode;
   if (list.failed) body = <Failed {...list} />;
   else if (!list.data) body = <Loading label={t("loading")} lines={5} />;
@@ -260,7 +281,13 @@ function DevboxList() {
   }
   return (
     <main className="main ak-screen">
-      {(boxes.length > 1 || (boxes.length === 1 && !box)) && <BoxPicker boxes={boxes} chosen={chosen} onChoose={setChosen} />}
+      {(boxes.length > 1 || (boxes.length === 1 && !box)) && (
+        <BoxPicker boxes={boxes} chosen={chosen} undecided={undecided} onChoose={setChosen} />
+      )}
+      {/* Always there, so a screen reader hears what is put into it. */}
+      <div role="status" className="sr">
+        {undecided.map((b) => tc("decideAbout", { name: isolatedName(b.name.trim() || t("unnamed")) })).join(" ")}
+      </div>
       <div className="ak-page">
         <div>
           <div className="eyebrow">{t("eyebrow")}</div>

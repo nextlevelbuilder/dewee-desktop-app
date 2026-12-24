@@ -20,6 +20,10 @@ pub(crate) const ACTION_TIMEOUT: Duration = Duration::from_secs(110);
 /// new token and did not send the action again.
 pub(crate) const NOT_REPEATED: &str = "devbox_not_repeated";
 
+/// Relay code of an action the server refused because the access token had ended, when this host
+/// could not get a new token for the same account. The action was not carried out.
+pub(crate) const NOT_DONE: &str = "devbox_not_done";
+
 /// The longest revision the server gives.
 const REVISION_MAX: usize = 128;
 
@@ -83,8 +87,8 @@ fn body_of(request: &DevboxControlRequest) -> Option<Value> {
 }
 
 impl SessionManager {
-    /// Wake, put to sleep or stop one DevBox. Params this host refuses carry the `not_sent` relay
-    /// code: nothing reached the server.
+    /// Wake, put to sleep or stop one DevBox. An action that certainly never left this
+    /// host, for its params or for the way to the server, carries the `not_sent` relay code.
     pub async fn devbox_control(
         &self,
         request: &DevboxControlRequest,
@@ -101,7 +105,7 @@ impl SessionManager {
         );
         let path = workspace_path(&request.workspace_id, &tail)
             .map_err(|error| error.with_relay_code(NOT_SENT))?;
-        self.relay_once(&path, &body, ACTION_TIMEOUT, NOT_REPEATED)
+        self.relay_once(&path, &body, ACTION_TIMEOUT, NOT_REPEATED, NOT_DONE)
             .await
     }
 }

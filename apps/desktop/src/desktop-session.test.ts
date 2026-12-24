@@ -1,5 +1,14 @@
 import { SignInFailure } from "@dewee/app-core";
-import { classifyError, clientReasonOf, isNoAnswer, KEPT_FEATURE_IDS, NoAnswerError, RpcError, sourceProblem } from "@dewee/core";
+import {
+  classifyError,
+  clientReasonOf,
+  isNoAnswer,
+  KEPT_FEATURE_IDS,
+  NoAnswerError,
+  RpcError,
+  relayCodeOf,
+  sourceProblem,
+} from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { createDesktopChat, DESKTOP_CHAT_METHODS } from "./desktop-chat";
 import { createDesktopFileOpener } from "./desktop-file-opener";
@@ -1568,6 +1577,19 @@ describe("desktop chat over the relay", () => {
     ] as const)
       await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     expect(host.calls.length).toBe(before);
+  });
+
+  it.each([
+    ["no answer came", { code: "UNAVAILABLE", message: "", details: { relay_code: "no_answer" } }, "not_sent"],
+    ["the server failed", { code: "UNAVAILABLE", message: "", details: { relay_code: "internal", status: 503 } }, "not_sent"],
+    ["the sign-in ended", { code: "UNAUTHENTICATED", message: "", details: { relay_code: "x" } }, "x"],
+  ])("says a DevBox action was not sent when the workspace could not be read first: %s", async (_label, failure, relayCode) => {
+    const host = fakeHost({ auth_session: () => signedIn(1, LAN), client_workspaces: reject(failure), client_devbox_control: () => ({}) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const failed = await transport.request("devboxes.stop", { devboxId: DOC, revision: "r1" }).catch((e: unknown) => e);
+    expect(relayCodeOf(failed)).toBe(relayCode);
+    expect(failed).toMatchObject({ code: failure.code });
+    expect(host.calls.filter((c) => c.command === "client_devbox_control")).toEqual([]);
   });
 
   it("reads devices and their grants, and revokes each as one keyed host side effect with no request id", async () => {

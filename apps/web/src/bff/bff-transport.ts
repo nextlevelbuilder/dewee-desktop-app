@@ -17,6 +17,7 @@ import {
   agentFileBaseName,
   approvalDecisionOf,
   approvalStatusOf,
+  beforeDevboxAction,
   ClientError,
   type ClientMethod,
   type ConnectionState,
@@ -108,7 +109,7 @@ import {
   workTaskIdOf,
   workTeamIdOf,
 } from "@dewee/core";
-import type { BffClient } from "./bff-client";
+import { accountChangedError, type BffClient } from "./bff-client";
 
 /** The largest conversation list offset the BFF reads. */
 const MAX_OFFSET = 1_000_000;
@@ -521,7 +522,11 @@ export class BffTransport implements Transport {
       case "devboxes.stop": {
         const action = method === "devboxes.wake" ? "wake" : method === "devboxes.sleep" ? "sleep" : "stop";
         const { devboxId, body } = devboxActionOf(action, raw);
-        const path = `${await this.workspacePath()}/devboxes/${devboxId}/${action}`;
+        const workspace = await beforeDevboxAction(async () => {
+          if (this.client.accountChanged) throw accountChangedError();
+          return this.workspacePath();
+        });
+        const path = `${workspace}/devboxes/${devboxId}/${action}`;
         return (await this.client.json("POST", path, body, undefined, { once: true })) as T;
       }
       // The setup cards of one conversation, and answering one: a side effect, so no signal. The

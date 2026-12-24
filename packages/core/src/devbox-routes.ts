@@ -179,6 +179,13 @@ export const DEVBOX_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set(["devbox_
  * a new one and did not send the action again, so the person can press the button once more.
  */
 export const DEVBOX_NOT_REPEATED = "devbox_not_repeated";
+/** A host's own code: the action never left the host, so nothing happened. */
+export const DEVBOX_NOT_SENT = "not_sent";
+/**
+ * A host's own code: the server refused the action because the access token had ended, and the host
+ * could not get a new one for the same account. The action was not carried out and not sent again.
+ */
+export const DEVBOX_NOT_DONE = "devbox_not_done";
 
 export interface DevboxActionBody {
   revision: string;

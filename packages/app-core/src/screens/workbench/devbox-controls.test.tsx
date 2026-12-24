@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { DEMO_CAPABILITIES, DEVBOX_NOT_REPEATED, type Locale, NoAnswerError, RpcError } from "@dewee/core";
+import {
+  ClientError,
+  DEMO_CAPABILITIES,
+  DEVBOX_NOT_DONE,
+  DEVBOX_NOT_REPEATED,
+  DEVBOX_NOT_SENT,
+  type Locale,
+  NoAnswerError,
+  RpcError,
+} from "@dewee/core";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Handlers, renderScreen } from "../../features/agents/screen-test-harness";
@@ -321,6 +330,222 @@ describe("A DevBox action that does not succeed", () => {
     await waitFor(() => expect(note()).toMatch(/is asleep/));
     fireEvent.click(screen.getByRole("button", { name: /^build/ }));
     expect((await button("Stop")).getAttribute("aria-disabled")).toBe("true");
+  });
+});
+
+describe("How long a note stays", () => {
+  /** One more of the reads that go on by themselves, showing `state` or a newer revision. */
+  const reread = async (s: ReturnType<typeof server>, shown: object) => {
+    s.state.boxes = [shown];
+    await later(61_000);
+  };
+  const held = () => {
+    throw new RpcError({ code: WORKSPACE_UNCONFIRMED, message: "held", retryable: true });
+  };
+
+  it.each([
+    ["the box is busy", refuse("devbox_busy"), /is busy/],
+    ["the box had changed", refuse("devbox_changed"), /had already changed/],
+    ["the result is not known", refuse("internal", { code: "INTERNAL" }), /result isn't known/],
+    ["the sign-in was renewed", refuse(DEVBOX_NOT_REPEATED), /Not done yet/],
+    ["this person may not", refuse("forbidden", { code: "PERMISSION_DENIED" }), /can't control this DevBox/],
+    ["it was not sent", held, /Not sent/],
+    ["there were too many requests", refuse("rate_limited", { code: "RATE_LIMITED" }), /Too many requests/],
+  ])("says that %s until the box moves on, and not again when it comes back", async (_label, handler, words) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = server([box("ready")], { "devboxes.sleep": handler });
+    fireEvent.click(await button("Put to sleep"));
+    await waitFor(() => expect(note()).toMatch(words));
+    await reread(s, box("ready"));
+    await reread(s, box("ready"));
+    expect(note()).toMatch(words);
+    await reread(s, box("sleeping"));
+    await button("Wake");
+    expect(note()).toBe("");
+    await reread(s, box("ready"));
+    await button("Stop");
+    expect(note()).toBe("");
+  });
+
+  it("drops a note about a state the box left and came back to between two reads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = server([box("ready")], { "devboxes.sleep": refuse("devbox_busy") });
+    fireEvent.click(await button("Put to sleep"));
+    await waitFor(() => expect(note()).toMatch(/is busy/));
+    await reread(s, box("ready"));
+    await reread(s, box("ready", { revision: "r-later" }));
+    expect(note()).toBe("");
+  });
+
+  it("does not call a box busy that fell asleep by the time it was read again", async () => {
+    const s = server([box("ready")], {
+      "devboxes.sleep": () => {
+        s.state.boxes = [box("sleeping")];
+        return refuse("devbox_busy")();
+      },
+    });
+    fireEvent.click(await button("Put to sleep"));
+    await button("Wake");
+    await waitFor(() => expect(note()).toBe(""));
+  });
+
+  it("says nothing was changed after keeping a box running only while that is so", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = server([box("ready")], { "devboxes.stop": refuse("devbox_tasks_running") });
+    fireEvent.click(await button("Stop"));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Keep it running" }));
+    await reread(s, box("ready"));
+    expect(note()).toMatch(/Nothing was changed/);
+    await reread(s, box("stopped"));
+    await button("Start");
+    expect(note()).toBe("");
+  });
+
+  it("does not say nothing was changed when the box stopped while the question was open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = server([box("ready")], { "devboxes.stop": refuse("devbox_tasks_running") });
+    fireEvent.click(await button("Stop"));
+    const dialog = await screen.findByRole("dialog");
+    await reread(s, box("stopped"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+    await button("Start");
+    expect(note()).toBe("");
+  });
+
+  it("drops what it said about the result once the box changes again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const s = server([box("ready")], { "devboxes.sleep": () => ({ devbox: box("sleeping") }) });
+    fireEvent.click(await button("Put to sleep"));
+    await waitFor(() => expect(note()).toMatch(/is asleep/));
+    await reread(s, box("sleeping"));
+    expect(note()).toMatch(/is asleep/);
+    await reread(s, box("ready"));
+    await reread(s, box("sleeping"));
+    await button("Wake");
+    expect(note()).toBe("");
+  });
+});
+
+describe("An action that was certainly not carried out", () => {
+  const nothingChanged = /Nothing was changed|was not changed/;
+  const details = (relay_code: string, extra: object = {}) => ({ details: { relay_code, ...extra } });
+
+  it.each([
+    [
+      "the app could not send it",
+      () => {
+        throw new ClientError("incomplete-request", { code: "UNAVAILABLE", message: "", ...details(DEVBOX_NOT_SENT) });
+      },
+      /Not sent/,
+    ],
+    [
+      "the app refused to send it",
+      () => {
+        throw new ClientError("incomplete-request", { code: "INVALID_REQUEST", message: "" });
+      },
+      /Not sent/,
+    ],
+    [
+      "the server refused it and the sign-in could not be renewed",
+      () => {
+        throw new RpcError({ code: "UNAVAILABLE", message: "", ...details(DEVBOX_NOT_DONE) });
+      },
+      /Not done/,
+    ],
+    [
+      "the server refused it and the account changed",
+      () => {
+        throw new RpcError({ code: "ACCOUNT_CHANGED", message: "", ...details(DEVBOX_NOT_DONE) });
+      },
+      /Not done/,
+    ],
+    [
+      "the certificate changed",
+      () => {
+        throw new NoAnswerError({ code: "UNAVAILABLE", message: "", ...details("no_answer", { certificate_changed: true }) });
+      },
+      /certificate changed.*Ask your IT team/,
+    ],
+    ["the server didn't take it", refuse("invalid_request", { code: "INVALID_REQUEST" }), /didn't accept this/],
+    ["the box is gone", refuse("not_found", { code: "NOT_FOUND" }), /can't be found/],
+  ])("says nothing was changed when %s", async (_label, handler, words) => {
+    const s = server([box("ready")], { "devboxes.stop": handler });
+    fireEvent.click(await button("Stop"));
+    await waitFor(() => expect(note()).toMatch(words));
+    expect(note()).toMatch(nothingChanged);
+    expect(note()).not.toMatch(/isn't known/);
+    expect(s.actions()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the account changed after it was sent", { code: "ACCOUNT_CHANGED", message: "", ...details("account_changed") }],
+    ["the server failed", { code: "INTERNAL", message: "", ...details("internal") }],
+    ["the certificate flag is not exactly true", { code: "UNAVAILABLE", message: "", ...details("x", { certificate_changed: "true" }) }],
+  ])("keeps the result unknown when %s", async (_label, shape) => {
+    server([box("ready")], {
+      "devboxes.stop": () => {
+        throw new RpcError(shape);
+      },
+    });
+    fireEvent.click(await button("Stop"));
+    await waitFor(() => expect(note()).toMatch(/result isn't known/));
+    expect(note()).not.toMatch(nothingChanged);
+  });
+});
+
+describe("A decision that waits on another DevBox", () => {
+  const entry = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
+  const announced = () => document.querySelector("main > [role=status]") as HTMLElement;
+
+  /** Stop was pressed on "build", then "review" was chosen; the answer comes after that. */
+  async function away(locale: Locale = "en") {
+    const wait = pending();
+    const s = server(
+      [box("ready"), box("ready", OTHER)],
+      {
+        "devboxes.stop": async () => {
+          await wait.handler();
+          return refuse("devbox_tasks_running")();
+        },
+      },
+      { locale },
+    );
+    fireEvent.click(await button(locale === "vi" ? "Dừng" : "Stop"));
+    fireEvent.click(entry("review"));
+    expect(announced().textContent).toBe("");
+    await act(async () => wait.answer(undefined));
+    return s;
+  }
+
+  it("shows it on that box's entry and announces it, without a dialog or a second request", async () => {
+    const s = await away();
+    await waitFor(() => expect(entry("build").textContent).toMatch(/Waiting for your answer/));
+    expect(entry("review").textContent).not.toMatch(/Waiting/);
+    expect(announced().getAttribute("role")).toBe("status");
+    expect(announced().textContent).toMatch(/build.*Choose it to decide/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("heading", { name: "review" })).toBeTruthy();
+    expect(note()).toBe("");
+    expect(s.actions()).toHaveLength(1);
+  });
+
+  it("asks once the person chooses that box, and interrupts only after a yes", async () => {
+    const s = await away();
+    await waitFor(() => expect(entry("build").textContent).toMatch(/Waiting/));
+    fireEvent.click(entry("build"));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toMatch(/Stop.*build/);
+    expect(announced().textContent).toBe("");
+    expect(s.actions()).toHaveLength(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep it running" }));
+    expect(document.body.textContent).not.toMatch(/Waiting for your answer/);
+    expect(s.actions()).toHaveLength(1);
+  });
+
+  it("says it in Vietnamese", async () => {
+    await away("vi");
+    await waitFor(() => expect(entry("build").textContent).toMatch(/Đang chờ bạn quyết định/));
+    expect(announced().textContent).toMatch(/build.*Hãy chọn DevBox này để quyết định/);
   });
 });
 

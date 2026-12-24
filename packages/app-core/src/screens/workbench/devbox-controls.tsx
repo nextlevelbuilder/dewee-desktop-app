@@ -6,7 +6,7 @@ import { useAvailability, useT } from "../../runtime";
 import { isolatedName } from "../../shell/isolated-name";
 import { devboxControlMessages } from "./devbox-control-messages";
 import { devboxMessages } from "./devbox-messages";
-import type { ControlNote, DevboxControl, NoteKind } from "./use-devbox-control";
+import { type ControlNote, type DevboxControl, movedOn, type NoteKind } from "./use-devbox-control";
 
 /** A button's words: turning on a stopped box reads "Start", a sleeping one "Wake". */
 type Word = DevboxAction | "start";
@@ -42,7 +42,9 @@ const TONE: Record<NoteKind, ComponentProps<typeof Chip>["tone"]> = {
   unavailable: "warn",
   unknown: "warn",
   notRepeated: "warn",
+  notDone: "warn",
   notSent: "warn",
+  certificate: "bad",
   limited: "warn",
   signedOut: "warn",
   denied: "bad",
@@ -120,7 +122,7 @@ export function DevboxControls({ box, control }: { box: Devbox; control: DevboxC
   const waiting = control.waiting(box.id);
   const inert = Boolean(held) || waiting;
   const sent = sending && OFFERS.get(sending.state)?.find((o) => o.action === sending.action)?.word;
-  const shown = note && (note.state === undefined || note.state === box.state) ? note : undefined;
+  const shown = note && (waiting || !movedOn(note, box)) ? note : undefined;
   const name = isolatedName(box.name.trim() || tb("unnamed"));
   return (
     <>

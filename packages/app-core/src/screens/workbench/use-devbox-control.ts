@@ -1,6 +1,9 @@
 import {
   type ConnectionState,
+  clientReasonOf,
+  DEVBOX_NOT_DONE,
   DEVBOX_NOT_REPEATED,
+  DEVBOX_NOT_SENT,
   DEVBOX_RUNTIME_UNAVAILABLE,
   type Devbox,
   type DevboxAction,
@@ -31,7 +34,9 @@ export type ControlFailure =
   | "unavailable"
   | "unknown"
   | "notRepeated"
+  | "notDone"
   | "notSent"
+  | "certificate"
   | "limited"
   | "signedOut"
   | "denied"
@@ -45,24 +50,29 @@ const BY_CODE: ReadonlyMap<string | undefined, ControlFailure> = new Map([
   ["devbox_tasks_running", "tasks"],
   ["devbox_capacity", "capacity"],
   [DEVBOX_NOT_REPEATED, "notRepeated"],
+  [DEVBOX_NOT_DONE, "notDone"],
+  [DEVBOX_NOT_SENT, "notSent"],
   // Refused before anything ran, whatever the host says about trying again.
   ["rate_limited", "limited"],
 ]);
 
-function reasonOf(err: unknown): unknown {
-  const details = err instanceof RpcError ? err.details : undefined;
-  return typeof details === "object" && details !== null ? (details as { reason?: unknown }).reason : undefined;
+function detailsOf(err: unknown): { reason?: unknown; certificate_changed?: unknown } {
+  return (err instanceof RpcError && err.details) || {};
 }
 
 /**
- * Only a clear refusal says that nothing happened. No answer, one that can't be read, a server
- * failure and any code that can't rule it out leave the result unknown.
+ * Only a clear refusal, or a host that knows the action never left it, says that nothing happened.
+ * A certificate that is not the pinned one ends the connection before anything is sent. No answer,
+ * one that can't be read, a server failure and any code that can't rule it out leave the result
+ * unknown.
  */
 export function controlFailure(err: unknown, connection: ConnectionState): ControlFailure {
+  if (detailsOf(err).certificate_changed === true) return "certificate";
+  if (clientReasonOf(err) === "incomplete-request") return "notSent";
   const code = relayCodeOf(err);
   const known = BY_CODE.get(code);
   if (known) return known;
-  if (code === DEVBOX_RUNTIME_UNAVAILABLE) return reasonOf(err) === "devbox_unavailable" ? "unavailable" : "unknown";
+  if (code === DEVBOX_RUNTIME_UNAVAILABLE) return detailsOf(err).reason === "devbox_unavailable" ? "unavailable" : "unknown";
   const c = classifyEffect(err, connection);
   if (c.held) return "notSent";
   if (isNoAnswer(err) || c.mayHaveRun) return "unknown";
@@ -84,15 +94,22 @@ export function controlFailure(err: unknown, connection: ConnectionState): Contr
   }
 }
 
-/** The failures after which the box as shown says nothing about what is true now. */
-const REREAD_NOT_NEEDED: ReadonlySet<ControlFailure> = new Set(["notSent", "limited"]);
+/** The failures that say nothing about the box, so the one shown is as good as it was. */
+const REREAD_NOT_NEEDED: ReadonlySet<ControlFailure> = new Set(["notSent", "notDone", "certificate", "limited"]);
+
+/** The failures that make sense only while the box is in the state the button was pressed in. */
+const ABOUT_PRESSED_STATE: ReadonlySet<ControlFailure> = new Set(["busy", "capacity", "unavailable", "notRepeated"]);
 
 export type NoteKind = Exclude<ControlFailure, "tasks"> | "on" | "asleep" | "off" | "taken" | "starting" | "slow" | "startFailed" | "kept";
 
 export interface ControlNote {
   kind: NoteKind;
-  /** The note is about this state, and goes once the box leaves it. */
+  /** The note is about this state, and goes for good once the box leaves it. */
   state?: string;
+  /** The same for a box that left the state and came back: its revision is another one. */
+  revision?: string;
+  /** Written while the box had to be read again: the first read says which box it is about. */
+  unread?: boolean;
   checksWaiting?: boolean;
 }
 
@@ -108,6 +125,11 @@ export interface BoxControl {
   /** Nothing is offered until the list was read more often than this. */
   readsBefore?: number;
 }
+
+/** Whether the box is no longer the one the note was written for. */
+export const movedOn = (note: ControlNote, box: Devbox): boolean =>
+  (note.state !== undefined && note.state !== box.state) ||
+  (note.revision !== undefined && box.revision !== undefined && note.revision !== box.revision);
 
 function answered(action: DevboxAction, { devbox, checksWaiting }: DevboxActionResult): BoxControl {
   const { state } = devbox;
@@ -155,17 +177,24 @@ export function useDevboxControl() {
     set(id, answered(action, result));
     // That answer is about one box. Another one that waits to be read again still has to be.
     const before = queryClient.getQueryState(keys.list)?.dataUpdateCount ?? 0;
-    const unread = Object.entries(latest.current).filter(([other, c]) => other !== id && c.readsBefore !== undefined);
-    if (unread.length > 0) {
-      setControls((all) => ({ ...all, ...Object.fromEntries(unread.map(([other, c]) => [other, { ...c, readsBefore: before }])) }));
+    const mustRead = Object.entries(latest.current).filter(([other, c]) => other !== id && c.readsBefore !== undefined);
+    if (mustRead.length > 0) {
+      setControls((all) => ({ ...all, ...Object.fromEntries(mustRead.map(([other]) => [other, { ...all[other], readsBefore: before }])) }));
       void queryClient.refetchQueries({ queryKey: keys.list, exact: true });
     }
     void queryClient.invalidateQueries({ queryKey: keys.tasks(id), exact: true });
   };
 
-  const fail = (id: string, kind: Exclude<ControlFailure, "tasks">) => {
-    if (REREAD_NOT_NEEDED.has(kind)) return set(id, { note: { kind } });
-    set(id, { note: { kind }, readsBefore: queryClient.getQueryState(keys.list)?.dataUpdateCount ?? 0 });
+  /** The box as last read. */
+  const shownBox = (id: string) => queryClient.getQueryData<DevboxList>(keys.list)?.devboxes.find((b) => b.id === id);
+
+  const fail = (id: string, kind: Exclude<ControlFailure, "tasks">, pressedIn: string) => {
+    if (REREAD_NOT_NEEDED.has(kind)) {
+      const box = shownBox(id);
+      return set(id, { note: { kind, state: box?.state, revision: box?.revision } });
+    }
+    const note = { kind, unread: true, ...(ABOUT_PRESSED_STATE.has(kind) ? { state: pressedIn } : {}) };
+    set(id, { note, readsBefore: queryClient.getQueryState(keys.list)?.dataUpdateCount ?? 0 });
     void queryClient.refetchQueries({ queryKey: keys.list, exact: true });
     void queryClient.invalidateQueries({ queryKey: keys.tasks(id), exact: true });
   };
@@ -180,12 +209,12 @@ export function useDevboxControl() {
       if (!mounted.current) return;
       const result = parseDevboxActionResult(raw, id);
       if (result) await settle(id, action, result);
-      else fail(id, "unknown");
+      else fail(id, "unknown", state);
     } catch (err) {
       if (!mounted.current) return;
       const kind = controlFailure(err, transport.state());
-      if (kind !== "tasks") fail(id, kind);
-      else if (action === "wake") fail(id, "refused");
+      if (kind !== "tasks") fail(id, kind, state);
+      else if (action === "wake") fail(id, "refused", state);
       else set(id, { confirm: { action, state, revision } });
     } finally {
       busy.current.delete(id);
@@ -196,6 +225,22 @@ export function useDevboxControl() {
     const { readsBefore } = controls[id] ?? {};
     return readsBefore !== undefined && reads <= readsBefore;
   };
+
+  // A note stays while reads show the box it was written for, and goes for good once it moved on.
+  useEffect(() => {
+    if (!boxes) return;
+    for (const [id, control] of Object.entries(controls)) {
+      const { note, readsBefore, followUntil } = control;
+      if (!note || followUntil !== undefined || (readsBefore !== undefined && reads <= readsBefore)) continue;
+      const box = boxes.find((b) => b.id === id);
+      let next: BoxControl;
+      if (!box || movedOn(note, box)) next = {};
+      else if (note.unread) next = { note: { ...note, unread: undefined, state: box.state, revision: box.revision } };
+      else continue;
+      // A press made meanwhile has replaced the note already.
+      setControls((all) => (all[id] === control ? { ...all, [id]: next } : all));
+    }
+  }, [boxes, controls, reads]);
 
   // A followed box that settled, or left the list.
   useEffect(() => {
@@ -234,7 +279,12 @@ export function useDevboxControl() {
       const asked = controls[id]?.confirm;
       if (asked) void send(id, asked.action, asked.state, asked.revision, true);
     },
-    keep: (id: string) => set(id, { note: { kind: "kept" } }),
+    /** The person let the work go on. A box that moved on meanwhile is not called unchanged. */
+    keep: (id: string) => {
+      const box = shownBox(id);
+      const same = box && box.state === controls[id]?.confirm?.state;
+      set(id, same ? { note: { kind: "kept", state: box.state, revision: box.revision } } : {});
+    },
   };
 }
 
