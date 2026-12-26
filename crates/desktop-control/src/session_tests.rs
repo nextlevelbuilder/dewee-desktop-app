@@ -274,6 +274,7 @@ impl Env {
             approval,
             gateway_risk: Risk::Low,
             within_session_grant: true,
+            takeover_promised: false,
         })
     }
 
@@ -588,6 +589,7 @@ fn enablement_needs_all_three_conditions() {
         approval: None,
         gateway_risk: Risk::Low,
         within_session_grant: true,
+        takeover_promised: false,
     });
     assert_eq!(r, Err(RunError::Refused(FailureCode::CapabilityOff)));
     assert!(s.provider().performed.is_empty());
@@ -885,6 +887,7 @@ fn a_stop_prevents_the_effect_and_releases_held_input() {
         approval: None,
         gateway_risk: Risk::Low,
         within_session_grant: true,
+        takeover_promised: false,
     });
     assert_eq!(r, Err(RunError::Refused(FailureCode::Stopped)));
     assert!(s.provider().performed.is_empty());
@@ -1098,6 +1101,7 @@ fn the_target_is_resolved_by_the_provider_not_taken_from_the_context() {
         approval: None,
         gateway_risk: Risk::Low,
         within_session_grant: true,
+        takeover_promised: false,
     });
     assert_eq!(r, Err(RunError::Refused(FailureCode::WrongResource)));
     assert!(s.provider().performed.is_empty());
@@ -1226,6 +1230,72 @@ fn human_input_before_the_last_effect_does_not_take_over() {
         &mut s,
         &command("g-observe", observe(), "displays.list", json!({})),
         NOW + 300,
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_input_that_failed_after_it_began_can_be_taken_over_too() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().fail_after_press = true;
+    assert_eq!(
+        env.run_at(&mut s, &key(&["ctrl", "s"]), NOW),
+        Err(RunError::OutcomeUnknown)
+    );
+    s.provider_mut_for_tests().human_idle_ms = Some(50);
+    let r = env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 200);
+    assert_eq!(r, Err(RunError::Refused(FailureCode::TakenOver)));
+}
+
+#[test]
+fn what_the_person_does_while_handing_over_takes_nothing_over() {
+    let env = Env::new();
+    let mut s = session();
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW).unwrap();
+    // They touched the mouse 100 ms after that input, and were still from then on.
+    s.provider_mut_for_tests().human_idle_ms = Some(1_100);
+    s.hand_over();
+    env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 1_200)
+        .unwrap();
+    // That input is the agent's again, so the next touch counts.
+    s.provider_mut_for_tests().human_idle_ms = Some(50);
+    let r = env.run_at(&mut s, &key(&["ctrl", "s"]), NOW + 1_400);
+    assert_eq!(r, Err(RunError::Refused(FailureCode::TakenOver)));
+}
+
+#[test]
+fn the_first_input_waits_until_the_person_is_still_and_pauses_nothing() {
+    let env = Env::new();
+    let mut s = session();
+    let first = |s: &mut ControlSession<FakeProvider>, at: u64| {
+        // However often they touch it, the input is refused and nothing pauses.
+        for (i, idle) in [0, 50, 400, 0, 999].into_iter().enumerate() {
+            let ran = s.provider().performed.len();
+            s.provider_mut_for_tests().human_idle_ms = Some(idle);
+            let r = env.run_at(s, &key(&["ctrl", "s"]), at + i as u64);
+            assert_eq!(r, Err(RunError::Refused(FailureCode::Busy)), "idle {idle}");
+            assert_eq!(env.store.device_lane().state(), LaneState::Running);
+            assert_eq!(s.provider().performed.len(), ran);
+        }
+        s.provider_mut_for_tests().human_idle_ms = Some(1_000);
+        env.run_at(s, &key(&["ctrl", "s"]), at + 10).unwrap();
+    };
+    // The very first input, and the first one after a hand-over.
+    first(&mut s, NOW);
+    s.hand_over();
+    first(&mut s, NOW + 5_000);
+}
+
+#[test]
+fn looking_does_not_wait_until_the_person_is_still() {
+    let env = Env::new();
+    let mut s = session();
+    s.provider_mut_for_tests().human_idle_ms = Some(0);
+    env.run_at(
+        &mut s,
+        &command("g-observe", observe(), "displays.list", json!({})),
+        NOW,
     )
     .unwrap();
 }
@@ -1615,6 +1685,7 @@ fn the_session_takes_both_times_from_the_received_clock() {
                 approval: None,
                 gateway_risk: Risk::Low,
                 within_session_grant: true,
+                takeover_promised: false,
             })
         };
     let mut s = session();
@@ -2250,6 +2321,7 @@ mod folders {
             approval: None,
             gateway_risk: Risk::Low,
             within_session_grant: true,
+            takeover_promised: false,
         });
         assert_eq!(r, Err(RunError::Refused(FailureCode::CapabilityOff)));
         assert!(f.fake.calls().is_empty());

@@ -1,6 +1,7 @@
 import {
   type SecureStoreKind,
   type ServerInfo,
+  type SessionWorkspace,
   type SignedInAccount,
   type SignedOutNotice,
   type SignInAdapter,
@@ -8,6 +9,9 @@ import {
   SignInFailure,
   type SignInHint,
   type SignInSession,
+  type WorkspaceListSource,
+  type WorkspaceSource,
+  WorkspaceSwitchRefused,
 } from "@dewee/app-core";
 import {
   appViewOrigin,
@@ -22,10 +26,15 @@ import {
   NoAnswerError,
   type RequestOptions,
   RpcError,
+  readWorkspaceListing,
   recheckOnRefusal,
+  relayCodeOf,
   type ServerCapabilities,
+  type SetupResponse,
+  sameWorkspaceListing,
   type Transport,
   translate,
+  type WorkspaceListing,
 } from "@dewee/core";
 import { createDesktopChat, type DesktopChat } from "./desktop-chat";
 import type { HostSourcesRequest, SourcesOp } from "./desktop-sources";
@@ -68,6 +77,15 @@ export const STREAM_END = "dewee-host.stream-end";
 
 /** How long a turn whose command already settled waits for the end marker. */
 export const STREAM_END_GRACE_MS = 1000;
+
+/**
+ * How long the app counts an open command as running. The host's requests for one (the list, once
+ * more after a refused token, and a token before each) end within 30 s each, so a command without an
+ * answer by now lost it, and only the host's session can tell what became of it.
+ */
+export const OPEN_COMMAND_LIMIT_MS = 150_000;
+/** How long the host may take to say which workspace is active before it is asked again. */
+export const CONFIRM_LIMIT_MS = 10_000;
 
 /**
  * The origin mini-app views are served from (the host's `dewee-app` scheme), or null on
@@ -197,6 +215,11 @@ export interface ClientRelay {
    * and the bearer never reach the page.
    */
   fileOpen(request: { workspaceId: string; sessionKey: string; path: string }): Promise<unknown>;
+  /**
+   * The bytes of an image an agent delivered, to show in the conversation. The host reads at most
+   * 10 MiB, checks they are the raster type the server served, and saves nothing.
+   */
+  fileImage(request: { workspaceId: string; sessionKey: string; path: string }, options?: ReadOptions): Promise<unknown>;
   installed(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
   /**
    * The work group, each id checked by the host as one path segment: approvals read as `scope`
@@ -223,7 +246,60 @@ export interface ClientRelay {
   teams(workspaceId: string, options?: ReadOptions): Promise<unknown>;
   teamTasks(request: { workspaceId: string; teamId: string }, options?: ReadOptions): Promise<unknown>;
   teamTask(request: { workspaceId: string; teamId: string; taskId: string }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * Two side effects, each under the key of the person's one confirmation: stopping their own
+   * task (nothing else is sent with it), and approving or rejecting a team task in review, with an
+   * optional `text` (the comment of an approval, the reason of a rejection). A review the server
+   * no longer takes (409 `action_closed`) carries the task as it stands in its details (`task`).
+   */
+  workTaskStop(request: { workspaceId: string; taskId: string; idempotencyKey: string }): Promise<unknown>;
+  teamTaskReview(request: {
+    workspaceId: string;
+    teamId: string;
+    taskId: string;
+    decision: "approve" | "reject";
+    text?: string;
+    idempotencyKey: string;
+  }): Promise<unknown>;
   runTimeline(request: { workspaceId: string; runId: string; limit?: number }, options?: ReadOptions): Promise<unknown>;
+  /**
+   * Interaction cases, the case id checked by the host as one UUID path segment: one page of
+   * pending cases of one kind (`approval` or `consultation`; a takeover is answered in the
+   * console), one case, and a decision (a side effect under the person's one key, `decision`
+   * `approve`, `deny` or `respond`, never `ask_more`). A refusal (409 `interaction_conflict`)
+   * carries the case as it stands in its details (`case`). The server's JSON is returned unchanged.
+   */
+  interactions(request: { workspaceId: string; kind: string }, options?: ReadOptions): Promise<unknown>;
+  interaction(request: { workspaceId: string; caseId: string }, options?: ReadOptions): Promise<unknown>;
+  interactionResolve(request: {
+    workspaceId: string;
+    caseId: string;
+    decision: "approve" | "deny" | "respond";
+    expectedActionHash: string;
+    response?: string;
+    idempotencyKey: string;
+  }): Promise<unknown>;
+  /**
+   * The person's own devices and the active grants on them, and revoking one of either (a side
+   * effect under the person's one key; ids and keys are UUIDs, checked again by the host). The
+   * server's JSON is returned unchanged.
+   */
+  devices(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  deviceRevoke(request: { workspaceId: string; deviceId: string; idempotencyKey: string }): Promise<unknown>;
+  deviceGrants(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  deviceGrantRevoke(request: { workspaceId: string; grantId: string; idempotencyKey: string }): Promise<unknown>;
+  /**
+   * The DevBoxes this person may read, and the recent tasks of one (`devboxId` a UUID, checked again
+   * by the host). The server's JSON is returned unchanged; neither read wakes a box.
+   */
+  devboxes(workspaceId: string, options?: ReadOptions): Promise<unknown>;
+  devboxTasks(workspaceId: string, devboxId: string, options?: ReadOptions): Promise<unknown>;
+  /**
+   * The setup cards of one conversation, and answering one of them (a side effect). The host
+   * checks both again; the server's JSON is returned unchanged.
+   */
+  setupActions(request: { workspaceId: string; sessionKey: string; status?: "pending" }, options?: ReadOptions): Promise<unknown>;
+  setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
   /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
@@ -240,6 +316,8 @@ export interface ClientRelay {
       agentKey?: string;
       sessionKey?: string;
       media?: { path: string; filename: string; mime_type?: string }[];
+      /** The answered setup card this turn hands over; the message is then empty. */
+      setupActionId?: string;
     },
     onFrame: (frame: StreamFrame) => void,
   ): Promise<void>;
@@ -263,8 +341,10 @@ export interface DesktopSession {
   /** Built from the server's capability read for the signed-in account and its workspace. */
   capabilities: ServerCapabilities;
   relay: ClientRelay;
-  /** The workspace the signed-in account works in: its own, else the first open one listed. */
+  /** The workspace the signed-in account works in, opening the first open one when it has none. */
   workspace(signal?: AbortSignal): Promise<string>;
+  /** The workspaces a person can choose between, for the shell's menu and offers. */
+  workspaces: WorkspaceSource;
 }
 
 const SIGNED_OUT: SignInSession = { status: "signed-out" };
@@ -299,6 +379,29 @@ const messages = defineMessages({
     accountChanged: "Bạn đã chuyển tài khoản trong lúc việc này đang chạy, nên Dewee đã dừng lại. Hãy kiểm tra kết quả trước khi thử lại.",
   },
 });
+
+/** A workspace id the host accepts: one path segment. */
+const HOST_WORKSPACE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The host's answers when its own list or the account's workspace no longer lets that one open. */
+const OPEN_REFUSED: ReadonlySet<string> = new Set(["workspace_not_open", "workspace_in_use"]);
+
+/** Whether both are sessions of one signed-in account. */
+const sameAccount = (a: SignInSession, b: SignInSession): boolean =>
+  a.status === "signed-in" && b.status === "signed-in" && a.account.id === b.account.id;
+
+/** Settles as `work` does, or as `late` says when that takes longer than `ms`. */
+function within<T>(work: Promise<T>, ms: number, late: () => T): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      try {
+        resolve(late());
+      } catch (error) {
+        reject(error);
+      }
+    }, ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
 
 const abortError = () => new DOMException("Aborted", "AbortError");
 
@@ -400,6 +503,40 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
   /** Set with the relay; a session change before that has no map to drop. */
   let capabilities: ServerCapabilities | null = null;
 
+  /** The last workspace list read for the signed-in account. */
+  let listing: WorkspaceListing | null = null;
+  const listingListeners = new Set<() => void>();
+  const setListing = (next: WorkspaceListing | null) => {
+    if (sameWorkspaceListing(next, listing)) return;
+    listing = next;
+    // The workspace in use may have become unusable, or usable again.
+    capabilities?.sync();
+    for (const listener of [...listingListeners]) listener();
+  };
+
+  /** A list with a workspace the host is opening from it: shown together with that workspace. */
+  let opening: WorkspaceListing | null = null;
+
+  /**
+   * The workspace requests may go to: the one the host names, which is also the one the app shows,
+   * unless the list says it cannot be used now.
+   */
+  const usableWorkspace = (): string | null => {
+    const session = current.session;
+    const id = session.status === "signed-in" ? session.account.workspace?.id : undefined;
+    return id === undefined || listing?.waiting.some((w) => w.id === id) ? null : id;
+  };
+
+  /** The signed-in account's open commands: one runs at a time, and `last` settles after the newest. */
+  const newOpenings = () => {
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    return { last: Promise.resolve(), ended, end };
+  };
+  let openings = newOpenings();
+
   /** Take a host snapshot unless a newer one was already seen. */
   const apply = (next: unknown) => {
     if (!isSnapshot(next) || next.generation <= current.generation) return;
@@ -408,10 +545,20 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     const session = sessionOf(next.session);
     const changed = JSON.stringify(session) !== JSON.stringify(current.session);
     // Same content keeps the same object: it is a useSyncExternalStore snapshot.
-    current = { generation: next.generation, session: changed ? session : current.session };
+    const before = current.session;
+    current = { generation: next.generation, session: changed ? session : before };
     if (!changed) return;
     // A running turn belongs to the session it was sent in: it delivers nothing more.
     chat?.cut();
+    // The list belongs to one account: another one, or none, never sees it.
+    if (!sameAccount(session, before)) {
+      opening = null;
+      // The host opens nothing for an account that is no longer the active one.
+      openings.end();
+      openings = newOpenings();
+    }
+    if (opening || !sameAccount(session, before)) setListing(opening);
+    opening = null;
     // Nor is the previous account's or workspace's capability map shown any longer.
     capabilities?.sync();
     // The transport reports the new state before anyone hears of the change.
@@ -429,6 +576,13 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
 
   const stopListening = await bridge.listen<unknown>(SESSION_EVENT, apply);
   await sync();
+
+  /**
+   * Whether a sign-in to `origin` may ask for the `workspace_controls` scope: only the server this
+   * app is signed in to now has said so, in its own capability read.
+   */
+  const asksWorkspaceControls = (origin: string): boolean =>
+    current.session.status === "signed-in" && current.session.account.origin === origin && capabilities?.workspaceControls() === true;
 
   const adapter: SignInAdapter = {
     get secureStore() {
@@ -454,6 +608,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
           origin: server.origin,
           kind: server.kind,
           locale: locale(),
+          workspaceControls: asksWorkspaceControls(server.origin),
           onWaiting: bridge.channel<number>((expiresAt) => onWaiting(expiresAt)),
           onHint: bridge.channel<unknown>((value) => {
             const hint = toHint(value);
@@ -511,6 +666,9 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       } finally {
         await sync().catch(() => undefined);
       }
+    },
+    get workspaceList() {
+      return workspaceList;
     },
   };
 
@@ -611,6 +769,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     connector: (request, options) => read("client_connector", { request }, options?.signal),
     connectorReconnect: (request) => relay("client_connector_reconnect", { request }),
     fileOpen: (request) => relay("client_chat_file_open", { request }),
+    fileImage: (request, options) => read("client_chat_file_image", { request }, options?.signal),
     installed: (request, options) => read("client_installed", { request }, options?.signal),
     approvals: (request, options) => read("client_approvals", { request }, options?.signal),
     approvalDecide: (request) => relay("client_approval_decide", { request }),
@@ -619,25 +778,192 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     teams: (workspaceId, options) => read("client_teams", { workspaceId }, options?.signal),
     teamTasks: (request, options) => read("client_team_tasks", { request }, options?.signal),
     teamTask: (request, options) => read("client_team_task", { request }, options?.signal),
+    workTaskStop: (request) => relay("client_work_task_stop", { request }),
+    teamTaskReview: (request) => relay("client_team_task_review", { request }),
     runTimeline: (request, options) => read("client_run_timeline", { request }, options?.signal),
+    interactions: (request, options) => read("client_interactions", { request }, options?.signal),
+    interaction: (request, options) => read("client_interaction", { request }, options?.signal),
+    interactionResolve: (request) => relay("client_interaction_resolve", { request }),
+    devices: (workspaceId, options) => read("client_devices", { workspaceId }, options?.signal),
+    deviceRevoke: (request) => relay("client_device_revoke", { request }),
+    deviceGrants: (workspaceId, options) => read("client_device_grants", { workspaceId }, options?.signal),
+    deviceGrantRevoke: (request) => relay("client_device_grant_revoke", { request }),
+    devboxes: (workspaceId, options) => read("client_devboxes", { workspaceId }, options?.signal),
+    devboxTasks: (workspaceId, devboxId, options) => read("client_devbox_tasks", { workspaceId, devboxId }, options?.signal),
+    setupActions: (request, options) => read("client_setup_actions", { request }, options?.signal),
+    setupActionRespond: (request) => relay("client_setup_action_respond", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,
     sources: (request, options) =>
       SOURCES_READS.has(request.op) ? read("client_sources_read", { request }, options?.signal) : relay("client_sources_step", { request }),
   };
-  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale);
+
+  /**
+   * Has the host open a workspace in place of `from`, after any earlier such command: while one
+   * runs, nobody knows which workspace is next. The host refuses when the account works in another
+   * one than `from` by then.
+   */
+  const openWorkspace = (workspaceId: string, from: string | null): Promise<void> => {
+    const mine = openings;
+    const answer = mine.last.then(() => {
+      if (mine !== openings) throw new Error("The account changed before the workspace was opened");
+      return relay<void>("auth_open_workspace", { workspaceId, from });
+    });
+    const settled = answer.then(
+      () => undefined,
+      () => undefined,
+    );
+    mine.last = mine.last.then(() => Promise.race([mine.ended, within(settled, OPEN_COMMAND_LIMIT_MS, () => undefined)]));
+    return answer;
+  };
+  /** Waits until no open command runs for the account signed in now. */
+  const openingsSettled = async (): Promise<void> => {
+    let seen: Promise<void>;
+    do {
+      seen = openings.last;
+      await seen;
+    } while (seen !== openings.last);
+  };
+
+  /**
+   * One read of the workspace list for the session that asked. Only when the account has no
+   * workspace at all does the host open the first open one (`auth_open_workspace`); it keeps it with
+   * the account, so it is the same one at the next start. A workspace that cannot be used now is
+   * never replaced here: only the person leaves it (`switchWorkspace`). The host decides from its
+   * own read and announces the session; nothing is assumed here.
+   */
+  const readList = async (signal: AbortSignal): Promise<void> => {
+    const before = current.session;
+    if (before.status !== "signed-in") return;
+    const next = readWorkspaceListing(await clientRelay.workspaces({ signal }));
+    if (current.session !== before) return;
+    const first = before.account.workspace ? undefined : next.open.find((w) => HOST_WORKSPACE_ID.test(w.id));
+    if (!first) return setListing(next);
+    opening = next;
+    try {
+      await openWorkspace(first.id, null);
+      await sync();
+    } catch (error) {
+      if (!OPEN_REFUSED.has(relayCodeOf(error) ?? "")) throw error;
+      // The host's list or session is newer than this page's: learn its session.
+      await sync();
+    } finally {
+      // Not opened after all, and still this account's list.
+      if (opening === next) {
+        opening = null;
+        setListing(next);
+      }
+    }
+  };
+
+  /** The list read out for a session, shared by everyone who asks meanwhile. */
+  let reading: { session: SignInSession; waiting: number; stop: AbortController; done: Promise<void> } | null = null;
+  /** Reads the list, joining a read in flight. The read is given up once every caller stopped waiting. */
+  const refreshList = async (signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) throw abortError();
+    if (reading?.session !== current.session) {
+      const stop = new AbortController();
+      const started = { session: current.session, waiting: 0, stop, done: readList(stop.signal) };
+      const ended = () => {
+        if (reading === started) reading = null;
+      };
+      started.done.then(ended, ended);
+      reading = started;
+    }
+    const joined = reading;
+    joined.waiting += 1;
+    try {
+      await (signal ? untilAborted(joined.done, signal) : joined.done);
+    } finally {
+      joined.waiting -= 1;
+      if (joined.waiting === 0 && signal?.aborted) {
+        if (reading === joined) reading = null;
+        joined.stop.abort();
+      }
+    }
+  };
+
+  const conversation = createDesktopChat(clientRelay, () => current.session, sync, locale, {
+    usable: usableWorkspace,
+    refresh: refreshList,
+  });
   chat = conversation;
   const map = createServerCapabilities({
     scope() {
       const session = current.session;
-      return session.status === "signed-in" ? JSON.stringify([session.account.id, session.account.workspace?.id ?? null]) : null;
+      return session.status === "signed-in" ? JSON.stringify([session.account.id, usableWorkspace()]) : null;
     },
-    // The workspace the chat requests go to: the account's, else the first open one listed.
-    read: async (signal) => clientRelay.capabilities(await conversation.workspace(signal), { signal }),
+    // The workspace the chat requests go to, which the app shows as open.
+    async read(signal) {
+      const id = await conversation.workspace(signal);
+      try {
+        return await clientRelay.capabilities(id, { signal });
+      } catch (error) {
+        // The list says which workspace that is and what else is open; then this map has no workspace.
+        // When the list cannot be read either, the server's own words are still the reason.
+        if (relayCodeOf(error) === "workspace_inactive") await refreshList(signal).catch(() => undefined);
+        throw error;
+      }
+    },
   });
   capabilities = map;
+  const workspaceList: WorkspaceListSource = {
+    get: () => listing,
+    subscribe(listener) {
+      listingListeners.add(listener);
+      return () => listingListeners.delete(listener);
+    },
+    async recheck(signal) {
+      if (current.session.status !== "signed-in") return;
+      const done = refreshList(signal);
+      // A map that failed for another reason follows this same read, so it cannot disagree with it.
+      if (usableWorkspace() === null && map.reason("chat") !== "no-workspace") map.refresh();
+      await done;
+    },
+  };
   map.sync();
+
+  /** The workspace the host names for the account now signed in. */
+  const named = (): SessionWorkspace | null =>
+    current.session.status === "signed-in" ? (current.session.account.workspace ?? null) : null;
+  const workspaces: WorkspaceSource = {
+    getSession: () => current.session,
+    subscribe: adapter.subscribe,
+    listWorkspaces: () => listing?.open ?? [],
+    onWorkspacesChanged: workspaceList.subscribe,
+    /**
+     * The person's own choice, so it names the workspace they leave. The host changes nothing when
+     * it fails, so every failure leaves the person where they are.
+     */
+    async switchWorkspace(id) {
+      try {
+        await openWorkspace(id, named()?.id ?? null);
+      } catch (error) {
+        console.warn("The host did not open the workspace", error);
+        await sync();
+        // What can be opened now. The refusal does not wait for it: a slow read would have the shell
+        // give up on a switch that is already answered.
+        if (OPEN_REFUSED.has(relayCodeOf(error) ?? "")) void refreshList().catch(() => undefined);
+        throw new WorkspaceSwitchRefused();
+      }
+      await sync();
+      const now = named();
+      if (now?.id !== id) throw new Error("The host names another workspace than the one it opened");
+      return now;
+    },
+    /**
+     * The host's session only says which workspace is active once no open command runs any more:
+     * one the shell stopped waiting for can still move the person.
+     */
+    async confirmWorkspace() {
+      await openingsSettled();
+      await within(sync(), CONFIRM_LIMIT_MS, () => {
+        throw new Error("The host did not say which workspace is active");
+      });
+      return named();
+    },
+  };
 
   const relayTransport: Transport = {
     kind: "desktop",
@@ -654,6 +980,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
       map.dispose();
       states.clear();
       listeners.clear();
+      listingListeners.clear();
     },
   };
 
@@ -666,5 +993,6 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     capabilities: map,
     relay: clientRelay,
     workspace: (signal) => conversation.workspace(signal),
+    workspaces,
   };
 }

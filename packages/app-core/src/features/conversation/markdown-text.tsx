@@ -12,6 +12,7 @@ import { createContext, Fragment, type ReactNode, useCallback, useContext, useEf
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { useServerOrigin } from "../start/sign-in-adapter";
+import { DeliveredImage } from "./delivered-image";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
 
@@ -45,7 +46,7 @@ import { splitMentions } from "./ui-helpers";
  * yet is code up to the end, and an unfinished emphasis, code span or link stays plain text.
  */
 
-type Block =
+export type Block =
   | { t: "p"; text: string }
   | { t: "h"; level: number; text: string }
   | { t: "code"; lang: string; text: string }
@@ -61,26 +62,26 @@ interface ListItem {
 }
 
 /** Only the prefix: the closing # run comes off in code (`headingText`), so matching stays linear. */
-const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
+export const HEADING = /^(#{1,6})[ \t]+([\s\S]*)$/;
 const BULLET = /^(\s*)([-*+])(\s+)([\s\S]*)$/;
 const NUMBERED = /^(\s*)(\d{1,9})([.)])(\s+)([\s\S]*)$/;
-const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
+export const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 /** One cell of a table's delimiter row, already trimmed: `---`, `:--`, `--:` or `:-:`. */
 const SEP_CELL = /^:?-+:?$/;
-const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
-const QUOTE = /^\s*>/;
+export const TASK = /^\[([ xX])\](?:\s+([\s\S]*))?$/;
+export const QUOTE = /^\s*>/;
 /** A language name is only ever shown as a label, and only when it looks like one. */
 const LANG = /^[\w#+.-]{1,24}$/;
 /** Quotes and lists inside quotes and lists: deeper than this is shown as plain text. */
-const MAX_DEPTH = 6;
+export const MAX_DEPTH = 6;
 
-interface Fence {
+export interface Fence {
   char: string;
   len: number;
   lang: string;
 }
 
-function fenceStart(line: string): Fence | null {
+export function fenceStart(line: string): Fence | null {
   const m = /^\s*(`{3,}|~{3,})([\s\S]*)$/.exec(line);
   if (!m) return null;
   const run = m[1] ?? "";
@@ -92,7 +93,7 @@ function fenceStart(line: string): Fence | null {
 }
 
 /** Only a bare fence of the same character, at least as long, closes a block. */
-function closesFence(line: string, f: Fence): boolean {
+export function closesFence(line: string, f: Fence): boolean {
   const m = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
   return !!m && (m[1] ?? "")[0] === f.char && (m[1] ?? "").length >= f.len;
 }
@@ -124,7 +125,7 @@ function dedent(line: string, cols: number): string {
   return line.slice(i);
 }
 
-interface Marker {
+export interface Marker {
   ordered: boolean;
   indent: number;
   /** Column where the item's text starts; continuation lines are dedented to it. */
@@ -142,7 +143,7 @@ interface RawItem {
   least: number;
 }
 
-function marker(line: string): Marker | null {
+export function marker(line: string): Marker | null {
   const b = BULLET.exec(line);
   if (b) {
     const indent = indentOf(b[1] ?? "");
@@ -157,13 +158,27 @@ function marker(line: string): Marker | null {
   return null;
 }
 
-function cells(line: string): string[] {
-  const s = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+/** Where each cell of a table row is in the line, without the spaces around it. */
+export function cellRanges(line: string): (readonly [start: number, end: number])[] {
+  let from = line.length - line.trimStart().length;
+  let to = line.trimEnd().length;
+  if (line[from] === "|") from++;
+  if (to > from && line[to - 1] === "|") to--;
+  const out: (readonly [number, number])[] = [];
+  for (let i = from; i <= to; i++) {
+    if (i < to && (line[i] !== "|" || line[i - 1] === "\\")) continue;
+    const cell = line.slice(from, i);
+    const start = from + cell.length - cell.trimStart().length;
+    out.push([start, start + cell.trim().length]);
+    from = i + 1;
+  }
+  return out;
 }
 
+const cells = (line: string) => cellRanges(line).map(([a, b]) => line.slice(a, b).replace(/\\\|/g, "|"));
+
 /** A heading's text: trimmed, without a closing run of # that stands apart from it ("# C#" keeps its #). */
-function headingText(raw: string): string {
+export function headingText(raw: string): string {
   const s = raw.trim();
   let end = s.length;
   while (end > 0 && s[end - 1] === "#") end--;
@@ -176,7 +191,7 @@ function headingText(raw: string): string {
  * delimiter row with a pipe and as many cells as the line, as on GitHub. Checked cell by cell
  * rather than with one pattern, so a line full of spaces costs its length, not its square.
  */
-function tableStart(line: string, next: string | undefined): boolean {
+export function tableStart(line: string, next: string | undefined): boolean {
   if (!line.includes("|") || !next?.includes("|")) return false;
   const sep = cells(next);
   return sep.length === cells(line).length && sep.every((c) => SEP_CELL.test(c));
@@ -463,7 +478,7 @@ const FileLinksContext = createContext<FileLinks | null>(null);
  */
 const BARE_FILE_PATH = /(?<![\p{L}\p{N}._~:/@%\\-])\/v1\/files\/[^\t\n\f\r )"'<>`*\]]+/gu;
 /** Sentence punctuation after a bare path is the sentence's, not the path's. */
-const TRAILING = /[.,;:!?]+$/;
+export const TRAILING = /[.,;:!?]+$/;
 
 /**
  * A file link's label: the link text, unless it is empty or itself names a file path (agents
@@ -474,8 +489,11 @@ function fileLabel(text: string | undefined, path: string): string {
   return label && !label.includes("/v1/files") ? label : agentFileBaseName(path);
 }
 
-/** A button that opens an agent's file: its label and an icon, never its path. */
-function FileLink({ path, label }: { path: string; label: string }) {
+/**
+ * A button that opens an agent's file: its label and an icon, never its path. `clipped` is for a
+ * place that may cut a long label off: the button then says it in full on hover.
+ */
+function FileLink({ path, label, clipped }: { path: string; label: string; clipped?: boolean }) {
   const links = useContext(FileLinksContext);
   const t = useT(markdownMessages);
   if (!links) return <>{label}</>;
@@ -486,6 +504,8 @@ function FileLink({ path, label }: { path: string; label: string }) {
       type="button"
       className="md-file"
       aria-label={t("fileOpen", { label })}
+      // The same words as its accessible name, so they are not read twice.
+      title={clipped ? t("fileOpen", { label }) : undefined}
       aria-busy={busy || undefined}
       onClick={open}
       // A middle click opens it the same way, not as the browser's own new tab.
@@ -520,8 +540,9 @@ const LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 // backslash stays. A relative path whose only backslashes come before a mark (logs\*.log)
 // still loses them. A link target ends at whitespace, "[" or the ")" that closes it, and may
 // hold one level of balanced parentheses (https://en.wikipedia.org/wiki/Rust_(lang)), so
-// matching stays linear.
-const INLINE =
+// matching stays linear. The composer's format commands (composer-format.ts) read spans with this
+// same pattern, by group number, so what they write is what is shown.
+export const INLINE =
   /(`+)([^`]|[^`][\s\S]*?[^`])\1|!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)|\*\*(?![\s*])((?:\\.|[^*\n\\]|\*(?!\*))+)(?<!\s)\*\*|(?<![\p{L}\p{M}\p{N}_])__(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)__(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|~~(?!\s)((?:\\.|[^~\n\\])+)(?<!\s)~~|\*(?!\s)((?:\\.|[^*\n\\])+)(?<!\s)\*|(?<![\p{L}\p{M}\p{N}_])_(?!\s)((?:\\.|[^_\n\\])+)(?<!\s)_(?![\p{L}\p{M}\p{N}_]|[./-][\p{L}\p{M}\p{N}_])|(?<![A-Za-z]:|[A-Za-z]:\\[^\n]{0,256}|\\[^\s!-/:-@[-`{-~]\S{0,256})\\([\\`*_~[\]])(?!\S{0,256}\\[^\s!-/:-@[-`{-~])/u;
 
 function Inline({ text, names }: { text: string; names: string[] }): ReactNode {
@@ -781,13 +802,24 @@ function BlockView({ b, names, id }: { b: Block; names: string[]; id: string }) 
   }
 }
 
+/** A file an agent's message delivered, as `MarkdownText` lists it under the text. */
+export interface DeliveredFile {
+  path: string;
+  name: string;
+  /** Shown as a thumbnail too: its type or name says it is a raster image (`mayBeChatImage`). */
+  image?: boolean;
+  /** The text already links it, so it gets no button of its own. */
+  linked?: boolean;
+}
+
 /**
  * A message's text, from an agent or a person, as formatted text. `fromAgent` is true only for
  * text an agent's run delivered (an agent's message, a run's streaming text), as the server's
  * history or stream says who wrote it; never for a person's own or anyone else's message.
  * `files` are the files the agent's message delivered (`useAgentFilesOn` says whether they can
  * be opened here), each a button named after the file under the text, opened as a file link in
- * the text is: by its path, which is never shown, and with the same status line.
+ * the text is: by its path, which is never shown, and with the same status line. An image among
+ * them also shows as a thumbnail (`DeliveredImage`) above its button.
  */
 export function MarkdownText({
   text,
@@ -800,8 +832,9 @@ export function MarkdownText({
   names: string[];
   small?: boolean;
   fromAgent?: boolean;
-  files?: { path: string; name: string }[];
+  files?: DeliveredFile[];
 }) {
+  const scope = useContext(AgentFileOpening);
   const server = useServerOrigin();
   const t = useT(markdownMessages);
   const files = useAgentFiles(fromAgent, server);
@@ -818,12 +851,16 @@ export function MarkdownText({
           <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
           {files.links && delivered && delivered.length > 0 && (
             <ul className="md-files row wrap" aria-label={t("deliveredFiles")}>
-              {delivered.map((f, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
-                <li key={i}>
-                  <FileLink path={f.path} label={f.name || agentFileBaseName(f.path)} />
-                </li>
-              ))}
+              {delivered.map((f, i) => {
+                const label = f.name || agentFileBaseName(f.path);
+                return (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+                  <li key={i} className={f.image ? "md-image-item" : undefined}>
+                    {f.image && scope && <DeliveredImage scope={scope} path={f.path} name={label} />}
+                    {!f.linked && <FileLink path={f.path} label={label} clipped={f.image} />}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </FileLinksContext.Provider>
@@ -844,9 +881,9 @@ export function useAgentFilesOn(fromAgent: boolean | undefined): boolean {
 }
 
 /** A server file URL or path, with or without the origin before it, up to where its text ends. */
-const SPOKEN_FILE_URL = /(?:[hH][tT][tT][pP][sS]?:\/\/[^\s/()[\]<>"']+)?\/v1\/(?:files|media)\/[^\s)"'<>`*\]]+/g;
+export const FILE_URL = /(?:[hH][tT][tT][pP][sS]?:\/\/[^\s/()[\]<>"']+)?\/v1\/(?:files|media)\/[^\s)"'<>`*\]]+/g;
 /** A link or image as the grammar reads one: its label and target. */
-const SPOKEN_LINK = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
+export const LINKS = /!?\[([^[\]\n]*)\]\(((?:[^()\s[]|\([^()\s[]*\))+)\)/g;
 
 /**
  * A message's text as a screen reader announces it: what the screen shows, in words. No mark
@@ -861,8 +898,8 @@ export function spokenText(text: string): string {
     return agentFileBaseName(path) + end;
   };
   return withoutFileTokens(text)
-    .replace(SPOKEN_LINK, (_, label: string, target: string) => refusedLabel(label, target).replace(SPOKEN_FILE_URL, fileName))
-    .replace(SPOKEN_FILE_URL, fileName)
+    .replace(LINKS, (_, label: string, target: string) => refusedLabel(label, target).replace(FILE_URL, fileName))
+    .replace(FILE_URL, fileName)
     .replace(/^\s*(?:`{3,}|~{3,}).*$/gm, "")
     .replace(/^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-*:?\s*$/gm, "")
     .replace(/^\s{0,3}(?:#{1,6}\s+|(?:>\s?)+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d{1,9}[.)]\s+)/gm, "")
@@ -870,6 +907,49 @@ export function spokenText(text: string): string {
     .replace(/~~|[`*|]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** What `Inline` shows for a text, without its marks: a link is its label, a file path its file's name. */
+export function shownInline(s: string, depth = 0): string {
+  let out = "";
+  let rest = s;
+  while (rest) {
+    const m = depth < 4 ? INLINE.exec(rest) : null;
+    const plain = (m ? rest.slice(0, m.index) : rest).replace(BARE_FILE_PATH, (url) => {
+      const path = url.replace(TRAILING, "");
+      return isAgentFilePath(path) ? agentFileBaseName(path) + url.slice(path.length) : url;
+    });
+    if (!m) return out + (depth < 4 ? plain : plain.replace(LINK, (_, label: string, to: string) => label || refusedLabel(label, to)));
+    out += plain;
+    if (m[1]) out += m[2] ?? "";
+    else if (m[4] !== undefined) out += shownInline(safeHref(m[4]) ? m[3] || m[4] : refusedLabel(m[3] ?? "", m[4]), depth + 1);
+    else out += m[10] ?? shownInline(m[5] ?? m[6] ?? m[7] ?? m[8] ?? m[9] ?? "", depth + 1);
+    rest = rest.slice(m.index + m[0].length);
+  }
+  return out;
+}
+
+/** The text `MarkdownText` puts on screen, one string for each paragraph, heading, code block or table cell. */
+export function shownText(text: string): string[] {
+  const of = (blocks: Block[]): string[] =>
+    blocks.flatMap((b) => {
+      switch (b.t) {
+        case "p":
+        case "h":
+          return [shownInline(b.text)];
+        case "code":
+          return [b.text];
+        case "quote":
+          return of(b.blocks);
+        case "list":
+          return b.items.flatMap((item) => of(item.blocks));
+        case "table":
+          return [b.head, ...b.rows].flatMap((row) => b.head.map((_, i) => shownInline(row[i] ?? "")));
+        default:
+          return [];
+      }
+    });
+  return of(parseBlocks(withoutFileTokens(text)));
 }
 
 /** What the status line under a message says about its last file open. */

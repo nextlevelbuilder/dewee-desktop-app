@@ -23,12 +23,15 @@ use crate::auth::search::WorkspaceSearchRequest;
 use crate::auth::session::{
     AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest, ApprovalsRequest,
     AuthError, AuthFailure, ChatFileOpenRequest, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
-    RunStatusRequest, RunTimelineRequest, ServerView, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
-    TraceRequest, UsageRequest, WorkTaskRequest, CALLBACK_TIMEOUT,
+    ConnectorRequest, DeviceGrantRevokeRequest, DeviceRevokeRequest, HistoryRequest, Host,
+    InstalledRequest, InteractionRequest, InteractionResolveRequest, InteractionsRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest, ServerView,
+    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
+    TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
+    WorkTaskRequest, WorkTaskStopRequest, CALLBACK_TIMEOUT,
 };
+use crate::auth::setup_actions::{SetupActionRespondRequest, SetupActionsRequest};
 use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
@@ -266,13 +269,15 @@ pub async fn auth_discover(
 /// Sign in through the system browser; `on_waiting` receives when the browser step
 /// expires, `on_hint` what the person should know while it is pending
 /// (`"other-account"`, then `"cleared"` if it no longer applies), and `locale` picks the
-/// language of the page the browser shows at the end.
+/// language of the page the browser shows at the end. `workspace_controls` asks for that scope
+/// too, for a server whose signed-in capability read proved it takes it.
 #[tauri::command]
 pub async fn auth_begin(
     session: State<'_, Session>,
     origin: String,
     kind: String,
     locale: Option<String>,
+    workspace_controls: Option<bool>,
     on_waiting: Channel<u64>,
     on_hint: Channel<&'static str>,
 ) -> Result<AccountView, AuthError> {
@@ -288,7 +293,14 @@ pub async fn auth_begin(
     let locale = PageLocale::parse(locale.as_deref());
     Ok(session
         .auth()?
-        .begin(&origin, &kind, locale, notify, hint)
+        .begin(
+            &origin,
+            &kind,
+            locale,
+            workspace_controls == Some(true),
+            notify,
+            hint,
+        )
         .await?)
 }
 
@@ -323,6 +335,21 @@ pub async fn auth_sign_out(
     account_id: String,
 ) -> Result<Option<SignedOutNotice>, AuthError> {
     Ok(session.auth()?.sign_out(&account_id).await?)
+}
+
+/// Opens a workspace for the signed-in account when the server lists it as open and the account
+/// still works in `from` (none, when it opens a first one). The session that names it is announced
+/// as usual.
+#[tauri::command]
+pub async fn auth_open_workspace(
+    session: State<'_, Session>,
+    workspace_id: String,
+    from: Option<String>,
+) -> Result<(), ClientError> {
+    session
+        .relay()?
+        .open_workspace(&workspace_id, from.as_deref())
+        .await
 }
 
 // Reads take an optional `request_id`; `client_cancel` with that id stops the read and
@@ -597,6 +624,22 @@ impl FileOpened {
     }
 }
 
+/// An image an agent delivered in the person's own conversation, to show there
+/// (`chat.file.image`): its bytes, at most `files::MAX_IMAGE_BYTES`, sent as raw bytes rather than
+/// JSON. Nothing is saved or opened on the device, and `request_id` cancels the read.
+#[tauri::command]
+pub async fn client_chat_file_image(
+    session: State<'_, Session>,
+    request: ChatFileOpenRequest,
+    request_id: Option<String>,
+) -> Result<tauri::ipc::Response, ClientError> {
+    let bytes = session
+        .relay()?
+        .chat_file_image(&request, request_id.as_deref())
+        .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Open a file an agent linked in the person's own conversation (`chat.file.open`). The native
 /// session downloads it with the stored bearer and saves it in the app's cache, in the account's
 /// own folder (`auth::files`). A passive type is opened with the system's viewer; anything else
@@ -743,6 +786,155 @@ pub async fn client_run_timeline(
         .relay()?
         .run_timeline(&request, request_id.as_deref())
         .await
+}
+
+/// One page of pending interaction cases of one kind (`approval` or `consultation`).
+#[tauri::command]
+pub async fn client_interactions(
+    session: State<'_, Session>,
+    request: InteractionsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .interactions(&request, request_id.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn client_interaction(
+    session: State<'_, Session>,
+    request: InteractionRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .interaction(&request, request_id.as_deref())
+        .await
+}
+
+/// Decide one interaction case: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_interaction_resolve(
+    session: State<'_, Session>,
+    request: InteractionResolveRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.interaction_resolve(&request).await
+}
+
+/// Stop this person's own running task: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_work_task_stop(
+    session: State<'_, Session>,
+    request: WorkTaskStopRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.work_task_stop(&request).await
+}
+
+/// Approve or reject a team task in review: a side effect, like the stop above.
+#[tauri::command]
+pub async fn client_team_task_review(
+    session: State<'_, Session>,
+    request: TeamTaskReviewRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.team_task_review(&request).await
+}
+
+/// The DevBoxes this person may read. Reading never wakes one.
+#[tauri::command]
+pub async fn client_devboxes(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .devboxes(&workspace_id, request_id.as_deref())
+        .await
+}
+
+/// The recent tasks of one DevBox.
+#[tauri::command]
+pub async fn client_devbox_tasks(
+    session: State<'_, Session>,
+    workspace_id: String,
+    devbox_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .devbox_tasks(&workspace_id, &devbox_id, request_id.as_deref())
+        .await
+}
+
+/// The setup cards of one conversation.
+#[tauri::command]
+pub async fn client_setup_actions(
+    session: State<'_, Session>,
+    request: SetupActionsRequest,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .setup_actions(&request, request_id.as_deref())
+        .await
+}
+
+/// Answer one setup card: a side effect, so it takes no `request_id` and cannot be cancelled once
+/// sent.
+#[tauri::command]
+pub async fn client_setup_action_respond(
+    session: State<'_, Session>,
+    request: SetupActionRespondRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.setup_action_respond(&request).await
+}
+
+/// The signed-in person's own devices.
+#[tauri::command]
+pub async fn client_devices(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .devices(&workspace_id, request_id.as_deref())
+        .await
+}
+
+/// Revoke one device: a side effect, so it takes no `request_id` and cannot be cancelled once sent.
+#[tauri::command]
+pub async fn client_device_revoke(
+    session: State<'_, Session>,
+    request: DeviceRevokeRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.device_revoke(&request).await
+}
+
+/// The active grants on the signed-in person's own devices.
+#[tauri::command]
+pub async fn client_device_grants(
+    session: State<'_, Session>,
+    workspace_id: String,
+    request_id: Option<String>,
+) -> Result<Value, ClientError> {
+    session
+        .relay()?
+        .device_grants(&workspace_id, request_id.as_deref())
+        .await
+}
+
+/// Revoke one device grant: a side effect, so it takes no `request_id` and cannot be cancelled
+/// once sent.
+#[tauri::command]
+pub async fn client_device_grant_revoke(
+    session: State<'_, Session>,
+    request: DeviceGrantRevokeRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.device_grant_revoke(&request).await
 }
 
 #[tauri::command]

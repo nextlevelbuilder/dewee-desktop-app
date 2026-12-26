@@ -53,8 +53,8 @@ mod linux {
     use std::time::{Duration, Instant};
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
-        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-        StackMode, Window, WindowClass, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+        AtomEnum, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, MapState,
+        PropMode, StackMode, Window, WindowClass, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
     };
     use x11rb::protocol::xtest::ConnectionExt as _;
     use x11rb::protocol::Event;
@@ -610,6 +610,7 @@ mod linux {
                 approval: None,
                 gateway_risk: Risk::Low,
                 within_session_grant: true,
+                takeover_promised: false,
             })
         }
     }
@@ -640,9 +641,13 @@ mod linux {
         text
     }
 
+    /// How long the desktop's managers may take to start.
+    const DESKTOP_START: Duration = Duration::from_secs(30);
+
     /// With `DEWEE_SELFTEST_DESKTOP=wm`, a window manager must run; with
     /// `wm+compositor`, a compositing manager too, so that a run meant to cover them
-    /// cannot pass without them.
+    /// cannot pass without them. Both may still be starting: waits, bounded, until the
+    /// window manager really takes on windows.
     fn desktop() -> Option<Outcome> {
         let wanted = std::env::var("DEWEE_SELFTEST_DESKTOP").ok()?;
         let compositor = match wanted.as_str() {
@@ -650,44 +655,116 @@ mod linux {
             "wm+compositor" => true,
             other => return Some(Outcome::Fail(format!("unknown desktop {other:?}"))),
         };
-        let check = || -> Result<(bool, bool), String> {
-            let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
-            let root = conn.setup().roots[screen].root;
-            let atom = |name: &[u8]| -> Result<u32, String> {
-                Ok(conn
-                    .intern_atom(false, name)
-                    .map_err(|e| e.to_string())?
-                    .reply()
-                    .map_err(|e| e.to_string())?
-                    .atom)
-            };
-            let wm_check = atom(b"_NET_SUPPORTING_WM_CHECK")?;
-            let wm = conn
-                .get_property(false, root, wm_check, AtomEnum::WINDOW, 0, 1)
+        Some(match wait_for_desktop(compositor) {
+            Ok(detail) => Outcome::Pass(detail),
+            Err(e) => Outcome::Fail(format!("wanted {wanted}: {e}")),
+        })
+    }
+
+    fn wait_for_desktop(compositor: bool) -> Result<String, String> {
+        let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+        let root = conn.setup().roots[screen].root;
+        let atom = |name: &[u8]| -> Result<u32, String> {
+            Ok(conn
+                .intern_atom(false, name)
                 .map_err(|e| e.to_string())?
                 .reply()
                 .map_err(|e| e.to_string())?
-                .value_len
-                > 0;
-            let cm = atom(format!("_NET_WM_CM_S{screen}").as_bytes())?;
+                .atom)
+        };
+        let wm_check = atom(b"_NET_SUPPORTING_WM_CHECK")?;
+        let client_list = atom(b"_NET_CLIENT_LIST")?;
+        let cm_selection = atom(format!("_NET_WM_CM_S{screen}").as_bytes())?;
+        let windows = |prop: u32| -> Result<Vec<Window>, String> {
+            Ok(conn
+                .get_property(false, root, prop, AtomEnum::WINDOW, 0, 4096)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .value32()
+                .map(Iterator::collect)
+                .unwrap_or_default())
+        };
+        let started = Instant::now();
+        let mut probe = "no window was tried".to_owned();
+        loop {
+            let wm = !windows(wm_check)?.is_empty();
             let cm = conn
-                .get_selection_owner(cm)
+                .get_selection_owner(cm_selection)
                 .map_err(|e| e.to_string())?
                 .reply()
                 .map_err(|e| e.to_string())?
                 .owner
                 != x11rb::NONE;
-            Ok((wm, cm))
-        };
-        Some(match check() {
-            Ok((true, cm)) if cm || !compositor => {
-                Outcome::Pass(format!("window manager running, compositing manager: {cm}"))
+            if wm && (cm || !compositor) {
+                let (viewable, listed) = probe_window(&conn, root, || windows(client_list))?;
+                if viewable && listed {
+                    return Ok(format!(
+                        "window manager managing windows, compositing manager: {cm}, after {} ms",
+                        started.elapsed().as_millis()
+                    ));
+                }
+                probe = format!("last test window viewable {viewable}, listed {listed}");
             }
-            Ok((wm, cm)) => Outcome::Fail(format!(
-                "wanted {wanted}: window manager {wm}, compositing manager {cm}"
-            )),
-            Err(e) => Outcome::Fail(e),
-        })
+            if started.elapsed() >= DESKTOP_START {
+                return Err(format!(
+                    "not ready within {} s: window manager {wm}, compositing manager {cm}, {probe}",
+                    DESKTOP_START.as_secs()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Maps a throwaway window and says whether it became viewable and whether the window
+    /// manager listed it as a client, within a second. A manager announces itself before it
+    /// has finished starting, and openbox can leave a window mapped in that gap waiting
+    /// until another X event reaches it. So the caller tries again with a new window, which
+    /// is such an event, rather than waiting longer for the same one.
+    fn probe_window(
+        conn: &RustConnection,
+        root: Window,
+        clients: impl Fn() -> Result<Vec<Window>, String>,
+    ) -> Result<(bool, bool), String> {
+        let window = conn.generate_id().map_err(|e| e.to_string())?;
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            100,
+            100,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new(),
+        )
+        .map_err(|e| e.to_string())?;
+        conn.map_window(window).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let seen = loop {
+            let viewable = conn
+                .get_window_attributes(window)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?
+                .map_state
+                == MapState::VIEWABLE;
+            let seen = (viewable, clients()?.contains(&window));
+            if seen == (true, true) || Instant::now() >= deadline {
+                break seen;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        conn.destroy_window(window).map_err(|e| e.to_string())?;
+        conn.flush().map_err(|e| e.to_string())?;
+        // Gone from the client list too, so that it does not disturb the steps that follow.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while clients()?.contains(&window) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(seen)
     }
 
     fn steps(lane: Arc<StopLane>, mut store: GrantStore) -> Vec<(&'static str, Outcome)> {
@@ -776,6 +853,9 @@ mod linux {
             grant: INPUT_GRANT,
             sent: 0,
         };
+        // The start of the input watch counts as the person's input, and the first input
+        // is refused `busy` until they have been still for a second.
+        std::thread::sleep(Duration::from_millis(1_100));
 
         let focus = r.run("windows.focus", json!({ "window_id": window.as_str() }));
         std::thread::sleep(Duration::from_millis(300));

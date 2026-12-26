@@ -14,6 +14,7 @@ import SearchScreen from "../screens/search";
 import WorkbenchScreen from "../screens/workbench";
 import WorkbenchChatScreen from "../screens/workbench-chat";
 import { AppShell } from "./app-shell";
+import { useDock } from "./mini-app-dock";
 import { useSession } from "./session";
 import { onMac } from "./shortcut-platform.test-utils";
 
@@ -24,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   discardUnsettled();
+  useDock.setState({ apps: [] });
 });
 
 function show(element: ReactElement, path = "/") {
@@ -109,7 +111,10 @@ describe.each(PLATFORMS)("shortcut labels on $name", (p) => {
 
   it("shows the search keys", () => {
     platform();
+    // The side panel key is named only on a result that has a panel, as a mini-app does.
+    useDock.setState({ apps: [{ id: "kho", name: "Kho Sales", mono: "KHO", trust: "official", href: "/apps/kho" }] });
     show(<SearchScreen />, "/search");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "kho" } });
     const keys = kbds(document.body);
     expect(keys[0]).toBe(p.search[0]);
     expect(keys.slice(-3)).toEqual(p.search.slice(1));

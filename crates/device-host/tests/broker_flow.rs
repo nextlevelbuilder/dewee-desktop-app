@@ -1,21 +1,25 @@
 //! The broker core over the fake provider and a file journal: consent, commands, stop and
 //! resume, and refusals.
 
-use dewee_desktop_control::{Clock, Enablement, FakeProvider, GrantCreate};
+use dewee_desktop_control::{
+    Clock, Enablement, FakeProvider, GrantCreate, LiveTakeover, TakeoverSupport,
+};
 use dewee_device_broker::{
     FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
 };
 use dewee_device_host::broker::{
     Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
-    CONSENT_REQUEST_TTL_MS,
+    CONSENT_REQUEST_TTL_MS, MAX_HELD_GRANTS,
 };
-use dewee_device_host::ipc::{Answer, ConsentAnswer};
+use dewee_device_host::ipc::{Answer, ConsentAnswer, ShownAccess};
 use dewee_device_protocol::{
-    DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef, TenantId,
+    Access, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef,
+    TenantId,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -31,6 +35,10 @@ struct Env {
     switch: StopSwitch,
     next_command: u32,
     next_grant: u32,
+    /// The policy epoch the Gateway issues grants under.
+    epoch: u64,
+    /// The host's indicator shows each grant as soon as it comes.
+    indicator: bool,
     _dir: tempfile::TempDir,
 }
 
@@ -69,31 +77,56 @@ fn failure(message: &OutgoingMessage) -> Option<String> {
 
 impl Env {
     fn new(enablement: Enablement) -> Self {
+        Self::with_provider(enablement, FakeProvider::default())
+    }
+
+    fn with_provider(enablement: Enablement, provider: FakeProvider) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let journal: Arc<dyn StoreJournal> =
-            Arc::new(FileJournal::open(dir.path().join("grants.journal")).unwrap());
         let now = Arc::new(AtomicU64::new(NOW));
-        let read = Arc::clone(&now);
-        let clock = Clock::new(move || read.load(Ordering::SeqCst));
         let switch = StopSwitch::new(|| {});
-        let (mut broker, _) = Broker::open(
-            FakeProvider::default(),
-            journal,
-            enablement,
-            clock,
-            switch.clone(),
-        )
-        .unwrap();
-        broker.set_device_id(DeviceId::new("dev-1").unwrap());
-        broker.set_connection(Some(connection()));
+        let broker = Self::open(dir.path(), &now, &switch, enablement, provider);
         Self {
             broker,
             now,
             switch,
             next_command: 0,
             next_grant: 0,
+            epoch: 3,
+            indicator: true,
             _dir: dir,
         }
+    }
+
+    fn open(
+        dir: &std::path::Path,
+        now: &Arc<AtomicU64>,
+        switch: &StopSwitch,
+        enablement: Enablement,
+        provider: FakeProvider,
+    ) -> Broker<FakeProvider> {
+        let journal: Arc<dyn StoreJournal> =
+            Arc::new(FileJournal::open(dir.join("grants.journal")).unwrap());
+        let read = Arc::clone(now);
+        let clock = Clock::new(move || read.load(Ordering::SeqCst));
+        let (mut broker, _) =
+            Broker::open(provider, journal, enablement, clock, switch.clone()).unwrap();
+        broker.set_device_id(DeviceId::new("dev-1").unwrap());
+        broker.set_connection(Some(connection()));
+        broker
+    }
+
+    /// The broker's process ends, and a new one opens the same journal.
+    fn reopen(&mut self, provider: FakeProvider) {
+        // The journal is locked while a broker has it open.
+        let elsewhere = tempfile::tempdir().unwrap();
+        self.broker = Self::open(
+            elsewhere.path(),
+            &self.now,
+            &self.switch,
+            ON,
+            FakeProvider::default(),
+        );
+        self.broker = Self::open(self._dir.path(), &self.now, &self.switch, ON, provider);
     }
 
     /// The lease generation the Gateway holds for the desktop.
@@ -137,6 +170,9 @@ impl Env {
         };
         let ack = value(pending.ack());
         assert_eq!(ack["kind"], "ack");
+        if self.indicator {
+            self.broker.set_indicator(self.shown_now());
+        }
         self.broker.run_command(pending, inputs()).message
     }
 
@@ -192,11 +228,43 @@ impl Env {
             actions: create.actions.iter().cloned().collect(),
             issued_at_ms: now,
             expires_at_ms: now + create.ttl_seconds * 1000,
-            policy_epoch: 3,
+            policy_epoch: self.epoch,
             lease_generation: self.generation(),
         };
         self.broker.accept_grant(grant, &create.consent_id).unwrap();
         id
+    }
+
+    /// What the host says once its indicator shows what the broker reports now.
+    fn shown_now(&self) -> Option<ShownAccess> {
+        self.broker.active_grant().map(|g| ShownAccess {
+            grant_id: g.grant_id,
+            live_grants: g.live_grants,
+            live_agents: g.live_agents,
+        })
+    }
+
+    /// Asks for `access` on the desktop as `agent`, allows it for `ttl` seconds and accepts
+    /// the grant; returns its id. Time moves on first, so no two grants share an issue time.
+    fn desktop_grant(&mut self, agent: (&str, &str), access: &str, ttl: u64) -> String {
+        self.now.fetch_add(1000, Ordering::SeqCst);
+        let request_id = format!("req-g{}", self.next_grant + 1);
+        let mut request: Value =
+            serde_json::from_slice(&Self::request_bytes(&request_id, "dev-1")).unwrap();
+        request["agent_id"] = json!(agent.0);
+        request["agent_name"] = json!(agent.1);
+        request["mode"]["access"] = json!(access);
+        if access == "observe" {
+            request["actions"] = json!(["displays.list", "screen.capture"]);
+        }
+        self.broker
+            .consent_request(request.to_string().as_bytes())
+            .unwrap();
+        let create = self
+            .answer(&request_id, Answer::Allow, Some(ttl))
+            .unwrap()
+            .unwrap();
+        self.gateway_grants(&create)
     }
 
     /// Asks, allows and accepts a grant; returns its id.
@@ -223,6 +291,106 @@ fn no_command_runs_without_a_consented_grant() {
 }
 
 #[test]
+fn no_command_runs_while_the_person_has_no_indicator() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let grant = env.consented_grant("req-1");
+    let busy = |env: &mut Env, why: &str| {
+        let refused = env.run(&grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("busy"), "{why}");
+        assert!(
+            env.broker.session().provider().performed.is_empty(),
+            "{why}"
+        );
+    };
+    busy(&mut env, "before the host says anything");
+    let shown = env.shown_now();
+    let other = shown.clone().map(|s| ShownAccess {
+        grant_id: GrantId::new("g-other").unwrap(),
+        ..s
+    });
+    env.broker.set_indicator(other);
+    busy(&mut env, "an indicator for a grant that is not live");
+    env.broker.set_indicator(shown.clone());
+    env.broker.set_indicator(None);
+    busy(&mut env, "taken off the screen");
+    env.broker.set_indicator(shown);
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+}
+
+/// Each change that the words on screen do not tell of holds every command.
+#[test]
+fn no_command_runs_until_the_indicator_shows_the_access_that_is_live() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let first = env.desktop_grant(BILLING, "control", 600);
+    env.broker.set_indicator(env.shown_now());
+    assert_eq!(failure(&env.run(&first, "displays.list")), None);
+
+    let busy = |env: &mut Env, grant: &str, why: &str| {
+        let refused = env.run(grant, "displays.list");
+        assert_eq!(failure(&refused).as_deref(), Some("busy"), "{why}");
+    };
+    // The shown grant stays the strongest; only the count beside it changes.
+    let words = env.shown_now();
+    let second = env.desktop_grant(BILLING, "control", 300);
+    busy(&mut env, &second, "a second grant");
+    env.broker.set_indicator(words);
+    busy(&mut env, &second, "words from before it");
+    let words = env.shown_now();
+    env.broker.set_indicator(words);
+    assert_eq!(failure(&env.run(&second, "displays.list")), None);
+
+    // Fewer than the words count is still told.
+    env.broker
+        .revoke_grant(&GrantId::new(second.as_str()).unwrap());
+    assert_eq!(failure(&env.run(&first, "displays.list")), None);
+
+    // Another agent in its place: as many grants, one agent more.
+    env.broker.set_indicator(env.shown_now());
+    let third = env.desktop_grant(BILLING, "control", 300);
+    env.broker.set_indicator(env.shown_now());
+    env.broker
+        .revoke_grant(&GrantId::new(third.as_str()).unwrap());
+    env.desktop_grant(NOTES, "control", 300);
+    busy(&mut env, &first, "another agent");
+
+    // A stronger grant names another one.
+    env.broker.set_indicator(env.shown_now());
+    assert_eq!(failure(&env.run(&first, "displays.list")), None);
+    let stronger = env.desktop_grant(BILLING, "control", 1200);
+    assert_eq!(
+        env.broker.active_grant().unwrap().grant_id.as_str(),
+        stronger
+    );
+    busy(&mut env, &stronger, "another grant is the strongest");
+    // It ends, and the words still name it.
+    env.broker.set_indicator(env.shown_now());
+    env.broker
+        .revoke_grant(&GrantId::new(stronger.as_str()).unwrap());
+    busy(&mut env, &first, "the shown grant ended before another");
+}
+
+#[test]
+fn an_indicator_does_not_outlast_the_last_live_grant() {
+    let mut env = Env::new(ON);
+    env.indicator = false;
+    let first = env.desktop_grant(BILLING, "control", 600);
+    env.broker.set_indicator(env.shown_now());
+    // Its time passes, and the host takes its window down; another grant is made, and the
+    // clock is set back.
+    env.now.fetch_add(700_000, Ordering::SeqCst);
+    env.desktop_grant(BILLING, "observe", 60);
+    env.now.fetch_sub(701_000, Ordering::SeqCst);
+    assert_eq!(
+        env.broker.active_grant().unwrap().grant_id.as_str(),
+        first.as_str()
+    );
+    let refused = env.run(&first, "displays.list");
+    assert_eq!(failure(&refused).as_deref(), Some("busy"));
+}
+
+#[test]
 fn consent_then_a_command_is_allowed() {
     let mut env = Env::new(ON);
     let prompt = env
@@ -246,6 +414,7 @@ fn consent_then_a_command_is_allowed() {
         grant.as_str()
     );
 
+    env.broker.set_indicator(env.shown_now());
     let bytes = env.command_bytes(&grant, "displays.list", json!({}));
     let Inbound::Fresh(pending) = env.broker.receive_command(&bytes).unwrap() else {
         panic!("fresh")
@@ -568,4 +737,566 @@ fn a_command_that_does_not_parse_gets_no_ack() {
             .map(|_| ()),
         Err(FailureCode::UnsupportedVersion)
     );
+}
+
+const BILLING: (&str, &str) = ("agent-1", "Billing helper");
+const NOTES: (&str, &str) = ("agent-2", "Notes helper");
+
+#[test]
+fn an_observe_grant_issued_after_control_does_not_hide_the_control() {
+    let mut env = Env::new(ON);
+    let control = env.desktop_grant(BILLING, "control", 600);
+    env.desktop_grant(BILLING, "observe", 1200);
+    // The control grant still runs input, so it is the one the person has to see.
+    let bytes = env.command_bytes(&control, "keyboard.type", json!({"text": "hi"}));
+    assert_eq!(failure(&env.run_bytes(&bytes)), None);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.grant_id.as_str(), control);
+    assert_eq!(shown.mode.access, Access::Control);
+    assert_eq!(shown.resource.as_str(), "desktop:dev-1");
+    assert_eq!(shown.agent_name.as_deref(), Some("Billing helper"));
+    // Its own expiry, not the longer one of the weaker grant.
+    assert_eq!(shown.expires_at_ms, NOW + 1_000 + 600_000);
+    assert_eq!((shown.live_grants, shown.live_agents), (2, 1));
+}
+
+#[test]
+fn the_shown_grant_falls_back_when_the_strongest_expires_or_is_revoked() {
+    let mut env = Env::new(ON);
+    let observe = env.desktop_grant(BILLING, "observe", 3600);
+    let control = env.desktop_grant(BILLING, "control", 600);
+    let shown = |env: &Env| {
+        env.broker
+            .active_grant()
+            .map(|g| (g.grant_id.as_str().to_owned(), g.live_grants))
+    };
+    assert_eq!(shown(&env), Some((control, 2)));
+    assert_eq!(
+        env.broker.until_grant_expiry(),
+        Some(Duration::from_secs(600))
+    );
+    env.now.fetch_add(600_000 - 1, Ordering::SeqCst);
+    assert_eq!(shown(&env).unwrap().1, 2);
+    env.now.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(shown(&env), Some((observe.clone(), 1)));
+
+    let control = env.desktop_grant(BILLING, "control", 600);
+    assert_eq!(shown(&env), Some((control.clone(), 2)));
+    env.broker.revoke_grant(&GrantId::new(control).unwrap());
+    assert_eq!(shown(&env), Some((observe.clone(), 1)));
+    env.broker.revoke_grant(&GrantId::new(observe).unwrap());
+    assert_eq!(shown(&env), None);
+    assert_eq!(env.broker.until_grant_expiry(), None);
+}
+
+#[test]
+fn of_two_control_grants_the_one_that_lasts_longest_is_shown() {
+    let mut env = Env::new(ON);
+    let long = env.desktop_grant(BILLING, "control", 1200);
+    env.desktop_grant(BILLING, "control", 600);
+    assert_eq!(env.broker.active_grant().unwrap().grant_id.as_str(), long);
+}
+
+#[test]
+fn a_clipboard_grant_never_passes_for_control_of_the_computer() {
+    let mut env = Env::new(ON);
+    let observe = env.desktop_grant(BILLING, "observe", 600);
+    env.now.fetch_add(1000, Ordering::SeqCst);
+    let mut request: Value = serde_json::from_slice(&Env::request_bytes("req-c", "dev-1")).unwrap();
+    request["actions"] = json!(["clipboard.read", "clipboard.write"]);
+    env.broker
+        .consent_request(request.to_string().as_bytes())
+        .unwrap();
+    let create = env
+        .answer("req-c", Answer::Allow, Some(3600))
+        .unwrap()
+        .unwrap();
+    env.gateway_grants(&create);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!((shown.grant_id.as_str(), shown.live_grants), (&*observe, 2));
+}
+
+#[test]
+fn stop_clears_every_shown_grant() {
+    let mut env = Env::new(ON);
+    env.desktop_grant(BILLING, "control", 600);
+    env.desktop_grant(NOTES, "observe", 1200);
+    env.broker.stop();
+    assert_eq!(env.broker.active_grant(), None);
+    env.broker.resume().unwrap();
+    assert_eq!(env.broker.active_grant(), None);
+}
+
+#[test]
+fn one_agents_access_is_never_shown_as_anothers() {
+    let mut env = Env::new(ON);
+    let control = env.desktop_grant(BILLING, "control", 600);
+    let observe = env.desktop_grant(NOTES, "observe", 1200);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.grant_id.as_str(), control);
+    assert_eq!(shown.agent_id.as_str(), BILLING.0);
+    assert_eq!(shown.agent_name.as_deref(), Some(BILLING.1));
+    assert_eq!(shown.expires_at_ms, NOW + 1_000 + 600_000);
+    assert_eq!((shown.live_grants, shown.live_agents), (2, 2));
+
+    env.broker.revoke_grant(&GrantId::new(control).unwrap());
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.grant_id.as_str(), observe);
+    assert_eq!(shown.agent_id.as_str(), NOTES.0);
+    assert_eq!(shown.agent_name.as_deref(), Some(NOTES.1));
+    assert_eq!(shown.mode.access, Access::Observe);
+    assert_eq!((shown.live_grants, shown.live_agents), (1, 1));
+}
+
+#[test]
+fn each_grant_keeps_the_name_of_the_request_it_was_approved_in() {
+    let mut env = Env::new(ON);
+    // Two requests are open at once and their grants come back in the other order.
+    let mut creates = Vec::new();
+    for (id, agent) in [("req-a", BILLING), ("req-b", NOTES)] {
+        let mut request: Value = serde_json::from_slice(&Env::request_bytes(id, "dev-1")).unwrap();
+        request["agent_id"] = json!(agent.0);
+        request["agent_name"] = json!(agent.1);
+        env.broker
+            .consent_request(request.to_string().as_bytes())
+            .unwrap();
+        creates.push(env.answer(id, Answer::Allow, Some(600)).unwrap().unwrap());
+    }
+    env.gateway_grants(&creates[1]);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.agent_name.as_deref(), Some(NOTES.1));
+    let first = env.gateway_grants(&creates[0]);
+    env.broker.revoke_grant(&GrantId::new("g-1").unwrap());
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.grant_id.as_str(), first);
+    assert_eq!(shown.agent_name.as_deref(), Some(BILLING.1));
+}
+
+#[test]
+fn a_grant_from_an_earlier_policy_epoch_is_not_shown_as_live() {
+    let mut env = Env::new(ON);
+    let grant = env.desktop_grant(BILLING, "control", 600);
+    let mut moved = connection();
+    moved.policy.epoch = 4;
+    env.broker.set_connection(Some(moved));
+    let mut old: Value =
+        serde_json::from_slice(&env.command_bytes(&grant, "displays.list", json!({}))).unwrap();
+    old["policy_epoch"] = json!(4);
+    let refused = env.run_bytes(old.to_string().as_bytes());
+    assert_eq!(failure(&refused).as_deref(), Some("stale_policy_epoch"));
+    assert_eq!(env.broker.active_grant(), None);
+}
+
+#[test]
+fn the_consent_prompt_says_what_the_provider_can_tell_about_the_person() {
+    for takeover in [
+        TakeoverSupport::Reliable,
+        TakeoverSupport::BestEffort,
+        TakeoverSupport::None,
+    ] {
+        let mut env = Env::with_provider(
+            ON,
+            FakeProvider {
+                takeover,
+                ..FakeProvider::default()
+            },
+        );
+        let prompt = env
+            .broker
+            .consent_request(&Env::request_bytes("req-1", "dev-1"))
+            .unwrap();
+        assert_eq!(prompt.takeover, takeover);
+    }
+}
+
+/// The person at the computer, as the provider's input watch reports them.
+struct Person(Arc<Mutex<LiveTakeover>>);
+
+impl Person {
+    /// A broker whose provider's watch reports `support`, and the person at it.
+    fn at_a_broker(support: TakeoverSupport) -> (Env, Self) {
+        let live = Arc::new(Mutex::new(LiveTakeover {
+            support,
+            human_idle_ms: Some(60_000),
+        }));
+        let provider = FakeProvider {
+            live_takeover: Some(Arc::clone(&live)),
+            ..FakeProvider::default()
+        };
+        (Env::with_provider(ON, provider), Self(live))
+    }
+
+    fn time_passes(&self, env: &Env, ms: u64) {
+        env.now.fetch_add(ms, Ordering::SeqCst);
+        let mut live = self.0.lock().unwrap();
+        live.human_idle_ms = live.human_idle_ms.map(|idle| idle + ms);
+    }
+
+    /// The person uses the mouse, or the watch comes back after a gap, which counts the
+    /// same; then a moment passes.
+    fn acts(&self, env: &Env) {
+        self.watched_again();
+        self.time_passes(env, 100);
+    }
+
+    fn watched_again(&self) {
+        *self.0.lock().unwrap() = LiveTakeover {
+            support: TakeoverSupport::Reliable,
+            human_idle_ms: Some(0),
+        };
+    }
+
+    fn unwatched(&self) {
+        *self.0.lock().unwrap() = LiveTakeover {
+            support: TakeoverSupport::BestEffort,
+            human_idle_ms: None,
+        };
+    }
+}
+
+fn type_hi(env: &mut Env, grant: &str) -> Option<String> {
+    type_hi_as(env, BILLING, grant)
+}
+
+fn type_hi_as(env: &mut Env, agent: (&str, &str), grant: &str) -> Option<String> {
+    let bytes = env.command_bytes(grant, "keyboard.type", json!({"text": "hi"}));
+    let mut command: Value = serde_json::from_slice(&bytes).unwrap();
+    command["agent_id"] = json!(agent.0);
+    failure(&env.run_bytes(command.to_string().as_bytes()))
+}
+
+/// An agent working under `grant` that the person has just taken over from.
+fn taken_over(env: &mut Env, person: &Person, grant: &str) {
+    assert_eq!(type_hi(env, grant), None);
+    person.time_passes(env, 1000);
+    person.acts(env);
+    assert_eq!(type_hi(env, grant).as_deref(), Some("taken_over"));
+    assert!(env.broker.is_paused());
+}
+
+#[test]
+fn after_a_resume_input_runs_until_the_person_acts_again() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    taken_over(&mut env, &person, &grant);
+    // The click on Resume, and the mouse moving on after it.
+    person.acts(&env);
+    env.broker.resume().unwrap();
+    person.acts(&env);
+    person.time_passes(&env, 1000);
+    assert_eq!(type_hi(&mut env, &grant), None);
+    person.time_passes(&env, 1000);
+    assert_eq!(type_hi(&mut env, &grant), None);
+    taken_over(&mut env, &person, &grant);
+}
+
+#[test]
+fn after_a_stop_and_a_resume_a_new_grant_runs_until_the_person_acts_again() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    taken_over(&mut env, &person, &grant);
+    env.broker.stop();
+    person.acts(&env);
+    env.broker.resume().unwrap();
+    let grant = env.consented_grant("req-2");
+    person.time_passes(&env, 1000);
+    taken_over(&mut env, &person, &grant);
+}
+
+#[test]
+fn a_new_consent_to_input_lets_it_run_until_the_person_acts_again() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let first = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &first), None);
+    person.time_passes(&env, 1000);
+    // The click on Allow is the person's input too.
+    person.acts(&env);
+    let second = env.consented_grant("req-2");
+    person.acts(&env);
+    person.time_passes(&env, 1000);
+    taken_over(&mut env, &person, &second);
+}
+
+#[test]
+fn after_a_hand_over_input_waits_for_the_person_to_be_still_and_pauses_nothing() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    taken_over(&mut env, &person, &grant);
+    env.broker.resume().unwrap();
+    let typed = env.broker.session().provider().typed.len();
+    for _ in 0..3 {
+        person.time_passes(&env, 500);
+        person.acts(&env);
+        assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("busy"));
+        assert!(!env.broker.is_paused());
+    }
+    assert_eq!(env.broker.session().provider().typed.len(), typed);
+    person.time_passes(&env, 1000);
+    taken_over(&mut env, &person, &grant);
+}
+
+#[test]
+fn allowing_an_agent_while_another_works_makes_both_wait_for_the_person() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let working = env.desktop_grant(BILLING, "control", 600);
+    assert_eq!(type_hi(&mut env, &working), None);
+    person.time_passes(&env, 1000);
+    // The click on Allow for the other agent, after the first one's input.
+    person.acts(&env);
+    let allowed = env.desktop_grant(NOTES, "control", 600);
+    for (agent, grant) in [(BILLING, &working), (NOTES, &allowed)] {
+        assert_eq!(type_hi_as(&mut env, agent, grant).as_deref(), Some("busy"));
+        assert!(!env.broker.is_paused());
+    }
+    assert_eq!(env.broker.session().provider().typed.len(), 1);
+    person.time_passes(&env, 1000);
+    assert_eq!(type_hi(&mut env, &working), None);
+    assert_eq!(type_hi_as(&mut env, NOTES, &allowed), None);
+    taken_over(&mut env, &person, &working);
+}
+
+#[test]
+fn only_a_new_consent_to_input_forgives_what_the_person_did_before() {
+    // Seeing the screen is no word about input.
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &grant), None);
+    person.time_passes(&env, 1000);
+    person.acts(&env);
+    env.desktop_grant(NOTES, "observe", 600);
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+
+    // Neither is a refusal, nor the same grant sent again.
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    let create = env.answer("req-1", Answer::Allow, Some(600));
+    let create = create.unwrap().unwrap();
+    let issued = env.now.load(Ordering::SeqCst);
+    let grant = env.gateway_grants(&create);
+    assert_eq!(type_hi(&mut env, &grant), None);
+    person.time_passes(&env, 1000);
+    person.acts(&env);
+    env.broker
+        .consent_request(&Env::request_bytes("req-2", "dev-1"))
+        .unwrap();
+    assert!(env.answer("req-2", Answer::Deny, None).unwrap().is_none());
+    let now = env.now.swap(issued, Ordering::SeqCst);
+    env.next_grant -= 1;
+    assert_eq!(env.gateway_grants(&create), grant);
+    env.now.store(now, Ordering::SeqCst);
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+}
+
+#[test]
+fn input_pauses_when_the_promised_takeover_cannot_be_told_any_more() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &grant), None);
+
+    person.unwatched();
+    // Only input needs the promise.
+    assert_eq!(failure(&env.run(&grant, "displays.list")), None);
+    assert!(!env.broker.is_paused());
+    let releases = env.broker.session().provider().releases;
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    assert!(env.broker.is_paused());
+    assert_eq!(env.broker.session().provider().typed.len(), 1);
+    let released = env.broker.session().provider().releases;
+    assert!(released > releases, "held input is let go");
+
+    // The pause, and then a stop, are what later input is refused for.
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("paused"));
+    env.switch.trip();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("stopped"));
+}
+
+/// The watch can end after the provider last said it runs: what counts is whether it can
+/// tell when the input is about to be sent.
+#[test]
+fn input_pauses_when_the_watch_ends_just_before_it() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    person.0.lock().unwrap().human_idle_ms = None;
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    assert!(env.broker.session().provider().typed.is_empty());
+}
+
+#[test]
+fn input_that_may_not_run_is_refused_and_pauses_nothing() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let view = env.desktop_grant(("agent-1", "Viewer"), "observe", 600);
+    let control = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &control), None);
+    person.time_passes(&env, 1000);
+    let watch_lost: fn(&Person, &Env) = |person, _| person.unwatched();
+    for change in [Person::acts, watch_lost] {
+        change(&person, &env);
+        assert_eq!(type_hi(&mut env, &view).as_deref(), Some("wrong_mode"));
+        let late = env.command_bytes(&control, "keyboard.type", json!({"text": "hi"}));
+        let Inbound::Fresh(pending) = env.broker.receive_command(&late).unwrap() else {
+            panic!("a fresh command")
+        };
+        person.time_passes(&env, 31_000);
+        env.broker.set_indicator(env.shown_now());
+        let refused = env.broker.run_command(pending, inputs()).message;
+        assert_eq!(failure(&refused).as_deref(), Some("deadline_exceeded"));
+        assert!(!env.broker.is_paused());
+    }
+}
+
+#[test]
+fn resuming_does_not_weaken_the_promised_takeover() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    person.unwatched();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    env.broker.resume().unwrap();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+
+    // A new prompt tells the person, and its grant runs on those words.
+    env.broker.resume().unwrap();
+    let prompt = env
+        .broker
+        .consent_request(&Env::request_bytes("req-2", "dev-1"))
+        .unwrap();
+    assert_eq!(prompt.takeover, TakeoverSupport::BestEffort);
+    let create = env.answer("req-2", Answer::Allow, Some(600));
+    let told = env.gateway_grants(&create.unwrap().unwrap());
+    assert_eq!(type_hi(&mut env, &told), None);
+
+    // The first one runs again once the watch does.
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+    person.watched_again();
+    env.broker.resume().unwrap();
+    person.time_passes(&env, 1000);
+    assert_eq!(type_hi(&mut env, &grant), None);
+}
+
+#[test]
+fn the_promise_is_what_the_prompt_said_not_what_was_true_when_it_was_answered() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    person.unwatched();
+    let create = env.answer("req-1", Answer::Allow, Some(600));
+    let grant = env.gateway_grants(&create.unwrap().unwrap());
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+}
+
+#[test]
+fn a_grant_sent_again_keeps_what_its_prompt_said() {
+    for (said, then) in [
+        (TakeoverSupport::Reliable, Some("taken_over")),
+        (TakeoverSupport::BestEffort, None),
+    ] {
+        let (mut env, person) = Person::at_a_broker(said);
+        env.broker
+            .consent_request(&Env::request_bytes("req-1", "dev-1"))
+            .unwrap();
+        let create = env.answer("req-1", Answer::Allow, Some(600));
+        let create = create.unwrap().unwrap();
+        let grant = env.gateway_grants(&create);
+        env.next_grant -= 1;
+        assert_eq!(env.gateway_grants(&create), grant);
+        person.unwatched();
+        assert_eq!(type_hi(&mut env, &grant).as_deref(), then, "{said:?}");
+    }
+}
+
+#[test]
+fn a_grant_whose_prompt_is_not_known_is_held_to_the_promise() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::BestEffort);
+    env.broker
+        .consent_request(&Env::request_bytes("req-1", "dev-1"))
+        .unwrap();
+    let create = env.answer("req-1", Answer::Allow, Some(600));
+    let create = create.unwrap().unwrap();
+    // A clean restart keeps the consent, not what its prompt said.
+    env.broker.shutdown().unwrap();
+    let live = Arc::clone(&person.0);
+    env.reopen(FakeProvider {
+        live_takeover: Some(live),
+        ..FakeProvider::default()
+    });
+    let grant = env.gateway_grants(&create);
+    person.unwatched();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+}
+
+#[test]
+fn a_grant_that_promised_no_reliable_takeover_keeps_running_without_it() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::BestEffort);
+    let grant = env.consented_grant("req-1");
+    person.unwatched();
+    assert_eq!(type_hi(&mut env, &grant), None);
+    assert_eq!(type_hi(&mut env, &grant), None);
+}
+
+#[test]
+fn a_control_grant_hidden_by_a_clock_jump_is_shown_again_once_the_clock_is_corrected() {
+    let mut env = Env::new(ON);
+    let control = env.desktop_grant(BILLING, "control", 600);
+    // The clock jumps past its expiry, and another agent gets a grant meanwhile.
+    env.now.fetch_add(700_000, Ordering::SeqCst);
+    let observe = env.desktop_grant(NOTES, "observe", 1200);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!((shown.grant_id.as_str(), shown.live_grants), (&*observe, 1));
+
+    env.now.fetch_sub(700_000, Ordering::SeqCst);
+    // The store checks only the current time, so the first agent can type again.
+    let bytes = env.command_bytes(&control, "keyboard.type", json!({"text": "hi"}));
+    assert_eq!(failure(&env.run_bytes(&bytes)), None);
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.grant_id.as_str(), control);
+    assert_eq!(shown.agent_name.as_deref(), Some(BILLING.1));
+    assert_eq!((shown.live_grants, shown.live_agents), (2, 2));
+}
+
+#[test]
+fn an_expired_grant_let_go_to_keep_the_list_short_can_never_run_again() {
+    let mut env = Env::new(ON);
+    let first = env.desktop_grant(BILLING, "control", 600);
+    let start = env.now.load(Ordering::SeqCst);
+    for _ in 0..MAX_HELD_GRANTS {
+        env.now.fetch_add(700_000, Ordering::SeqCst);
+        env.desktop_grant(NOTES, "observe", 600);
+    }
+    env.now.store(start, Ordering::SeqCst);
+    let bytes = env.command_bytes(&first, "keyboard.type", json!({"text": "hi"}));
+    assert_eq!(
+        failure(&env.run_bytes(&bytes)).as_deref(),
+        Some("grant_revoked")
+    );
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(shown.agent_id.as_str(), NOTES.0);
+    assert_eq!(shown.live_grants, MAX_HELD_GRANTS);
+}
+
+#[test]
+fn a_grant_from_an_earlier_policy_epoch_stays_hidden_after_the_socket_drops() {
+    let moved = || {
+        let mut moved = connection();
+        moved.policy.epoch = 4;
+        Some(moved)
+    };
+    let mut env = Env::new(ON);
+    env.desktop_grant(BILLING, "control", 600);
+    env.broker.set_connection(moved());
+    env.broker.set_connection(None);
+    assert_eq!(env.broker.active_grant(), None);
+
+    // Another agent's grant under the new policy is the one shown, connected or not.
+    env.broker.set_connection(moved());
+    env.epoch = 4;
+    let observe = env.desktop_grant(NOTES, "observe", 600);
+    for connection in [moved(), None] {
+        env.broker.set_connection(connection);
+        let shown = env.broker.active_grant().unwrap();
+        assert_eq!(shown.grant_id.as_str(), observe);
+        assert_eq!(shown.agent_name.as_deref(), Some(NOTES.1));
+        assert_eq!((shown.live_grants, shown.live_agents), (1, 1));
+    }
 }

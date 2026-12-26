@@ -11,6 +11,7 @@ import {
   resolveFeature,
   SERVER_ENTRIES,
   type ServerFeatures,
+  takesWorkspaceControls,
 } from "./server-capabilities";
 
 const ALL_IDS = Object.keys(DEMO_CAPABILITIES) as FeatureId[];
@@ -309,18 +310,34 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("desktop-grants", LEGACY_FEATURES).availability).toBe("gated");
   });
 
-  it("keeps desktop grants on the Computer Use switch and device grants dark until the server reports them", () => {
+  it("keeps desktop grants on the Computer Use switch, and devices and their grants on the devices group", () => {
     expect(SERVER_ENTRIES["desktop-grants"]).toEqual(SERVER_ENTRIES["computer-use"]);
     expect(DEMO_CAPABILITIES["desktop-grants"]).toBe("dark");
     expect(DEMO_CAPABILITIES["device-grants"]).toBe("dark");
     const on = parseCapabilityRead({ ...answer({ chat: "on" }), computer_use: { state: "on" } }) ?? {};
-    expect(resolveFeature("device-grants", on).availability).toBe("gated");
-    expect(resolveFeature("device-grants", LEGACY_FEATURES).availability).toBe("gated");
-    const routes = parseCapabilityRead({
-      contract_version: "2026-12-02",
-      features: { devices: { state: "on", children: { grants: { state: "on" } } } },
-    });
-    expect(resolveFeature("device-grants", routes ?? {})).toEqual({ availability: "live" });
+    for (const id of ["devices", "device-grants"] as const) {
+      const group = (state: string) => resolveFeature(id, parseCapabilityRead(answer({ devices: state })) ?? {});
+      expect(group("on"), id).toEqual({ availability: "live" });
+      expect(group("scope_required"), id).toEqual({ availability: "gated", reason: "scope-required" });
+      expect(group("off"), id).toEqual({ availability: "gated", reason: "off" });
+      expect(group("forbidden"), id).toEqual({ availability: "gated", reason: "forbidden" });
+      // Neither the Computer Use switch nor a server without the group turns it on.
+      expect(resolveFeature(id, on).availability, id).toBe("gated");
+      expect(resolveFeature(id, LEGACY_FEATURES).availability, id).toBe("gated");
+    }
+  });
+
+  it("opens the Workbench on the devbox entry alone, and never the coding session boards", () => {
+    const read = (states: Record<string, string>) => parseCapabilityRead(answer(states)) ?? {};
+    expect(resolveFeature("workbench", read({ devbox: "on" }))).toEqual({ availability: "live" });
+    expect(resolveFeature("workbench", read({ devbox: "scope_required" }))).toEqual({ availability: "gated", reason: "scope-required" });
+    expect(resolveFeature("workbench", read({ devbox: "forbidden" }))).toEqual({ availability: "gated", reason: "forbidden" });
+    // A server with DevBoxes off, or without them, leaves the entry out.
+    expect(resolveFeature("workbench", read({ chat: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    expect(resolveFeature("workbench", LEGACY_FEATURES).availability).toBe("gated");
+    expect(resolveFeature("workbench-session", read({ chat: "on", devbox: "on" })).availability).toBe("gated");
+    expect(DEMO_CAPABILITIES.workbench).toBe("dark");
+    expect(DEMO_CAPABILITIES["workbench-session"]).toBe("dark");
   });
 
   it("explains what the person cannot change before what they can", () => {
@@ -334,6 +351,25 @@ describe("resolving an id from a read", () => {
     const everything = Object.fromEntries(Object.values(SERVER_ENTRIES).flatMap((names) => (names ?? []).map((n) => [n, "on"])));
     const all = features({ ...everything, chat: "on", work: "on", usage: "on", packages: "on", connectors: "on", agents: "on" });
     for (const id of ALL_IDS) expect(["live", "gated"]).toContain(resolveFeature(id, all).availability);
+  });
+});
+
+describe("the task stop and its scope", () => {
+  const read = (work: string, stop?: string) =>
+    parseCapabilityRead({ features: { work: { state: work, ...(stop ? { children: { task_stop: { state: stop } } } : {}) } } })!;
+
+  it.each([
+    ["on", "on", "live", undefined, true],
+    ["on", "scope_required", "gated", "scope-required", true],
+    ["on", "forbidden", "gated", "forbidden", false],
+    ["on", "off", "gated", "off", false],
+    ["on", "unsupported", "gated", "unsupported", false],
+    ["on", undefined, "gated", "unsupported", false],
+    ["scope_required", "on", "gated", "scope-required", false],
+  ] as const)("with work %s and task_stop %s is %s (%s), scope asked: %s", (work, stop, availability, reason, asked) => {
+    const features = read(work, stop);
+    expect(resolveFeature("task-stop", features)).toEqual(reason ? { availability, reason } : { availability });
+    expect(takesWorkspaceControls(features)).toBe(asked);
   });
 });
 
@@ -485,6 +521,8 @@ describe("the server capability map", () => {
     ["a suspended membership", webError("TENANT_ACCESS_REVOKED", "membership_suspended"), "forbidden"],
     ["a lost membership (web)", webError("NOT_FOUND", "not_found"), "no-access"],
     ["a lost membership (desktop)", hostError("NOT_FOUND", "not_found", 404), "no-access"],
+    ["an inactive workspace (web)", webError("PERMISSION_DENIED", "workspace_inactive"), "workspace-inactive"],
+    ["an inactive workspace (desktop)", hostError("PERMISSION_DENIED", "workspace_inactive", 403), "workspace-inactive"],
     ["a plain 403", new RpcError({ code: "PERMISSION_DENIED", message: "" }), "forbidden"],
     ["a 401 on the read itself", new RpcError({ code: "UNAUTHENTICATED", message: "" }), "scope-required"],
     ["the surface switched off, said with a 404", webError("NOT_FOUND", "client_unavailable"), "off"],

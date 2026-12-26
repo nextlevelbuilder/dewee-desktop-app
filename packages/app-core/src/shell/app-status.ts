@@ -36,6 +36,7 @@ export type StatusArea =
   | "approvals"
   | "usage"
   | "devices"
+  | "devboxes"
   | "knowledge"
   | "audit"
   | "connectors"
@@ -135,6 +136,7 @@ const READ_METHODS = new Set<ClientMethod>([
   "sessions.preview",
   "chat.history",
   "chat.session.status",
+  "setup.actions.list",
   "tenants.mine",
   "exec.approval.list",
   "exec.approval.decided",
@@ -149,6 +151,8 @@ const READ_METHODS = new Set<ClientMethod>([
   "quota.usage",
   "browser.device.list",
   "devices.grants.list",
+  "devboxes.list",
+  "devboxes.tasks",
   "run.timeline.get",
   "knowledge.documents.list",
   "knowledge.documents.get",
@@ -167,9 +171,15 @@ export function isReadMethod(method: ClientMethod): boolean {
  * Methods never sent again automatically, whatever the failure says (the desktop host marks
  * every rate limit retryable): the Knowledge search and the workspace search are POSTs the
  * server does not mark idempotent, and each one spends a search budget; a connector reconnect is
- * a side effect the person confirmed once. A person's Try again sends any of them again.
+ * a side effect the person confirmed once; a setup card's answer is sent again only after the card
+ * was read again. A person's Try again sends any of them again.
  */
-const NEVER_AUTO_RETRIED = new Set<ClientMethod>(["knowledge.documents.search", "search.query", "connectors.reconnect"]);
+const NEVER_AUTO_RETRIED = new Set<ClientMethod>([
+  "knowledge.documents.search",
+  "search.query",
+  "connectors.reconnect",
+  "setup.actions.respond",
+]);
 
 /** Whether a failed `method` may be sent again without a person asking. */
 export function isAutoRetried(method: ClientMethod): boolean {
@@ -178,6 +188,7 @@ export function isAutoRetried(method: ClientMethod): boolean {
 
 const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["chat.", "chat"],
+  ["setup.", "chat"],
   ["agents.", "agents"],
   ["agent.", "agents"],
   ["skills.", "agents"],
@@ -190,6 +201,7 @@ const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["quota.", "usage"],
   ["browser.device.", "devices"],
   ["devices.", "devices"],
+  ["devboxes.", "devboxes"],
   ["knowledge.", "knowledge"],
   ["activity.", "audit"],
   ["connectors.", "connectors"],

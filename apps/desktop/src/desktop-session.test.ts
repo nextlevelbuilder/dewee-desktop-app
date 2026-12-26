@@ -189,6 +189,24 @@ describe("desktop session", () => {
     expect(host.calls.find((c) => c.command === "auth_begin")?.args).toMatchObject({ locale: "vi" });
   });
 
+  it("asks for workspace controls only when the server it is signed in to proved it, and only for that server", async () => {
+    const host = fakeHost({
+      auth_session: () => signedIn(1, { ...LAN, workspace: { id: "ws_acme", name: "Acme" } }),
+      auth_begin: () => LAN,
+      client_capabilities: () => ({
+        features: { chat: { state: "on" }, work: { state: "on", children: { task_stop: { state: "scope_required" } } } },
+      }),
+    });
+    const { adapter, capabilities } = await createDesktopSession(host.bridge);
+    const begin = async (origin: string) => {
+      await adapter.begin({ ...SERVER, origin }, { signal: new AbortController().signal, onWaiting: () => {} });
+      return host.calls.filter((c) => c.command === "auth_begin").at(-1)?.args?.workspaceControls;
+    };
+    await vi.waitFor(() => expect(capabilities.reason("task-stop")).toBe("scope-required"));
+    expect(await begin(LAN.origin)).toBe(true);
+    expect(await begin("https://other.example")).toBe(false);
+  });
+
   it("never signs out an account when a sign-in finishes just as it is cancelled", async () => {
     let finish: (value: unknown) => void = () => {};
     const host = fakeHost({
@@ -486,6 +504,25 @@ describe("desktop session", () => {
         ),
     ],
     ["run timeline", "client_run_timeline", (relay, signal) => relay.runTimeline({ workspaceId: "ws_acme", runId: "run-1" }, { signal })],
+    ["case list", "client_interactions", (relay, signal) => relay.interactions({ workspaceId: "ws_acme", kind: "approval" }, { signal })],
+    [
+      "case",
+      "client_interaction",
+      (relay, signal) => relay.interaction({ workspaceId: "ws_acme", caseId: "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b" }, { signal }),
+    ],
+    ["device list", "client_devices", (relay, signal) => relay.devices("ws_acme", { signal })],
+    [
+      "setup card list",
+      "client_setup_actions",
+      (relay, signal) => relay.setupActions({ workspaceId: "ws_acme", sessionKey: "s1" }, { signal }),
+    ],
+    ["device grant list", "client_device_grants", (relay, signal) => relay.deviceGrants("ws_acme", { signal })],
+    ["DevBox list", "client_devboxes", (relay, signal) => relay.devboxes("ws_acme", { signal })],
+    [
+      "DevBox task list",
+      "client_devbox_tasks",
+      (relay, signal) => relay.devboxTasks("ws_acme", "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b", { signal }),
+    ],
   ];
 
   it.each(READS)("cancels the host's %s read when the caller stops waiting", async (_name, command, call) => {
@@ -1353,8 +1390,219 @@ describe("desktop chat over the relay", () => {
       await expect(transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
     }
     expect(host.calls.length).toBe(before);
-    // Stopping a task is not relayed.
-    await expect(transport.request("native_task.stop", { taskId: DOC })).rejects.toMatchObject({ code: "NOT_IMPLEMENTED" });
+  });
+
+  it("stops the person's own task and reviews a team task, each as one keyed host side effect", async () => {
+    const closed = { id: DOC, subject: "Report", status: "failed" };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_work_task_stop: () => ({ task: { id: DOC, subject: "Mine", status: "cancelled" } }),
+      client_team_task_review: (args) => {
+        if ((args?.request as { decision?: string } | undefined)?.decision === "approve")
+          return { task: { ...closed, status: "completed" } };
+        throw {
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relay_code: "action_closed", status: 409, reason: "state_changed", task: closed },
+        };
+      },
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const key = { idempotencyKey: RECONNECT_KEY };
+    const ids = { teamId: DOC, taskId: DOC, ...key };
+    expect(await transport.request("native_task.stop", { taskId: DOC, ...key })).toMatchObject({ status: "cancelled" });
+    expect(await transport.request("teams.tasks.approve", { ...ids, comment: " ok " })).toMatchObject({
+      reviewed: true,
+      task: { status: "completed", team_id: DOC },
+    });
+    await expect(transport.request("teams.tasks.reject", ids)).rejects.toMatchObject({
+      code: "FAILED_PRECONDITION",
+      details: { relay_code: "action_closed", reason: "state_changed", task: { status: "failed" } },
+    });
+    const sent = () => host.calls.filter((c) => c.command === "client_work_task_stop" || c.command === "client_team_task_review");
+    expect(sent().map((c) => c.args)).toEqual([
+      { request: { workspaceId: "ws_acme", taskId: DOC, ...key } },
+      { request: { workspaceId: "ws_acme", ...ids, decision: "approve", text: "ok" } },
+      { request: { workspaceId: "ws_acme", ...ids, decision: "reject" } },
+    ]);
+    for (const [method, params] of [
+      ["native_task.stop", { taskId: DOC }],
+      ["teams.tasks.approve", { ...ids, reason: "x" }],
+      ["teams.tasks.reject", { ...ids, reason: "a".repeat(2001) }],
+    ] as const) {
+      await expect(transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    }
+    expect(sent()).toHaveLength(3);
+  });
+
+  describe("interaction cases", () => {
+    const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+    const wire = (over: Record<string, unknown> = {}) => ({
+      id: CASE,
+      kind: "approval",
+      state: "pending",
+      agent_name: "Billing agent",
+      action_hash: "ah-1",
+      action_summary: "Send the invoice",
+      can_decide: true,
+      ...over,
+    });
+
+    it("lists each shown kind through its own host read, and leaves out a takeover and an exec approval", async () => {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_interactions: (args) =>
+          (args?.request as { kind?: string } | undefined)?.kind === "approval"
+            ? { cases: [wire(), wire({ id: DOC, action_kind: "exec.command" })] }
+            : { cases: [wire({ id: "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e", kind: "takeover" })], truncated: true },
+      });
+      const { transport } = await createDesktopSession(host.bridge);
+      const listed = await transport.request<{ cases: Array<Record<string, unknown>>; more: boolean }>("interaction.list", {});
+      expect(listed.cases.map((c) => c.id)).toEqual([CASE]);
+      expect(listed.more).toBe(true);
+      expect(
+        host.calls
+          .filter((c) => c.command === "client_interactions")
+          .map((c) => c.args?.request)
+          .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+      ).toEqual([
+        { workspaceId: "ws_acme", kind: "approval" },
+        { workspaceId: "ws_acme", kind: "consultation" },
+      ]);
+    });
+
+    it("resolves a case as one host side effect with the key and the reviewed hash, and no request id", async () => {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_interaction: () => ({ case: wire() }),
+        client_interaction_resolve: () => ({ case: wire({ state: "denied" }) }),
+      });
+      const { transport } = await createDesktopSession(host.bridge);
+      expect(await transport.request("interaction.get", { caseId: CASE })).toMatchObject({ case: { id: CASE, state: "pending" } });
+      const params = { caseId: CASE, decision: "deny", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY };
+      expect(await transport.request("interaction.resolve", params)).toMatchObject({ resolved: true, case: { state: "denied" } });
+      expect(host.calls.filter((c) => c.command === "client_interaction_resolve")).toEqual([
+        {
+          command: "client_interaction_resolve",
+          args: {
+            request: { workspaceId: "ws_acme", caseId: CASE, decision: "deny", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+          },
+        },
+      ]);
+      expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([]);
+    });
+
+    it("hands a case conflict on with its reason and the case, and refuses a malformed decision before the host", async () => {
+      const host = fakeHost({
+        auth_session: ready(),
+        client_interaction_resolve: reject({
+          code: "FAILED_PRECONDITION",
+          message: "",
+          details: { relay_code: "interaction_conflict", status: 409, reason: "action_mismatch", case: wire({ action_hash: "ah-2" }) },
+        }),
+      });
+      const { transport } = await createDesktopSession(host.bridge);
+      const refused = await transport
+        .request("interaction.resolve", { caseId: CASE, decision: "approve", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY })
+        .catch((e: unknown) => e);
+      expect(refused).toMatchObject({
+        details: { relay_code: "interaction_conflict", reason: "action_mismatch", case: { action_hash: "ah-2" } },
+      });
+      const before = host.calls.length;
+      for (const params of [
+        { caseId: CASE, decision: "approve", expectedActionHash: "ah-1" },
+        { caseId: "x", decision: "approve", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+        { caseId: CASE, decision: "ask_more", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+        { caseId: CASE, decision: "respond", expectedActionHash: "ah-1", idempotencyKey: RECONNECT_KEY },
+        { caseId: CASE, decision: "deny", expectedActionHash: "ah-1", response: "no", idempotencyKey: RECONNECT_KEY },
+      ]) {
+        await expect(transport.request("interaction.resolve", params), JSON.stringify(params)).rejects.toMatchObject({
+          code: "INVALID_REQUEST",
+        });
+      }
+      await expect(transport.request("interaction.get", { caseId: "../x" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(host.calls.length).toBe(before);
+    });
+  });
+
+  it("reads the DevBoxes and one box's tasks, and refuses a malformed id before the host is asked", async () => {
+    const devboxes = { devboxes: [{ id: DOC, name: "build", state: "sleeping", preset: "small" }], truncated: false };
+    const host = fakeHost({ auth_session: ready(), client_devboxes: () => devboxes, client_devbox_tasks: () => ({ tasks: [] }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("devboxes.list", {})).toEqual(devboxes);
+    expect(await transport.request("devboxes.tasks", { devboxId: DOC })).toEqual({ tasks: [] });
+    const before = host.calls.length;
+    for (const devboxId of [undefined, "build", `${DOC}/tasks`])
+      await expect(transport.request("devboxes.tasks", { devboxId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
+  });
+
+  it("reads devices and their grants, and revokes each as one keyed host side effect with no request id", async () => {
+    const devices = { devices: [{ kind: "browser", id: DOC, name: "Chrome", state: "online" }] };
+    const host = fakeHost({
+      auth_session: ready(),
+      client_devices: () => devices,
+      client_device_grants: () => ({ grants: [] }),
+      client_device_revoke: () => ({ device: { id: DOC, state: "revoked" } }),
+      client_device_grant_revoke: reject({ code: "UNAVAILABLE", message: "", retryable: true }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("browser.device.list", {})).toEqual(devices);
+    expect(await transport.request("devices.grants.list", {})).toEqual({ grants: [] });
+    expect(await transport.request("devices.revoke", { deviceId: DOC, idempotencyKey: RECONNECT_KEY })).toEqual({
+      device: { id: DOC, state: "revoked" },
+    });
+    // An unknown outcome is handed on, never sent again.
+    await expect(transport.request("devices.grants.revoke", { grantId: DOC, idempotencyKey: RECONNECT_KEY })).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+    });
+    expect(host.calls.filter((c) => c.command.endsWith("_revoke"))).toEqual([
+      { command: "client_device_revoke", args: { request: { workspaceId: "ws_acme", deviceId: DOC, idempotencyKey: RECONNECT_KEY } } },
+      { command: "client_device_grant_revoke", args: { request: { workspaceId: "ws_acme", grantId: DOC, idempotencyKey: RECONNECT_KEY } } },
+    ]);
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["devices.revoke", { deviceId: "grants", idempotencyKey: RECONNECT_KEY }],
+      ["devices.revoke", { deviceId: DOC }],
+      ["devices.grants.revoke", { grantId: "../x", idempotencyKey: RECONNECT_KEY }],
+      ["devices.grants.revoke", { grantId: DOC, idempotencyKey: "revoke-1" }],
+    ] as const)
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
+  });
+
+  it("lists setup cards, answers one as one host side effect, and hands the answer over as an empty turn", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_setup_actions: () => ({ actions: [] }),
+      client_setup_action_respond: reject({ code: "INTERNAL", message: "", details: { relay_code: "decision_outcome_unknown" } }),
+      client_stream: reject({ code: "INVALID_REQUEST", message: "", details: { relay_code: "conflict" } }),
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("setup.actions.list", { sessionKey: "s1" })).toEqual({ actions: [] });
+    await expect(transport.request("setup.actions.respond", { actionId: DOC, response: { decision: "confirm" } })).rejects.toMatchObject({
+      code: "INTERNAL",
+      details: { relay_code: "decision_outcome_unknown" },
+    });
+    await transport.request("chat.send", { agentId: "helper", sessionKey: "s1", message: "", setupActionId: DOC }).catch(() => undefined);
+    expect(host.calls.filter((c) => c.command === "client_setup_action_respond")).toEqual([
+      {
+        command: "client_setup_action_respond",
+        args: { request: { workspaceId: "ws_acme", actionId: DOC, response: { decision: "confirm" } } },
+      },
+    ]);
+    expect(host.calls.find((c) => c.command === "client_stream")?.args).toMatchObject({
+      request: { workspaceId: "ws_acme", message: "", agentKey: "helper", sessionKey: "s1", setupActionId: DOC },
+    });
+    const before = host.calls.length;
+    for (const [method, params] of [
+      ["setup.actions.list", {}],
+      ["setup.actions.respond", { actionId: DOC, response: { secret: "x" } }],
+      ["chat.send", { agentId: "helper", sessionKey: "s1", message: "" }],
+      ["chat.send", { agentId: "helper", message: "", setupActionId: DOC }],
+    ] as const)
+      await expect(transport.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.length).toBe(before);
   });
 
   it("reconnects a connector through the host as a side effect: one command, the key, no request id", async () => {
@@ -1405,6 +1653,56 @@ describe("desktop chat over the relay", () => {
       .catch((e: unknown) => e);
     expect(refused).toMatchObject({ code: "UNAVAILABLE", details: { relay_code: "handoff_refused" } });
     expect(host.calls.filter((c) => c.command === "client_connector_reconnect")).toHaveLength(1);
+  });
+
+  it("reads an image an agent delivered as raw bytes through the host, which saves nothing", async () => {
+    const request = { workspaceId: "ws_acme", sessionKey: "agent:super-agent:app:direct:u_1", path: "/v1/files/app/u_1/chart.png" };
+    const png = Uint8Array.from("\x89PNG\r\n\x1a\nIHDR", (c) => c.charCodeAt(0));
+    let answer: unknown;
+    const host = fakeHost({ auth_session: ready(), client_chat_file_image: () => answer });
+    const { transport } = await createDesktopSession(host.bridge);
+    const calls = () => host.calls.filter((c) => c.command === "client_chat_file_image");
+    // An ArrayBuffer, or an array of numbers from Tauri's fallback bridge.
+    for (answer of [png.buffer, [...png]]) {
+      const blob = await transport.request<Blob>("chat.file.image", request);
+      expect(blob.type).toBe("image/png");
+      expect(new Uint8Array(await blob.arrayBuffer())).toEqual(png);
+    }
+    expect(calls()[0]?.args).toMatchObject({ request });
+    for (answer of [new TextEncoder().encode("<svg/>").buffer, "data", null, { outcome: "opened" }]) {
+      await expect(transport.request("chat.file.image", request)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    }
+    const asked = calls().length;
+    await expect(transport.request("chat.file.image", { ...request, workspaceId: "ws_other" })).rejects.toMatchObject({
+      details: { relayCode: "file_other_workspace" },
+    });
+    await expect(transport.request("chat.file.image", { ...request, path: "/v1/files/a/../b" })).rejects.toMatchObject({
+      code: "INVALID_REQUEST",
+    });
+    expect(calls()).toHaveLength(asked);
+    expect(host.calls.some((c) => c.command === "client_chat_file_open")).toBe(false);
+  });
+
+  it("cancels an image read in the host when the conversation stops waiting for it", async () => {
+    const host = fakeHost({
+      auth_session: ready(),
+      client_chat_file_image: () => new Promise(() => {}),
+      client_cancel: () => undefined,
+    });
+    const { transport } = await createDesktopSession(host.bridge);
+    const stop = new AbortController();
+    const read = transport.request(
+      "chat.file.image",
+      { workspaceId: "ws_acme", sessionKey: "agent:super-agent:app:direct:u_1", path: "/v1/files/a.png" },
+      { signal: stop.signal },
+    );
+    const refused = expect(read).rejects.toMatchObject({ name: "AbortError" });
+    await vi.waitFor(() => expect(host.calls.some((c) => c.command === "client_chat_file_image")).toBe(true));
+    stop.abort();
+    await refused;
+    const requestId = host.calls.find((c) => c.command === "client_chat_file_image")?.args?.requestId;
+    expect(requestId).toBeTruthy();
+    expect(host.calls.filter((c) => c.command === "client_cancel")).toEqual([{ command: "client_cancel", args: { requestId } }]);
   });
 
   it("opens an agent's file through the host, which answers only the saved name and what it did", async () => {
@@ -1776,9 +2074,14 @@ describe("desktop chat over the relay", () => {
 
   it("reads the capabilities of the first open workspace when the account has none, and says when none is open", async () => {
     let open = false;
+    let now = signedIn(1);
     const host = fakeHost({
-      auth_session: () => signedIn(1),
+      auth_session: () => now,
       client_workspaces: () => ({ workspaces: open ? [{ id: "ws_acme", name: "Acme", status: "ready" }] : [] }),
+      auth_open_workspace: () => {
+        now = signedIn(2, LAN_WS);
+        host.emit(now);
+      },
     });
     const { capabilities } = await createDesktopSession(host.bridge);
     await vi.waitFor(() => expect(capabilities.reason("chat")).toBe("no-workspace"));
@@ -1787,7 +2090,10 @@ describe("desktop chat over the relay", () => {
     open = true;
     capabilities.refresh();
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
-    expect(host.capabilityReads[0]).toMatchObject({ workspaceId: "ws_acme" });
+    expect(host.capabilityReads).toMatchObject([{ workspaceId: "ws_acme" }]);
+    expect(host.calls.filter((c) => c.command === "auth_open_workspace")).toEqual([
+      { command: "auth_open_workspace", args: { workspaceId: "ws_acme", from: null } },
+    ]);
   });
 
   it("lets a route's 403 win over a cached on, and reads the map again", async () => {
@@ -2034,26 +2340,39 @@ describe("desktop chat over the relay", () => {
         { id: "ws_open", status: "ready" },
       ],
     };
-    const host = fakeHost({ auth_session: () => signedIn(1), client_workspaces: () => list, client_agents: () => ({ agents: [] }) });
-    const { transport, capabilities } = await createDesktopSession(host.bridge);
-    // The capability read finds the workspace first; the requests below reuse it.
+    let now = signedIn(1);
+    let account: object = LAN;
+    const become = (next: object) => {
+      account = next;
+      now = signedIn(now.generation + 1, next);
+      host.emit(now);
+    };
+    const host = fakeHost({
+      auth_session: () => now,
+      client_workspaces: () => list,
+      client_agents: () => ({ agents: [] }),
+      auth_open_workspace: (args) => become({ ...account, workspace: { id: args?.workspaceId, name: "" } }),
+    });
+    const { adapter, transport, capabilities } = await createDesktopSession(host.bridge);
+    // The capability read has the host open the workspace first; the requests below use the same one.
     await vi.waitFor(() => expect(capabilities.get("chat")).toBe("live"));
     expect(host.capabilityReads).toEqual([{ workspaceId: "ws_open", requestId: expect.any(String) }]);
     await transport.request("agents.list");
     expect(host.calls.at(-1)).toMatchObject({ command: "client_agents", args: { workspaceId: "ws_open" } });
-    // Kept for the session: the list is not read again.
+    expect(adapter.getSession()).toMatchObject({ account: { workspace: { id: "ws_open" } } });
+    // The host keeps it with the account: the list is not read again.
     await transport.request("agents.list");
     expect(host.calls.filter((c) => c.command === "client_workspaces")).toHaveLength(1);
 
     list = { workspaces: [] };
-    host.emit(signedIn(2, { ...LAN, id: "other" }));
+    become({ ...LAN, id: "other" });
     const error = await transport.request("agents.list").catch((e: unknown) => e);
     expect(clientReasonOf(error)).toBe("no-workspace");
     expect(classifyError(error, { operation: "read" })).toMatchObject({ kind: "not-found", retryable: true });
 
     // Only a workspace open now (active or ready) is used, as on the web.
     list = { workspaces: [{ id: "ws_setup", status: "setting_up" }] };
-    host.emit(signedIn(3, { ...LAN, id: "third" }));
+    become({ ...LAN, id: "third" });
     expect(clientReasonOf(await transport.request("agents.list").catch((e: unknown) => e))).toBe("no-workspace");
     list = {
       workspaces: [
@@ -2094,6 +2413,7 @@ describe("desktop chat over the relay", () => {
       code: "ACCOUNT_CHANGED",
       message: "Bạn đã chuyển tài khoản trước khi việc này được gửi, nên Dewee chưa gửi.",
     });
+    // Nothing is sent, nor is a workspace opened for the account that took over.
     expect(host.calls.map((c) => c.command).filter((c) => c !== "client_workspaces")).toEqual(["auth_session"]);
     expect(seen).toEqual([]);
   });
@@ -2187,7 +2507,11 @@ describe("desktop chat over the relay", () => {
     await turn;
     cut.fail({ code: "UNAVAILABLE", message: "The server could not be reached.", details: { relay_code: "no_answer" } });
     await vi.waitFor(() =>
-      expect(events.at(-1)).toMatchObject({ type: "run.failed", runId: "r2", payload: { message: "The answer was interrupted." } }),
+      expect(events.at(-1)).toMatchObject({
+        type: "run.failed",
+        runId: "r2",
+        payload: { message: "The answer was interrupted.", interrupted: true },
+      }),
     );
     expect(seen).toEqual([]);
   });
@@ -2424,6 +2748,8 @@ describe("a chat turn's end", () => {
       relay,
       () => session,
       async () => {},
+      () => "en",
+      { usable: () => "ws_acme", refresh: async () => {} },
     );
     const seen: { type?: string }[] = [];
     chat.onAgent((p) => seen.push(p as { type?: string }));

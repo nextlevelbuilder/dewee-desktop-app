@@ -28,6 +28,7 @@ export type FeatureId =
   | "app-install"
   | "plugins"
   | "workbench"
+  | "workbench-session"
   | "devices"
   | "computer-use"
   | "usage"
@@ -63,7 +64,8 @@ export type FeatureId =
   | "spend-caps"
   | "run-status"
   | "desktop-grants"
-  | "device-grants";
+  | "device-grants"
+  | "setup-actions";
 
 /**
  * Kept design-feature ids. No client-side map turns them on: the demo map holds them
@@ -111,6 +113,7 @@ export type CapabilityMap = Partial<Record<FeatureId, Availability>>;
  * - off:            switched off on the server (a flag, or the kill switch).
  * - forbidden:      this member's role does not allow it in this workspace.
  * - no-access:      the server no longer finds this member in the workspace.
+ * - workspace-inactive: the workspace itself is not active on the server, whoever asks.
  * - scope-required: this sign-in does not cover it (or has ended); signing in again renews it.
  * - unsupported:    this server does not offer it.
  */
@@ -120,6 +123,7 @@ export type GateReason =
   | "unreachable"
   | "no-workspace"
   | "no-access"
+  | "workspace-inactive"
   | "off"
   | "forbidden"
   | "scope-required"
@@ -170,6 +174,9 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "app-install": "demo",
   plugins: "demo",
   workbench: "dark",
+  // The coding session and change review boards: no server entry reports them, so they stay dark
+  // here and gated in production while the Workbench lists real DevBoxes.
+  "workbench-session": "dark",
   devices: "dark",
   "computer-use": "dark",
   usage: "demo",
@@ -208,7 +215,9 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   // Desktop (Computer Use) grants on the Devices screen: shown only when the server's
   // top-level `computer_use` switch reads `on`, never from a demo or fixed map.
   "desktop-grants": "dark",
-  // Device grants read and revoke: proposed Gateway routes, so dark until the server
-  // reports the `devices.grants` route group on.
+  // Device grants read and revoke: live only where the server reports its `devices` route
+  // group on, never from a demo or fixed map.
   "device-grants": "dark",
+  // Answering setup cards: live only where the server reports its `actions` route group on.
+  "setup-actions": "dark",
 };

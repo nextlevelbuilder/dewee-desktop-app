@@ -2,7 +2,15 @@ import { RpcError } from "@dewee/core";
 import { describe, expect, it } from "vitest";
 import { readFailure } from "../../shared/read-failure";
 import { demoHandlers } from "./demo";
-import { DeviceListError, deviceStatus, knownPermissions, shouldLoadDevices, toDeviceList, toDeviceView } from "./devices";
+import {
+  DeviceListError,
+  deviceRevokeAnswer,
+  deviceStatus,
+  knownPermissions,
+  shouldLoadDevices,
+  toDeviceList,
+  toDeviceView,
+} from "./devices";
 
 describe("device payload mapping", () => {
   it("maps a complete row and counts only active grants", () => {
@@ -68,6 +76,56 @@ describe("device payload mapping", () => {
     expect(toDeviceView(null)).toBeNull();
     expect(toDeviceView({ id: "x" })).toBeNull();
     expect(toDeviceView({ id: " ", name: "n" })).toBeNull();
+  });
+});
+
+describe("served device rows", () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    kind: "desktop",
+    id: "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12",
+    name: "Front desk",
+    platform: "macos",
+    broker_version: "0.4.1",
+    last_seen_at: "2026-12-20T08:00:00Z",
+    state: "online",
+    ...over,
+  });
+
+  it("reads the snake_case fields the server sends", () => {
+    const view = toDeviceView(row());
+    expect(view).toMatchObject({ kind: "desktop", name: "Front desk", os: "macos", online: true, brokerVersion: "0.4.1" });
+    expect(view?.lastSeenAt?.toISOString()).toBe("2026-12-20T08:00:00.000Z");
+    // Facts the served row does not state stay unknown.
+    expect(view?.activeGrants).toBeUndefined();
+    expect(view?.desktopControl).toBeUndefined();
+  });
+
+  it("reads a browser that was never seen and has no broker, and keeps a kind it does not know", () => {
+    const browser = toDeviceView(row({ kind: "browser", platform: "chrome", broker_version: null, last_seen_at: null, state: "offline" }));
+    expect(browser).toMatchObject({ kind: "browser", os: "other", online: false });
+    expect([browser?.brokerVersion, browser?.lastSeenAt]).toEqual([undefined, undefined]);
+    const newer = toDeviceView(row({ kind: "watch", state: "sleeping" }));
+    expect([newer?.id, newer?.kind, newer?.online]).toEqual([row().id, undefined, undefined]);
+  });
+
+  it("keeps a device the server has no name for, so it can still be revoked", () => {
+    expect(toDeviceView(row({ name: "" }))?.name).toBe("");
+    expect(toDeviceView(row({ name: null }))).toBeNull();
+  });
+
+  it("leaves a revoked device out without counting it as unreadable", () => {
+    expect(toDeviceList({ devices: [row(), row({ id: "gone", state: "revoked" })] })).toMatchObject({
+      devices: [{ id: row().id }],
+      skipped: 0,
+    });
+    expect(toDeviceList({ devices: [row({ state: "revoked" })] })).toEqual({ devices: [], skipped: 0 });
+  });
+
+  it("counts a revoke as done only when this device comes back revoked", () => {
+    const { id } = row();
+    expect(deviceRevokeAnswer({ device: row({ state: "revoked" }) }, id)).toBe("revoked");
+    for (const answer of [{ device: row() }, { device: row({ id: "other", state: "revoked" }) }, { device: null }, {}, undefined])
+      expect(deviceRevokeAnswer(answer, id)).toBe("unknown");
   });
 });
 

@@ -1,15 +1,17 @@
-import { formatTime, isRunId, withoutFileTokens } from "@dewee/core";
+import { formatTime, isRunId, mayBeChatImage, withoutFileTokens } from "@dewee/core";
 import { Avatar, Chip } from "@dewee/ui";
 import { memo, useId } from "react";
-import { useLocale, useT } from "../../runtime";
+import { useConnectionState, useLocale, useT } from "../../runtime";
 import { readMessages } from "../../shared/messages";
 import { useSecondsLeft } from "../start/countdown";
 import { useServerOrigin } from "../start/sign-in-adapter";
 import type { TurnRefusal } from "./errors";
 import { turnRefusalCopy } from "./file-problem-copy";
-import { MarkdownText, useAgentFilesOn } from "./markdown-text";
+import { type DeliveredFile, MarkdownText, useAgentFilesOn } from "./markdown-text";
 import { clientReasonMessages, convMessages, runStepsMessages } from "./messages";
+import { PickBox, type PickMessage } from "./select-messages";
 import { SentFileChips, sentFiles } from "./sent-files";
+import { SetupCardView } from "./setup-card-view";
 import type { Author, ChatMessage } from "./types";
 import { WidgetView } from "./widgets/widget-view";
 
@@ -81,12 +83,17 @@ function linksPath(text: string, path: string, server: string | null): boolean {
 }
 
 /**
- * The files an agent's message delivered that open by their path, less those its text already
- * links (shown once, where the text puts them).
+ * The files an agent's message delivered that open by their path. One its text already links is
+ * linked once, where the text puts it: it is listed only when it is an image, for its thumbnail.
  */
-function deliveredFiles(m: ChatMessage, server: string | null): { path: string; name: string }[] {
+function deliveredFiles(m: ChatMessage, server: string | null): DeliveredFile[] {
   const text = withoutFileTokens(m.text);
-  return (m.attachments ?? []).flatMap((a) => (a.path && !linksPath(text, a.path, server) ? [{ path: a.path, name: a.name }] : []));
+  return (m.attachments ?? []).flatMap((a) => {
+    if (!a.path) return [];
+    const linked = linksPath(text, a.path, server);
+    const image = mayBeChatImage(a);
+    return linked && !image ? [] : [{ path: a.path, name: a.name, image, linked }];
+  });
 }
 
 /** The names of the files a message carried, as sent or as history lists them. */
@@ -99,6 +106,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
   const tr = useT(readMessages);
   const tc = useT(clientReasonMessages);
   const waitId = useId();
+  const online = useConnectionState() === "connected";
   // A rate limit's wait, whether it refused the message or left its outcome unknown: Retry
   // and "Check and retry" stay focusable but inert, with the time left as their reason.
   const settledBadly = m.delivery === "failed" || m.delivery === "unknown";
@@ -115,7 +123,7 @@ function Delivery({ m, handlers }: { m: ChatMessage; handlers: MessageHandlers }
     case "sending":
       return <div className="small muted">{t("sending")}</div>;
     case "queued":
-      return <div className="small muted">{t("queued")}</div>;
+      return <div className="small muted">{t(online ? "queuedOnline" : "queued")}</div>;
     case "unknown":
     case "failed": {
       // A refusal that trying again cannot fix offers no Retry; its reason is the next step.
@@ -165,8 +173,21 @@ export const MessageItem = memo(function MessageItem({
   compact,
   handlers,
   fallbackName,
+  position,
+  total,
+  found,
+  picked,
+  onPick,
 }: {
   m: ChatMessage;
+  /** Its place among all rows of the log, given while only some of them are mounted. */
+  position?: number;
+  total?: number;
+  /** It holds the match find in conversation is at. */
+  found?: boolean;
+  /** While selecting messages: whether this one is selected. */
+  picked?: boolean;
+  onPick?: PickMessage;
   /** The name this author goes by elsewhere in the conversation, for rows that carry none. */
   fallbackName?: string;
   /** Same author as the previous message moments ago: hide the avatar and author line. */
@@ -201,7 +222,17 @@ export const MessageItem = memo(function MessageItem({
     : "";
   const footer = [m.seenBy ? t("seenBy", { name: m.seenBy }) : "", m.edited ? t("edited") : ""].filter(Boolean).join(" · ");
   return (
-    <li className="msg">
+    <li
+      className="msg"
+      data-row={m.id}
+      aria-posinset={position}
+      aria-setsize={total}
+      aria-current={found || undefined}
+      data-picked={picked || undefined}
+    >
+      {picked !== undefined && onPick && (
+        <PickBox id={m.id} who={[name, meta].filter(Boolean).join(", ")} text={m.text} picked={picked} onPick={onPick} />
+      )}
       {continued ? (
         <span style={{ width: compact ? 24 : 32, flex: "none" }} aria-hidden="true" />
       ) : (
@@ -228,6 +259,7 @@ export const MessageItem = memo(function MessageItem({
           </ul>
         )}
         {m.widget && <WidgetView data={m.widget} />}
+        {m.setupCard && <SetupCardView card={m.setupCard} />}
         {m.interrupted && <div className="small muted">{m.interrupted === "stopped" ? t("stoppedNote") : t("failedNote")}</div>}
         {m.thread &&
           (handlers.onOpenThread ? (

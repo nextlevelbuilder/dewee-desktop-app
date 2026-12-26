@@ -9,20 +9,21 @@ import {
   searchResultTarget,
 } from "@dewee/core";
 import { Avatar, Chip, DemoBadge, formatShortcut, Icon, type IconName, Kbd, Skeleton, StateNotice } from "@dewee/ui";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
 import { LoadError } from "../../features/agents/ui";
 import { AuthorAvatar } from "../../features/conversation/message-item";
 import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack } from "../../features/conversation/ui-helpers";
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { useReadFailure } from "../../shared/read-failure";
-import { refetchPressed } from "../../shared/read-retry";
 import { RetryAction } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { highlight } from "./match";
 import { searchMessages } from "./messages";
 import "../../features/conversation/conversation.css";
+import { useRecentSearches } from "./recent-searches";
 import { GROUPS, type Scope, type SearchResult, useSearchResults } from "./sources";
 import { type ShownSection, useSearchText, useWorkspaceSearch } from "./use-workspace-search";
 
@@ -63,11 +64,17 @@ function SignInAgain({ primary = false }: { primary?: boolean }) {
   );
 }
 
-/** One row the keyboard moves across, server results and local ones alike. Null `href`: cannot be opened. */
+/** One row the keyboard moves across: recent searches, server results and local ones alike. Null `href`: cannot be opened. */
 interface Row {
   key: string;
   href: string | null;
   panelHref?: string;
+  /** A recent search: choosing it searches for this text again. */
+  recent?: string;
+  /** A result of the workspace search, which may still answer the text before the last edit. */
+  server?: boolean;
+  /** A command, not something that was searched for. */
+  command?: boolean;
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -155,12 +162,14 @@ function ServerSection({
   active,
   setActive,
   afterMore,
+  onOpen,
 }: {
   section: ShownSection;
   rowIndex: (key: string) => number;
   active: number;
   setActive: (i: number) => void;
   afterMore: () => void;
+  onOpen: () => void;
 }) {
   const t = useT(searchMessages);
   const label = t(`section_${section.scope}`);
@@ -194,6 +203,10 @@ function ServerSection({
         />
       )}
       {section.unreadable > 0 && <SectionNote icon="close" text={t("sectionUnreadable")} />}
+      {/* Always in the page, so what a recheck writes into it is announced. */}
+      <div role="status" aria-live="polite">
+        {section.removed && <SectionNote icon="close" text={t("sectionRemoved")} />}
+      </div>
       {section.hits.length > 0 && (
         <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
           {section.hits.map((hit) => (
@@ -203,6 +216,7 @@ function ServerSection({
               index={rowIndex(rowKey(section.scope, hit))}
               active={active}
               setActive={setActive}
+              onOpen={onOpen}
             />
           ))}
         </ul>
@@ -230,7 +244,19 @@ function ServerSection({
 
 const rowKey = (scope: SearchScope, hit: SearchHit) => `s:${scope}:${hit.kind}:${hit.id}`;
 
-function HitRow({ hit, index, active, setActive }: { hit: SearchHit; index: number; active: number; setActive: (i: number) => void }) {
+function HitRow({
+  hit,
+  index,
+  active,
+  setActive,
+  onOpen,
+}: {
+  hit: SearchHit;
+  index: number;
+  active: number;
+  setActive: (i: number) => void;
+  onOpen: () => void;
+}) {
   const t = useT(searchMessages);
   const href = searchResultTarget(hit);
   const on = index === active;
@@ -253,6 +279,7 @@ function HitRow({ hit, index, active, setActive }: { hit: SearchHit; index: numb
           className={on ? "list-i on" : "list-i"}
           aria-current={on ? "true" : undefined}
           onMouseEnter={() => setActive(index)}
+          onClick={onOpen}
         >
           {body}
         </Link>
@@ -265,15 +292,63 @@ function HitRow({ hit, index, active, setActive }: { hit: SearchHit; index: numb
   );
 }
 
+interface Search {
+  q: string;
+  scope: Scope;
+}
+
+function searchIn(params: URLSearchParams): Search {
+  const scope = params.get("scope") as Scope;
+  return { q: params.get("q") ?? "", scope: SCOPES.includes(scope) ? scope : "all" };
+}
+
+/**
+ * The search on screen (the box's text and the chosen chip), kept here and not read back from the
+ * address: the router applies an address change a moment after it is asked for, and an input fed
+ * from it would put its older text back between two quick keys, losing the letters typed meanwhile.
+ *
+ * This screen only replaces the address, so a replaced address is its own search coming back, at
+ * times older than the one shown by now, and is left alone. Any other navigation (Back, a link to
+ * a search) brings the search to show.
+ */
+function useSearchAddress(): [Search, (next: Partial<Search>) => void] {
+  const [params, setParams] = useSearchParams();
+  const { key } = useLocation();
+  const navigation = useNavigationType();
+  const [search, setSearch] = useState(() => searchIn(params));
+  const [seen, setSeen] = useState(key);
+  if (key !== seen) {
+    setSeen(key);
+    if (navigation !== "REPLACE") setSearch(searchIn(params));
+  }
+  // What was last asked for, which the next change builds on even before it is rendered.
+  const latest = useRef(search);
+  useLayoutEffect(() => {
+    latest.current = search;
+  }, [search]);
+  const update = (change: Partial<Search>) => {
+    const next = { ...latest.current, ...change };
+    latest.current = next;
+    setSearch(next);
+    setParams(
+      (p) => {
+        next.q ? p.set("q", next.q) : p.delete("q");
+        next.scope === "all" ? p.delete("scope") : p.set("scope", next.scope);
+        return p;
+      },
+      { replace: true },
+    );
+  };
+  return [search, update];
+}
+
 /** Search & commands (design board 06) as a full page; ⌘K / Ctrl+K stays the quick palette. */
 export default function SearchScreen() {
   const t = useT(searchMessages);
   const ts = useT(shellMessages);
   const { demo } = useRuntime();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const query = params.get("q") ?? "";
-  const scope = (SCOPES.includes(params.get("scope") as Scope) ? params.get("scope") : "all") as Scope;
+  const [{ q: query, scope }, update] = useSearchAddress();
   // The workspace search answers only where the server reports it on; demo builds search samples.
   const availability = useAvailability("search");
   const server = !demo && availability === "live";
@@ -284,16 +359,21 @@ export default function SearchScreen() {
   // Messages, tasks and people are searchable only from demo samples in a build without the server's search.
   const contentSearch = useConversationSamples().status !== "off";
   const [active, setActive] = useState(0);
+  const { recent, remember, clear } = useRecentSearches();
+  const [cleared, setCleared] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
   const local = GROUPS.flatMap((g) => results.filter((r) => r.group === g));
   const sections = found.enabled ? (found.sections ?? []) : [];
+  const typed = query.trim() !== "";
+  // The Messages and Files chips explain themselves instead of listing anything.
+  const recentShown = typed || scope === "messages" || scope === "files" ? [] : recent;
   const rows: Row[] = [
-    ...sections.flatMap((s) => s.hits.map((h) => ({ key: rowKey(s.scope, h), href: searchResultTarget(h) }))),
-    ...local.map((r) => ({ key: r.id, href: r.href, panelHref: r.panelHref })),
+    ...recentShown.map((r) => ({ key: `r:${r}`, href: null, recent: r })),
+    ...sections.flatMap((s) => s.hits.map((h) => ({ key: rowKey(s.scope, h), href: searchResultTarget(h), server: true }))),
+    ...local.map((r) => ({ key: r.id, href: r.href, panelHref: r.panelHref, command: r.group === "commands" })),
   ];
   const rowIndex = (key: string) => rows.findIndex((r) => r.key === key);
-  const typed = query.trim() !== "";
   // Whether this chip asks the server at all: Files, Messages, Mini-apps and Commands do not.
   const serverScoped = server && (SERVER_SCOPES[scope]?.length ?? 0) > 0;
   const wanted = searchQuery(query);
@@ -303,7 +383,8 @@ export default function SearchScreen() {
   const waiting = serverScoped && wanted !== null && text !== wanted;
   const serverPending = (found.enabled && found.isPending) || (waiting && !found.sections);
   const serverFailed = found.enabled && found.isError && !found.sections;
-  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0);
+  // A section whose results went away while they were on screen stays, to say so.
+  const serverEmpty = sections.every((s) => s.status === "ok" && s.hits.length === 0 && s.unreadable === 0 && !s.removed);
 
   useEffect(() => {
     input.current?.focus();
@@ -320,17 +401,20 @@ export default function SearchScreen() {
     document.getElementById(listId)?.querySelector<HTMLElement>("[aria-current=true]")?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
 
-  const update = (next: { q?: string; scope?: Scope }) =>
-    setParams(
-      (p) => {
-        if (next.q !== undefined) next.q ? p.set("q", next.q) : p.delete("q");
-        if (next.scope !== undefined) next.scope === "all" ? p.delete("scope") : p.set("scope", next.scope);
-        return p;
-      },
-      { replace: true },
-    );
+  /** Puts `q` in the search box and the focus with it. */
+  const setSearch = (q: string) => {
+    update({ q });
+    input.current?.focus();
+  };
+  // A clicked server result answers `text`, the search that was sent, which may be older than what is typed.
+  const rememberServer = () => remember(text ?? query);
   // A result that cannot be opened here is never opened: no target is guessed.
   const open = (r: Row | undefined, panel = false) => {
+    if (r?.recent !== undefined) return setSearch(r.recent);
+    // Pressing Enter means the text as typed, whether or not its results have arrived yet.
+    if (!r?.command) remember(query);
+    // The results on screen still answer the text before the last edit: Enter does not open one of them.
+    if (r?.server && waiting) return;
     const href = panel && r?.panelHref ? r.panelHref : r?.href;
     if (href) navigate(href);
   };
@@ -341,7 +425,9 @@ export default function SearchScreen() {
       t(s.totalCapped ? "sectionResultsCapped" : "sectionResults", { section: t(`section_${s.scope}`), n: s.total || s.hits.length }),
     );
   const announce = !typed
-    ? ""
+    ? cleared
+      ? t("recentCleared")
+      : ""
     : serverPending || waiting
       ? t("searching")
       : [...sectionCounts, t("results", { n: local.length })].join(". ");
@@ -364,6 +450,7 @@ export default function SearchScreen() {
                   className={i === active ? "list-i on" : "list-i"}
                   aria-current={i === active ? "true" : undefined}
                   onMouseEnter={() => setActive(i)}
+                  onClick={() => g !== "commands" && remember(query)}
                 >
                   <Leading r={r} />
                   <span className="grow" style={{ minWidth: 0 }}>
@@ -413,7 +500,7 @@ export default function SearchScreen() {
   } else if (serverFailed) {
     body = (
       <div style={{ padding: 10 }}>
-        <LoadError error={found.error} onRetry={() => void refetchPressed(found)} />
+        <LoadError error={found.error} onRetry={found.tryAgain} />
       </div>
     );
   } else if (typed && !serverPending && !waiting && !tooShort && serverEmpty && local.length === 0) {
@@ -440,6 +527,47 @@ export default function SearchScreen() {
             {t("emptyHint")}
           </div>
         )}
+        {recentShown.length > 0 && (
+          <section aria-label={t("recent")}>
+            <div className="row" style={{ padding: "4px 10px", gap: 6 }}>
+              <h2 className="eyebrow grow" style={{ margin: 0 }}>
+                {t("recent")}
+              </h2>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  clear();
+                  setCleared(true);
+                  setActive(0);
+                  input.current?.focus();
+                }}
+              >
+                {t("clearRecent")}
+              </button>
+            </div>
+            <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {recentShown.map((r, i) => (
+                <li key={r}>
+                  <button
+                    type="button"
+                    className={i === active ? "list-i on" : "list-i"}
+                    aria-current={i === active ? "true" : undefined}
+                    style={{ width: "100%", textAlign: "start", border: 0, background: i === active ? undefined : "transparent" }}
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => setSearch(r)}
+                  >
+                    <Icon name="search" size={16} />
+                    <span className="grow" dir="auto" style={{ minWidth: 0, unicodeBidi: "isolate", overflowWrap: "anywhere" }}>
+                      {r}
+                    </span>
+                    {i === active && <Kbd>{formatShortcut("Enter")}</Kbd>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         {tooShort && (
           <div className="small muted" role="note" style={{ padding: "6px 10px" }}>
             <strong>{t("tooShort")}</strong> {t("tooShortBody")}
@@ -458,6 +586,7 @@ export default function SearchScreen() {
             active={active}
             setActive={setActive}
             afterMore={() => input.current?.focus()}
+            onOpen={rememberServer}
           />
         ))}
         {localGroups}
@@ -470,7 +599,17 @@ export default function SearchScreen() {
       className="main cv-search"
       style={{ display: "flex", justifyContent: "center", alignItems: "flex-start", padding: "clamp(12px, 6vh, 60px) 16px" }}
     >
-      <div className="card float" style={{ width: "100%", maxWidth: 700, overflow: "hidden" }}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape works from every control in the card, not only the search box */}
+      <div
+        className="card float"
+        onKeyDown={(e) => {
+          if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e.nativeEvent)) return;
+          e.preventDefault();
+          if (query) setSearch("");
+          else goBack(navigate, "/");
+        }}
+        style={{ width: "100%", maxWidth: 700, overflow: "hidden" }}
+      >
         <h1 className="sr">{t("title")}</h1>
         <div className="row" style={{ padding: "14px 18px", borderBottom: "1px solid var(--rule)" }}>
           <Icon name="search" size={18} strokeWidth={2} />
@@ -482,21 +621,20 @@ export default function SearchScreen() {
             placeholder={t("input")}
             aria-controls={listId}
             value={query}
-            onChange={(e) => update({ q: e.target.value })}
+            onChange={(e) => {
+              setCleared(false);
+              update({ q: e.target.value });
+            }}
             onCompositionStart={() => setComposing(true)}
             onCompositionEnd={() => setComposing(false)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
+              if (isComposingKey(e.nativeEvent)) return;
               if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                 e.preventDefault();
                 setActive((a) => Math.max(0, Math.min(rows.length - 1, a + (e.key === "ArrowDown" ? 1 : -1))));
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 open(rows[active], e.metaKey || e.ctrlKey);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                if (query) update({ q: "" });
-                else goBack(navigate, "/");
               }
             }}
             style={{ border: 0, outline: 0, background: "transparent", fontSize: 17, color: "inherit", minWidth: 0 }}
@@ -534,7 +672,14 @@ export default function SearchScreen() {
               {formatShortcut("Up")}
               {formatShortcut("Down")}
             </Kbd>{" "}
-            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")} <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
+            {t("move")} <Kbd>{formatShortcut("Enter")}</Kbd> {t("open")}
+            {/* Only a mini-app has a side panel here; every other result opens as its own page. */}
+            {rows[active]?.panelHref && (
+              <>
+                {" "}
+                <Kbd>{formatShortcut("Mod+Enter")}</Kbd> {t("sidePanel")}
+              </>
+            )}
           </span>
         </div>
       </div>

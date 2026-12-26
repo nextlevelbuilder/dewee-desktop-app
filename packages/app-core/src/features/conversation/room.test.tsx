@@ -101,6 +101,19 @@ describe("demo room", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("finds a word of the conversation from the header, and Esc closes only the find bar", async () => {
+    setup();
+    await flush(50);
+    fireEvent.click(await screen.findByRole("button", { name: "Find in this conversation" }));
+    const box = screen.getByRole("textbox", { name: "Find in this conversation" });
+    fireEvent.change(box, { target: { value: "bao gia" } });
+    expect(document.querySelector(".cv-find-count")?.textContent).toMatch(/^\d+ of \d+$/);
+    expect(document.querySelector('li.msg[aria-current="true"]')?.textContent).toMatch(/báo giá/i);
+    // Handled: a panel beside the conversation leaves an Esc that is prevented alone.
+    expect(fireEvent.keyDown(box, { key: "Escape" })).toBe(false);
+    expect(document.querySelector(".cv-find")).toBeNull();
+  });
+
   it("never carries a draft into another workspace", async () => {
     setup();
     await flush(50);
@@ -131,6 +144,16 @@ describe("demo room", () => {
     expect(hits).toHaveLength(2);
     expect(hits.some((el) => el.getAttribute("aria-live") === "polite" && el.textContent?.startsWith("Super Agent:"))).toBe(true);
     expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  });
+
+  it("does not send with the Enter that confirms a composition in WebKit", async () => {
+    setup();
+    await flush(50);
+    const box = (await screen.findByRole("textbox", { name: "Message" })) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "xin chào" } });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    expect(box.value).toBe("xin chào");
+    expect(screen.queryByText("Sending… · will retry if offline")).toBeNull();
   });
 
   it("keeps Shift+Enter as a new line and does not send", async () => {

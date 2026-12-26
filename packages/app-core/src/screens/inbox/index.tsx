@@ -5,12 +5,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router";
 import { ApprovalDialog } from "../../features/work/approval-dialog";
 import { splitInboxTasks } from "../../features/work/board";
-import { useActionableApprovals } from "../../features/work/clock";
-import { canQuery, useApprovals, useNativeTasks, useWorkScope, type WorkScope, workKeys } from "../../features/work/hooks";
+import { useActionableApprovals, useActionableCases } from "../../features/work/clock";
+import {
+  canQuery,
+  useApprovals,
+  useInteractionCases,
+  useNativeTasks,
+  useWorkScope,
+  type WorkScope,
+  workKeys,
+} from "../../features/work/hooks";
+import { type InteractionCase, isCaseListNotServed } from "../../features/work/interactions";
 import { workMessages } from "../../features/work/messages";
 import type { Approval } from "../../features/work/parse";
 import { LoadError, WorkDemoBadge } from "../../features/work/parts";
-import { reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
+import { openCaseId, reviewLinkScope, reviewLinkState } from "../../features/work/return-path";
 import { useSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { useAvailability, useRuntime, useT } from "../../runtime";
@@ -19,6 +28,7 @@ import { useRetryInPlace } from "../../shared/retry-action";
 import { LOAD_TIMEOUT_MS } from "../../shell/app-status";
 import { useSession } from "../../shell/session";
 import { ApprovalItem, DemoExtraItems, DemoResolved, TaskItem } from "./cards";
+import { CaseDialog, CaseSection } from "./interaction-cases";
 import { inboxMessages } from "./messages";
 import { PrefsPanel } from "./prefs-panel";
 import { RecentlyDecided } from "./recently-decided";
@@ -49,6 +59,13 @@ export default function InboxScreen() {
   // the full list, to say it expired.
   const actionable = useActionableApprovals(approvals.data);
   const tasks = useNativeTasks(tasksOn);
+  // What agents asked this person (interaction cases), read only from a server that serves the
+  // Inbox's work routes: never from demo fixtures.
+  const casesOn = useAvailability("inbox") === "live";
+  const cases = useInteractionCases(casesOn);
+  // A server without the case routes leaves the section out; it never hides what the others answered.
+  const casesServed = casesOn && !(cases.isError && isCaseListNotServed(cases.error));
+  const actionableCases = useActionableCases(cases.data);
   const [params, setParams] = useSearchParams();
   const tab = parseTab(params.get("tab"));
   const location = useLocation();
@@ -80,6 +97,8 @@ export default function InboxScreen() {
   const [picked, setPicked] = useState<{ scope: WorkScope; approval: Approval } | null>(null);
   // The snapshot belongs to the session it was taken in; a workspace or account switch drops it.
   const selected = picked?.scope === scope ? picked.approval : null;
+  const [pickedCase, setPickedCase] = useState<{ scope: WorkScope; kase: InteractionCase } | null>(null);
+  const selectedCase = pickedCase?.scope === scope ? pickedCase.kase : null;
 
   // A review opens only on a list read that finished after it was asked for. A cached list,
   // such as the one a Tasks board link arrives with, may still hold a request decided in the
@@ -216,6 +235,43 @@ export default function InboxScreen() {
     setPicked(null);
     setParam("review", null);
   }, [setParam]);
+  // An open request is noted on this history entry, not in the address, so following its trace
+  // and going Back returns to it. The entry is replaced: opening a request adds no Back step.
+  const noteCase = (id?: string) =>
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (!owned) next.delete("from");
+        next.delete("review");
+        return next;
+      },
+      { replace: true, state: signedIn ? { ...reviewLinkState(scope), ...(id ? { openCase: id } : {}) } : location.state },
+    );
+  const openCase = (kase: InteractionCase) => {
+    setPickedCase({ scope, kase });
+    noteCase(kase.id);
+  };
+  const closeCase = () => {
+    setPickedCase(null);
+    noteCase();
+  };
+  // Only on arrival, only a request in this session's list, and only while this entry still names
+  // it: once the person moved to another tab, a review or another dialog (the command palette), a
+  // late list opens nothing over it, then or later. A cached list may still hold a request decided
+  // meanwhile; its own read then says so.
+  const arrivedCase = useRef(openCaseId(location.state));
+  useEffect(() => {
+    const id = arrivedCase.current;
+    if (id === undefined) return;
+    if (openCaseId(location.state) !== id) {
+      arrivedCase.current = undefined;
+      return;
+    }
+    if (!signedIn || !cases.isSuccess) return;
+    arrivedCase.current = undefined;
+    const kase = owned ? actionableCases.find((c) => c.id === id) : undefined;
+    if (kase && !document.querySelector('[role="dialog"][aria-modal="true"]')) setPickedCase({ scope, kase });
+  }, [signedIn, owned, scope, location.state, cases.isSuccess, actionableCases]);
   const openReview = (id: string) => {
     // Clicking again while that review waits adds no history entry, so one Back leaves it;
     // after the wait ran out, it tries again.
@@ -232,20 +288,22 @@ export default function InboxScreen() {
   // Nothing is read without a signed-in identity: where the screen would wait for data,
   // say so instead of loading forever.
   const signedOut = useWorkSignedOut();
-  if (signedOut && (approvalsOn || tasksOn)) return <WorkSignedOut />;
+  if (signedOut && (approvalsOn || tasksOn || casesOn)) return <WorkSignedOut />;
 
   const split = splitInboxTasks(tasks.data ?? []);
   const extra = samples?.DEMO_NEEDS_ME_EXTRA ?? 0;
-  const needsCount = actionable.length + split.needsMe.length + extra;
+  const openCases = casesServed && cases.isSuccess ? actionableCases.length : 0;
+  const needsCount = actionable.length + split.needsMe.length + openCases + extra;
   // A disabled query reports pending, so each source counts as loading only when it is on.
   // A source whose failure is held on screen during a retry is failed, not loading.
   const approvalsLoading = approvalsOn && approvals.isPending && !approvalsShown.failed;
   const listFailed = approvalsOn && approvalsShown.failed;
   const tasksLoading = tasksOn && tasks.isPending && !tasksShown.failed;
   const tasksFailed = tasksOn && tasksShown.failed;
-  const anyOn = approvalsOn || tasksOn;
+  const casesUnknown = casesServed && !cases.isSuccess;
+  const anyOn = approvalsOn || tasksOn || casesOn;
   // The count is a claim about every enabled source; make it only when all of them answered.
-  const known = anyOn && !approvalsLoading && !tasksLoading && !listFailed && !tasksFailed;
+  const known = anyOn && !approvalsLoading && !tasksLoading && !listFailed && !tasksFailed && !casesUnknown;
   // The wait notice explains a review whose list read ran out of time, a new read asked for
   // from it, and that read's failure. Otherwise one notice per failure: on the Needs me tab
   // the list's own notice explains a failed read.
@@ -356,6 +414,7 @@ export default function InboxScreen() {
               ) : (
                 actionable.map((a) => <ApprovalItem key={a.id} approval={a} onReview={() => openReview(a.id)} />)
               )}
+              {casesServed && <CaseSection cases={cases} items={actionableCases} onOpen={openCase} />}
               {tasksLoading ? (
                 <Skeleton lines={2} />
               ) : tasksFailed ? (
@@ -395,6 +454,7 @@ export default function InboxScreen() {
       </section>
       <PrefsPanel quiet={samples?.DEMO_QUIET_HOURS} />
       <ApprovalDialog approval={selected} onClose={closeReview} returnAction={backLink} />
+      <CaseDialog opened={selectedCase} onClose={closeCase} />
       <Dialog open={missing} onClose={closeReview} title={t("reviewMissingTitle")}>
         <div className="col" style={{ gap: 12, padding: 20 }}>
           <StateNotice title={t("reviewMissingTitle")} body={t("reviewMissingBody")} />

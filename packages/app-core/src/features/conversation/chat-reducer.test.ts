@@ -4,6 +4,7 @@ import {
   type ChatAction,
   type ChatState,
   chatReducer,
+  copyKey,
   hasLanded,
   initialChatState,
   isRunActive,
@@ -23,6 +24,26 @@ const ev = (type: AgentEvent["type"], payload?: AgentEvent["payload"], extra: Pa
 });
 const run = (state: ChatState, ...actions: ChatAction[]) => actions.reduce(chatReducer, state);
 const me = { kind: "me" as const, name: "Duy" };
+
+describe("chatReducer outcome read back from the server", () => {
+  const settled = (outcome: "completed" | "failed" | "cancelled", runId = "r1"): ChatAction => ({
+    type: "settled",
+    runId,
+    outcome,
+    ask: null,
+  });
+
+  it("shows how the run ended, and never over a run in flight or another run's card", () => {
+    expect(run(initialChatState, settled("failed")).run).toMatchObject({ runId: "r1", status: "failed", ask: null });
+    expect(run(initialChatState, settled("cancelled")).run).toMatchObject({ status: "cancelled" });
+    expect(run(initialChatState, settled("completed")).run).toBeNull();
+    const active = run(initialChatState, ev("run.started"));
+    expect(run(active, settled("failed"))).toBe(active);
+    expect(run(active, settled("failed", "r0"))).toBe(active);
+    const seen = run(active, ev("run.failed", { message: "No." }));
+    expect(run(seen, settled("completed", "r0"))).toBe(seen);
+  });
+});
 
 describe("chatReducer streaming", () => {
   it("streams chunks into one agent message on completion", () => {
@@ -109,9 +130,12 @@ describe("chatReducer streaming", () => {
   });
 
   it("stops: stopping state, then cancelled with partial text kept", () => {
-    let s = run(initialChatState, ev("run.started"), ev("chunk", { content: "Đang" }), { type: "stopRequested" });
+    const request = Symbol();
+    let s = run(initialChatState, ev("run.started"), ev("chunk", { content: "Đang" }), { type: "stopRequested", request });
     expect(s.run?.status).toBe("stopping");
-    expect(chatReducer(s, { type: "stopFailed" }).run?.status).toBe("running");
+    const retry = chatReducer(s, { type: "stopRequested", request: Symbol() });
+    expect(chatReducer(retry, { type: "stopFailed", request })).toBe(retry);
+    expect(chatReducer(s, { type: "stopFailed", request }).run?.status).toBe("running");
     s = chatReducer(s, ev("run.cancelled"));
     expect(s.local[0]).toMatchObject({ text: "Đang", interrupted: "stopped" });
     expect(s.run?.status).toBe("cancelled");
@@ -363,5 +387,71 @@ describe("sendFailure", () => {
       expect(failure, code).toMatchObject({ delivery: "failed", refused });
       expect(JSON.stringify(failure), code).not.toContain("Server words");
     }
+  });
+});
+
+describe("the history copy of a message of this device", () => {
+  const row = (id: string, text: string, at: number, over: Partial<ChatMessage> = {}): ChatMessage => ({
+    id,
+    author: me,
+    text,
+    at,
+    ...over,
+  });
+  const read = (...messages: ChatMessage[]): ChatAction => ({ type: "history", messages });
+  const send = (id: string, text: string): ChatAction => ({ type: "send", id, text, at: 50, author: me, queued: false });
+  const settled = (id: string): ChatAction => ({ type: "delivery", id, delivery: "sent" });
+  const took = (s: ChatState) => visibleMessages(s).map((m) => [m.id, m.tookOver]);
+
+  it("names the message it took over, before and after the send is answered, and after later reads", () => {
+    const old = row("h1", "ok", 1);
+    const sent = run(initialChatState, read(old), send("x", "ok"));
+    const local = copyKey(sent.local[0] as ChatMessage);
+    const inFlight = run(sent, read(old, row("h2", "ok", 60)));
+    expect(took(inFlight)).toEqual([
+      ["h1", undefined],
+      ["h2", local],
+    ]);
+    const done = run(inFlight, settled("x"));
+    expect(done.local).toHaveLength(0);
+    expect(took(done)[1]).toEqual(["h2", local]);
+    expect(took(run(done, read(old, row("h2", "ok", 60), row("h3", "ok", 70))))).toEqual([
+      ["h1", undefined],
+      ["h2", local],
+      ["h3", undefined],
+    ]);
+  });
+
+  it("names nothing where the match would be a guess", () => {
+    const sent = run(initialChatState, read(), send("x", "ok"), settled("x"));
+    // Two new rows with the words: another device sent one.
+    expect(took(run(sent, read(row("h1", "ok", 60), row("h2", "ok", 61)))).map((x) => x[1])).toEqual([undefined, undefined]);
+    // A row that is not known to be the person's own.
+    expect(took(run(sent, read(row("h1", "ok", 60, { author: { kind: "person", name: "" } })))).every((x) => x[1] === undefined)).toBe(
+      true,
+    );
+    // Two messages of this device with the words.
+    const two = run(initialChatState, read(), send("x", "ok"), send("y", "ok"), settled("x"), settled("y"));
+    expect(took(run(two, read(row("h1", "ok", 60)))).every((x) => x[1] === undefined)).toBe(true);
+    // Sent before history was read, so what it held then is unknown.
+    const early = run(initialChatState, send("x", "ok"), settled("x"));
+    expect(took(run(early, read(row("h1", "ok", 60)))).every((x) => x[1] === undefined)).toBe(true);
+  });
+
+  it("gives the tie back when the send turns out refused", () => {
+    const hidden = run(initialChatState, read(), send("x", "ok"), read(row("h1", "ok", 60)));
+    expect(took(hidden)[0]?.[1]).toBeDefined();
+    const refused = run(hidden, { type: "delivery", id: "x", delivery: "failed" });
+    expect(took(refused)).toEqual([
+      ["h1", undefined],
+      ["x", undefined],
+    ]);
+  });
+
+  it("names a streamed reply it took over", () => {
+    const done = run(initialChatState, read(), ev("chunk", { content: "Xin chào" }), ev("run.completed"));
+    const local = copyKey(done.local[0] as ChatMessage);
+    const agent = { kind: "agent" as const, name: "Super Agent" };
+    expect(took(run(done, read(row("h1", "Xin chào", 60, { author: agent }))))).toEqual([["h1", local]]);
   });
 });

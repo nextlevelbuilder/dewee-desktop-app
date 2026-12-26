@@ -201,6 +201,7 @@ mod macos {
                 approval: None,
                 gateway_risk: Risk::Low,
                 within_session_grant: true,
+                takeover_promised: false,
             })
         }
     }
@@ -299,6 +300,9 @@ mod macos {
             target: format!("window:{}", ids.window),
             sent: 0,
         };
+        // The start of the input watch counts as the person's input, and the first input
+        // is refused `busy` until they have been still for a second.
+        std::thread::sleep(Duration::from_millis(1_100));
         let window = ids.window.as_str();
 
         let focus = r.run("windows.focus", json!({ "window_id": window }));

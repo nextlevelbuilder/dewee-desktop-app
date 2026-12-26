@@ -8,6 +8,8 @@
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
+import { isDevboxId } from "./devbox-routes";
+import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
   KNOWLEDGE_SEARCH_QUERY_MAX,
@@ -15,7 +17,8 @@ import {
   knowledgeSearchBody,
   knowledgeSearchBodySize,
 } from "./knowledge-search";
-import { sessionKeySegment } from "./session-key";
+import { isSessionKey, sessionKeySegment } from "./session-key";
+import { isSetupActionId, SETUP_SESSION_KEY_MAX, type SetupResponse, setupResponseOf } from "./setup-action-routes";
 import { ClientError } from "./transport";
 import { isWorkUuid } from "./work-routes";
 import {
@@ -126,11 +129,13 @@ export function mapSessionsPage(
  * turn without text (an agent turn that only used tools, say) is dropped here, as the screen
  * would drop it, so a page counts as showing something only when it does. A row without an id
  * gets one from its log position (`start` is the position of the page's first row), which
- * stays the same on every read, so pages never collide.
+ * stays the same on every read, so pages never collide. Words an agent wrote before using a tool
+ * carry `midTurn`, and so does the row of a tool's files: they are not the reply a turn ended with.
  */
 export function mapHistory(raw: unknown, start?: number): { messages: Record<string, unknown>[] } {
+  const rows = list(raw, "messages");
   return {
-    messages: list(raw, "messages").flatMap((m, i) => {
+    messages: rows.flatMap((m, i) => {
       if (!isRec(m) || m.injected === true) return [];
       // Only an agent's own turn delivered its files, so only its files keep a path to open them by.
       // A person's turn lists what it carried in `attachments` (display data only); that list
@@ -143,7 +148,10 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
       const content = m.role === "tool" ? "" : withoutFileTokens(str(m.content) ?? "");
       if (!content && !attachments.length) return [];
       const id = str(m.id) ?? (start === undefined ? undefined : `p${start + i}`);
-      return [{ id, role, content, createdAt: str(m.created_at), ...(attachments.length ? { attachments } : {}) }];
+      const next = rows[i + 1];
+      const usedTool = m.role === "assistant" && (list(m, "tool_calls").length > 0 || (isRec(next) && next.role === "tool"));
+      const midTurn = m.role === "tool" || usedTool ? { midTurn: true } : {};
+      return [{ id, role, content, createdAt: str(m.created_at), ...midTurn, ...(attachments.length ? { attachments } : {}) }];
     }),
   };
 }
@@ -315,7 +323,12 @@ export function toAgentEvent(frame: RelayFrame, ctx: RelayTurn): Record<string, 
       return { ...base, type: "tool.call", payload: { id: str(tool.id), name: str(tool.name) } };
     case "tool.call.completed":
     case "tool.call.error":
-      return { ...base, type: "tool.result", payload: { id: str(tool.id), name: str(tool.name) } };
+      return {
+        ...base,
+        type: "tool.result",
+        // A setup card rides beside the tool call, under the Gateway's own name; the screens check it.
+        payload: { id: str(tool.id), name: str(tool.name), ...(isRec(d.ui_action) ? { ui_action: d.ui_action } : {}) },
+      };
     case "message.completed": {
       const message = isRec(d.message) ? d.message : {};
       // The files the run delivered sit beside the message today; a later server may put them in it.
@@ -870,8 +883,11 @@ const SEGMENT_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const SEGMENT_FORMAT =
   /[\u061c\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc01\udc20-\udc7f]/g;
 
-/** A segment's text as this client shows it: no control or bidi formatting character survives. */
-function segmentText(text: string): string {
+/**
+ * Server text as this client shows it on one line (a search segment, a setup card's words): no
+ * control or bidi formatting character survives.
+ */
+export function segmentText(text: string): string {
   return text.replace(SEGMENT_FORMAT, "").replace(SEGMENT_CONTROL, " ");
 }
 
@@ -1142,6 +1158,70 @@ export function connectorReconnectOf(raw: unknown): ConnectorReconnectParams {
   if (typeof connectorId !== "string" || !CONNECTOR_ID.test(connectorId)) throw invalidRead("A connector is required.");
   if (typeof idempotencyKey !== "string" || !RECONNECT_KEY.test(idempotencyKey)) throw invalidRead("A reconnect key is required.");
   return { connectorId, idempotencyKey };
+}
+
+/** `devboxes.tasks` params (`{devboxId}`): the DevBox's id, checked before any request. */
+export function devboxIdOf(raw: unknown): string {
+  const id = isRec(raw) ? raw.devboxId : undefined;
+  if (!isDevboxId(id)) throw invalidRead("A DevBox is required.");
+  return id;
+}
+
+/** `idempotencyKey` and the one id a device revoke names (`device-routes.ts`), or a refusal before any request. */
+function revokeOf(raw: unknown, field: "deviceId" | "grantId", missing: string): { id: string; idempotencyKey: string } {
+  const id = isRec(raw) ? raw[field] : undefined;
+  const idempotencyKey = isRec(raw) ? raw.idempotencyKey : undefined;
+  if (!isDeviceRouteId(id)) throw invalidRead(missing);
+  if (!isDeviceRevokeKey(idempotencyKey)) throw invalidRead("A revoke key is required.");
+  return { id, idempotencyKey };
+}
+
+/** `devices.revoke` params (`{deviceId, idempotencyKey}`), checked before any request. */
+export function deviceRevokeOf(raw: unknown): { deviceId: string; idempotencyKey: string } {
+  const { id, idempotencyKey } = revokeOf(raw, "deviceId", "A device is required.");
+  return { deviceId: id, idempotencyKey };
+}
+
+/** `devices.grants.revoke` params (`{grantId, idempotencyKey}`), checked before any request. */
+export function deviceGrantRevokeOf(raw: unknown): { grantId: string; idempotencyKey: string } {
+  const { id, idempotencyKey } = revokeOf(raw, "grantId", "A device grant is required.");
+  return { grantId: id, idempotencyKey };
+}
+
+/** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */
+export function setupActionsOf(raw: unknown): { sessionKey: string; status?: "pending" } {
+  const p = isRec(raw) ? raw : {};
+  if (!isSessionKey(p.sessionKey) || p.sessionKey.length > SETUP_SESSION_KEY_MAX) throw invalidRead("A conversation is required.");
+  if (p.status !== undefined && p.status !== "pending") throw invalidRead("Unknown card status.");
+  return { sessionKey: p.sessionKey, ...(p.status ? { status: p.status } : {}) };
+}
+
+/**
+ * `setup.actions.respond` params (`{actionId, response}`), checked before any request. The answer
+ * is built again from its known fields (`setupResponseOf`), so nothing else is ever sent.
+ */
+export function setupRespondOf(raw: unknown): { actionId: string; response: SetupResponse } {
+  const p = isRec(raw) ? raw : {};
+  if (!isSetupActionId(p.actionId)) throw invalidRead("A setup card is required.");
+  const response = setupResponseOf(p.response);
+  if (!response) throw invalidRead("The answer is not valid.");
+  return { actionId: p.actionId, response };
+}
+
+/**
+ * What a `chat.send` turn says: the person's message, or the hand-over of an answered setup card
+ * (`setupActionId`), whose message is empty, which belongs to a conversation that exists and
+ * carries no files.
+ */
+export function chatTurnOf(raw: unknown): { message: string; setupActionId?: string } {
+  const p = isRec(raw) ? raw : {};
+  if (p.setupActionId === undefined) {
+    if (typeof p.message !== "string" || !p.message) throw invalidRead("A message and an agent are required.");
+    return { message: p.message };
+  }
+  if (!isSetupActionId(p.setupActionId) || p.message || p.media !== undefined || !isSessionKey(p.sessionKey))
+    throw invalidRead("The setup card can't be handed over like this.");
+  return { message: "", setupActionId: p.setupActionId };
 }
 
 /**

@@ -192,8 +192,11 @@ WebView input becomes a path segment only after validation.
   app identifier: `sh.dewee.desktop`, or `sh.dewee.desktop.beta` for beta. Each value is its own
   small entry, because Windows caps an entry at 2,560 bytes: `accounts` lists short account ids
   (24 hex characters of SHA-256 over issuer and user id) and the active one, `account:<id>`
-  holds display identity (text clipped to 128 characters), `refresh:<id>` the refresh token. A
-  device keeps at most 20 accounts.
+  holds display identity (text clipped to 128 characters) and the console origin the server's
+  check (`console_origin`) last named, for links the person opens (read at sign-in, at each app
+  start and when switching to the account; a start's answer shows when the app next loads its
+  session, and no usable answer keeps the last one), `refresh:<id>` the
+  refresh token. A device keeps at most 20 accounts.
 - Secure-store calls run on blocking threads, never on the async runtime or the main thread.
   Listing accounts reads a cached list, refreshed after every store write; the start reads only
   the list, the active account's entry and its token.
@@ -381,9 +384,10 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `auth_session` | Current session snapshot |
 | `auth_managed_server` | The organization's server policy read at start, read-only: `state` (`absent`, `set` with `server` and `locked`, or `invalid` with `source` and `problems`), `restoreSkipped`, `excludedAccounts`, the `log` path, and `pinNotEnforced` (true when the policy sets a certificate pin this build does not apply). Never a pin |
 | `auth_discover` | Check a server (`origin`, `kind`) |
-| `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`); `onWaiting` channel receives the expiry time |
+| `auth_begin` | Sign in through the browser (`origin`, `kind`, `locale`, `workspaceControls`: also ask for the `workspace_controls` scope, which the host does only when its own server check knows workspace search); `onWaiting` channel receives the expiry time |
 | `auth_cancel`, `auth_reopen` | Cancel or reopen the pending browser step |
 | `auth_accounts`, `auth_switch`, `auth_sign_out` | Stored accounts. `auth_sign_out` resolves with `local-copy-pending`, `local-copy-kept` or null (see [Session changes](#session-changes)) |
+| `auth_open_workspace` | Make one workspace (`workspaceId`) the account's own, leaving `from` (null to open a first one). The host reads the server's list again with its own session and stores the workspace with the account only when that list names it `active` or `ready`, the session is still the one the command started in, and the account still works in `from`. The new session is announced as usual. Refusals: `workspace_not_open`, `workspace_in_use`, or the session change |
 | `client_workspaces`, `client_agents`, `client_capabilities`, `client_sessions` | Client API reads; optional `requestId`. `client_capabilities` is the workspace's advisory capability read |
 | `client_history`, `client_abort` | Chat history (a read; optional `requestId`) and stop |
 | `client_usage`, `client_usage_quota`, `client_usage_caps` | The usage group's reads (`GET …/usage`, `…/usage/quota`, `…/usage/caps`); optional `requestId`. `client_usage` takes `request: {workspaceId, from?, to?, groupBy?, agentId?}`: `from`/`to` a UTC date or RFC 3339 time (`^[0-9][0-9T:.+\-Z]{0,39}$`), `groupBy` one of `agent`, `provider`, `model`, `channel`, `agentId` `^[A-Za-z0-9-]{1,64}$`. A value outside these shapes is refused as `INVALID_REQUEST` before a request is sent; a field the request does not name is refused earlier, by the command's argument check (the IPC error, not a client error shape). The other two take only `workspaceId`. Caps are an owner-or-admin read; the server's 403 `forbidden` comes back as `PERMISSION_DENIED`. The sign-in asks for the `usage` scope, which the server grants only while its usage group is on |
@@ -394,8 +398,15 @@ Each command is declared in `build.rs` and granted to the main webview in
 | `client_connector_reconnect` | The connector reconnect (`POST …/connectors/{id}/reconnect`), a side effect: no `requestId`, so it cannot be cancelled once sent. Takes `request: {workspaceId, connectorId, idempotencyKey}`: `connectorId` `mcp_<uuid>` or `channel_<uuid>`, `idempotencyKey` a UUID made by the app when the person confirms, both never trimmed (a value outside these shapes is `INVALID_REQUEST` before a request is sent; a field the request does not name, or a missing one, is refused earlier, by the command's argument check). The host sends `{}` with that `Idempotency-Key` header, once: only a 401 sends it again, with a fresh token, as the same account and under the same key. It answers `{handoff_url, expires_at}` built again, and only when `handoff_url` is an absolute https URL with no user info on the host and port of the server the account signed in to, or exactly on the `console_origin` that server's check advertises (`GET /api/client/v1/meta`, read with no token, through the issuer's pinned connection, within 5 s and 16 KiB, and only for a well-formed link off the sign-in origin, before the account is checked again; `null`, absent, a 404, a page or a malformed value means the sign-in origin only, and a check without a usable answer is `INTERNAL`, an unknown outcome) (`reconnect_handoff`, the rule `packages/core/src/connector-reconnect.ts` states for the web Worker); any other link is `UNAVAILABLE` with `relay_code` `handoff_refused`. The app opens the link through `open_external`. The server admits only a workspace owner or admin: anyone else gets its 403 `forbidden` as `PERMISSION_DENIED`. A channel or a server without OAuth is `INVALID_REQUEST`, a missing connector `NOT_FOUND`, the group switched off `NOT_IMPLEMENTED`, a rate limit `RATE_LIMITED` with its `retryAfterMs`; no answer or a server failure is `INTERNAL` (the outcome is unknown) |
 | `client_approvals` | The work group's approvals (`GET …/approvals?scope=&status=&limit=`); optional `requestId`. `scope` is `workspace` (a decider's read) or `mine`; the app reads `workspace` first and `mine` when the server answers `workspace_approvals_forbidden`. Optional `status` is `pending` (the default, at most 100), `approved`, `denied` or `expired`; any other value is refused before sending. A decided status is always sent as `scope=mine` with at most 20, whatever scope was asked, so a requester's recent outcomes never read another person's approval or decision reason |
 | `client_approval_decide` | Approve or deny one approval (`POST …/approvals/{id}/approve\|deny`), a side effect: no `requestId`. Takes `request: {workspaceId, approvalId, decision, commandHash?, approvalType?, reason?, idempotencyKey}`, `approvalId` the approval's row id when the app has one, and a chat card's external id only when no row id is known (`^[A-Za-z0-9._:-]{1,100}$`, never dots only); the host sends `{command_hash, reason?}` (a deny needs a reason, at most 1000 characters once trimmed) under the `Idempotency-Key`, never `confirm_unknown_outcome`. A workflow approval (`approvalType` `workflow_node` or `workflow_publish`), which the server serves without a hash, is sent as `{reason?}`: the type is checked, never forwarded. Params the host refuses itself carry the `not_sent` relay code, so the app says nothing was sent. A 409 `approval_conflict` or `approval_expired` is `FAILED_PRECONDITION` and keeps its `details.reason` code |
-| `client_work_tasks`, `client_work_task`, `client_teams`, `client_team_tasks`, `client_team_task`, `client_run_timeline` | The person's own tasks (`GET …/tasks?mine=true&limit=100`, `…/tasks/{uuid}`), team task reads (`…/teams`, `…/teams/{uuid}/tasks?filter=all&limit=100`, `…/teams/{uuid}/tasks/{uuid}`; team management only) and one run's steps (`…/runs/{run_id}/timeline?limit=`, `limit` 1 to 499); optional `requestId`. The task stop is not relayed: the server does not serve it to this app |
+| `client_work_tasks`, `client_work_task`, `client_teams`, `client_team_tasks`, `client_team_task`, `client_run_timeline` | The person's own tasks (`GET …/tasks?mine=true&limit=100`, `…/tasks/{uuid}`), team task reads (`…/teams`, `…/teams/{uuid}/tasks?filter=all&limit=100`, `…/teams/{uuid}/tasks/{uuid}`; team management only) and one run's steps (`…/runs/{run_id}/timeline?limit=`, `limit` 1 to 499); optional `requestId`. |
+| `client_work_task_stop`, `client_team_task_review` | Stop the person's own task (`POST …/tasks/{uuid}/stop`, body always `{}`) and decide a team task in review (`POST …/teams/{uuid}/tasks/{uuid}/approve\|reject`), side effects sent once with the person's `idempotencyKey`; no `requestId`. The review takes `request: {workspaceId, teamId, taskId, decision, text?, idempotencyKey}`; `text` (trimmed, at most 2,000 characters, left out when empty) is sent as `comment` to approve or `reason` to reject. A 409 `action_closed` is handed on as `FAILED_PRECONDITION` with its known reason and the server's task in `details.task` |
+| `client_interactions`, `client_interaction`, `client_interaction_resolve` | The open interaction cases of one shown kind (`GET …/interactions?kind={kind}&state=pending&limit=100`, `kind` approval or consultation; a takeover is refused before sending), one case (`…/interactions/{uuid}`) and its decision (`POST …/interactions/{uuid}/resolve`, a side effect sent once with the person's `idempotencyKey` and a body rebuilt from `decision`, `expectedActionHash` and, to respond only, `response`; no `requestId`). A 409 `interaction_conflict` is handed on as `FAILED_PRECONDITION` with its known reason and the server's case in `details.case`; ask-more, cancel, release and takeover are not relayed |
 | `client_trace` | The activity group's trace detail (`GET …/traces/{id}`); optional `requestId`. Takes `request: {workspaceId, traceId}`, `traceId` a UUID in any case, sent as one path segment and never trimmed (a value with whitespace or a byte-order mark around it is refused as `INVALID_REQUEST` before a request is sent); a field the request does not name is refused earlier, by the command's argument check. The server's 403 `forbidden` (the Traces surface rule) comes back as `PERMISSION_DENIED`, a trace that does not exist or is not this member's as `NOT_FOUND` with `relay_code` `not_found`, and the group switched off as `NOT_IMPLEMENTED` with `client_unavailable`. It needs only the `activity` scope |
+| `client_devices`, `client_device_grants` | The devices group's reads (`GET …/devices`, `GET …/devices/grants`), the signed-in person's own devices and the active grants on them; optional `requestId`. No query |
+| `client_device_revoke`, `client_device_grant_revoke` | End one device's enrolment (`POST …/devices/{device_id}/revoke`) or one grant (`POST …/devices/grants/{grant_id}/revoke`). The device or grant id and the `idempotencyKey` must each be a UUID, never trimmed, checked before a request is sent. The body is `{}` and the key goes in `Idempotency-Key`. Side effects: never sent again on an unknown outcome |
+| `client_devboxes`, `client_devbox_tasks` | The DevBox reads (`GET …/devboxes`, `GET …/devboxes/{devbox_id}/tasks`): the boxes this person may read, and one box's recent tasks; optional `requestId`. No query. The DevBox id must be a UUID, never trimmed, checked before a request is sent. They need the `devbox` scope, which sign-in asks for only when the host's own server check reports `supports.devbox` as `true` |
+| `client_setup_actions` | The setup cards of one conversation (`GET …/actions`); optional `requestId`. Takes `request: {workspaceId, sessionKey, status?}`; `status` is `pending` or absent. It needs the `actions` scope, which sign-in asks for only when the host's own server check reports `supports.setup_actions` as `true` |
+| `client_setup_action_respond` | Answer one setup card (`POST …/actions/{action_id}/respond`). Takes `request: {workspaceId, actionId, response}`: the id must be a UUID, and `response` (at most 8 KiB) is rebuilt from the fields an answer can have (`selected`, `free_text`, `decision`, `files`); any other field is refused before a request is sent. A side effect: never sent again on an unknown outcome. The server's 409 `console_required` carries its `console_url` as the error's details, which the app checks before it opens anything |
 | `client_stream` | Send a chat turn; events arrive on the `onEvent` channel, then the end marker `dewee-host.stream-end`. Its `media` names files uploaded for it (at most 10) |
 | `client_upload` | Upload one chat file. The raw body is the file's bytes (1 byte to 10 MiB), never a path; the `x-dewee-upload` header carries `workspace`, `name`, `request` (its id for `client_cancel`) and `progress` (a channel that receives `{sent, total}`), and optionally `type`, the file's media type (when missing or malformed the host guesses one from the name, else `application/octet-stream`). An empty body with the header `probe` sends nothing and answers `{raw: true}`: the WebView asks it before its first upload, so a file is never serialized into JSON where raw bodies do not reach the host. A failed probe is asked again on the next upload; only a yes is kept |
 | `client_cancel` | Cancel the read (or upload) sent with `requestId`, or the next one under it |
@@ -500,11 +511,38 @@ While someone is signed in, the desktop transport serves `agents.list`, `session
 `UNAUTHENTICATED` without reaching the host. Answers are translated to the shapes the web
 transport returns (`@dewee/core` `client-relay`), so the shared screens read both alike.
 
-- Requests go to the account's workspace, the one the host picked at sign-in. When the account
-  has none, the first workspace the relay lists as open now (`active` or `ready`, as on the web)
-  is used for that session; one still being set up is not. With none open, a read fails as
-  `no-workspace` and can be retried. A send or stop whose session changed while that list was
-  read sends nothing and fails as `ACCOUNT_CHANGED`.
+- Requests go only to the account's workspace, which is the one the app shows: the host picks it
+  at sign-in and names it in the session. When the account has none (none was open at sign-in, or
+  a stored account from before one opened), the app reads the list and has the host open the
+  first one listed as open now (`active` or `ready`, as on the web) with `auth_open_workspace`; one
+  still being set up is not. With none open, a read fails as `no-workspace` and can be retried. A
+  send or stop whose account changed while that list was read sends nothing and fails as
+  `ACCOUNT_CHANGED`.
+- The host stores the opened workspace with the account, so the next start opens the same one. It
+  is the only place that does: the app keeps none of its own. When the secure store refuses the
+  write, the workspace stays for this run and the next start has the one stored before: the earlier
+  workspace after a replacement, or none, and then one is opened the same way.
+- When the list says the account's workspace is suspended or not set up, also at the start, the
+  app stays in it and asks nothing for it. The no-workspace notice names it and offers each open
+  one; only the person's choice leaves it, and once it is active again the person is back in it. A
+  capability read refused as `workspace_inactive` has the list read at once; if that fails too, the
+  refusal stays the reason shown. A send made in one
+  workspace never goes to another. A workspace the list leaves out, or lists with a status this app
+  does not know, stays in use, and the server decides.
+- The host passes the list on unchanged, so the app can name a workspace that cannot be opened
+  (the no-workspace notice in [Architecture](ARCHITECTURE.md)). One read of the list serves
+  everyone who asks meanwhile, so the notice and the capability map cannot disagree. The
+  workspace menu and the offers work as on the web (`connectWorkspaces`): the person's choice is an
+  `auth_open_workspace` that names the workspace they leave, so they can also go back to one they
+  left while it was suspended. The host changes nothing when that command fails, so every failure
+  reads as a refusal and the person stays where they are.
+- The host may take longer to open a workspace than the shell waits for a switch (15 s). The open
+  commands run one at a time, and `confirmWorkspace` reads the host's session only once none runs
+  any more, so changes stay paused until the real answer. A switch that finishes late is announced
+  ("The switch to X finished after all"); a second choice made meanwhile is then refused, because
+  it named the workspace before that one. When the last choice is refused after those 15 s, the
+  person is told so once the workspace is confirmed, as after a refusal in time. The wait ends with a sign-out or an account change, and
+  after 150 s for a command whose answer was lost; then the host's session decides.
 - A `chat.send` without `sessionKey` starts a new conversation: the stream request omits
   `session_key`, the server makes the conversation and names it in `chat.started`, and the send
   resolves with that `sessionKey`. The web transport does the same.

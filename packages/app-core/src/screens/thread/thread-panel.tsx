@@ -5,6 +5,7 @@ import { MessageItem } from "../../features/conversation/message-item";
 import { convMessages } from "../../features/conversation/messages";
 import type { ChatMessage } from "../../features/conversation/types";
 import { useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { useSession } from "../../shell/session";
 import { threadMessages } from "./messages";
 
@@ -41,7 +42,10 @@ export function ThreadPanel({
     const opener = document.activeElement as HTMLElement | null;
     panel.current?.querySelector<HTMLElement>("textarea")?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onClose();
+      if (e.key !== "Escape" || e.defaultPrevented || isComposingKey(e)) return;
+      // One press closes one thing.
+      e.preventDefault();
+      onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -96,7 +100,7 @@ export function ThreadPanel({
                 placeholder={t("replyLabel")}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && !e.shiftKey && !isComposingKey(e.nativeEvent)) {
                     e.preventDefault();
                     submit();
                   }

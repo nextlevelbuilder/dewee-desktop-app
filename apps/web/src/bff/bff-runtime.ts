@@ -68,6 +68,7 @@ export async function probeBff(opts: BffBootOptions): Promise<BffProbe> {
   const adapter = new BffSignInAdapter(client, info.issuer, opts.nav, { ...opts, issuerKind: info.issuerKind });
   const transport = new BffTransport(client, adapter);
   const capabilities = bffCapabilities(adapter, transport);
+  adapter.asksWorkspaceControls = () => capabilities.workspaceControls();
   adapter.onChange((session) => {
     transport.sessionChanged(session.status === "signed-in");
     // Before anyone hears of the change: no previous principal's or workspace's map is shown.

@@ -7,7 +7,7 @@
 //! and ends. Error messages are fixed text and never echo what was read, so a relay key
 //! sent in a malformed line is not repeated back.
 
-use dewee_desktop_control::ApprovalPreview;
+use dewee_desktop_control::{ApprovalPreview, TakeoverSupport};
 use dewee_device_broker::MAX_FOLDER_PATH_BYTES;
 use dewee_device_protocol::{
     strict, ActionName, AgentId, ApprovalId, DeviceId, GrantId, Mode, RequestId, ResourceRef,
@@ -210,6 +210,9 @@ pub enum HostMessage {
     Consent(ConsentAnswer),
     /// The person's answer in the approval prompt.
     Approval(ApprovalAnswer),
+    /// The host's access indicator is on screen with these words; or it is not on screen. No
+    /// command runs until it shows the access that is live.
+    Indicator(Option<ShownAccess>),
     /// The person pressed stop; `scope` is `all`.
     Stop,
     /// The person resumed.
@@ -273,6 +276,20 @@ struct ApprovalWire {
     _kind: IgnoredAny,
     approval_id: ApprovalId,
     answer: Answer,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IndicatorWire {
+    #[serde(rename = "type")]
+    _kind: IgnoredAny,
+    /// All three left out when the indicator is not on screen.
+    #[serde(default)]
+    grant_id: Option<GrantId>,
+    #[serde(default)]
+    live_grants: Option<usize>,
+    #[serde(default)]
+    live_agents: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -367,6 +384,20 @@ pub fn parse_host_message(line: &[u8]) -> Result<HostMessage, IpcError> {
                 answer: w.answer,
             })
         }),
+        "indicator" => {
+            let w = body::<IndicatorWire>(line)?;
+            match (w.grant_id, w.live_grants, w.live_agents) {
+                (Some(grant_id), Some(live_grants), Some(live_agents)) => {
+                    Ok(HostMessage::Indicator(Some(ShownAccess {
+                        grant_id,
+                        live_grants,
+                        live_agents,
+                    })))
+                }
+                (None, None, None) => Ok(HostMessage::Indicator(None)),
+                _ => Err(IpcError::Malformed),
+            }
+        }
         "stop" => body::<StopWire>(line).map(|_| HostMessage::Stop),
         "resume" => body::<Empty>(line).map(|_| HostMessage::Resume),
         "shutdown" => body::<Empty>(line).map(|_| HostMessage::Shutdown),
@@ -395,13 +426,17 @@ impl RelayState {
     }
 }
 
-/// The grant the host shows as active: the most recently issued one that has not expired.
+/// The grant the host shows as active: the strongest live one (control before observe before
+/// a folder), and how many are live beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveGrant {
     /// The grant.
     pub grant_id: GrantId,
     /// The agent it is for.
     pub agent_id: AgentId,
+    /// The agent's name in the request the person approved: untrusted, bounded by
+    /// [`dewee_desktop_control::parse_grant_request`]. `None` when it is not known.
+    pub agent_name: Option<String>,
     /// Its mode.
     pub mode: Mode,
     /// Its resource.
@@ -410,6 +445,32 @@ pub struct ActiveGrant {
     pub actions: Vec<ActionName>,
     /// When it expires, Unix milliseconds on the broker's clock.
     pub expires_at_ms: u64,
+    /// How many grants are live, this one included.
+    pub live_grants: usize,
+    /// How many agents hold them, this one's included.
+    pub live_agents: usize,
+}
+
+/// What the host's access indicator says: the active grant it describes and how many it
+/// counts, as the `state` it was drawn for named them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownAccess {
+    /// [`ActiveGrant::grant_id`].
+    pub grant_id: GrantId,
+    /// [`ActiveGrant::live_grants`].
+    pub live_grants: usize,
+    /// [`ActiveGrant::live_agents`].
+    pub live_agents: usize,
+}
+
+impl ShownAccess {
+    /// Whether these words tell the person of `active`. Words that count more than is still
+    /// live hide nothing.
+    pub fn tells_of(&self, active: &ActiveGrant) -> bool {
+        self.grant_id == active.grant_id
+            && self.live_grants >= active.live_grants
+            && self.live_agents >= active.live_agents
+    }
 }
 
 /// `state`: where the broker stands.
@@ -445,6 +506,18 @@ pub struct ConsentRequest {
     /// For a request naming a folder picked before, its name as the person saw it when
     /// they picked it. Never its path.
     pub folder_label: Option<String>,
+    /// Whether the provider notices the person using the mouse or keyboard, so the prompt
+    /// promises a pause only where there is one.
+    pub takeover: TakeoverSupport,
+}
+
+/// The wire name of what the provider can tell about the person's own input.
+fn takeover_name(takeover: TakeoverSupport) -> &'static str {
+    match takeover {
+        TakeoverSupport::Reliable => "reliable",
+        TakeoverSupport::BestEffort => "best_effort",
+        TakeoverSupport::None => "none",
+    }
 }
 
 /// `approval_request`: what the native approval prompt shows for one command. Every
@@ -563,6 +636,9 @@ pub enum BrokerMessage {
         broker_version: String,
         /// The provider's actions, by wire name.
         actions: Vec<String>,
+        /// Whether windows can be read in this session. Where they cannot (Wayland), the
+        /// host cannot tell what covers its indicator either.
+        reads_windows: bool,
     },
     /// The install public key, `ed25519:` and standard padded base64.
     PublicKey {
@@ -620,9 +696,14 @@ impl BrokerMessage {
             Self::Ready {
                 broker_version,
                 actions,
+                reads_windows,
             } => Self::typed(
                 "ready",
-                object(json!({ "broker_version": broker_version, "actions": actions })),
+                object(json!({
+                    "broker_version": broker_version,
+                    "actions": actions,
+                    "reads_windows": reads_windows,
+                })),
             ),
             Self::PublicKey { key } => Self::typed("public_key", object(json!({ "key": key }))),
             Self::State(s) => {
@@ -632,17 +713,20 @@ impl BrokerMessage {
                     "paused": s.paused,
                 }));
                 if let Some(g) = &s.active_grant {
-                    body.insert(
-                        "active_grant".into(),
-                        json!({
-                            "grant_id": g.grant_id,
-                            "agent_id": g.agent_id,
-                            "mode": g.mode,
-                            "resource": g.resource,
-                            "actions": g.actions,
-                            "expires_at_ms": g.expires_at_ms,
-                        }),
-                    );
+                    let mut grant = json!({
+                        "grant_id": g.grant_id,
+                        "agent_id": g.agent_id,
+                        "mode": g.mode,
+                        "resource": g.resource,
+                        "actions": g.actions,
+                        "expires_at_ms": g.expires_at_ms,
+                        "live_grants": g.live_grants,
+                        "live_agents": g.live_agents,
+                    });
+                    if let Some(name) = &g.agent_name {
+                        grant["agent_name"] = json!(name);
+                    }
+                    body.insert("active_grant".into(), grant);
                 }
                 Self::typed("state", body)
             }
@@ -653,6 +737,7 @@ impl BrokerMessage {
                     "mode": c.mode,
                     "resource": c.resource,
                     "actions": c.actions,
+                    "takeover": takeover_name(c.takeover),
                 }));
                 if let Some(reason) = &c.reason {
                     body.insert("reason".into(), Value::String(reason.clone()));
@@ -834,6 +919,23 @@ mod tests {
             })
         );
         assert_eq!(
+            parse(
+                json!({"type": "indicator", "grant_id": "g-1", "live_grants": 2, "live_agents": 1})
+            )
+            .unwrap(),
+            HostMessage::Indicator(Some(ShownAccess {
+                grant_id: GrantId::new("g-1").unwrap(),
+                live_grants: 2,
+                live_agents: 1,
+            }))
+        );
+        for hidden in [
+            json!({"type": "indicator"}),
+            json!({"type": "indicator", "grant_id": null}),
+        ] {
+            assert_eq!(parse(hidden).unwrap(), HostMessage::Indicator(None));
+        }
+        assert_eq!(
             parse(json!({"type": "stop", "scope": "all"})).unwrap(),
             HostMessage::Stop
         );
@@ -857,6 +959,11 @@ mod tests {
             json!({"type": 7}),
             json!({"type": "public_key", "extra": 1}),
             json!({"type": "resume", "now": true}),
+            json!({"type": "indicator", "grant_id": ""}),
+            json!({"type": "indicator", "grant_id": "g-1"}),
+            json!({"type": "indicator", "live_grants": 1, "live_agents": 1}),
+            json!({"type": "indicator", "grant_id": "g-1", "live_grants": 1, "live_agents": 1,
+                "shown": true}),
             json!({"type": "stop"}),
             json!({"type": "stop", "scope": "agent"}),
             with(hello(), "build", json!("")),
@@ -1000,8 +1107,10 @@ mod tests {
             line(BrokerMessage::Ready {
                 broker_version: "0.0.0".into(),
                 actions: vec!["screen.capture".into()],
+                reads_windows: true,
             }),
-            json!({"type": "ready", "broker_version": "0.0.0", "actions": ["screen.capture"]})
+            json!({"type": "ready", "broker_version": "0.0.0", "actions": ["screen.capture"],
+                "reads_windows": true})
         );
         assert_eq!(
             line(BrokerMessage::PublicKey {
@@ -1026,17 +1135,21 @@ mod tests {
                 active_grant: Some(ActiveGrant {
                     grant_id: GrantId::new("g-1").unwrap(),
                     agent_id: AgentId::new("agent-1").unwrap(),
+                    agent_name: Some("Research assistant".into()),
                     mode,
                     resource: ResourceRef::new("desktop:dev-1").unwrap(),
                     actions: vec![ActionName::new("screen.capture").unwrap()],
                     expires_at_ms: 9,
+                    live_grants: 3,
+                    live_agents: 2,
                 }),
             })),
             json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,
                 "active_grant": {"grant_id": "g-1", "agent_id": "agent-1",
+                    "agent_name": "Research assistant",
                     "mode": {"access": "control", "presence": "foreground"},
                     "resource": "desktop:dev-1", "actions": ["screen.capture"],
-                    "expires_at_ms": 9}})
+                    "expires_at_ms": 9, "live_grants": 3, "live_agents": 2}})
         );
         assert_eq!(
             line(BrokerMessage::State(StateReport {
@@ -1055,14 +1168,26 @@ mod tests {
             resource: ResourceRef::new("desktop:dev-1").unwrap(),
             actions: vec![ActionName::new("pointer.click").unwrap()],
             folder_label: None,
+            takeover: TakeoverSupport::Reliable,
         };
         assert_eq!(
             line(BrokerMessage::ConsentRequest(request.clone())),
             json!({"type": "consent_request", "request_id": "req-1",
                 "agent_name": "Research assistant", "reason": "Fill in the form",
                 "mode": {"access": "control", "presence": "foreground"},
-                "resource": "desktop:dev-1", "actions": ["pointer.click"]})
+                "resource": "desktop:dev-1", "actions": ["pointer.click"],
+                "takeover": "reliable"})
         );
+        for (takeover, name) in [
+            (TakeoverSupport::BestEffort, "best_effort"),
+            (TakeoverSupport::None, "none"),
+        ] {
+            let line = line(BrokerMessage::ConsentRequest(ConsentRequest {
+                takeover,
+                ..request.clone()
+            }));
+            assert_eq!(line["takeover"], name);
+        }
         let no_reason = line(BrokerMessage::ConsentRequest(ConsentRequest {
             reason: None,
             ..request.clone()

@@ -13,11 +13,27 @@ export const CLIENT_ID = "dewee-chat-web";
  */
 export const SCOPE = "workspaces chat work usage knowledge activity connectors";
 /**
- * `SCOPE` and `search`, the workspace search's scope, which is a route group scope as well. A
- * server that does not know a scope refuses the whole sign-in naming it, so this is asked only of a
- * server whose check says it knows workspace search (`serverKnowsSearchScope`).
+ * `SCOPE` with `devices` (the person's own devices and the grants on them) and `search` (the
+ * workspace search), which are route group scopes as well. A server that does not know a scope
+ * refuses the whole sign-in naming it, so both are asked only of a server whose check says it knows
+ * workspace search (`serverKnowsSearchScope`). The check does not name `devices`; the server
+ * learned that scope before it learned `search`, so one that knows `search` knows both.
  */
-export const SCOPE_WITH_SEARCH = `${SCOPE} search`;
+export const SCOPE_WITH_DEVICES_AND_SEARCH = `${SCOPE} devices search`;
+/**
+ * `SCOPE_WITH_DEVICES_AND_SEARCH` with `workspace_controls`, which stopping a task also needs. No
+ * public answer of a server says it knows this scope, so it is asked only when the page says its
+ * signed-in capability read proved it (`WORKSPACE_CONTROLS_PARAM`) and the check also says the
+ * server knows workspace search, which every server with this scope does.
+ */
+export const SCOPE_WITH_WORKSPACE_CONTROLS = `${SCOPE_WITH_DEVICES_AND_SEARCH} workspace_controls`;
+/**
+ * The DevBox reads' scope, added to whichever scope is asked for, only on a server whose check says
+ * it knows it (`serverKnowsDevboxScope`).
+ */
+export const DEVBOX_SCOPE = "devbox";
+/** The login query flag (`1`) a page sends when the server it was signed in to takes `workspace_controls`. */
+export const WORKSPACE_CONTROLS_PARAM = "controls";
 export const CALLBACK_PATH = "/bff/auth/callback";
 export const CLIENT_API = "/api/client/v1";
 /** Upstream token bodies are tiny; anything larger is refused rather than buffered. */

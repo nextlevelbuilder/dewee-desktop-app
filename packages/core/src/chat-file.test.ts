@@ -4,6 +4,7 @@ import { DEMO_CAPABILITIES } from "./capabilities";
 import {
   agentFileBaseName,
   attachmentDisposition,
+  chatImageType,
   DOWNLOAD_TYPE,
   deliveredFilePath,
   dispositionFileName,
@@ -12,6 +13,9 @@ import {
   isAgentFilePath,
   isPassiveFileType,
   MAX_FILE_PATH,
+  mayBeChatImage,
+  rasterImageSize,
+  rasterImageType,
   servedFileType,
   withoutFileTokens,
 } from "./chat-file";
@@ -21,6 +25,41 @@ import { ClientError, NoAnswerError, RpcError } from "./transport";
 
 const rpc = (code: string, relayCode?: string, snake = false) =>
   new RpcError({ code, message: "", ...(relayCode ? { details: snake ? { relay_code: relayCode } : { relayCode } } : {}) });
+
+describe("images shown in the conversation", () => {
+  const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+  const PNG = bytes("\x89PNG\r\n\x1a\nIHDR");
+  const WEBP = bytes("RIFF\x04\0\0\0WEBPVP8 ");
+
+  it("names a raster image by how its bytes begin, and nothing else", () => {
+    expect(rasterImageType(PNG)).toBe("image/png");
+    expect(rasterImageType(bytes("\xff\xd8\xff\xe0"))).toBe("image/jpeg");
+    expect(rasterImageType(bytes("GIF87a"))).toBe("image/gif");
+    expect(rasterImageType(bytes("GIF89a"))).toBe("image/gif");
+    expect(rasterImageType(WEBP)).toBe("image/webp");
+    for (const other of ["", "\x89PN", "GIF88a", "RIFF\x04\0\0\0WAVE", "<svg xmlns=''/>", "<!doctype html>", "%PDF-1.7"])
+      expect(rasterImageType(bytes(other)), other).toBeUndefined();
+  });
+
+  it("shows bytes only as the raster type they were served as", () => {
+    expect(chatImageType("image/png", PNG)).toBe("image/png");
+    expect(chatImageType("IMAGE/WebP; q=1", WEBP)).toBe("image/webp");
+    expect(chatImageType("image/png", bytes("<svg onload=alert(1)>"))).toBeUndefined();
+    expect(chatImageType("image/png", WEBP)).toBeUndefined();
+    for (const served of ["image/svg+xml", "text/html", "application/pdf", "application/octet-stream", "", null])
+      expect(chatImageType(served, PNG), String(served)).toBeUndefined();
+  });
+
+  it("asks only for files whose type, or name when no type came, is a raster image", () => {
+    expect(mayBeChatImage({ name: "chart", mimeType: "image/png" })).toBe(true);
+    expect(mayBeChatImage({ name: "Chart.JPG" })).toBe(true);
+    expect(mayBeChatImage({ name: "chart.svg" })).toBe(false);
+    // A given type wins over the name.
+    expect(mayBeChatImage({ name: "chart.png", mimeType: "image/svg+xml" })).toBe(false);
+    expect(mayBeChatImage({ name: "chart.png", mimeType: "text/html" })).toBe(false);
+    expect(mayBeChatImage({ name: "a.pdf", mimeType: "application/pdf" })).toBe(false);
+  });
+});
 
 describe("delivered file paths", () => {
   const TOKEN = "a_B-9.1767225600.0b7c1f0e-7f4a";
@@ -201,5 +240,31 @@ describe("agent files capability", () => {
 
   it("is never shown in a demo", () => {
     expect(DEMO_CAPABILITIES["agent-files"]).toBe("gated");
+  });
+});
+
+describe("the size of a raster image", () => {
+  const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+  const webp = (...rest: number[]) => Uint8Array.from([...ascii("RIFF"), 0, 0, 0, 0, ...ascii("WEBP"), ...rest]);
+  const PNG = Uint8Array.from([0x89, ...ascii("PNG\r\n\x1a\n"), 0, 0, 0, 13, ...ascii("IHDR"), 0, 1, 0, 0, 0, 0, 2, 0]);
+  const JPEG = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xff, 0xc4, 0, 3, 9, 0xff, 0xc2, 0, 17, 8, 0x02, 0x00, 0x03, 0x00];
+
+  it.each<[string, Uint8Array, number, number]>([
+    ["PNG", PNG, 65536, 512],
+    ["GIF", Uint8Array.from([...ascii("GIF89a"), 0x40, 1, 0xf0, 0]), 320, 240],
+    ["JPEG, past its metadata", Uint8Array.from(JPEG), 768, 512],
+    ["lossy WebP", webp(...ascii("VP8 "), 0, 0, 0, 0, 0, 0, 0, 0x9d, 1, 0x2a, 0x40, 1, 0xf0, 0), 320, 240],
+    ["lossless WebP", webp(...ascii("VP8L"), 0, 0, 0, 0, 0x2f, 0x3f, 0xc1, 0x3b, 0), 320, 240],
+    ["extended WebP", webp(...ascii("VP8X"), 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0xef, 0, 0), 65536, 240],
+  ])("is read from the header of a %s", (_, bytes, width, height) => {
+    expect(rasterImageSize(bytes)).toEqual({ width, height });
+  });
+
+  it("is unknown for a header cut short, a size of nothing, or no raster image", () => {
+    expect(rasterImageSize(PNG.slice(0, 22))).toBeUndefined();
+    expect(rasterImageSize(Uint8Array.from(JPEG.slice(0, 14)))).toBeUndefined();
+    expect(rasterImageSize(Uint8Array.from([0xff, 0xd8, 0xff, 0xda, 0, 2, 0, 0]))).toBeUndefined();
+    expect(rasterImageSize(Uint8Array.from([...ascii("GIF89a"), 0, 0, 1, 0]))).toBeUndefined();
+    expect(rasterImageSize(Uint8Array.from(ascii("<svg></svg>")))).toBeUndefined();
   });
 });

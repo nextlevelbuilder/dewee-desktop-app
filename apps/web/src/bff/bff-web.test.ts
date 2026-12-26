@@ -1,4 +1,4 @@
-import { SignInFailure, WorkspaceSwitchRefused } from "@dewee/app-core";
+import { SignInFailure, WorkspaceSwitchIncomplete, WorkspaceSwitchRefused } from "@dewee/app-core";
 import { classifyError, clientReasonOf, KEPT_FEATURE_IDS, RpcError, sourceProblem } from "@dewee/core";
 import { describe, expect, it, vi } from "vitest";
 import { BffClient, parseSessionInfo, toRpcError } from "./bff-client";
@@ -99,6 +99,39 @@ describe("capability gating", () => {
     }
   });
 
+  it("reads a session answer that breaks off or stalls midway as unreachable, never as no sign-in", async () => {
+    const json = { headers: { "content-type": "application/json" } };
+    const head = new TextEncoder().encode('{"signIn":"avail');
+    const dropped = fakeBff({
+      "GET /bff/session": () =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(head);
+              c.error(new TypeError("network error"));
+            },
+          }),
+          json,
+        ),
+    }).fetch;
+    const stalled = fakeBff({
+      "GET /bff/session": ({ signal }) =>
+        new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(head);
+              signal?.addEventListener("abort", () => c.error(signal.reason));
+            },
+          }),
+          json,
+        ),
+    }).fetch;
+    const cut = fakeBff({ "GET /bff/session": () => new Response(head, json) }).fetch;
+    for (const fetch of [dropped, stalled, cut]) {
+      expect(await probeBff({ fetch, nav: nav(), timeoutMs: 20 })).toEqual({ status: "unreachable" });
+    }
+  });
+
   it("reads a throttled session check as busy, with the wait it asked for", async () => {
     const answer = (res: () => Response) => fakeBff({ "GET /bff/session": res }).fetch;
     const cases: Array<[typeof globalThis.fetch, number | undefined]> = [
@@ -187,6 +220,22 @@ describe("capability gating", () => {
 });
 
 describe("sign-in adapter", () => {
+  it("passes on the console origin the server named, and only a well-formed one", async () => {
+    for (const [named, expected] of [
+      ["https://console.example", "https://console.example"],
+      [null, undefined],
+      [undefined, undefined],
+      ["http://console.example", undefined],
+      ["https://console.example/app", undefined],
+    ]) {
+      const session = { ...SESSION.session, consoleOrigin: named };
+      const { parts } = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, session }) });
+      const now = parts.adapter.getSession();
+      expect(now.status === "signed-in" && now.account.consoleOrigin, String(named)).toBe(expected);
+      expect(now.status === "signed-in" && now.account.origin).toBe(ISSUER);
+    }
+  });
+
   it("starts the browser step through the BFF with the page to return to", async () => {
     const { parts, nav: n } = await boot({ "GET /bff/session": () => Response.json({ ...SESSION, session: null, csrfToken: null }) });
     const adapter = parts.adapter;
@@ -200,6 +249,22 @@ describe("sign-in adapter", () => {
     expect(n.assign).toHaveBeenCalledWith("/bff/auth/login?return_to=%2Fchat%3Fx%3D1");
     ctrl.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it.each([
+    ["on", true],
+    ["scope_required", true],
+    ["forbidden", false],
+    ["unsupported", false],
+  ])("asks a new sign-in for workspace controls only when this server's own read proved it: %s", async (state, asked) => {
+    const { parts, nav: n } = await boot({
+      "GET /bff/api/workspaces/ws_1/capabilities": () =>
+        Response.json({ features: { chat: { state: "on" }, work: { state: "on", children: { task_stop: { state } } } } }),
+    });
+    await vi.waitFor(() => expect(parts.parts.capabilities.get("tasks")).toBe("live"));
+    const server = await parts.adapter.discover(ISSUER, "cloud", new AbortController().signal);
+    void parts.adapter.begin(server, { signal: new AbortController().signal, onWaiting: () => {} });
+    expect(n.assign).toHaveBeenCalledWith(`/bff/auth/login?return_to=%2Fchat%3Fx%3D1${asked ? "&controls=1" : ""}`);
   });
 
   it("refuses a self-hosted server this BFF is not configured for, and says it signs in only to its own", async () => {
@@ -619,6 +684,7 @@ describe("transport", () => {
   it("reads a conversation's run status under its encoded key once the server reports the entry", async () => {
     const key = "agent:super-agent:app:direct:u_1-1";
     const path = `/bff/api/workspaces/ws_1/sessions/${encodeURIComponent(key)}/status`;
+    const ended = { running: false, run_id: null, last_run: { run_id: "r1", outcome: "cancelled", ended_at: "2026-12-01T00:00:00Z" } };
     const { parts, bff } = await boot({
       "GET /bff/api/workspaces/ws_1/capabilities": () =>
         Response.json({ features: { chat: { state: "on", children: { run_status: { state: "on" } } } } }),
@@ -627,9 +693,12 @@ describe("transport", () => {
         Response.json({ error: { code: "not_found", message: "No." } }, { status: 404 }),
       "GET /bff/api/workspaces/ws_1/sessions/old/status": () =>
         Response.json({ error: { code: "unsupported", message: "No." } }, { status: 404 }),
+      "GET /bff/api/workspaces/ws_1/sessions/ended/status": () => Response.json(ended),
     });
     await vi.waitFor(() => expect(parts.parts.capabilities.get("run-status")).toBe("live"));
     const t = parts.parts.transport;
+    // How the last run ended reaches the screen as the server told it.
+    expect(await t.request("chat.session.status", { sessionKey: "ended" })).toEqual(ended);
     const reads = new AbortController();
     expect(await t.request("chat.session.status", { agentId: "super-agent", sessionKey: key }, { signal: reads.signal })).toEqual({
       running: true,
@@ -721,12 +790,14 @@ describe("transport", () => {
     t.subscribe("agent", (e) => events.push(e as { type: string }));
     await t.request("chat.send", { agentId: "super-agent", sessionKey: "k", message: "go" });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe("run.failed"));
+    // Told apart from a failure the server reported: the run may still go on there.
+    expect(events.at(-1)).toMatchObject({ payload: { interrupted: true } });
   });
 
   it("refuses every method outside the relay allowlist without a request", async () => {
     const { parts, bff } = await boot({});
     const before = bff.calls.length;
-    for (const method of ["native_task.stop", "teams.get", "skills.list"] as const) {
+    for (const method of ["teams.get", "skills.list"] as const) {
       const err = await parts.parts.transport.request(method, {}).catch((e: unknown) => e);
       expect(classifyError(err).kind).toBe("unsupported");
     }
@@ -1555,6 +1626,277 @@ describe("transport", () => {
     expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });
 
+  it("reads the DevBoxes and one box's tasks, and refuses a malformed id before a request", async () => {
+    const devboxes = { devboxes: [{ id: DOC, name: "build", state: "sleeping", preset: "small" }], truncated: false };
+    const { bff, parts } = await boot({
+      [`GET ${WS}/devboxes`]: () => Response.json(devboxes),
+      [`GET ${WS}/devboxes/${DOC}/tasks`]: () => Response.json({ tasks: [] }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("devboxes.list", {})).toEqual(devboxes);
+    expect(await t.request("devboxes.tasks", { devboxId: DOC })).toEqual({ tasks: [] });
+    const asked = bff.calls.length;
+    for (const devboxId of [undefined, "build", `${DOC}/tasks`])
+      await expect(t.request("devboxes.tasks", { devboxId })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls).toHaveLength(asked);
+  });
+
+  it("reads devices and their grants, and revokes each as one keyed POST that is never sent again", async () => {
+    const devices = { devices: [{ kind: "browser", id: DOC, name: "Chrome", state: "online" }] };
+    const { parts, bff } = await boot({
+      [`GET ${WS}/devices`]: () => Response.json(devices),
+      [`GET ${WS}/devices/grants`]: () => Response.json({ grants: [] }),
+      [`POST ${WS}/devices/${DOC}/revoke`]: () => Response.json({ device: { id: DOC, state: "revoked" } }),
+      [`POST ${WS}/devices/grants/${DOC}/revoke`]: () => new Response("bad gateway", { status: 502 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("browser.device.list", {})).toEqual(devices);
+    expect(await t.request("devices.grants.list", {})).toEqual({ grants: [] });
+    expect(await t.request("devices.revoke", { deviceId: DOC, idempotencyKey: RECONNECT_KEY })).toEqual({
+      device: { id: DOC, state: "revoked" },
+    });
+    // An unknown outcome is handed on, never sent again.
+    await expect(t.request("devices.grants.revoke", { grantId: DOC, idempotencyKey: RECONNECT_KEY })).rejects.toBeTruthy();
+    const sent = bff.calls.filter((c) => c.path.endsWith("/revoke"));
+    expect(sent.map((c) => [c.method, c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+      ["POST", `${WS}/devices/${DOC}/revoke`, {}, CSRF, RECONNECT_KEY],
+      ["POST", `${WS}/devices/grants/${DOC}/revoke`, {}, CSRF, RECONNECT_KEY],
+    ]);
+    const before = bff.calls.length;
+    for (const [method, params] of [
+      ["devices.revoke", { deviceId: "grants", idempotencyKey: RECONNECT_KEY }],
+      ["devices.revoke", { deviceId: DOC }],
+      ["devices.grants.revoke", { grantId: "../x", idempotencyKey: RECONNECT_KEY }],
+      ["devices.grants.revoke", { grantId: DOC, idempotencyKey: "revoke-1" }],
+    ] as const)
+      await expect(t.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  it("lists the setup cards of a conversation, answers one once, and hands the answer over as an empty turn", async () => {
+    const KEY = "agent:helper:app:direct:usr-1-0001";
+    let answer: () => Response = () => Response.json({ action: { id: DOC }, replayed: false });
+    const { parts, bff } = await boot({
+      [`GET ${WS}/actions?session_key=${encodeURIComponent(KEY)}&status=pending`]: () => Response.json({ actions: [] }),
+      [`POST ${WS}/actions/${DOC}/respond`]: () => answer(),
+      [`POST ${WS}/chat/stream`]: () => answer(),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("setup.actions.list", { sessionKey: KEY, status: "pending" })).toEqual({ actions: [] });
+    const params = { actionId: DOC, response: { selected: ["friendly"] } };
+    expect(await t.request("setup.actions.respond", params)).toEqual({ action: { id: DOC }, replayed: false });
+    answer = () => new Response("down", { status: 503 });
+    // An unknown outcome is handed on, never sent again.
+    await expect(t.request("setup.actions.respond", params)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    answer = () =>
+      Response.json(
+        {
+          error: {
+            code: "console_required",
+            message: "",
+            details: { kind: "secret_request", console_url: "https://c.example/x", other: 1 },
+          },
+        },
+        { status: 409 },
+      );
+    await expect(t.request("setup.actions.respond", params)).rejects.toMatchObject({
+      code: "FAILED_PRECONDITION",
+      details: { relayCode: "console_required", console_url: "https://c.example/x" },
+    });
+    // Why an answer was not handed over: only a known reason is passed on.
+    const handOver = { agentId: "helper", sessionKey: KEY, message: "", setupActionId: DOC };
+    for (const [reason, kept] of [
+      ["continuation_sent", "continuation_sent"],
+      ["continuation_in_progress", "continuation_in_progress"],
+      ["action_closed", "action_closed"],
+      ["Ask Bob", undefined],
+      [undefined, undefined],
+    ]) {
+      answer = () => Response.json({ error: { code: "conflict", message: "", details: { reason } } }, { status: 409 });
+      const refused = await t.request("chat.send", handOver).catch((e: unknown) => e as RpcError);
+      expect(refused).toMatchObject({ code: "SESSION_CONFLICT", details: { relayCode: "conflict" } });
+      expect(((refused as RpcError).details as { reason?: string }).reason).toBe(kept);
+    }
+    const posts = bff.calls.filter((c) => c.method === "POST" && c.path.startsWith(WS));
+    expect(posts.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf")])).toEqual([
+      ...Array.from({ length: 3 }, () => [`${WS}/actions/${DOC}/respond`, { response: { selected: ["friendly"] } }, CSRF]),
+      ...Array.from({ length: 5 }, () => [
+        `${WS}/chat/stream`,
+        { agent_key: "helper", session_key: KEY, message: "", setup_action_id: DOC },
+        CSRF,
+      ]),
+    ]);
+    const before = bff.calls.length;
+    for (const [method, bad] of [
+      ["setup.actions.list", {}],
+      ["setup.actions.respond", { actionId: "x", response: {} }],
+      ["setup.actions.respond", { actionId: DOC, response: { secret: "x" } }],
+      ["chat.send", { agentId: "helper", sessionKey: KEY, message: "" }],
+      ["chat.send", { agentId: "helper", message: "", setupActionId: DOC }],
+    ] as const)
+      await expect(t.request(method, bad), JSON.stringify(bad)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
+  describe("interaction cases", () => {
+    const CASE = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+    const wire = (over: Record<string, unknown> = {}) => ({
+      id: CASE,
+      code: "IC-1",
+      kind: "approval",
+      state: "pending",
+      agent_name: "Billing agent",
+      action_kind: "invoice.send",
+      action_hash: "ah-1",
+      action_summary: "Send the invoice",
+      action_facts: [{ label: "Recipient", value: "billing@acme.example" }],
+      can_decide: true,
+      created_at: "2026-12-17T00:00:00Z",
+      ...over,
+    });
+
+    it("lists the shown kinds' pending cases, one read per kind, without a takeover or an exec approval twice", async () => {
+      const { parts, bff } = await boot({
+        [`GET ${WS}/interactions?kind=approval&state=pending&limit=100`]: () =>
+          Response.json({ cases: [wire(), wire({ id: DOC, action_kind: "exec.command" })], next_cursor: "n1" }),
+        [`GET ${WS}/interactions?kind=consultation&state=pending&limit=100`]: () =>
+          Response.json({ cases: [wire({ id: "7e2b4c6d-8f0a-4b1c-9d2e-3f4a5b6c7d8e", kind: "takeover" })] }),
+      });
+      const listed = (await parts.parts.transport.request("interaction.list", {})) as {
+        cases: Array<Record<string, unknown>>;
+        more: boolean;
+      };
+      expect(listed.cases.map((c) => [c.id, c.kind, c.actionSummary, c.actionHash])).toEqual([
+        [CASE, "approval", "Send the invoice", "ah-1"],
+      ]);
+      expect(listed.more).toBe(true);
+      const reads = bff.calls.filter((c) => c.path.includes("/interactions")).map((c) => [c.method, c.path]);
+      expect(reads.sort()).toEqual([
+        ["GET", `${WS}/interactions?kind=approval&state=pending&limit=100`],
+        ["GET", `${WS}/interactions?kind=consultation&state=pending&limit=100`],
+      ]);
+    });
+
+    it("reads one case and resolves it as one keyed POST, keeping a conflict's reason and case", async () => {
+      let answer = () => Response.json({ case: wire({ state: "responded", response: "Hanoi" }) });
+      const { parts, bff } = await boot({
+        [`GET ${WS}/interactions/${CASE}`]: () => Response.json({ case: wire() }),
+        [`POST ${WS}/interactions/${CASE}/resolve`]: () => answer(),
+      });
+      const t = parts.parts.transport;
+      expect(await t.request("interaction.get", { caseId: CASE })).toMatchObject({ case: { id: CASE, state: "pending" } });
+      const params = { caseId: CASE, decision: "respond", expectedActionHash: "ah-1", response: " Hanoi ", idempotencyKey: RECONNECT_KEY };
+      expect(await t.request("interaction.resolve", params)).toMatchObject({ resolved: true, case: { state: "responded" } });
+      const sent = bff.calls.filter((c) => c.path.endsWith("/resolve"));
+      expect(sent.map((c) => [c.method, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+        ["POST", { decision: "respond", expected_action_hash: "ah-1", response: "Hanoi" }, CSRF, RECONNECT_KEY],
+      ]);
+      answer = () =>
+        Response.json(
+          {
+            error: { code: "interaction_conflict", message: "Taken.", details: { reason: "already_resolved" } },
+            case: wire({ state: "denied" }),
+          },
+          { status: 409 },
+        );
+      await expect(t.request("interaction.resolve", params)).rejects.toMatchObject({
+        code: "FAILED_PRECONDITION",
+        details: { relayCode: "interaction_conflict", reason: "already_resolved", case: { id: CASE, state: "denied" } },
+      });
+      // The server's text is never a reason.
+      answer = () =>
+        Response.json({ error: { code: "interaction_conflict", message: "", details: { reason: "Someone did" } } }, { status: 409 });
+      const unknown = (await t.request("interaction.resolve", params).catch((e: unknown) => e)) as { details?: Record<string, unknown> };
+      expect(unknown.details).toEqual({ relayCode: "interaction_conflict" });
+      // A refusal names who may decide only by a reason this app knows.
+      answer = () =>
+        Response.json(
+          { error: { code: "interaction_forbidden", message: "No.", details: { reason: "approver_not_authorized" } } },
+          { status: 403 },
+        );
+      await expect(t.request("interaction.resolve", params)).rejects.toMatchObject({
+        code: "PERMISSION_DENIED",
+        details: { relayCode: "interaction_forbidden", reason: "approver_not_authorized" },
+      });
+    });
+
+    it.each([
+      ["interaction.get", { caseId: "not-a-uuid" }],
+      ["interaction.resolve", { caseId: CASE, decision: "approve", expectedActionHash: "h" }],
+      ["interaction.resolve", { caseId: CASE, decision: "ask_more", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
+      ["interaction.resolve", { caseId: CASE, decision: "approve", expectedActionHash: "", idempotencyKey: RECONNECT_KEY }],
+      ["interaction.resolve", { caseId: CASE, decision: "respond", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
+      ["interaction.resolve", { caseId: "x", decision: "deny", expectedActionHash: "h", idempotencyKey: RECONNECT_KEY }],
+    ] as const)("refuses %s with %j before any request", async (method, params) => {
+      const { parts, bff } = await boot({});
+      const before = bff.calls.length;
+      await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(bff.calls.length).toBe(before);
+    });
+  });
+
+  describe("task stop and team task review", () => {
+    const WS = "/bff/api/workspaces/ws_1";
+    const REVIEW = `${WS}/teams/${DOC}/tasks/${DOC}`;
+    const team = (status: string) => ({ id: DOC, subject: "Report", status });
+
+    it("sends each as one keyed POST, and says a review applied only when the task shows it", async () => {
+      const { parts, bff } = await boot({
+        [`POST ${WS}/tasks/${DOC}/stop`]: () => Response.json({ task: { id: DOC, subject: "Mine", status: "cancelled" } }),
+        [`POST ${REVIEW}/approve`]: () => Response.json({ task: team("completed") }),
+        // A replayed key answers 200 with the task as it is now.
+        [`POST ${REVIEW}/reject`]: () => Response.json({ task: team("in_review") }),
+      });
+      const t = parts.parts.transport;
+      const key = { idempotencyKey: RECONNECT_KEY };
+      expect(await t.request("native_task.stop", { taskId: DOC, ...key })).toMatchObject({ status: "cancelled" });
+      const ids = { teamId: DOC, taskId: DOC, ...key };
+      expect(await t.request("teams.tasks.approve", { ...ids, comment: " ok " })).toMatchObject({
+        reviewed: true,
+        task: { id: DOC, team_id: DOC, status: "completed" },
+      });
+      expect(await t.request("teams.tasks.reject", ids)).toMatchObject({ reviewed: false, task: { status: "in_review" } });
+      const sent = bff.calls.filter((c) => c.method === "POST" && c.path.startsWith(WS));
+      expect(sent.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+        [`${WS}/tasks/${DOC}/stop`, {}, CSRF, RECONNECT_KEY],
+        [`${REVIEW}/approve`, { comment: "ok" }, CSRF, RECONNECT_KEY],
+        [`${REVIEW}/reject`, {}, CSRF, RECONNECT_KEY],
+      ]);
+    });
+
+    it("keeps a closed review's known reason and its task, never the server's own words", async () => {
+      let reason = "retry_budget_exhausted";
+      const { parts } = await boot({
+        [`POST ${REVIEW}/approve`]: () =>
+          Response.json({ error: { code: "action_closed", message: "Text", details: { reason, task: team("failed") } } }, { status: 409 }),
+      });
+      const ask = () =>
+        parts.parts.transport
+          .request("teams.tasks.approve", { teamId: DOC, taskId: DOC, idempotencyKey: RECONNECT_KEY })
+          .catch((e: unknown) => e) as Promise<RpcError>;
+      expect(await ask()).toMatchObject({
+        code: "FAILED_PRECONDITION",
+        details: { relayCode: "action_closed", reason: "retry_budget_exhausted", task: { status: "failed" } },
+      });
+      reason = "Someone did";
+      expect((await ask()).details).toEqual({ relayCode: "action_closed", task: team("failed") });
+    });
+
+    it.each([
+      ["native_task.stop", { taskId: DOC }],
+      ["native_task.stop", { taskId: "x", idempotencyKey: RECONNECT_KEY }],
+      ["teams.tasks.approve", { teamId: DOC, taskId: DOC }],
+      ["teams.tasks.approve", { teamId: DOC, taskId: DOC, reason: "x", idempotencyKey: RECONNECT_KEY }],
+      ["teams.tasks.reject", { teamId: DOC, taskId: DOC, reason: "a".repeat(2001), idempotencyKey: RECONNECT_KEY }],
+      ["teams.tasks.reject", { teamId: "../x", taskId: DOC, idempotencyKey: RECONNECT_KEY }],
+    ] as const)("refuses %s with bad params before any request", async (method, params) => {
+      const { parts, bff } = await boot({});
+      const before = bff.calls.length;
+      await expect(parts.parts.transport.request(method, params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+      expect(bff.calls.length).toBe(before);
+    });
+  });
+
   it("hands a refused link to the screen as handoff_refused, and maps a link that is not https to a refused link", async () => {
     let answer = () => Response.json({ error: { code: "handoff_refused", message: "No." } }, { status: 502 });
     const { parts } = await boot({ [`POST ${RECONNECT}`]: () => answer() });
@@ -1767,6 +2109,11 @@ describe("workspace switching", () => {
     ],
     ["an empty success answer", () => new Response(null, { status: 200 }), "unreachable"],
     ["a lost membership", () => Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 }), "no-access"],
+    [
+      "an inactive workspace",
+      () => Response.json({ error: { code: "workspace_inactive", message: "" } }, { status: 403 }),
+      "workspace-inactive",
+    ],
     ["a server error", () => Response.json({ error: { code: "upstream_unavailable", message: "" } }, { status: 503 }), "unreachable"],
     ["the flag off", () => Response.json({ error: { code: "client_unavailable", message: "" } }, { status: 404 }), "off"],
   ])("reads %s from the capability route as the server answered it", async (_case, route, reason) => {
@@ -1825,7 +2172,8 @@ describe("workspace switching", () => {
     fail = true;
     const err = await parts.adapter.switchWorkspace("ws_2").catch((e: unknown) => e);
     expect(err).not.toBeInstanceOf(WorkspaceSwitchRefused);
-    expect(classifyError(err).kind).toBe("unavailable");
+    expect(err).toBeInstanceOf(WorkspaceSwitchIncomplete);
+    expect(classifyError((err as Error).cause).kind).toBe("unavailable");
     expect(parts.adapter.workspaceId()).toBe("ws_1");
   });
 

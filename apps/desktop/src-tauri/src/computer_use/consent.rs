@@ -4,7 +4,7 @@
 //! broker checks it again before anything runs.
 
 use super::process::Os;
-use super::wire::{ApprovalPreview, ApprovalRequest, ConsentRequest};
+use super::wire::{ActiveGrant, ApprovalPreview, ApprovalRequest, ConsentRequest, Takeover};
 
 /// The app's language for the prompt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,17 +98,107 @@ const MAX_LABEL_CHARS: usize = 64;
 /// control, format (bidi, zero-width) or line-separator characters, and at most `max`
 /// characters.
 fn plain(text: &str, max: usize) -> String {
+    let (mut kept, cut) = plain_part(text, max);
+    if cut {
+        kept.push('…');
+    }
+    kept
+}
+
+/// The part of `text` that [`plain`] keeps, and whether it leaves some out.
+fn plain_part(text: &str, max: usize) -> (String, bool) {
     let cleaned: String = text
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !c.is_control() && !is_format(*c))
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = collapsed.chars().take(max).collect();
-    if collapsed.chars().count() > max {
-        out.push('…');
+    let kept: String = collapsed.chars().take(max).collect();
+    let cut = kept.len() < collapsed.len();
+    (kept, cut)
+}
+
+/// Double quotes and characters drawn like them, which could pass for the end of the quotes
+/// an agent's name stands in.
+const DOUBLE_QUOTES: [char; 14] = [
+    '"', '“', '”', '„', '‟', '«', '»', '＂', '❝', '❞', '〝', '〞', '〟', '″',
+];
+
+/// An agent's own name, to be shown in quotes: plain, bounded, and with its double quotes
+/// made single, so it cannot end the quotes and go on as Dewee's words. `None` when the part
+/// shown has no visible character; the `…` of a name cut short is not one.
+fn shown_name(name: &str) -> Option<String> {
+    let (kept, cut) = plain_part(name, MAX_NAME_CHARS);
+    if !kept.chars().any(is_visible) {
+        return None;
     }
-    out
+    let mut shown = kept.replace(DOUBLE_QUOTES, "'");
+    if cut {
+        shown.push('…');
+    }
+    Some(shown)
+}
+
+/// The agent as a sentence of a prompt names it: its name in quotes and in its own
+/// direction isolate, so neither its words nor its letters change what the sentence says.
+pub(super) fn quoted_agent(name: &str, locale: Locale) -> String {
+    match (shown_name(name), locale) {
+        (Some(name), _) => format!("“\u{2068}{name}\u{2069}”"),
+        (None, Locale::En) => "An agent".to_string(),
+        (None, Locale::Vi) => "Một agent".to_string(),
+    }
+}
+
+/// `grant` as the stop bar shows it, with the agent's name made safe to put in quotes.
+pub fn shown_grant(mut grant: ActiveGrant) -> ActiveGrant {
+    grant.agent_name = grant.agent_name.as_deref().and_then(shown_name);
+    grant
+}
+
+/// What a request for the screen with the person present means for them. It promises they
+/// can take over with the mouse or keyboard only where the provider notices that; elsewhere
+/// it says so and names the way that works.
+fn foreground_text(takeover: Takeover, global: &str, locale: Locale) -> String {
+    let pauses = match (takeover, locale) {
+        (Takeover::Reliable, Locale::En) => {
+            return "It takes over the screen. You can take it back at any time.".into()
+        }
+        (Takeover::Reliable, Locale::Vi) => {
+            return "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào.".into()
+        }
+        (Takeover::None, Locale::En) => "does not pause",
+        (Takeover::None, Locale::Vi) => "không làm agent tạm dừng",
+        (_, Locale::En) => "may not pause",
+        (_, Locale::Vi) => "có thể không làm agent tạm dừng",
+    };
+    match locale {
+        Locale::En => format!(
+            "It takes over the screen. On this computer, using the mouse or keyboard {pauses} the agent. To take the screen back, press the stop shortcut (default: {global})."
+        ),
+        Locale::Vi => format!(
+            "Chiếm màn hình. Trên máy này, dùng chuột hoặc bàn phím {pauses}. Để lấy lại màn hình, hãy bấm phím dừng (mặc định: {global})."
+        ),
+    }
+}
+
+/// Whether `c` shows as anything: not a space, a control or format character, a letter that
+/// is drawn as nothing (Unicode's `Default_Ignorable_Code_Point`) or the blank braille cell.
+fn is_visible(c: char) -> bool {
+    let blank = matches!(
+        c as u32,
+        0x034F
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x2065
+            | 0x2800
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0xE0000..=0xE0FFF
+    );
+    !(blank || c.is_whitespace() || c.is_control() || is_format(c))
 }
 
 /// The Unicode general category Cf (format), as of Unicode 15.1: exactly the device
@@ -261,15 +351,7 @@ fn preview_parts(p: &ApprovalPreview, locale: Locale) -> (String, String) {
 /// The prompt for a request, in the app's language. The agent's name and the request come
 /// from the Gateway; the reason is the agent's own words and is labelled so.
 pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Prompt {
-    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
-    let agent = if agent.is_empty() {
-        match locale {
-            Locale::En => "An agent".to_string(),
-            Locale::Vi => "Một agent".to_string(),
-        }
-    } else {
-        agent
-    };
+    let agent = quoted_agent(&request.agent_name, locale);
     let control = request.mode.access == "control";
     let foreground = request.mode.presence == "foreground";
     let actions: Vec<String> = request
@@ -299,16 +381,14 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             if !actions.is_empty() {
                 lines.push(format!("It wants to: {}.", actions.join(", ")));
             }
-            lines.push(
-                if folder {
-                    "It reaches only this folder and what is in it, nothing else on this computer."
-                } else if foreground {
-                    "It takes over the screen. You can take it back at any time."
-                } else {
-                    "It works in the background. You can keep working."
-                }
-                .to_string(),
-            );
+            lines.push(if folder {
+                "It reaches only this folder and what is in it, nothing else on this computer."
+                    .to_string()
+            } else if foreground {
+                foreground_text(request.takeover, global, locale)
+            } else {
+                "It works in the background. You can keep working.".to_string()
+            });
             lines.push("For up to 60 minutes.".to_string());
             if let Some(reason) = reason {
                 lines.push(format!(
@@ -345,12 +425,12 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
             lines.push(
                 if folder {
                     "Trợ lý chỉ truy cập được thư mục này và những gì bên trong, không gì khác trên máy tính."
+                        .to_string()
                 } else if foreground {
-                    "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào."
+                    foreground_text(request.takeover, global, locale)
                 } else {
-                    "Chạy nền. Bạn vẫn làm việc bình thường."
-                }
-                .to_string(),
+                    "Chạy nền. Bạn vẫn làm việc bình thường.".to_string()
+                },
             );
             lines.push("Tối đa 60 phút.".to_string());
             if let Some(reason) = reason {
@@ -377,10 +457,6 @@ pub fn prompt(request: &ConsentRequest, locale: Locale, keys: StopKeys) -> Promp
     }
 }
 
-/// The prompt for one command the Gateway asks the person to approve, in the app's
-/// language: who asks, on what, and for a write where it goes, how, how much and the start
-/// of what it writes, escaped and apart from the trusted text. The approval is for that one
-/// command, once.
 /// How long an approval prompt waits, as the person reads it: the broker's `wait_ms`, at
 /// most 5 minutes; whole minutes from 2 minutes up, seconds below.
 fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
@@ -394,16 +470,12 @@ fn wait_text(wait_ms: Option<u64>, locale: Locale) -> String {
     }
 }
 
+/// The prompt for one command the Gateway asks the person to approve, in the app's
+/// language: who asks, on what, and for a write where it goes, how, how much and the start
+/// of what it writes, escaped and apart from the trusted text. The approval is for that one
+/// command, once.
 pub fn approval_prompt(request: &ApprovalRequest, locale: Locale, keys: StopKeys) -> Prompt {
-    let agent = plain(&request.agent_name, MAX_NAME_CHARS);
-    let agent = if agent.is_empty() {
-        match locale {
-            Locale::En => "An agent".to_string(),
-            Locale::Vi => "Một agent".to_string(),
-        }
-    } else {
-        agent
-    };
+    let agent = quoted_agent(&request.agent_name, locale);
     let resource = resource_text(&request.resource, request.folder_label.as_deref(), locale);
     let action = plain(&request.action, 64);
     let write = request.action == "files.write";
@@ -547,6 +619,143 @@ mod tests {
             resource: "desktop:dev-1".into(),
             actions: vec!["pointer.click".into(), "keyboard.type".into()],
             folder_label: None,
+            takeover: Takeover::Reliable,
+        }
+    }
+
+    #[test]
+    fn promises_a_takeover_only_where_the_provider_notices_one() {
+        let text = |takeover, locale, os| {
+            let request = ConsentRequest {
+                takeover,
+                ..request(None)
+            };
+            prompt(&request, locale, stop_keys(os)).message
+        };
+        let en = "It takes over the screen. You can take it back at any time.";
+        let vi = "Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào.";
+        for os in [Os::Mac(None), Os::Linux] {
+            let shown = text(Takeover::Reliable, Locale::En, os);
+            assert!(shown.contains(en) && !shown.contains("pause"), "{shown}");
+            let shown = text(Takeover::Reliable, Locale::Vi, os);
+            assert!(shown.contains(vi) && !shown.contains("tạm dừng"), "{shown}");
+        }
+        let shown = text(Takeover::None, Locale::En, Os::Linux);
+        assert!(!shown.contains("at any time."), "{shown}");
+        assert!(
+            shown.contains("using the mouse or keyboard does not pause the agent. To take the screen back, press the stop shortcut (default: Ctrl+Alt+Super+.)."),
+            "{shown}"
+        );
+        let shown = text(Takeover::None, Locale::Vi, Os::Linux);
+        assert!(!shown.contains(vi), "{shown}");
+        assert!(
+            shown.contains("dùng chuột hoặc bàn phím không làm agent tạm dừng. Để lấy lại màn hình, hãy bấm phím dừng (mặc định: Ctrl+Alt+Super+.)."),
+            "{shown}"
+        );
+        // Not sure is never a promise.
+        for takeover in [Takeover::BestEffort, Takeover::Unknown] {
+            let shown = text(takeover, Locale::En, Os::Linux);
+            assert!(
+                shown.contains("may not pause the agent") && !shown.contains(en),
+                "{shown}"
+            );
+            let shown = text(takeover, Locale::Vi, Os::Linux);
+            assert!(
+                shown.contains("có thể không làm agent tạm dừng") && !shown.contains(vi),
+                "{shown}"
+            );
+        }
+        // A folder grant drives no screen, so it has nothing to say about it.
+        let mut folder = request(None);
+        folder.resource = "folder:pick".into();
+        folder.takeover = Takeover::None;
+        let shown = prompt(&folder, Locale::En, stop_keys(Os::Linux)).message;
+        assert!(!shown.contains("pause"), "{shown}");
+    }
+
+    #[test]
+    fn the_bar_gets_the_agents_name_plain_and_bounded() {
+        let shown = |name: Option<&str>| {
+            shown_grant(ActiveGrant {
+                grant_id: "g-1".into(),
+                agent_id: "agent-1".into(),
+                agent_name: name.map(str::to_string),
+                mode: request(None).mode,
+                resource: "desktop:dev-1".into(),
+                actions: vec!["pointer.click".into()],
+                expires_at_ms: 9,
+                live_grants: 1,
+                live_agents: 1,
+            })
+            .agent_name
+        };
+        assert_eq!(
+            shown(Some("Billing\u{202E}Bot\n\u{200B} two")).as_deref(),
+            Some("BillingBot two")
+        );
+        assert_eq!(
+            shown(Some(&"a".repeat(MAX_NAME_CHARS + 1))),
+            Some(format!("{}…", "a".repeat(MAX_NAME_CHARS)))
+        );
+        assert_eq!(shown(Some(" \u{200B}\n")), None);
+        assert_eq!(shown(Some("\u{3164}")), None);
+        // The mark that a name was cut is Dewee's, so it does not make a blank name visible.
+        assert_eq!(shown(Some(&"\u{3164}".repeat(MAX_NAME_CHARS + 1))), None);
+        assert_eq!(
+            shown(Some(&format!("{}Bot", "\u{3164}".repeat(MAX_NAME_CHARS)))),
+            None
+        );
+        // The bar puts it in quotes, which it cannot end.
+        assert_eq!(shown(Some("A” «b» \"c\"")).as_deref(), Some("A' 'b' 'c'"));
+        for quote in ['“', '”', '„', '‟', '＂', '❝', '❞', '〝', '〞', '〟', '″'] {
+            assert_eq!(
+                shown(Some(&format!("A{quote} b"))).as_deref(),
+                Some("A' b"),
+                "U+{:04X}",
+                quote as u32
+            );
+        }
+        assert_eq!(shown(None), None);
+    }
+
+    #[test]
+    fn an_agents_name_never_changes_what_the_request_says() {
+        let first_line = |name: &str, locale| {
+            let request = ConsentRequest {
+                agent_name: name.into(),
+                ..request(None)
+            };
+            let message = prompt(&request, locale, stop_keys(Os::Linux)).message;
+            message.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(
+            first_line("Nobody", Locale::En),
+            "“\u{2068}Nobody\u{2069}” asks to use this computer."
+        );
+        assert_eq!(
+            first_line("Không ai", Locale::Vi),
+            "“\u{2068}Không ai\u{2069}” xin sử dụng máy tính này."
+        );
+        // Right-to-left letters stay inside their own isolate.
+        assert_eq!(
+            first_line("עוזר חיוב", Locale::En),
+            "“\u{2068}עוזר חיוב\u{2069}” asks to use this computer."
+        );
+        // A name can neither end the quotes nor the isolate early.
+        assert_eq!(
+            first_line("Bot” never\u{2069} “x", Locale::En),
+            "“\u{2068}Bot' never 'x\u{2069}” asks to use this computer."
+        );
+        // No visible character is no name, and Dewee's own words take no quotes.
+        for name in ["", "\u{3164}", "\u{2800} \u{FFA0}", "\u{115F}\u{FE0F}"] {
+            assert_eq!(
+                first_line(name, Locale::En),
+                "An agent asks to use this computer."
+            );
+            assert_eq!(
+                first_line(name, Locale::Vi),
+                "Một agent xin sử dụng máy tính này."
+            );
         }
     }
 
@@ -560,7 +769,7 @@ mod tests {
         assert_eq!(p.title, "Allow Computer Use?");
         assert!(
             p.message
-                .starts_with("BillingBot asks to use this computer."),
+                .starts_with("“\u{2068}BillingBot\u{2069}” asks to use this computer."),
             "{}",
             p.message
         );
@@ -587,7 +796,7 @@ mod tests {
             .contains("bằng phím dừng (mặc định: ⌃⌥⌘.), hoặc bằng nút Dừng trong Dewee (⌘⇧."));
         assert!(vi
             .message
-            .starts_with("BillingBot xin sử dụng máy tính này."));
+            .starts_with("“\u{2068}BillingBot\u{2069}” xin sử dụng máy tính này."));
         assert!(!vi.message.contains("Agent nói"));
     }
 
@@ -660,9 +869,9 @@ mod tests {
         r.folder_label = Some("Meeting notes".into());
         let p = prompt(&r, Locale::En, stop_keys(Os::Linux));
         assert_eq!(p.title, "Allow access to a folder?");
-        assert!(p
-            .message
-            .starts_with("BillingBot asks to read and change the files in a folder."));
+        assert!(p.message.starts_with(
+            "“\u{2068}BillingBot\u{2069}” asks to read and change the files in a folder."
+        ));
         assert!(p.message.contains("On: the folder “Meeting notes”."));
         assert!(p.message.contains("nothing else on this computer"));
         assert!(!p.message.contains("takes over the screen"));
@@ -671,7 +880,7 @@ mod tests {
         assert_eq!(vi.title, "Cho phép truy cập thư mục?");
         assert!(vi
             .message
-            .starts_with("BillingBot xin đọc các tệp trong một thư mục."));
+            .starts_with("“\u{2068}BillingBot\u{2069}” xin đọc các tệp trong một thư mục."));
         assert!(vi.message.contains("Phạm vi: thư mục “Meeting notes”."));
     }
 
@@ -712,9 +921,9 @@ mod tests {
         });
         let p = approval_prompt(&request, Locale::En, stop_keys(Os::Linux));
         assert_eq!(p.title, "Allow this change?");
-        assert!(p
-            .message
-            .starts_with("Bot asks to write a file in the folder “Meeting notes”."));
+        assert!(p.message.starts_with(
+            "“\u{2068}Bot\u{2069}” asks to write a file in the folder “Meeting notes”."
+        ));
         assert!(
             p.message
                 .contains("File: notes/draft⟨U+202E⟩.md (replaces the file there, 18 bytes)."),
@@ -728,9 +937,13 @@ mod tests {
             "{}",
             p.message
         );
-        // Nothing that could reorder, hide or overwrite text reaches the dialog.
+        // Nothing that could reorder, hide or overwrite text reaches the dialog. The only
+        // format characters are Dewee's own isolate around the agent's name, once, which
+        // keeps the name's letters from reordering the sentence.
+        assert_eq!(p.message.matches("\u{2068}Bot\u{2069}").count(), 1);
         assert!(!p
             .message
+            .replacen("\u{2068}Bot\u{2069}", "Bot", 1)
             .chars()
             .any(|c| (c.is_control() && c != '\n') || is_format(c)));
         assert!(p.message.contains("within 5 minutes"));
@@ -747,6 +960,21 @@ mod tests {
             .message
             .contains("trong 60 giây"));
         assert_eq!(p.allow, "Allow once");
+        // A name is quoted here as in the consent prompt, and no name is Dewee's own words.
+        let first_line = |name: &str, locale| {
+            let mut named = request.clone();
+            named.agent_name = name.into();
+            let message = approval_prompt(&named, locale, stop_keys(Os::Linux)).message;
+            message.lines().next().unwrap().to_owned()
+        };
+        assert_eq!(
+            first_line("Nobody” \u{2069}x", Locale::En),
+            "“\u{2068}Nobody' x\u{2069}” asks to write a file in the folder “Meeting notes”."
+        );
+        assert_eq!(
+            first_line("\u{3164}", Locale::Vi),
+            "Một agent xin ghi một tệp trong thư mục “Meeting notes”."
+        );
         let vi = approval_prompt(&request, Locale::Vi, stop_keys(Os::Linux));
         assert!(vi
             .message

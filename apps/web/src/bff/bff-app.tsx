@@ -6,13 +6,12 @@
  * shell's session end runs, so nothing of the account is published to the shell again and
  * nothing more is read for it.
  */
-import { endAccountOnDevice, type SignedInAccount } from "@dewee/app-core";
+import { connectWorkspaces, endAccountOnDevice, type SignedInAccount } from "@dewee/app-core";
 import type { Locale } from "@dewee/core";
 import { type ReactNode, useCallback, useEffect, useRef } from "react";
 import type { BffParts } from "./bff-runtime";
 import { type TabEnvironment, watchOtherTabs } from "./other-tabs";
 import { PageStopGate } from "./page-stop";
-import { connectWorkspaces } from "./workspace-bridge";
 
 export interface BffAppOptions {
   /** Reads the interface language; a hook, so the page stop follows a change. */

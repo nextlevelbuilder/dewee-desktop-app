@@ -1,15 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
+import { onlineManager, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAvailability, useRuntime } from "../../runtime";
 import { readRequest, useReadRetry } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
-import { shouldLoadDevices, toDeviceList } from "./devices";
+import { deviceRevokeAnswer, shouldLoadDevices, toDeviceList } from "./devices";
+
+/** The cache key of one scope's device list: connection kind, workspace and principal. */
+function devicesKey(kind: string, workspaceId: string | null, principalId: string | null) {
+  return ["browser.device.list", kind, workspaceId, principalId] as const;
+}
 
 /**
  * Enrolled devices for the current principal and workspace; read-only, never starts
  * control. The cache key carries the connection kind, workspace and principal so a
  * workspace switch or a different account never reuses another scope's list.
  * (The runtime exposes no server identity yet; that is an integrator request.)
- * Retries follow the shared read rule (`useReadRetry`).
+ * Retries follow the shared read rule (`useReadRetry`); an offline read fails with a retry
+ * instead of waiting without a word.
  */
 export function useDevices() {
   const { transport, demo } = useRuntime();
@@ -17,12 +23,48 @@ export function useDevices() {
   const workspaceId = useSession((s) => s.workspace?.id ?? null);
   const principalId = useSession((s) => s.user?.id ?? null);
   const enabled = shouldLoadDevices(availability, demo) && workspaceId !== null && principalId !== null;
-  const queryKey = ["browser.device.list", transport.kind, workspaceId, principalId];
+  const queryKey = devicesKey(transport.kind, workspaceId, principalId);
   const query = useQuery({
     queryKey,
     queryFn: async (ctx) => toDeviceList(await transport.request("browser.device.list", undefined, readRequest(ctx))),
     enabled,
+    networkMode: "always",
+    refetchOnReconnect: true,
     ...useReadRetry(queryKey),
   });
   return { ...query, queryKey, enabled, allowed: shouldLoadDevices(availability, demo) };
+}
+
+export interface DeviceRevokeRequest {
+  deviceId: string;
+  /** One per person's revoke action; the same key is sent again on that action's Try again. */
+  idempotencyKey: string;
+}
+
+/**
+ * Ends one device's enrolment, with every grant on it. The same rules as a grant's revoke
+ * (`useRevokeGrant`): never optimistic, never retried automatically, and done only when the
+ * server returns this device as revoked; on every outcome the devices and the grants are read
+ * again.
+ */
+export function useRevokeDevice() {
+  const { transport } = useRuntime();
+  const qc = useQueryClient();
+  const workspaceId = useSession((s) => s.workspace?.id ?? null);
+  const principalId = useSession((s) => s.user?.id ?? null);
+  return useMutation({
+    mutationKey: ["devices.revoke", transport.kind, workspaceId, principalId],
+    retry: false,
+    // Send now or fail now: a paused revoke would be replayed on reconnect without the person.
+    networkMode: "always",
+    mutationFn: async ({ deviceId, idempotencyKey }: DeviceRevokeRequest) =>
+      deviceRevokeAnswer(await transport.request("devices.revoke", { deviceId, idempotencyKey }), deviceId),
+    onSettled: () => {
+      const done = Promise.all([
+        qc.invalidateQueries({ queryKey: devicesKey(transport.kind, workspaceId, principalId) }),
+        qc.invalidateQueries({ queryKey: ["devices.grants.list", transport.kind, workspaceId, principalId] }),
+      ]);
+      return onlineManager.isOnline() ? done : undefined;
+    },
+  });
 }

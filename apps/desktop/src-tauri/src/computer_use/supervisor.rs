@@ -22,13 +22,17 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::consent::{self, Dismiss, FolderPicker, Locale, Prompter};
 use super::gateway::{Gateway, GatewayFailure};
+use super::indicator::{self, Event, Indicator, Seen, Standing, Words};
 use super::opt_in::OptInStore;
 use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
 use super::relay_url::{self, SocketRefused};
 use super::view::{
-    ComputerUseView, GrantFailed, LastActivity, NotConnected, ServerSwitch, Status, Unavailable,
+    ComputerUseView, GrantFailed, IndicatorNotice, LastActivity, NotConnected, ServerSwitch,
+    Status, Unavailable,
 };
-use super::wire::{self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine};
+use super::wire::{
+    self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine, ShownAccess,
+};
 use crate::auth::session::ComputerTicket;
 
 /// How long the broker may take to say `ready`. On Linux the desktop portal asks the
@@ -46,6 +50,16 @@ pub const SWITCH_POLL: Duration = Duration::from_secs(30);
 /// broker stops (with the periodic read, about two minutes). The kill switch wins: the host
 /// does not run on a switch it cannot confirm.
 pub const MAX_SWITCH_FAILURES: u32 = 4;
+/// How often the access indicator is looked at while it shows.
+const INDICATOR_TICK: Duration = Duration::from_secs(1);
+/// How long the indicator may take to appear, or to come back, before the app says it is not
+/// on screen, and how long its window may not answer before it counts as gone. The broker
+/// holds every command from the start of the first, and from the end of the second.
+const INDICATOR_WAIT: Duration = Duration::from_secs(3);
+/// How long a stop may take before the indicator says it is not confirmed.
+const STOP_CONFIRM: Duration = Duration::from_secs(2);
+/// How long the indicator says how the access ended.
+const RESULT_SHOWN: Duration = Duration::from_secs(6);
 /// The most consent requests kept waiting behind the one shown; more are denied.
 const MAX_QUEUED_CONSENTS: usize = 8;
 
@@ -88,6 +102,16 @@ pub struct Config {
     /// How often the open workspace's switch is read again, so a switch turned off on the
     /// server stops the broker within this time (plus the read itself).
     pub switch_poll: Duration,
+    pub indicator: IndicatorTimes,
+}
+
+/// The access indicator's timings.
+#[derive(Clone, Copy, Debug)]
+pub struct IndicatorTimes {
+    pub tick: Duration,
+    pub wait: Duration,
+    pub stop_confirm: Duration,
+    pub result_shown: Duration,
 }
 
 impl Config {
@@ -109,6 +133,12 @@ impl Config {
             ticket_gap: Duration::from_secs(5),
             session_poll: Duration::from_secs(5),
             switch_poll: SWITCH_POLL,
+            indicator: IndicatorTimes {
+                tick: INDICATOR_TICK,
+                wait: INDICATOR_WAIT,
+                stop_confirm: STOP_CONFIRM,
+                result_shown: RESULT_SHOWN,
+            },
         }
     }
 }
@@ -121,6 +151,8 @@ pub struct Deps {
     pub prompter: Arc<dyn Prompter>,
     /// The folder picker for requests that ask the person to pick a folder.
     pub picker: Arc<dyn FolderPicker>,
+    /// Shows who has access, with Stop, while Dewee's window may be hidden.
+    pub indicator: Arc<dyn Indicator>,
     pub opt_in: OptInStore,
     /// Told of every view change.
     pub notify: Arc<dyn Fn(&ComputerUseView) + Send + Sync>,
@@ -177,6 +209,7 @@ enum Input {
     },
     Switch {
         epoch: u64,
+        read: u64,
         result: Result<bool, GatewayFailure>,
     },
     Enrolled {
@@ -220,6 +253,64 @@ enum Input {
     },
     Poll,
     SwitchPoll,
+    /// From the indicator shown as `token`, with its words number `words`.
+    Indicator {
+        token: u64,
+        words: u64,
+        event: Event,
+    },
+    IndicatorTick {
+        token: u64,
+    },
+}
+
+/// Why the access indicator shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// The broker reports a live grant.
+    Live,
+    /// The person pressed Stop at this time; the broker has not said it stopped.
+    Stopping(Instant),
+    /// The host is ending this broker run, which held a live grant; at this time it has been
+    /// ended if it did not end on its own.
+    Ending { run: u64, until: Instant },
+    /// How the access ended, shown until this time.
+    Result(Standing, Instant),
+}
+
+/// The access indicator, from when it shows until it is hidden.
+struct Indicated {
+    token: u64,
+    phase: Phase,
+    seen: Seen,
+    /// When its window last answered. One that no longer answers cannot be seen for sure, nor
+    /// can its Stop be pressed.
+    answered_at: Instant,
+    /// Since when it has not been on screen.
+    unseen_since: Instant,
+    /// The access the broker was last told it tells of.
+    told: Option<ShownAccess>,
+    words: Option<Words>,
+    /// Which words it shows now, counted, and which of them were last seen.
+    words_number: u64,
+    seen_number: u64,
+}
+
+impl Indicated {
+    /// The person has not been able to see it since `since`: the broker is told, and runs
+    /// nothing.
+    fn lost(&mut self, since: Instant, broker: Option<&Broker>) {
+        if self.seen == Seen::No {
+            return;
+        }
+        self.seen = Seen::No;
+        self.unseen_since = since;
+        if self.told.take().is_some() {
+            if let Some(b) = broker {
+                b.send(wire::indicator(None));
+            }
+        }
+    }
 }
 
 /// A request for the person's answer in a native prompt.
@@ -244,6 +335,9 @@ struct Broker {
     platform: &'static str,
     ready_at: Option<Instant>,
     broker_version: String,
+    /// The broker can read this session's windows. Where it cannot, the window list this
+    /// app gets is not all of them either (Wayland, XWayland included).
+    reads_windows: bool,
     public_key: Option<String>,
     device_id: Option<String>,
     /// The device was enrolled again in this run after the server no longer knew it.
@@ -287,13 +381,23 @@ struct Actor {
     session: Option<String>,
     /// Failed reads of the switch in a row; a successful read resets it.
     switch_failures: u32,
+    /// Only a switch read started in the current epoch counts. It moves on when the account
+    /// or workspace changes, and when the server answers an enrolment or a relay key with
+    /// `Off`: a read started before that may still say `On`, and must not start the broker
+    /// again.
     epoch: u64,
+    /// Switch reads started, and the newest that gave an answer. Reads can overlap, and an
+    /// older one that answers last must not undo a newer answer.
+    reads: u64,
+    newest_read: u64,
     server_on: Option<bool>,
     broker: Option<Broker>,
     runs: u64,
     unavailable: Option<Unavailable>,
     crashes: u32,
     restart_pending: bool,
+    indicated: Option<Indicated>,
+    indicators: u64,
 }
 
 /// Starts the supervisor on the current Tokio runtime.
@@ -314,12 +418,16 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         session: None,
         switch_failures: 0,
         epoch: 0,
+        reads: 0,
+        newest_read: 0,
         server_on: None,
         broker: None,
         runs: 0,
         unavailable: None,
         crashes: 0,
         restart_pending: false,
+        indicated: None,
+        indicators: 0,
     };
     actor.publish();
     every(&tx, actor.cfg.session_poll, || Input::Poll);
@@ -405,8 +513,16 @@ impl Actor {
                     self.restart_pending = false;
                 }
             }
-            Input::Switch { epoch, result } => {
-                if epoch == self.epoch {
+            Input::Switch {
+                epoch,
+                read,
+                result,
+            } => {
+                if epoch == self.epoch && read > self.newest_read {
+                    // A failed read says nothing about the switch: an older answer still counts.
+                    if !matches!(result, Err(GatewayFailure::Unavailable { .. })) {
+                        self.newest_read = read;
+                    }
                     match result {
                         // A read that answers again starts the broker again if the switch
                         // is on; nobody has to do anything.
@@ -481,6 +597,21 @@ impl Actor {
                 self.after_sign_in_again();
             }
             Input::SwitchPoll => self.read_switch(),
+            Input::Indicator {
+                token,
+                words,
+                event,
+            } => self.indicator_event(token, words, event),
+            Input::IndicatorTick { token } => {
+                if self.indicated.as_ref().is_some_and(|i| i.token == token) {
+                    self.deps.indicator.check();
+                    later(
+                        &self.tx,
+                        self.cfg.indicator.tick,
+                        Input::IndicatorTick { token },
+                    );
+                }
+            }
         }
         self.reconcile();
     }
@@ -519,6 +650,9 @@ impl Actor {
                         b.send(wire::stop());
                     }
                 }
+                if let Some(i) = self.indicated.as_mut().filter(|i| i.phase == Phase::Live) {
+                    i.phase = Phase::Stopping(Instant::now());
+                }
             }
             Command::Resume => {
                 if let Some(b) = self.broker.as_ref().filter(|b| b.ready_at.is_some()) {
@@ -549,10 +683,15 @@ impl Actor {
         else {
             return;
         };
-        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        self.reads += 1;
+        let (tx, epoch, read) = (self.tx.clone(), self.epoch, self.reads);
         tokio::spawn(async move {
             let result = gateway.server_switch(workspace).await;
-            let _ = tx.send(Input::Switch { epoch, result });
+            let _ = tx.send(Input::Switch {
+                epoch,
+                read,
+                result,
+            });
         });
     }
 
@@ -639,6 +778,7 @@ impl Actor {
             platform,
             ready_at: None,
             broker_version: String::new(),
+            reads_windows: false,
             public_key: None,
             device_id: None,
             reenrolled: false,
@@ -669,6 +809,7 @@ impl Actor {
             return;
         };
         let Broker {
+            run,
             writer,
             mut process,
             ready_at,
@@ -676,6 +817,13 @@ impl Actor {
         } = broker;
         if ready_at.is_some() {
             let _ = writer.send(wire::shutdown());
+        }
+        // Its grants end with it, which the indicator says only once it has ended.
+        if let Some(i) = self.indicated.as_mut() {
+            if matches!(i.phase, Phase::Live | Phase::Stopping(_)) {
+                let until = Instant::now() + SHUTDOWN_GRACE + Duration::from_secs(1);
+                i.phase = Phase::Ending { run, until };
+            }
         }
         drop(writer);
         tokio::spawn(async move {
@@ -690,6 +838,7 @@ impl Actor {
         if let Some(mut broker) = self.broker.take() {
             broker.process.kill();
         }
+        self.access_ended();
         self.view.clear_broker();
         self.unavailable = Some(reason);
     }
@@ -700,6 +849,7 @@ impl Actor {
         if let Some(mut broker) = self.broker.take() {
             broker.process.kill();
         }
+        self.access_ended();
         self.view.clear_broker();
         let backoff = self.cfg.backoff;
         if ready_at.elapsed() >= backoff.stable_after {
@@ -721,6 +871,13 @@ impl Actor {
     }
 
     fn line(&mut self, run: u64, read: Read) {
+        let ending = matches!(
+            self.indicated.as_ref().map(|i| i.phase),
+            Some(Phase::Ending { run: r, .. }) if r == run
+        );
+        if ending && matches!(read, Read::End) {
+            self.access_ended();
+        }
         let Some(broker) = self.current(run) else {
             return;
         };
@@ -747,10 +904,14 @@ impl Actor {
             }
         };
         match wire::parse_broker_line(&line) {
-            BrokerEvent::Ready { broker_version } if ready_at.is_none() => {
+            BrokerEvent::Ready {
+                broker_version,
+                reads_windows,
+            } if ready_at.is_none() => {
                 if let Some(b) = self.current_mut(run) {
                     b.ready_at = Some(Instant::now());
                     b.broker_version = broker_version;
+                    b.reads_windows = reads_windows;
                     b.send(wire::public_key());
                 }
             }
@@ -800,7 +961,7 @@ impl Actor {
                 self.view.relay = Some(state.relay);
                 self.view.stopped = state.stopped;
                 self.view.paused = state.paused;
-                self.view.active_grant = state.active_grant;
+                self.view.active_grant = state.active_grant.map(consent::shown_grant);
             }
             BrokerEvent::ConsentRequest(request) => self.ask(run, Ask::Consent(request)),
             BrokerEvent::ApprovalRequest(request) => {
@@ -893,6 +1054,7 @@ impl Actor {
             }
             GatewayFailure::Off => {
                 self.server_on = Some(false);
+                self.epoch += 1;
                 true
             }
             GatewayFailure::SignInAgain => {
@@ -1275,6 +1437,150 @@ impl Actor {
         }
     }
 
+    fn indicator_event(&mut self, token: u64, words: u64, event: Event) {
+        match event {
+            // A press is a stop whatever has changed since.
+            Event::Stop => self.command(Command::Stop),
+            Event::Seen(seen) => {
+                let Some(i) = self.indicated.as_mut().filter(|i| i.token == token) else {
+                    return;
+                };
+                i.answered_at = Instant::now();
+                if seen == Seen::No {
+                    let since = i.answered_at;
+                    i.lost(since, self.broker.as_ref());
+                } else {
+                    i.seen = seen;
+                    i.seen_number = words;
+                }
+            }
+        }
+    }
+
+    /// The broker is gone, and any grant with it: the indicator, if it shows, says so.
+    fn access_ended(&mut self) {
+        let shown = self.cfg.indicator.result_shown;
+        if let Some(i) = self.indicated.as_mut() {
+            if !matches!(i.phase, Phase::Result(..)) {
+                i.phase = Phase::Result(Standing::Ended, Instant::now() + shown);
+            }
+        }
+    }
+
+    /// Shows, changes or hides the access indicator to match the broker's report in `view`,
+    /// tells the broker once the person can see it, and puts what is wrong with it in `view`.
+    fn sync_indicator(&mut self, view: &mut ComputerUseView) {
+        let now = Instant::now();
+        let times = self.cfg.indicator;
+        let live = view.active_grant.is_some() && !view.stopped;
+        let phase = match (self.indicated.as_ref().map(|i| i.phase), live) {
+            // Until the broker says it stopped, or ends, a stop is only asked for.
+            (Some(Phase::Stopping(_)), _) if view.stopped => {
+                Some(Phase::Result(Standing::Stopped, now + times.result_shown))
+            }
+            (Some(phase @ Phase::Stopping(_)), _) => Some(phase),
+            (_, true) => Some(Phase::Live),
+            // Stopped another way: the shortcut.
+            (Some(Phase::Live), false) if view.stopped => {
+                Some(Phase::Result(Standing::Stopped, now + times.result_shown))
+            }
+            (Some(Phase::Ending { until, .. }), false) if until <= now => {
+                Some(Phase::Result(Standing::Ended, now + times.result_shown))
+            }
+            (Some(phase @ Phase::Ending { .. }), false) => Some(phase),
+            (Some(Phase::Result(Standing::Stopped, _)), false) if !view.stopped => None,
+            (Some(phase @ Phase::Result(_, until)), false) if until > now => Some(phase),
+            // The last live grant expired or was revoked, or the result was shown.
+            (Some(Phase::Live | Phase::Result(..)) | None, false) => None,
+        };
+        view.indicator = None;
+        let Some(phase) = phase else {
+            if self.indicated.take().is_some() {
+                self.deps.indicator.hide();
+            }
+            return;
+        };
+        let (tx, tick) = (&self.tx, times.tick);
+        let next = &mut self.indicators;
+        let i = self.indicated.get_or_insert_with(|| {
+            *next += 1;
+            let token = *next;
+            later(tx, tick, Input::IndicatorTick { token });
+            Indicated {
+                token,
+                phase,
+                seen: Seen::No,
+                answered_at: now,
+                unseen_since: now,
+                told: None,
+                words: None,
+                words_number: 0,
+                seen_number: 0,
+            }
+        });
+        i.phase = phase;
+        let standing = match phase {
+            Phase::Live => Standing::Live {
+                paused: view.paused,
+            },
+            Phase::Stopping(at) if now.duration_since(at) >= times.stop_confirm => {
+                Standing::NotConfirmed
+            }
+            Phase::Stopping(_) => Standing::Stopping,
+            Phase::Ending { .. } => Standing::Ending,
+            Phase::Result(standing, _) => standing,
+        };
+        let words = indicator::words(
+            standing,
+            view.active_grant.as_ref(),
+            indicator::now_ms(),
+            self.locale,
+            consent::stop_keys(self.cfg.os).global,
+        );
+        if i.words.as_ref() != Some(&words) {
+            i.words = Some(words.clone());
+            i.words_number += 1;
+            let (tx, token, number) = (self.tx.clone(), i.token, i.words_number);
+            self.deps.indicator.show(
+                words,
+                Arc::new(move |event| {
+                    let _ = tx.send(Input::Indicator {
+                        token,
+                        words: number,
+                        event,
+                    });
+                }),
+            );
+        }
+        let Some(grant) = view.active_grant.as_ref().filter(|_| phase == Phase::Live) else {
+            // The broker counts it only while a grant is live, so the next one is told again.
+            i.told = None;
+            return;
+        };
+        if now.duration_since(i.answered_at) >= times.wait {
+            // Nobody knows what is on screen while the main thread does not answer.
+            let since = i.answered_at;
+            i.lost(since, self.broker.as_ref());
+        }
+        if i.seen == Seen::No {
+            if now.duration_since(i.unseen_since) >= times.wait {
+                view.indicator = Some(IndicatorNotice::NotShown);
+            }
+            return;
+        }
+        if i.seen == Seen::MayBeCovered || !self.broker.as_ref().is_some_and(|b| b.reads_windows) {
+            view.indicator = Some(IndicatorNotice::MayBeCovered);
+        }
+        // The words about this grant have to be on screen, not only asked for.
+        let access = ShownAccess::from(grant);
+        if i.seen_number == i.words_number && i.told.as_ref() != Some(&access) {
+            if let Some(b) = self.broker.as_ref() {
+                b.send(wire::indicator(Some(&access)));
+            }
+            i.told = Some(access);
+        }
+    }
+
     fn publish(&mut self) {
         let mut view = self.view.clone();
         view.opt_in = self.opt_in;
@@ -1300,6 +1606,7 @@ impl Actor {
         if status != Status::Running {
             view.clear_broker();
         }
+        self.sync_indicator(&mut view);
         self.view = view.clone();
         let mut shared = self
             .shared

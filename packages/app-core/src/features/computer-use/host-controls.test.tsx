@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
 
 import { createCapabilities, createFixtureTransport, createPreferences, DEMO_CAPABILITIES, type Locale, memoryStorage } from "@dewee/core";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Platform, type Runtime, RuntimeProvider } from "../../runtime";
-import { COMPUTER_USE_OFF, type ComputerUseHost, type ComputerUseView, parseComputerUsePermissions, parseComputerUseView } from "./host";
+import {
+  COMPUTER_USE_OFF,
+  type ComputerUseGrant,
+  type ComputerUseHost,
+  type ComputerUseView,
+  parseComputerUsePermissions,
+  parseComputerUseView,
+} from "./host";
 import { ComputerUseBar, ComputerUseSection } from "./host-controls";
 
 class TestHost implements ComputerUseHost {
@@ -210,13 +217,17 @@ describe("the stop bar", () => {
         resource: "desktop:dev-1",
         actions: ["pointer.click"],
         expiresAtMs: Date.UTC(2026, 11, 6, 10, 30),
+        liveGrants: 1,
+        liveAgents: 1,
       },
     });
     mount(<ComputerUseBar host={host} />, { host });
     expect(screen.getByRole("status").textContent).toContain("An agent can use this computer until");
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     act(() => host.set({ paused: true }));
-    expect(screen.getByRole("status").textContent).toContain("Paused because you used the mouse or keyboard");
+    expect(screen.getByRole("status").textContent).toContain(
+      "Paused because you used the mouse or keyboard, or because Dewee couldn’t check for that. Resume to continue.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(1);
     act(() => host.set({ paused: false, stopped: true }));
@@ -225,6 +236,142 @@ describe("the stop bar", () => {
     expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(host.resume).toHaveBeenCalledTimes(2);
+  });
+
+  it("names the agent with the strongest access and what only that agent can do", () => {
+    const grant: ComputerUseGrant = {
+      agentId: "agent-1",
+      agentName: "Billing helper",
+      mode: { access: "control", presence: "foreground" },
+      resource: "desktop:dev-1",
+      actions: ["pointer.click"],
+      expiresAtMs: Date.UTC(2026, 11, 6, 10, 30),
+      liveGrants: 1,
+      liveAgents: 1,
+    };
+    const line = (change: Partial<ComputerUseGrant>, locale: Locale) => {
+      const host = new TestHost({ ...RUNNING, activeGrant: { ...grant, ...change } });
+      const { unmount } = mount(<ComputerUseBar host={host} />, { host, locale });
+      const text = screen.getByRole("status").textContent ?? "";
+      unmount();
+      return text;
+    };
+    const observe = { access: "observe", presence: "foreground" };
+    const folder = "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    expect(line({}, "en")).toContain("“Billing helper” can use this computer until");
+    expect(line({}, "en")).not.toContain("permissions are active");
+    expect(line({}, "vi")).toContain("“Billing helper” được sử dụng máy tính này đến");
+    expect(line({ agentName: undefined }, "vi")).toContain("Một agent được sử dụng máy tính này đến");
+    expect(line({ mode: observe, resource: "app:org.example.Notes" }, "en")).toContain("“Billing helper” can see one app until");
+    expect(line({ mode: observe, resource: "app:org.example.Notes" }, "vi")).toContain("“Billing helper” được xem một ứng dụng đến");
+    expect(line({ actions: ["clipboard.read"], mode: observe }, "en")).toContain("“Billing helper” has access to the clipboard until");
+    expect(line({ actions: ["clipboard.read"], mode: observe }, "vi")).toContain("“Billing helper” được truy cập bộ nhớ tạm đến");
+    // A folder grant never reads as access to the computer.
+    expect(line({ resource: folder, actions: ["files.write"] }, "en")).toContain("can read and change files in a folder you chose until");
+    expect(line({ resource: folder, actions: ["files.write"] }, "vi")).toContain("được đọc và thay đổi tệp trong một thư mục bạn chọn đến");
+    expect(line({ resource: folder, actions: ["files.read"], mode: observe }, "en")).toContain(
+      "can read files in a folder you chose until",
+    );
+    expect(line({ resource: folder, actions: ["files.read"], mode: observe }, "vi")).toContain(
+      "được đọc tệp trong một thư mục bạn chọn đến",
+    );
+
+    expect(line({ liveGrants: 2 }, "en")).toContain("2 permissions are active for this agent.");
+    expect(line({ liveGrants: 2 }, "vi")).toContain("Agent này đang có 2 quyền còn hiệu lực.");
+    expect(line({ liveGrants: 3, liveAgents: 2 }, "en")).toContain("3 permissions are active, held by 2 agents.");
+    expect(line({ liveGrants: 3, liveAgents: 2 }, "vi")).toContain("Đang có 3 quyền còn hiệu lực, thuộc về 2 agent.");
+  });
+
+  it("keeps an agent's name apart from what Dewee says about it", () => {
+    const show = (agentName: string, locale: Locale) => {
+      const activeGrant = parseComputerUseView({
+        ...RUNNING,
+        activeGrant: {
+          agentId: "agent-1",
+          agentName,
+          mode: { access: "control", presence: "foreground" },
+          resource: "desktop:dev-1",
+          actions: ["pointer.click"],
+          expiresAtMs: Date.now(),
+        },
+      })?.activeGrant;
+      const host = new TestHost({ ...RUNNING, activeGrant });
+      const { unmount } = mount(<ComputerUseBar host={host} />, { host, locale });
+      const status = screen.getByRole("status");
+      const name = status.querySelector("bdi");
+      const shown = { text: status.textContent ?? "", name: name?.textContent, dir: name?.getAttribute("dir") };
+      unmount();
+      return shown;
+    };
+    for (const [name, locale, rest] of [
+      ["Nobody", "en", "” can use this computer until"],
+      ["No agent", "en", "” can use this computer until"],
+      ["Không ai", "vi", "” được sử dụng máy tính này đến"],
+      ["עוזר חיוב", "en", "” can use this computer until"],
+      ["مساعد الفواتير", "vi", "” được sử dụng máy tính này đến"],
+    ] as const) {
+      const shown = show(name, locale);
+      expect(shown.text).toContain(`“${name}${rest}`);
+      expect(shown).toMatchObject({ name, dir: "auto" });
+    }
+    // A name with nothing to see is no name, and Dewee's own words take no quotes.
+    for (const blank of ["\u3164", " \u2800\uffa0", "\u200b\u2067", "\u115f\ufe0f"]) {
+      const shown = show(blank, "en");
+      expect(shown.text).toContain("An agent can use this computer until");
+      expect(shown.text).not.toContain("“");
+      expect(shown.name).toBeUndefined();
+      expect(show(blank, "vi").text).toContain("Một agent được sử dụng máy tính này đến");
+    }
+  });
+
+  it("gives the day of an expiry that is not today", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 11, 6, 23, 30) });
+    try {
+      const text = (expires: Date, locale: Locale) => {
+        const activeGrant: ComputerUseGrant = {
+          agentId: "agent-1",
+          mode: { access: "observe", presence: "foreground" },
+          resource: "desktop:dev-1",
+          actions: ["screen.capture"],
+          expiresAtMs: expires.getTime(),
+          liveGrants: 1,
+          liveAgents: 1,
+        };
+        const host = new TestHost({ ...RUNNING, activeGrant });
+        const { unmount } = mount(<ComputerUseBar host={host} />, { host, locale });
+        const shown = screen.getByRole("status").textContent ?? "";
+        unmount();
+        return shown;
+      };
+      expect(text(new Date(2026, 11, 6, 23, 45), "en")).toContain("until 23:45.");
+      expect(text(new Date(2026, 11, 7, 7, 10), "en")).toContain("until 7 Dec, 07:10.");
+      expect(text(new Date(2026, 11, 7, 7, 10), "vi")).toContain("đến 07:10, 7 thg 12.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows the access the host reports as it falls back and ends", () => {
+    const control: ComputerUseGrant = {
+      agentId: "agent-1",
+      agentName: "Billing helper",
+      mode: { access: "control", presence: "foreground" },
+      resource: "desktop:dev-1",
+      actions: ["pointer.click"],
+      expiresAtMs: Date.UTC(2026, 11, 6, 10, 30),
+      liveGrants: 2,
+      liveAgents: 2,
+    };
+    const host = new TestHost({ ...RUNNING, activeGrant: control });
+    mount(<ComputerUseBar host={host} />, { host });
+    expect(screen.getByRole("status").textContent).toContain("“Billing helper” can use this computer");
+    const observe = { ...control, agentId: "agent-2", agentName: "Notes helper", mode: { access: "observe", presence: "foreground" } };
+    act(() => host.set({ activeGrant: { ...observe, actions: ["screen.capture"], liveGrants: 1, liveAgents: 1 } }));
+    expect(screen.getByRole("status").textContent).toContain("“Notes helper” can see this computer");
+    expect(screen.getByRole("status").textContent).not.toContain("Billing helper");
+    act(() => host.set({ activeGrant: undefined }));
+    expect(screen.getByRole("status").textContent).toContain("An agent can ask to use this computer.");
   });
 
   it("never shows on a device that has not opted in, whatever the host reports", () => {
@@ -316,6 +463,23 @@ describe("the stop bar", () => {
     expect(screen.getByRole("alert").textContent).toBe("Cần cho phép lại quyền điều khiển máy tính. Hãy nhờ agent thử lại.");
     expect(screen.getByRole("button", { name: "Đóng" })).toBeTruthy();
   });
+
+  it("says when the window that shows who has access is not on screen, or may be covered", () => {
+    const said = (locale: Locale, change: Partial<ComputerUseView>) => {
+      const host = new TestHost({ ...RUNNING, ...change });
+      const { unmount } = mount(<ComputerUseBar host={host} />, { host, locale });
+      const text = screen.getByRole("status").textContent ?? "";
+      unmount();
+      return text;
+    };
+    expect(said("en", { indicator: "not-shown" })).toContain("so the agent can’t do anything");
+    expect(said("vi", { indicator: "not-shown" })).toContain("nên agent chưa thể thao tác");
+    expect(said("en", { indicator: "may-be-covered" })).toContain("can be hidden behind other windows on this system");
+    expect(said("vi", { indicator: "may-be-covered" })).toContain("có thể bị cửa sổ khác che");
+    expect(said("en", {})).not.toContain("small window");
+    // Nothing can run, so there is no access to miss.
+    expect(said("en", { indicator: "not-shown", stopped: true })).not.toContain("small window");
+  });
 });
 
 describe("reading the host's view", () => {
@@ -348,9 +512,34 @@ describe("reading the host's view", () => {
       status: "running",
       stopped: false,
       paused: false,
-      activeGrant: { agentId: "a", mode: { access: "observe", presence: "background" }, resource: "r", actions: ["x"], expiresAtMs: 5 },
+      activeGrant: {
+        agentId: "a",
+        mode: { access: "observe", presence: "background" },
+        resource: "r",
+        actions: ["x"],
+        expiresAtMs: 5,
+        liveGrants: 1,
+        liveAgents: 1,
+      },
       lastActivity: { action: "pointer.click", atMs: 4 },
     });
+  });
+
+  it("reads the agent's name and the live counts, and never a count below the grant shown", () => {
+    const grant = { agentId: "a", mode: { access: "control", presence: "foreground" }, resource: "r", actions: [], expiresAtMs: 5 };
+    const read = (extra: object) =>
+      parseComputerUseView({ optIn: true, status: "running", activeGrant: { ...grant, ...extra } })?.activeGrant;
+    expect(read({ agentName: "Bot", liveGrants: 3, liveAgents: 2 })).toEqual({ ...grant, agentName: "Bot", liveGrants: 3, liveAgents: 2 });
+    expect(read({ agentName: " ", liveGrants: 0, liveAgents: "2" })).toEqual({ ...grant, liveGrants: 1, liveAgents: 1 });
+  });
+
+  it("keeps only the indicator notices it knows", () => {
+    const raw = { ...COMPUTER_USE_OFF, ...RUNNING };
+    expect(parseComputerUseView({ ...raw, indicator: "not-shown" })?.indicator).toBe("not-shown");
+    expect(parseComputerUseView({ ...raw, indicator: "may-be-covered" })?.indicator).toBe("may-be-covered");
+    for (const other of ["shown", 1, null, undefined]) {
+      expect(parseComputerUseView({ ...raw, indicator: other })).not.toHaveProperty("indicator");
+    }
   });
 
   it("keeps only the approval failures it knows", () => {
@@ -372,7 +561,7 @@ describe("the macOS permission steps", () => {
     }
     permissions = vi.fn(async () => this.steps as never);
     requestPermission = vi.fn(async (_p: string) => {});
-    restartApp = vi.fn();
+    restartApp = vi.fn(async (): Promise<"restarting" | "unsent-work"> => "restarting");
   }
   const MAC_ON: Partial<ComputerUseView> = { platform: "macos", optIn: true, serverSwitch: "on", status: "running" };
 
@@ -396,6 +585,17 @@ describe("the macOS permission steps", () => {
     expect(screen.getByText(/restart Dewee so macOS applies it/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Restart Dewee" }));
     expect(host.restartApp).toHaveBeenCalled();
+  });
+
+  it("explains why the restart is held while work is unsent", async () => {
+    const host = new MacHost(MAC_ON, { accessibility: "granted", screenRecording: "asked" });
+    host.restartApp.mockResolvedValueOnce("unsent-work");
+    mount(<ComputerUseSection />, { host });
+    const restart = await screen.findByRole("button", { name: "Restart Dewee" });
+    fireEvent.click(restart);
+    expect((await screen.findByRole("alert")).textContent).toBe("Send or discard your unsent work first, then restart Dewee.");
+    await act(async () => fireEvent.click(restart));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("rechecks while one is off and moves on when it is allowed", async () => {
@@ -427,7 +627,8 @@ describe("the macOS permission steps", () => {
     );
     mount(<ComputerUseSection />, { host });
     await screen.findByText("Both permissions are allowed.");
-    expect(host.retry).toHaveBeenCalledTimes(1);
+    // The text can be found before React has run the effect that starts the broker.
+    await waitFor(() => expect(host.retry).toHaveBeenCalledTimes(1));
   });
 
   it("shows a recovery line when the request fails", async () => {

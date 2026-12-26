@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Runtime, RuntimeProvider } from "../../runtime";
+import { FindProvider } from "./find-in-conversation";
 import { RoomHeader } from "./room-header";
 
 const LONG = "# phòng-điều-phối-đơn-hàng-miền-nam-và-kho-hồ-chí-minh-ca-đêm-cuối-tuần-2026";
@@ -12,6 +13,11 @@ const LONG = "# phòng-điều-phối-đơn-hàng-miền-nam-và-kho-hồ-chí-m
 function header(title: string, compact = false) {
   return <RoomHeader title={title} taskCount={1} compact={compact} />;
 }
+
+/** The header inside a conversation with messages, as `ConversationView` shows it. */
+const inConversation = (available: boolean, compact: boolean) => (
+  <FindProvider available={available}>{header("# kho", compact)}</FindProvider>
+);
 
 function setup(title: string, compact = false) {
   const runtime: Runtime = {
@@ -33,7 +39,11 @@ function setup(title: string, compact = false) {
     </RuntimeProvider>
   );
   const view = render(wrap(header(title, compact)));
-  return { ...view, rerenderTitle: (next: string) => view.rerender(wrap(header(next, compact))) };
+  return {
+    ...view,
+    rerenderTitle: (next: string) => view.rerender(wrap(header(next, compact))),
+    show: (node: ReactNode) => view.rerender(wrap(node)),
+  };
 }
 
 /** jsdom has no layout: make every element report its text as wider than its box, or not. */
@@ -79,6 +89,16 @@ describe("room header title", () => {
 
   for (const compact of [false, true]) {
     describe(compact ? "compact header" : "wide header", () => {
+      it("offers find while there are messages to look in", () => {
+        const view = setup("# kho", compact);
+        view.show(inConversation(false, compact));
+        expect(screen.queryByRole("button", { name: "Find in this conversation" })).toBeNull();
+        view.show(inConversation(true, compact));
+        const button = screen.getByRole("button", { name: "Find in this conversation" });
+        fireEvent.click(button);
+        expect(button.getAttribute("aria-expanded")).toBe("true");
+      });
+
       it("is one heading whose only focusable part is the name while it is cut off, announced once", () => {
         setup(LONG, compact);
         const heading = screen.getByRole("heading", { level: 1 });
@@ -137,6 +157,10 @@ describe("room header title", () => {
         // One Escape closes the popover only: nothing behind it (a panel, a dialog) hears it.
         const behind = vi.fn();
         window.addEventListener("keydown", behind);
+        // An Escape that cancels a word in an input method is not for the popover.
+        fireEvent.keyDown(name, { key: "Escape", keyCode: 229 });
+        expect(popover()).not.toBeNull();
+        behind.mockClear();
         fireEvent.keyDown(name, { key: "Escape" });
         expect(popover()).toBeNull();
         expect(behind).not.toHaveBeenCalled();

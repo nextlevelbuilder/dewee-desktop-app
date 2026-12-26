@@ -14,7 +14,9 @@ use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 use super::api::{Api, ApiError, Progress, StreamFrame};
-use super::fake_server::{FakeServer, FAKE_CONNECTOR, FAKE_DOCUMENT, FAKE_TRACE};
+use super::fake_server::{
+    FakeServer, FAKE_CASE, FAKE_CONNECTOR, FAKE_DEVBOX, FAKE_DEVICE, FAKE_DOCUMENT, FAKE_TRACE,
+};
 use super::issuer::Issuer;
 use super::loopback::PageLocale;
 use super::managed::{CertificatePin, ManagedConfig, ManagedPolicy, PolicyView};
@@ -27,12 +29,15 @@ use super::session::{
     console_origin_of, first_open, map_api_error, needs_console_origin, reconnect_handoff,
     unless_cancelled, AbortRequest, AccountView, ActivityRequest, ApprovalDecisionRequest,
     ApprovalsRequest, AuthError, AuthFailure, ClientError, ConnectorReconnectRequest,
-    ConnectorRequest, HistoryRequest, Host, InstalledRequest, KnowledgeDocumentRequest,
-    KnowledgeDocumentsRequest, KnowledgeEntitiesRequest, KnowledgeSearchRequest, ManagedServerView,
-    RunStatusRequest, RunTimelineRequest, SessionManager, SessionSnapshot, SessionView,
-    SessionsRequest, SignedOutNotice, StreamRequest, TeamTaskRequest, TeamTasksRequest,
-    TraceRequest, UsageRequest, WorkTaskRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
+    ConnectorRequest, DeviceGrantRevokeRequest, DeviceRevokeRequest, HistoryRequest, Host,
+    InstalledRequest, InteractionRequest, InteractionResolveRequest, InteractionsRequest,
+    KnowledgeDocumentRequest, KnowledgeDocumentsRequest, KnowledgeEntitiesRequest,
+    KnowledgeSearchRequest, ManagedServerView, RunStatusRequest, RunTimelineRequest,
+    SessionManager, SessionSnapshot, SessionView, SessionsRequest, SignedOutNotice, StreamRequest,
+    TeamTaskRequest, TeamTaskReviewRequest, TeamTasksRequest, TraceRequest, UsageRequest,
+    WorkTaskRequest, WorkTaskStopRequest, NO_ANSWER, SECURE_STORE, UNEXPECTED_ANSWER,
 };
+use super::setup_actions::{SetupActionRespondRequest, SetupActionsRequest};
 use super::store::memory::MemoryStore;
 use super::store::{AccountRecord, Accounts, MAX_ACCOUNTS};
 use super::tls_pins::PinStore;
@@ -267,7 +272,7 @@ impl Harness {
 
     async fn sign_in(&self) -> AccountView {
         self.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_or_else(|e| panic!("sign-in failed: {e:?}"))
     }
@@ -424,7 +429,7 @@ async fn a_declined_callback_stores_nothing() {
     let h = Harness::new(Browser::Deny).await;
     let outcome = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await;
     assert_eq!(outcome.unwrap_err(), AuthFailure::Denied);
     assert_eq!(h.stored_tokens(), 0);
@@ -452,7 +457,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -467,6 +472,7 @@ async fn a_pending_sign_in_expires_or_is_cancelled() {
                 "",
                 "self-hosted",
                 PageLocale::En,
+                false,
                 move |_| signal.notify_one(),
                 |_| {},
             )
@@ -512,7 +518,7 @@ async fn refuses_to_start_without_the_secure_store() {
     h.store.broken.store(true, Ordering::SeqCst);
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::SecureStore
@@ -529,7 +535,7 @@ async fn refuses_to_start_when_the_system_blocks_the_account_check() {
     h.table_unreadable.store(true, Ordering::SeqCst);
     let failure = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failure, AuthFailure::LocalCheck);
@@ -559,7 +565,7 @@ async fn a_callback_from_another_account_does_not_sign_in() {
     );
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::Expired
@@ -610,6 +616,7 @@ async fn opening_the_sign_in_page_again_opens_the_same_start_page() {
                 "",
                 "self-hosted",
                 PageLocale::En,
+                false,
                 move |_| signal.notify_one(),
                 |_| {},
             )
@@ -827,7 +834,7 @@ async fn a_locked_managed_server_refuses_other_servers_and_keeps_their_accounts_
     assert_eq!(
         locked
             .manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::ManagedServer
@@ -1622,7 +1629,7 @@ async fn the_workspace_search_keeps_a_rate_limit_and_is_sent_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
+async fn sign_in_asks_for_the_devices_and_search_scopes_only_from_a_server_that_knows_search() {
     for (meta, asked) in [
         (None, false),
         (
@@ -1643,7 +1650,7 @@ async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
         h.sign_in().await;
         let base = "workspaces chat computer work usage knowledge activity connectors";
         let expected = if asked {
-            format!("{base} search")
+            format!("{base} devices search")
         } else {
             base.to_string()
         };
@@ -1654,6 +1661,223 @@ async fn sign_in_asks_for_the_search_scope_only_from_a_server_that_knows_it() {
         );
         // The server check carries no token.
         assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_the_devbox_scope_only_from_a_server_that_says_it_knows_it() {
+    let base = "workspaces chat computer work usage knowledge activity connectors";
+    for (supports, expected) in [
+        (
+            json!({ "workspace_search": true, "devbox": true }),
+            format!("{base} devices search devbox"),
+        ),
+        (json!({ "devbox": true }), format!("{base} devbox")),
+        (
+            json!({ "workspace_search": true }),
+            format!("{base} devices search"),
+        ),
+        (
+            json!({ "workspace_search": true, "devbox": false }),
+            format!("{base} devices search"),
+        ),
+        (json!({ "devbox": "true" }), base.to_string()),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server
+            .with(|s| s.meta = Some(json!({ "supports": supports })));
+        h.sign_in().await;
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{supports}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_the_setup_cards_scope_only_when_the_check_says_exactly_true() {
+    let base = "workspaces chat computer work usage knowledge activity connectors";
+    for (supports, expected) in [
+        (
+            json!({ "workspace_search": true, "setup_actions": true }),
+            format!("{base} devices search actions"),
+        ),
+        (json!({ "setup_actions": true }), format!("{base} actions")),
+        (
+            json!({ "workspace_search": true, "devbox": true, "setup_actions": true }),
+            format!("{base} devices search devbox actions"),
+        ),
+        (
+            json!({ "devbox": true, "setup_actions": true }),
+            format!("{base} devbox actions"),
+        ),
+        (
+            json!({ "devbox": true, "setup_actions": false }),
+            format!("{base} devbox"),
+        ),
+        (
+            json!({ "workspace_search": true, "setup_actions": false }),
+            format!("{base} devices search"),
+        ),
+        (json!({ "setup_actions": "true" }), base.to_string()),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server
+            .with(|s| s.meta = Some(json!({ "supports": supports.clone() })));
+        h.sign_in().await;
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{supports}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sign_in_asks_for_workspace_controls_only_when_told_and_the_server_knows_search() {
+    let base = "workspaces chat computer work usage knowledge activity connectors";
+    for (meta, controls, expected) in [
+        (
+            true,
+            true,
+            format!("{base} devices search workspace_controls"),
+        ),
+        (true, false, format!("{base} devices search")),
+        (false, true, base.to_string()),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        let known = meta.then(|| json!({ "supports": { "workspace_search": true } }));
+        h.server.with(|s| s.meta = known);
+        h.manager
+            .begin("", "self-hosted", PageLocale::En, controls, |_| {}, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(
+            h.server.with(|s| s.authorize_scopes.clone()),
+            vec![expected],
+            "{meta} {controls}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_keeps_the_console_origin_its_server_named_at_sign_in() {
+    let console = "https://console.acme.example";
+    for (meta, kept) in [
+        (Some(json!({ "console_origin": console })), Some(console)),
+        (Some(json!({ "console_origin": null })), None),
+        (
+            Some(json!({ "console_origin": format!("{console}/app") })),
+            None,
+        ),
+        (None, None),
+    ] {
+        let h = Harness::new(Browser::Approve).await;
+        h.server.with(|s| s.meta = meta.clone());
+        let account = h.sign_in().await;
+        assert_eq!(account.console_origin.as_deref(), kept, "{meta:?}");
+        let view = serde_json::to_value(&account).unwrap();
+        assert_eq!(
+            view.get("consoleOrigin").and_then(Value::as_str),
+            kept,
+            "{meta:?}"
+        );
+        // The sign-in origin, the only one that may receive a file token, stays as it was.
+        assert_eq!(account.origin.as_deref(), Some(h.origin().as_str()));
+        // It is stored with the account, so the next start knows it without asking again.
+        let next = h.restart();
+        next.manager.restore().await;
+        assert_eq!(next.manager.session(), SessionView::SignedIn { account });
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_and_a_switch_read_the_console_origin_again() {
+    let console = |n: &str| Some(json!({ "console_origin": format!("https://{n}.acme.example") }));
+    let shown = |h: &Harness| match h.manager.session() {
+        SessionView::SignedIn { account } => account.console_origin.map(String::from),
+        other => panic!("{other:?}"),
+    };
+    let h = Harness::new(Browser::Approve).await;
+    // Signed in before the server named a console.
+    let lan = h.sign_in().await;
+    assert_eq!(lan.console_origin, None);
+
+    h.server.with(|s| {
+        s.meta = console("one");
+        s.meta_reads.clear();
+    });
+    let next = h.restart();
+    next.manager.restore().await;
+    let before = next.manager.snapshot().generation;
+    next.manager.confirm().await;
+    assert_eq!(shown(&next).as_deref(), Some("https://one.acme.example"));
+    // Running requests go on, and the check carried no token.
+    assert_eq!(next.manager.snapshot().generation, before);
+    assert_eq!(h.server.with(|s| s.meta_reads.clone()), vec![false]);
+    assert_eq!(
+        next.manager.accounts().await.unwrap()[0]
+            .console_origin
+            .as_deref(),
+        Some("https://one.acme.example")
+    );
+    // Stored: the next start has it before it asks, and its token still works.
+    let third = h.restart_with(Browser::Approve);
+    third.manager.restore().await;
+    assert_eq!(shown(&third).as_deref(), Some("https://one.acme.example"));
+    assert!(third.manager.workspaces(None).await.is_ok());
+
+    h.server.with(|s| s.user = "minh".into());
+    third.sign_in().await;
+    h.server.with(|s| s.meta = console("two"));
+    let switched = third.manager.switch_to(&lan.id).await.unwrap();
+    assert_eq!(
+        switched.console_origin.as_deref(),
+        Some("https://two.acme.example")
+    );
+    assert_eq!(shown(&third).as_deref(), Some("https://two.acme.example"));
+
+    // A server that names none any more: links go back to the sign-in address.
+    h.server
+        .with(|s| s.meta = Some(json!({ "console_origin": null })));
+    third.manager.confirm().await;
+    assert_eq!(shown(&third), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_console_read_that_a_switch_overtook_is_not_kept_for_the_new_account() {
+    let console = |n: &str| Some(json!({ "console_origin": format!("https://{n}.acme.example") }));
+    let h = Harness::new(Browser::Approve).await;
+    let lan = h.sign_in().await;
+    h.server.with(|s| s.user = "minh".into());
+    h.sign_in().await;
+
+    h.server.with(|s| {
+        s.meta = console("late");
+        s.hold_meta = true;
+    });
+    let manager = h.manager.clone();
+    let read = tokio::spawn(async move { manager.confirm().await });
+    h.server.arrived.notified().await;
+    h.server.with(|s| s.meta = console("lan"));
+    h.manager.switch_to(&lan.id).await.unwrap();
+    h.server.proceed.notify_one();
+    let ended = tokio::time::timeout(SETTLE, read).await;
+    ended.expect("the read ended").unwrap();
+
+    let SessionView::SignedIn { account } = h.manager.session() else {
+        panic!("signed out");
+    };
+    assert_eq!(
+        account.console_origin.as_deref(),
+        Some("https://lan.acme.example")
+    );
+    for stored in h.manager.accounts().await.unwrap() {
+        assert_ne!(
+            stored.console_origin.as_deref(),
+            Some("https://late.acme.example")
+        );
     }
 }
 
@@ -2847,6 +3071,7 @@ fn chat() -> StreamRequest {
         agent_key: Some("super-agent".into()),
         session_key: None,
         media: None,
+        setup_action_id: None,
     }
 }
 
@@ -3770,7 +3995,7 @@ async fn a_cancel_that_arrives_during_the_exchange_keeps_nothing() {
     let manager = h.manager.clone();
     let attempt = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
     });
     h.server.arrived.notified().await;
@@ -3795,7 +4020,7 @@ async fn a_full_device_is_explained_before_the_browser_opens() {
     }
     assert_eq!(
         h.manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
             .unwrap_err(),
         AuthFailure::AccountLimit
@@ -3914,6 +4139,7 @@ fn a_relay_call_with_no_answer_is_marked_so_the_app_can_say_so() {
         message: "busy".to_string(),
         retry_after_seconds: None,
         reason: None,
+        conflict_case: None,
         owner_can_reconnect: false,
     };
     for side_effect in [false, true] {
@@ -3929,6 +4155,7 @@ fn a_refused_file_type_is_final_and_carries_the_servers_reason_code() {
         message: "This file type is not allowed.".to_string(),
         retry_after_seconds: None,
         reason: reason.map(str::to_owned),
+        conflict_case: None,
         owner_can_reconnect: false,
     };
     let mapped = map_api_error(&refused(Some("content_mismatch")), true);
@@ -4087,6 +4314,32 @@ fn opens_the_first_workspace_open_now_and_none_still_being_set_up() {
         Some("ws_1")
     );
     assert_eq!(pick(&["suspended", "ready"]).as_deref(), Some("ws_1"));
+    assert_eq!(
+        pick(&["not_ready", "suspended", "active"]).as_deref(),
+        Some("ws_2")
+    );
+    assert_eq!(pick(&["not_ready", "suspended", "ACTIVE", ""]), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signs_in_with_no_workspace_while_none_is_open_and_passes_the_list_on_unchanged() {
+    let h = Harness::new(Browser::Approve).await;
+    let waiting = json!({ "workspaces": [
+        { "id": "ws_new", "name": "Nhà Sách Mây", "role": "owner", "status": "not_ready" },
+        { "id": "ws_old", "name": "Old", "role": "member", "status": "suspended" },
+    ]});
+    h.server.with(|s| s.workspaces = Some(waiting.clone()));
+    let account = h.sign_in().await;
+    assert_eq!(account.workspace, None);
+    // The page names these and says why neither can be opened.
+    assert_eq!(h.manager.workspaces(None).await.unwrap(), waiting);
+    // One that opened later is in the next read, without another sign-in.
+    let opened = json!({ "workspaces": [
+        { "id": "ws_new", "name": "Nhà Sách Mây", "role": "owner", "status": "active" },
+    ]});
+    h.server.with(|s| s.workspaces = Some(opened.clone()));
+    assert_eq!(h.manager.workspaces(None).await.unwrap(), opened);
+    assert_eq!(h.manager.session(), SessionView::SignedIn { account });
 }
 
 /// A policy that pins `server`, as an organization sets one.
@@ -4159,7 +4412,7 @@ async fn a_pinned_server_that_fails_its_preflight_never_opens_the_browser() {
     .await;
     let failed = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::CertificateChanged);
@@ -4197,7 +4450,7 @@ async fn a_pinned_server_that_passes_its_preflight_opens_the_browser() {
     let manager = h.manager.clone();
     let begun = tokio::spawn(async move {
         manager
-            .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
             .await
     });
     for _ in 0..200 {
@@ -4244,7 +4497,7 @@ async fn an_organizations_pin_applies_from_the_start_only_in_a_build_that_pins()
         .any(|line| line.contains("pinned by the organization")));
     let failed = pinned
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::CertificateChanged);
@@ -4292,7 +4545,7 @@ async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() 
     .await;
     let failed = h
         .manager
-        .begin("", "self-hosted", PageLocale::En, |_| {}, |_| {})
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
         .await
         .unwrap_err();
     assert_eq!(failed, AuthFailure::Unreachable);
@@ -4582,6 +4835,217 @@ async fn a_sign_in_without_computer_use_is_asked_to_sign_in_again_and_keeps_ever
         .unwrap_err();
     assert_eq!(failure_of(&refused), GatewayFailure::SignInAgain);
     assert!(matches!(h.manager.session(), SessionView::SignedIn { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devboxes_and_their_tasks_are_read_on_one_route_each() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let base = "/api/client/v1/workspaces/ws_acme/devboxes";
+    let listed = h.manager.devboxes("ws_acme", None).await.unwrap();
+    assert_eq!(listed["devboxes"][0]["id"], json!(FAKE_DEVBOX));
+    h.manager
+        .devbox_tasks("ws_acme", FAKE_DEVBOX, None)
+        .await
+        .unwrap();
+    let reads = vec![base.to_string(), format!("{base}/{FAKE_DEVBOX}/tasks")];
+    assert_eq!(h.server.with(|s| s.work_reads.clone()), reads);
+    // A malformed id never reaches the server.
+    for id in ["", "build", "../x", " 00000000-0000-4000-8000-0000000000b1"] {
+        assert!(h.manager.devbox_tasks("ws_acme", id, None).await.is_err());
+    }
+    assert!(h.manager.devboxes("../x", None).await.is_err());
+    assert_eq!(h.server.with(|s| s.work_reads.clone()), reads);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_and_their_grants_are_read_and_revoked_on_one_route_each() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let base = "/api/client/v1/workspaces/ws_acme/devices";
+    let listed = h.manager.devices("ws_acme", None).await.unwrap();
+    assert_eq!(listed["devices"][0]["id"], json!(FAKE_DEVICE));
+    h.manager.device_grants("ws_acme", None).await.unwrap();
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![base.to_string(), format!("{base}/grants")]
+    );
+
+    let device = |id: &str, key: &str| DeviceRevokeRequest {
+        workspace_id: "ws_acme".into(),
+        device_id: id.into(),
+        idempotency_key: key.into(),
+    };
+    let grant = |id: &str, key: &str| DeviceGrantRevokeRequest {
+        workspace_id: "ws_acme".into(),
+        grant_id: id.into(),
+        idempotency_key: key.into(),
+    };
+    let gone = h
+        .manager
+        .device_revoke(&device(FAKE_DEVICE, DECISION_KEY))
+        .await
+        .unwrap();
+    assert_eq!(gone["device"]["state"], json!("revoked"));
+    let ended = h
+        .manager
+        .device_grant_revoke(&grant(WORK_UUID, DECISION_KEY))
+        .await
+        .unwrap();
+    assert_eq!(ended["grant"]["id"], json!(WORK_UUID));
+    let key = Some(DECISION_KEY.to_string());
+    assert_eq!(
+        h.server.with(|s| s.decisions.clone()),
+        vec![
+            (
+                format!("{base}/{FAKE_DEVICE}/revoke"),
+                key.clone(),
+                "{}".to_string()
+            ),
+            (
+                format!("{base}/grants/{WORK_UUID}/revoke"),
+                key,
+                "{}".to_string()
+            ),
+        ]
+    );
+
+    // A malformed id or key, or a workspace id that is not one, never reaches the server.
+    let mut elsewhere = device(FAKE_DEVICE, DECISION_KEY);
+    elsewhere.workspace_id = "../x".into();
+    let mut refused = vec![h.manager.device_revoke(&elsewhere).await.unwrap_err()];
+    for (id, key) in [
+        ("grants", DECISION_KEY),
+        ("../x", DECISION_KEY),
+        ("", DECISION_KEY),
+        (FAKE_DEVICE, ""),
+        (FAKE_DEVICE, "revoke-1"),
+    ] {
+        refused.push(h.manager.device_revoke(&device(id, key)).await.unwrap_err());
+        refused.push(
+            h.manager
+                .device_grant_revoke(&grant(id, key))
+                .await
+                .unwrap_err(),
+        );
+    }
+    for error in refused {
+        assert_eq!(error.details.unwrap()["relay_code"], json!("not_sent"));
+    }
+    assert_eq!(h.server.with(|s| s.decisions.len()), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_cards_are_listed_for_one_conversation_and_answered_once() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let base = "/api/client/v1/workspaces/ws_acme/actions";
+    let list = |key: &str, status: Option<&str>| SetupActionsRequest {
+        workspace_id: "ws_acme".into(),
+        session_key: key.into(),
+        status: status.map(str::to_owned),
+    };
+    h.manager
+        .setup_actions(&list("agent:a:app", None), None)
+        .await
+        .unwrap();
+    h.manager
+        .setup_actions(&list("agent:a:app", Some("pending")), None)
+        .await
+        .unwrap();
+    let asked = format!("{base}?session_key=agent%3Aa%3Aapp");
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![asked.clone(), format!("{asked}&status=pending")]
+    );
+    let long = "k".repeat(257);
+    for (key, status) in [
+        ("", None),
+        ("a/b", None),
+        (long.as_str(), None),
+        ("k", Some("resolved")),
+    ] {
+        assert!(h
+            .manager
+            .setup_actions(&list(key, status), None)
+            .await
+            .is_err());
+    }
+
+    let answer = |id: &str, response: serde_json::Value| SetupActionRespondRequest {
+        workspace_id: "ws_acme".into(),
+        action_id: id.into(),
+        response,
+    };
+    // The fake server answers every card "finish this in the console".
+    let refused = h
+        .manager
+        .setup_action_respond(&answer(WORK_UUID, json!({ "decision": "confirm" })))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "FAILED_PRECONDITION");
+    let details = refused.details.unwrap();
+    assert_eq!(details["relay_code"], json!("console_required"));
+    assert_eq!(
+        details["console_url"],
+        json!("https://console.example/workspaces/ws_acme")
+    );
+    let sent = vec![(
+        format!("{base}/{WORK_UUID}/respond"),
+        None,
+        r#"{"response":{"decision":"confirm"}}"#.to_string(),
+    )];
+    assert_eq!(h.server.with(|s| s.decisions.clone()), sent);
+
+    // A malformed id or an answer this app never sends stays here.
+    for bad in [
+        answer("../x", json!({})),
+        answer(WORK_UUID, json!({ "secret": "x" })),
+        answer(WORK_UUID, json!(null)),
+    ] {
+        let error = h.manager.setup_action_respond(&bad).await.unwrap_err();
+        assert_eq!(error.details.unwrap()["relay_code"], json!("not_sent"));
+    }
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_hands_over_a_setup_card_names_it_and_says_nothing() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let hand_over = || StreamRequest {
+        message: String::new(),
+        session_key: Some("agent:a:app".into()),
+        setup_action_id: Some(WORK_UUID.into()),
+        ..chat()
+    };
+    h.manager.stream(&hand_over(), &mut |_| {}).await.unwrap();
+    let calls = h.server.with(|s| s.calls.len());
+    for bad in [
+        StreamRequest {
+            message: "hi".into(),
+            ..hand_over()
+        },
+        StreamRequest {
+            session_key: None,
+            ..hand_over()
+        },
+        StreamRequest {
+            setup_action_id: Some("../x".into()),
+            ..hand_over()
+        },
+        StreamRequest {
+            media: Some(Vec::new()),
+            ..hand_over()
+        },
+        StreamRequest {
+            setup_action_id: None,
+            ..hand_over()
+        },
+    ] {
+        assert!(h.manager.stream(&bad, &mut |_| {}).await.is_err());
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), calls);
 }
 
 const DECISION_KEY: &str = "0b7f3c1e-2a4d-4c8e-9f10-1234567890ab";
@@ -4945,3 +5409,709 @@ async fn a_workflow_decision_is_sent_without_a_hash_or_its_type() {
 
 #[path = "session_file_tests.rs"]
 mod file_open;
+
+fn resolve(decision: &str, response: Option<&str>) -> InteractionResolveRequest {
+    InteractionResolveRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.into(),
+        decision: decision.into(),
+        expected_action_hash: "ah-1".into(),
+        response: response.map(str::to_owned),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+fn stop() -> WorkTaskStopRequest {
+    WorkTaskStopRequest {
+        workspace_id: "ws_acme".into(),
+        task_id: FAKE_DOCUMENT.into(),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+fn review(decision: &str, text: Option<&str>) -> TeamTaskReviewRequest {
+    TeamTaskReviewRequest {
+        workspace_id: "ws_acme".into(),
+        team_id: FAKE_CASE.into(),
+        task_id: FAKE_DOCUMENT.into(),
+        decision: decision.into(),
+        text: text.map(str::to_owned),
+        idempotency_key: DECISION_KEY.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_stop_sends_one_keyed_empty_body() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h.manager.work_task_stop(&stop()).await.unwrap();
+    assert_eq!(answer["task"]["status"], json!("cancelled"));
+    let path = format!("/api/client/v1/workspaces/ws_acme/tasks/{FAKE_DOCUMENT}/stop");
+    let one = (path, Some(DECISION_KEY.to_string()), "{}".to_string());
+    assert_eq!(h.server.with(|s| s.decisions.clone()), vec![one.clone()]);
+
+    // Not stopped yet: said once with its code, never sent again by the host. The app's retry
+    // carries the same key.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.stop_pending = true;
+    });
+    let pending = h.manager.work_task_stop(&stop()).await.unwrap_err();
+    assert_eq!(
+        pending.details,
+        Some(json!({ "relay_code": "runtime_unavailable", "status": 503 }))
+    );
+    assert_eq!(h.server.with(|s| s.decisions.clone()), vec![one]);
+
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        WorkTaskStopRequest {
+            task_id: "..".into(),
+            ..stop()
+        },
+        WorkTaskStopRequest {
+            idempotency_key: "retry-1".into(),
+            ..stop()
+        },
+        WorkTaskStopRequest {
+            workspace_id: "../x".into(),
+            ..stop()
+        },
+    ] {
+        let refused = h.manager.work_task_stop(&bad).await.unwrap_err();
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+    // A reason is not part of the request at all.
+    let with_reason =
+        json!({ "workspaceId": "w", "taskId": "t", "idempotencyKey": "k", "reason": "x" });
+    assert!(serde_json::from_value::<WorkTaskStopRequest>(with_reason).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_team_task_review_sends_one_keyed_rebuilt_body_and_keeps_a_closed_task() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let long = "đ".repeat(2000);
+    for (asked, body) in [
+        (review("approve", None), json!({})),
+        (
+            review("approve", Some("  Good.  ")),
+            json!({ "comment": "Good." }),
+        ),
+        (review("reject", Some("   ")), json!({})),
+        (review("reject", Some(&long)), json!({ "reason": long })),
+    ] {
+        h.server.with(|s| s.decisions.clear());
+        h.manager.team_task_review(&asked).await.unwrap();
+        let sent = h.server.with(|s| s.decisions.clone());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(
+            sent[0].0,
+            format!(
+                "/api/client/v1/workspaces/ws_acme/teams/{FAKE_CASE}/tasks/{FAKE_DOCUMENT}/{}",
+                asked.decision
+            )
+        );
+        assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+        assert_eq!(serde_json::from_str::<Value>(&sent[0].2).unwrap(), body);
+    }
+
+    // The task left review first: the reason code and the task as it stands are kept.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.review_closed = Some("state_changed".into());
+    });
+    let closed = h
+        .manager
+        .team_task_review(&review("reject", None))
+        .await
+        .unwrap_err();
+    assert_eq!(closed.code, "FAILED_PRECONDITION");
+    let details = closed.details.unwrap();
+    assert_eq!(details["relay_code"], json!("action_closed"));
+    assert_eq!(details["reason"], json!("state_changed"));
+    assert_eq!(details["task"]["status"], json!("completed"));
+    assert!(details.get("case").is_none());
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+    h.server
+        .with(|s| s.review_closed = Some("Someone else did it".into()));
+    let unknown = h
+        .manager
+        .team_task_review(&review("reject", None))
+        .await
+        .unwrap_err();
+    assert!(unknown.details.unwrap().get("reason").is_none());
+
+    // A value outside the shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        review("deny", None),
+        review("../stop", None),
+        review("approve", Some("bad\u{0}")),
+        review("reject", Some(&"x".repeat(2001))),
+        TeamTaskReviewRequest {
+            team_id: "..".into(),
+            ..review("approve", None)
+        },
+        TeamTaskReviewRequest {
+            task_id: "abc".into(),
+            ..review("approve", None)
+        },
+        TeamTaskReviewRequest {
+            idempotency_key: String::new(),
+            ..review("approve", None)
+        },
+    ] {
+        let refused = h.manager.team_task_review(&bad).await.unwrap_err();
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interaction_reads_name_one_shown_kind_and_one_case() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let list = |kind: &str| InteractionsRequest {
+        workspace_id: "ws_acme".into(),
+        kind: kind.into(),
+    };
+    for kind in ["approval", "consultation"] {
+        let answer = h.manager.interactions(&list(kind), None).await.unwrap();
+        assert_eq!(answer["cases"][0]["id"], json!(FAKE_CASE));
+    }
+    let one = InteractionRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.into(),
+    };
+    let answer = h.manager.interaction(&one, None).await.unwrap();
+    assert_eq!(answer["case"]["state"], json!("pending"));
+    let base = "/api/client/v1/workspaces/ws_acme/interactions";
+    assert_eq!(
+        h.server.with(|s| s.work_reads.clone()),
+        vec![
+            format!("{base}?kind=approval&state=pending&limit=100"),
+            format!("{base}?kind=consultation&state=pending&limit=100"),
+            format!("{base}/{FAKE_CASE}"),
+        ]
+    );
+
+    // A takeover, an unknown kind or a case id that is not one UUID is refused before anything is sent.
+    let before = h.server.with(|s| s.calls.len());
+    for kind in ["takeover", "", "approval&kind=takeover", "Approval"] {
+        assert_eq!(
+            code(h.manager.interactions(&list(kind), None).await),
+            "INVALID_REQUEST",
+            "{kind:?}"
+        );
+    }
+    for id in ["..", "abc", &format!("{FAKE_CASE}/resolve")] {
+        let bad = InteractionRequest {
+            workspace_id: "ws_acme".into(),
+            case_id: id.to_string(),
+        };
+        assert_eq!(
+            code(h.manager.interaction(&bad, None).await),
+            "INVALID_REQUEST",
+            "{id:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_case_decision_sends_one_keyed_rebuilt_body_and_keeps_a_conflicts_case() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let answer = h
+        .manager
+        .interaction_resolve(&resolve("respond", Some("  Use the March invoice.  ")))
+        .await
+        .unwrap();
+    assert_eq!(answer["case"]["state"], json!("responded"));
+    let sent = h.server.with(|s| s.decisions.clone());
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].0,
+        format!("/api/client/v1/workspaces/ws_acme/interactions/{FAKE_CASE}/resolve")
+    );
+    assert_eq!(sent[0].1.as_deref(), Some(DECISION_KEY));
+    let body: Value = serde_json::from_str(&sent[0].2).unwrap();
+    assert_eq!(
+        body,
+        json!({ "decision": "respond", "expected_action_hash": "ah-1", "response": "Use the March invoice." })
+    );
+    h.manager
+        .interaction_resolve(&resolve("approve", None))
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_str(&h.server.with(|s| s.decisions[1].2.clone())).unwrap();
+    assert_eq!(
+        body,
+        json!({ "decision": "approve", "expected_action_hash": "ah-1" })
+    );
+
+    // Someone else decided first: the conflict keeps its reason code and the case as it stands,
+    // and is not sent again.
+    h.server.with(|s| {
+        s.decisions.clear();
+        s.interaction_conflict = Some("already_resolved".into());
+    });
+    let conflict = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, "FAILED_PRECONDITION");
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("interaction_conflict"));
+    assert_eq!(details["reason"], json!("already_resolved"));
+    assert_eq!(details["case"]["state"], json!("approved"));
+    assert_eq!(h.server.with(|s| s.decisions.len()), 1);
+
+    // A reason code the client does not know is dropped, never the server's text passed on.
+    h.server
+        .with(|s| s.interaction_conflict = Some("Someone else did it".into()));
+    let unknown = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    assert!(unknown.details.unwrap().get("reason").is_none());
+
+    // A value outside the shape never leaves the host.
+    let before = h.server.with(|s| s.calls.len());
+    for bad in [
+        resolve("ask_more", None),
+        resolve("always", None),
+        resolve("respond", None),
+        resolve("respond", Some("   ")),
+        resolve("respond", Some("bad\u{0}")),
+        resolve("respond", Some(&"x".repeat(4001))),
+        resolve("approve", Some("an answer")),
+        InteractionResolveRequest {
+            expected_action_hash: String::new(),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            expected_action_hash: "has space".into(),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            expected_action_hash: "h".repeat(129),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            case_id: "..".into(),
+            ..resolve("approve", None)
+        },
+        InteractionResolveRequest {
+            idempotency_key: "retry-1".into(),
+            ..resolve("approve", None)
+        },
+    ] {
+        let refused = h.manager.interaction_resolve(&bad).await.unwrap_err();
+        assert_eq!(refused.code, "INVALID_REQUEST", "{bad:?}");
+        assert_eq!(
+            refused.details.unwrap()["relay_code"],
+            json!("not_sent"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(h.server.with(|s| s.calls.len()), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_conflict_answer_is_read_past_the_error_body_limit() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // A conflict whose case is larger than any other error answer is read still keeps the case.
+    h.server.with(|s| {
+        s.interaction_conflict = Some("already_resolved".into());
+        s.interaction_padding = 200 * 1024;
+    });
+    let conflict = h
+        .manager
+        .interaction_resolve(&resolve("deny", None))
+        .await
+        .unwrap_err();
+    let details = conflict.details.unwrap();
+    assert_eq!(details["relay_code"], json!("interaction_conflict"));
+    assert_eq!(details["case"]["state"], json!("approved"));
+
+    // A refusal of the same size is not read whole: no code from its body is passed on.
+    h.server.with(|s| s.interaction_read_refused = true);
+    let read = InteractionRequest {
+        workspace_id: "ws_acme".into(),
+        case_id: FAKE_CASE.to_string(),
+    };
+    let large = h.manager.interaction(&read, None).await.unwrap_err();
+    assert_eq!(large.code, "PERMISSION_DENIED");
+    assert_ne!(
+        large.details.unwrap()["relay_code"],
+        json!("interaction_forbidden")
+    );
+    // Within the limit, its code is passed on.
+    h.server.with(|s| s.interaction_padding = 0);
+    let small = h.manager.interaction(&read, None).await.unwrap_err();
+    assert_eq!(
+        small.details.unwrap()["relay_code"],
+        json!("interaction_forbidden")
+    );
+}
+
+#[test]
+fn a_case_conflicts_case_is_kept_only_for_that_code() {
+    let conflict = |code: &str| ApiError::Status {
+        status: 409,
+        code: code.to_string(),
+        message: "server text".to_string(),
+        retry_after_seconds: None,
+        reason: Some("already_resolved".into()),
+        conflict_case: Some(Box::new(json!({ "id": FAKE_CASE, "state": "approved" }))),
+        owner_can_reconnect: false,
+    };
+    let mapped = map_api_error(&conflict("interaction_conflict"), true);
+    assert_eq!(mapped.code, "FAILED_PRECONDITION");
+    let details = mapped.details.unwrap();
+    assert_eq!(details["case"]["state"], json!("approved"));
+    assert_eq!(details["reason"], json!("already_resolved"));
+}
+
+/// A server list of workspaces by id and status.
+fn listed(entries: &[(&str, &str)]) -> Option<Value> {
+    let workspaces: Vec<Value> = entries
+        .iter()
+        .map(|(id, status)| json!({ "id": id, "name": format!("Name {id}"), "role": "member", "status": status }))
+        .collect();
+    Some(json!({ "workspaces": workspaces }))
+}
+
+fn opened(session: &SessionView) -> Option<String> {
+    match session {
+        SessionView::SignedIn { account } => account.workspace.as_ref().map(|w| w.id.clone()),
+        SessionView::SignedOut { .. } => None,
+    }
+}
+
+/// Signed in while no workspace was open, as every record without a workspace is made.
+async fn without_workspace() -> Harness {
+    let h = Harness::new(Browser::Approve).await;
+    h.server
+        .with(|s| s.workspaces = listed(&[("ws_new", "not_ready")]));
+    assert_eq!(h.sign_in().await.workspace, None);
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_workspace_is_the_one_open_after_a_restart() {
+    let h = without_workspace().await;
+    let before = h.manager.snapshot().generation;
+    // An older workspace opened too, and the server lists it first.
+    h.server
+        .with(|s| s.workspaces = listed(&[("ws_old", "active"), ("ws_new", "active")]));
+    h.manager.open_workspace("ws_new", None).await.unwrap();
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_new"));
+    // Published like any session change.
+    assert_eq!(h.last_event(), Some(h.manager.session()));
+    assert_eq!(h.manager.snapshot().generation, before + 1);
+    let accounts = h.manager.accounts().await.unwrap();
+    assert_eq!(accounts[0].workspace.as_ref().unwrap().name, "Name ws_new");
+
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(next.manager.session(), h.manager.session());
+    // Opening it again changes nothing, and a call that does not know it never replaces it.
+    let known = next.manager.snapshot();
+    next.manager.open_workspace("ws_new", None).await.unwrap();
+    for from in [None, Some("ws_older")] {
+        let refused = next
+            .manager
+            .open_workspace("ws_old", from)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "FAILED_PRECONDITION");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "workspace_in_use" }))
+        );
+    }
+    assert_eq!(next.manager.snapshot(), known);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_record_without_a_workspace_opens_one() {
+    let h = without_workspace().await;
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(opened(&next.manager.session()), None);
+    h.server
+        .with(|s| s.workspaces = listed(&[("ws_a", "ready"), ("ws_b", "active")]));
+    next.manager.open_workspace("ws_a", None).await.unwrap();
+    let third = h.restart();
+    third.manager.restore().await;
+    assert_eq!(opened(&third.manager.session()).as_deref(), Some("ws_a"));
+    // The sign-in itself is untouched.
+    assert!(third.manager.workspaces(None).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_leaves_a_suspended_workspace_and_comes_back_to_it_later() {
+    for gone in [&[("ws_acme", "suspended")][..], &[]] {
+        let h = Harness::new(Browser::Approve).await;
+        h.sign_in().await;
+        let list: Vec<_> = gone.iter().copied().chain([("ws_b", "active")]).collect();
+        h.server.with(|s| s.workspaces = listed(&list));
+        // Without naming the workspace left, as when the app opens a first one, nothing moves.
+        let refused = h.manager.open_workspace("ws_b", None).await.unwrap_err();
+        assert_eq!(refused.code, "FAILED_PRECONDITION");
+        assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_acme"));
+        h.manager
+            .open_workspace("ws_b", Some("ws_acme"))
+            .await
+            .unwrap();
+        let next = h.restart();
+        next.manager.restore().await;
+        assert_eq!(opened(&next.manager.session()).as_deref(), Some("ws_b"));
+
+        // Active again: the way back is open although the other one is still open too.
+        h.server
+            .with(|s| s.workspaces = listed(&[("ws_acme", "active"), ("ws_b", "active")]));
+        next.manager
+            .open_workspace("ws_acme", Some("ws_b"))
+            .await
+            .unwrap();
+        let third = h.restart();
+        third.manager.restore().await;
+        assert_eq!(opened(&third.manager.session()).as_deref(), Some("ws_acme"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_listed_open_workspace_is_opened() {
+    let h = without_workspace().await;
+    h.server.with(|s| {
+        s.workspaces = listed(&[
+            ("ws_off", "suspended"),
+            ("ws_new", "not_ready"),
+            ("ws_odd", "setting_up"),
+            ("ws/x", "active"),
+            ("ws_ok", "active"),
+        ])
+    });
+    let before = h.manager.snapshot();
+    for id in ["ws_off", "ws_new", "ws_odd", "ws_unknown"] {
+        let refused = h.manager.open_workspace(id, None).await.unwrap_err();
+        assert_eq!(refused.code, "NOT_FOUND", "{id}");
+        assert_eq!(
+            refused.details,
+            Some(json!({ "relay_code": "workspace_not_open" })),
+            "{id}"
+        );
+    }
+    let asked = ran_as(&h, "/api/client/v1/workspaces").len();
+    let long = "a".repeat(65);
+    for id in ["", "..", "ws/x", "ws_ok/..", "ws ok", long.as_str()] {
+        let refused = h.manager.open_workspace(id, None).await.unwrap_err();
+        assert_eq!(refused.code, "INVALID_REQUEST", "{id}");
+    }
+    // A malformed id is refused before the server is asked.
+    assert_eq!(ran_as(&h, "/api/client/v1/workspaces").len(), asked);
+    assert_eq!(h.manager.snapshot(), before);
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(opened(&next.manager.session()), None);
+}
+
+/// Success answers that do not say which workspaces are open. A broken entry counts wherever it is,
+/// also beside one that could be opened.
+fn unreadable_lists() -> Vec<Value> {
+    let mut answers = vec![
+        json!({}),
+        json!({ "workspaces": null }),
+        json!({ "workspaces": {} }),
+        json!([]),
+    ];
+    for broken in [
+        json!(null),
+        json!("x"),
+        json!({ "name": "A", "status": "active" }),
+        json!({ "id": 7, "name": "A", "status": "active" }),
+        json!({ "id": "", "name": "A", "status": "active" }),
+        json!({ "id": "ws_a", "name": "A" }),
+        json!({ "id": "ws_a", "name": "A", "status": 1 }),
+    ] {
+        let good = json!({ "id": "ws_new", "name": "New", "role": "member", "status": "active" });
+        answers.push(json!({ "workspaces": [good, broken] }));
+        answers.push(json!({ "workspaces": [broken] }));
+    }
+    answers
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_list_opens_nothing_and_is_no_refusal() {
+    let h = without_workspace().await;
+    let before = h.manager.snapshot();
+    for answer in unreadable_lists() {
+        h.server.with(|s| s.workspaces = Some(answer.clone()));
+        let failed = h.manager.open_workspace("ws_new", None).await.unwrap_err();
+        assert_eq!(failed.code, "UNAVAILABLE", "{answer}");
+        assert_eq!(
+            failed.details,
+            Some(json!({ "relay_code": UNEXPECTED_ANSWER })),
+            "{answer}"
+        );
+    }
+    assert_eq!(h.manager.snapshot(), before);
+    // A workspace without a name is opened under its id, beside one of an unknown status.
+    h.server.with(|s| {
+        s.workspaces = Some(json!({ "workspaces": [
+            { "id": "ws_odd", "status": "setting_up" },
+            { "id": "ws_new", "status": "active" },
+        ]}))
+    });
+    h.manager.open_workspace("ws_new", None).await.unwrap();
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_new"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_with_an_unreadable_list_fails_and_can_be_tried_again() {
+    let h = Harness::new(Browser::Approve).await;
+    for answer in unreadable_lists() {
+        h.server.with(|s| s.workspaces = Some(answer.clone()));
+        let failed = h
+            .manager
+            .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(failed, AuthFailure::Failed, "{answer}");
+        assert!(matches!(h.manager.session(), SessionView::SignedOut { .. }));
+        assert!(h.manager.accounts().await.unwrap().is_empty());
+    }
+    // An empty list does say it: signed in, with no workspace.
+    h.server.with(|s| s.workspaces = listed(&[]));
+    assert_eq!(h.sign_in().await.workspace, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_answer_after_a_sign_out_opens_nothing() {
+    let h = without_workspace().await;
+    let SessionView::SignedIn { account } = h.manager.session() else {
+        panic!("signed out");
+    };
+    h.server.with(|s| {
+        s.workspaces = listed(&[("ws_new", "active")]);
+        s.hold_once = Some(200);
+    });
+    let manager = h.manager.clone();
+    let call = tokio::spawn(async move { manager.open_workspace("ws_new", None).await });
+    h.server.arrived.notified().await;
+    h.manager.sign_out(&account.id).await.unwrap();
+    h.server.proceed.notify_one();
+    assert_eq!(call.await.unwrap().unwrap_err().code, "UNAUTHENTICATED");
+    assert_eq!(h.manager.session(), SessionView::SIGNED_OUT);
+    assert!(h
+        .store
+        .values
+        .lock()
+        .unwrap()
+        .keys()
+        .all(|k| !k.starts_with("account:")));
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(next.manager.session(), SessionView::SIGNED_OUT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_answer_after_a_switch_or_a_new_sign_in_opens_nothing() {
+    let (h, lan, minh) = lan_then_minh().await;
+    for again in [false, true] {
+        // Neither account has an open workspace when the command is sent.
+        h.server.with(|s| {
+            s.workspaces = listed(&[("ws_acme", "suspended"), ("ws_new", "active")]);
+            s.hold_once = Some(200);
+        });
+        let manager = h.manager.clone();
+        let call =
+            tokio::spawn(async move { manager.open_workspace("ws_new", Some("ws_acme")).await });
+        h.server.arrived.notified().await;
+        h.manager.switch_to(&minh.id).await.unwrap();
+        if again {
+            // The same account again, by a later session.
+            h.manager.switch_to(&lan.id).await.unwrap();
+        }
+        h.server.proceed.notify_one();
+        assert_eq!(call.await.unwrap().unwrap_err().code, "ACCOUNT_CHANGED");
+        for account in h.manager.accounts().await.unwrap() {
+            assert_eq!(account.workspace.unwrap().id, "ws_acme");
+        }
+        assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_acme"));
+        h.manager.switch_to(&lan.id).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_that_ends_first_wins_over_an_answer_that_waited_for_it() {
+    let (h, _, minh) = lan_then_minh().await;
+    h.server.with(|s| {
+        s.workspaces = listed(&[("ws_acme", "suspended"), ("ws_new", "active")]);
+        s.hold_once = Some(200);
+    });
+    let manager = h.manager.clone();
+    let call = tokio::spawn(async move { manager.open_workspace("ws_new", Some("ws_acme")).await });
+    h.server.arrived.notified().await;
+    // The switch holds the session while its refresh is out; the list is answered meanwhile.
+    h.server.with(|s| s.hold_refresh = true);
+    let (manager, id) = (h.manager.clone(), minh.id.clone());
+    let switch = tokio::spawn(async move { manager.switch_to(&id).await });
+    h.server.arrived.notified().await;
+    h.server.proceed.notify_one();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished());
+    h.server.proceed.notify_one();
+    assert_eq!(switch.await.unwrap().unwrap().id, minh.id);
+    assert_eq!(call.await.unwrap().unwrap_err().code, "ACCOUNT_CHANGED");
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_acme"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_refuses_the_opened_workspace_keeps_it_for_this_run() {
+    let h = without_workspace().await;
+    h.server
+        .with(|s| s.workspaces = listed(&[("ws_new", "active")]));
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager.open_workspace("ws_new", None).await.unwrap();
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_new"));
+    h.store.broken.store(false, Ordering::SeqCst);
+    // The next start has none again and asks for one the same way.
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(opened(&next.manager.session()), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_refuses_a_replacement_starts_with_the_earlier_workspace_again() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    h.server
+        .with(|s| s.workspaces = listed(&[("ws_acme", "suspended"), ("ws_b", "active")]));
+    h.store.broken.store(true, Ordering::SeqCst);
+    h.manager
+        .open_workspace("ws_b", Some("ws_acme"))
+        .await
+        .unwrap();
+    assert_eq!(opened(&h.manager.session()).as_deref(), Some("ws_b"));
+    h.store.broken.store(false, Ordering::SeqCst);
+    let next = h.restart();
+    next.manager.restore().await;
+    assert_eq!(opened(&next.manager.session()).as_deref(), Some("ws_acme"));
+}

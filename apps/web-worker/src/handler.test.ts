@@ -311,6 +311,55 @@ describe("session endpoint and capability", () => {
     await expectNoSecrets(res);
   });
 
+  it("says where the server's console is, as its server check named it at sign-in, and only a well-formed origin", async () => {
+    const CONSOLE = "https://console.example";
+    for (const [meta, expected] of [
+      [() => Response.json({ console_origin: CONSOLE }), CONSOLE],
+      [() => Response.json({ console_origin: null }), null],
+      [() => Response.json({ console_origin: `${CONSOLE}/app` }), null],
+      [() => Response.json({ console_origin: "http://console.example" }), null],
+      [() => new Response("Not Found", { status: 404 }), null],
+      [() => new Response("down", { status: 503 }), null],
+    ] as const) {
+      const h = createHarness();
+      h.upstream.routes.set("GET /api/client/v1/meta", meta);
+      const c = await signIn(h);
+      const res = await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      expect(((await res.json()) as { session: { consoleOrigin: unknown } }).session.consoleOrigin).toBe(expected);
+      // Read once, when the sign-in started: a session read never asks for it.
+      expect(h.upstream.callsTo("/api/client/v1/meta")).toHaveLength(1);
+    }
+  });
+
+  it("reads the console origin again with a token refresh, and keeps the last one when the check has no usable answer", async () => {
+    const h = createHarness();
+    const meta = (route: () => Response) => h.upstream.routes.set("GET /api/client/v1/meta", route);
+    const named = (origin: string | null) => () => Response.json({ console_origin: origin });
+    meta(named("https://old-console.example"));
+    const c = await signIn(h);
+    const consoleNow = async () => {
+      const res = await handle(req("/bff/session", { cookies: { [SESSION_COOKIE]: c.session } }), h.deps);
+      return ((await res.json()) as { session: { consoleOrigin: unknown } }).session.consoleOrigin;
+    };
+    meta(named("https://new-console.example"));
+    // The access token still holds: nothing is refreshed, so nothing is read.
+    expect(await consoleNow()).toBe("https://old-console.example");
+    for (const [route, expected] of [
+      [named("https://new-console.example"), "https://new-console.example"],
+      [() => new Response("down", { status: 503 }), "https://new-console.example"],
+      [named(null), null],
+    ] as const) {
+      meta(route);
+      h.clock.now += 900_000;
+      expect(await consoleNow()).toBe(expected);
+    }
+    const reads = h.upstream.callsTo("/api/client/v1/meta");
+    expect(reads).toHaveLength(4);
+    // It carries no credential.
+    for (const read of reads)
+      expect([read.headers.get("authorization"), read.headers.get("cookie"), read.body]).toEqual([null, null, undefined]);
+  });
+
   it("says who runs the issuer: Dewee Cloud on Dewee's own domain, else a self-hosted server", async () => {
     for (const [issuer, kind] of [
       ["https://app.dewee.sh", "cloud"],
@@ -363,7 +412,7 @@ describe("sign-in", () => {
     ["an older server without it", () => Response.json({ contract_version: "2026-12-15", supports: { chat_files: true } }), false],
     ["no server check (404)", () => new Response("Not Found", { status: 404 }), false],
     ["a failing server check", () => new Response("down", { status: 503 }), false],
-  ])("asks for the search scope only from a server whose check knows it: %s", async (_label, meta, asked) => {
+  ])("asks for the devices and search scopes only from a server whose check knows workspace search: %s", async (_label, meta, asked) => {
     const h = createHarness();
     h.upstream.routes.set("GET /api/client/v1/meta", meta);
     const res = await handle(req("/bff/auth/login"), h.deps);
@@ -371,12 +420,69 @@ describe("sign-in", () => {
     const scope = new URL(res.headers.get("location")!).searchParams.get("scope");
     expect(scope).toBe(
       asked
-        ? "workspaces chat work usage knowledge activity connectors search"
+        ? "workspaces chat work usage knowledge activity connectors devices search"
         : "workspaces chat work usage knowledge activity connectors",
     );
     const check = h.upstream.callsTo("/api/client/v1/meta");
     expect(check).toHaveLength(1);
     expect(check[0]?.headers.get("authorization")).toBeNull();
+  });
+
+  it.each([
+    ["served", { workspace_search: true, devbox: true }, "", " devices search devbox"],
+    [
+      "served, with a page that proved its controls",
+      { workspace_search: true, devbox: true },
+      "?controls=1",
+      " devices search workspace_controls devbox",
+    ],
+    ["served by a server without workspace search", { devbox: true }, "", " devbox"],
+    ["switched off", { workspace_search: true, devbox: false }, "", " devices search"],
+    ["not a boolean", { workspace_search: true, devbox: "true" }, "", " devices search"],
+    ["not named", { workspace_search: true }, "", " devices search"],
+  ])("asks for the devbox scope only from a server whose check says exactly true: %s", async (_label, supports, query, added) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports }));
+    const res = await handle(req(`/bff/auth/login${query}`), h.deps);
+    expect(res.status).toBe(302);
+    const scope = new URL(res.headers.get("location")!).searchParams.get("scope");
+    expect(scope).toBe(`workspaces chat work usage knowledge activity connectors${added}`);
+  });
+
+  it.each([
+    ["the page says so and the check knows workspace search", "?controls=1", true, true],
+    ["the page says so but the check does not know workspace search", "?controls=1", false, false],
+    ["the page says something else", "?controls=yes", true, false],
+    ["the page says nothing", "", true, false],
+  ])("asks for workspace_controls only when a signed-in page proved it: %s", async (_label, query, known, asked) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports: known ? { workspace_search: true } : {} }));
+    const res = await handle(req(`/bff/auth/login${query}`), h.deps);
+    expect(res.status).toBe(302);
+    const base = `workspaces chat work usage knowledge activity connectors${known ? " devices search" : ""}`;
+    expect(new URL(res.headers.get("location")!).searchParams.get("scope")).toBe(asked ? `${base} workspace_controls` : base);
+  });
+
+  it.each([
+    ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions"],
+    ["the check says so, without workspace search", { setup_actions: true }, " actions"],
+    [
+      "the check says so, with DevBoxes too",
+      { workspace_search: true, devbox: true, setup_actions: true },
+      " devices search devbox actions",
+    ],
+    ["the check says so for both, without workspace search", { devbox: true, setup_actions: true }, " devbox actions"],
+    ["the check says they are off, with DevBoxes on", { devbox: true, setup_actions: false }, " devbox"],
+    ["the check says they are off", { workspace_search: true, setup_actions: false }, " devices search"],
+    ["the check says something else", { workspace_search: true, setup_actions: "true" }, " devices search"],
+    ["an older server", { workspace_search: true }, " devices search"],
+  ])("asks for the setup cards' scope only when the check says exactly true: %s", async (_label, supports, added) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/meta", () => Response.json({ supports }));
+    const res = await handle(req("/bff/auth/login"), h.deps);
+    expect(new URL(res.headers.get("location")!).searchParams.get("scope")).toBe(
+      `workspaces chat work usage knowledge activity connectors${added}`,
+    );
   });
 
   it("refuses a sign-in started from another site", async () => {
@@ -876,6 +982,93 @@ describe("CSRF and origin checks on state-changing requests", () => {
   });
 });
 
+describe("a state-changing request whose CSRF token is stale", () => {
+  const WS = "/bff/api/workspaces/ws_1";
+  const HASH = "a".repeat(64);
+  /** Every state-changing route the app uses: the page sends one again after this refusal. */
+  const ROUTES: Array<[string, string, unknown]> = [
+    ["history", `${WS}/chat/history`, { session_key: "k", limit: 50 }],
+    ["stream", `${WS}/chat/stream`, { agent_key: "super-agent", message: "Hi", session_key: "k" }],
+    ["abort", `${WS}/chat/abort`, { session_key: "k" }],
+    ["file open", `${WS}/chat/files/open`, { session_key: "k", path: "/v1/files/app/report.pdf" }],
+    ["knowledge search", `${WS}/knowledge/search`, { query: "returns" }],
+    ["workspace search", `${WS}/search`, { q: "returns" }],
+    ["connector reconnect", `${WS}/connectors/${MCP}/reconnect`, {}],
+    ["Google connect", `${WS}/connectors/google/connect`, {}],
+    ["Google confirm", `${WS}/connectors/google/confirm`, {}],
+    ["Google cancel", `${WS}/connectors/google/cancel`, {}],
+    ["Google sheets pick", `${WS}/connectors/google/sheets/pick`, { name: "stock", preset: "stock" }],
+    ["device revoke", `${WS}/devices/${DOC}/revoke`, {}],
+    ["device grant revoke", `${WS}/devices/grants/${DOC}/revoke`, {}],
+    ["approval approve", `${WS}/approvals/${DOC}/approve`, { command_hash: HASH }],
+    ["approval deny", `${WS}/approvals/${DOC}/deny`, { command_hash: HASH, reason: "Not now" }],
+    ["task stop", `${WS}/tasks/${DOC}/stop`, {}],
+    ["team task approve", `${WS}/teams/${DOC}/tasks/${DOC}/approve`, {}],
+    ["team task reject", `${WS}/teams/${DOC}/tasks/${DOC}/reject`, { reason: "Not yet" }],
+    ["interaction resolve", `${WS}/interactions/${DOC}/resolve`, { decision: "approve", expected_action_hash: HASH }],
+    ["logout", "/bff/auth/logout", {}],
+  ];
+  const STALE = "f".repeat(43);
+  const upload = () => {
+    const form = new FormData();
+    form.append("file", new Blob(["hello"], { type: "text/plain" }), "a.txt");
+    return form;
+  };
+  const REQUESTS: Array<[string, (c: { session: string; csrf: string }) => Request]> = [
+    ...ROUTES.map(([name, path, body]): [string, (c: { session: string; csrf: string }) => Request] => [
+      name,
+      (c) => postJson(path, body, c, { "idempotency-key": DOC }),
+    ]),
+    ...(
+      [
+        ["Google disconnect", "DELETE", `${WS}/connectors/google`, () => undefined],
+        ["upload", "POST", `${WS}/chat/media`, upload],
+      ] as const
+    ).map(([name, method, path, body]): [string, (c: { session: string; csrf: string }) => Request] => [
+      name,
+      (c) =>
+        req(path, {
+          method,
+          headers: { origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, "sec-fetch-site": "same-origin" },
+          body: body(),
+          cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+        }),
+    ]),
+  ];
+
+  it.each(REQUESTS)("refuses %s before any effect, in an answer that names no account", async (_name, make) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    // The access token is due for a refresh, so even a refresh would show up as an upstream call.
+    h.clock.now += 16 * 60_000;
+    const before = h.upstream.calls.length;
+    // The browser sends the current cookies; only the page's own copy of the token is stale.
+    const stale = make(c);
+    stale.headers.set(CSRF_HEADER, STALE);
+    const res = await handle(stale, h.deps);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ error: { code: "csrf_failed" } });
+    // The page tells this refusal from a relayed answer by the missing account.
+    expect(res.headers.get(ACCOUNT_HEADER)).toBeNull();
+    expect(h.upstream.calls).toHaveLength(before);
+    // The session is as it was: the same request under the current token passes these checks.
+    const again = await handle(make(c), h.deps);
+    expect(again.status === 403 ? await again.json() : null).toBeNull();
+    expect(h.upstream.calls.length).toBeGreaterThan(before);
+  });
+
+  it("names the account on a refusal of that name relayed from the server, which may follow an effect", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    h.upstream.routes.set("POST /api/client/v1/workspaces/ws_1/chat/abort", () =>
+      Response.json({ error: { code: "csrf_failed", message: "Refused." } }, { status: 403 }),
+    );
+    const res = await handle(postJson(`${WS}/chat/abort`, { session_key: "k" }, c), h.deps);
+    expect(res.status).toBe(403);
+    expect(res.headers.get(ACCOUNT_HEADER)).toBe(ACCOUNT);
+  });
+});
+
 describe("the account a state-changing request acts for", () => {
   const B = "u_2";
   const ROUTES: Array<[string, string, Record<string, unknown>]> = [
@@ -1112,7 +1305,7 @@ describe("the account a state-changing request acts for", () => {
 
 describe("relay allowlist", () => {
   it.each([
-    ["GET", "/bff/api/workspaces/ws_1/actions", 404],
+    ["GET", "/bff/api/workspaces/ws_1/actions", 400],
     ["POST", "/bff/api/workspaces/ws_1/sessions/k/status", 405],
     ["GET", "/bff/api/workspaces/ws_1/sessions/k/status?agent_key=a", 400],
     ["GET", "/bff/api/workspaces/ws_1/sessions/a%2Fb/status", 400],
@@ -1313,6 +1506,16 @@ describe("relay allowlist", () => {
     expect((await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).status).toBe(200);
     expect(h.upstream.callsTo(upstream)).toHaveLength(2);
     for (const call of h.upstream.callsTo(upstream)) expect(call.method).toBe("GET");
+    // How the last run ended passes through as told.
+    const last_run = {
+      run_id: "r1",
+      outcome: "failed",
+      recovery_code: "runtime_unavailable",
+      recovery_action: "retry",
+      ended_at: "2026-12-01T00:00:00Z",
+    };
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ running: false, run_id: null, last_run }));
+    expect(await (await get(`/bff/api/workspaces/ws_1/sessions/${key}/status`)).json()).toEqual({ running: false, run_id: null, last_run });
   });
 
   it("reads usage with only the allowed query keys, built again, as a GET", async () => {
@@ -2661,6 +2864,37 @@ describe("workspace list cache", () => {
     expect(listCalls(h)).toBe(2);
   });
 
+  it("passes on unfinished and suspended workspaces with their status, and shows one that opened to a fresh read", async () => {
+    const h = createHarness();
+    const setup = { id: "ws_s", name: "Nhà Sách Mây", role: "owner", status: "not_ready" };
+    const suspended = { id: "ws_9", name: "Old", role: "member", status: "suspended" };
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json({ workspaces: [setup, suspended] }));
+    const c = await signIn(h);
+    expect(await (await getList(h, c)).json()).toEqual({ workspaces: [setup, suspended] });
+    // The cached answer still names them.
+    expect(await (await getList(h, c)).json()).toEqual({ workspaces: [setup, suspended] });
+    expect(listCalls(h)).toBe(1);
+    const opened = { workspaces: [{ ...setup, status: "active" }, suspended] };
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json(opened));
+    expect(await (await getList(h, c, "?fresh=1")).json()).toEqual(opened);
+    expect(await (await getList(h, c)).json()).toEqual(opened);
+  });
+
+  it.each([
+    ["no list", {}],
+    ["a list that is not one", { workspaces: {} }],
+    ["an entry that is no workspace", { workspaces: [null] }],
+    ["an entry without an id", { workspaces: [{ name: "Acme", status: "suspended" }] }],
+    ["an entry without a status", { workspaces: [{ id: "ws_1", name: "Acme" }] }],
+  ])("passes on an answer the page cannot read without caching it: %s", async (_name, answer) => {
+    const h = createHarness();
+    h.upstream.routes.set("GET /api/client/v1/workspaces", () => Response.json(answer));
+    const c = await signIn(h);
+    expect(await (await getList(h, c)).json()).toEqual(answer);
+    expect(await (await getList(h, c)).json()).toEqual(answer);
+    expect(listCalls(h)).toBe(2);
+  });
+
   it("never caches a list with an open workspace", async () => {
     const h = createHarness();
     const c = await signIn(h);
@@ -2804,6 +3038,10 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     [`teams/${DOC}/tasks?filter=all`, `${W}/teams/${DOC}/tasks?filter=all`],
     [`teams/${DOC}/tasks/${DOC}`, `${W}/teams/${DOC}/tasks/${DOC}`],
     ["runs/run-1/timeline?limit=200", `${W}/runs/run-1/timeline?limit=200`],
+    ["interactions?kind=approval&state=pending&limit=100", `${W}/interactions?kind=approval&state=pending&limit=100`],
+    ["interactions?kind=consultation&state=pending", `${W}/interactions?kind=consultation&state=pending`],
+    ["interactions?kind=approval&cursor=abc_D-9", `${W}/interactions?kind=approval&cursor=abc_D-9`],
+    [`interactions/${DOC}`, `${W}/interactions/${DOC}`],
   ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
     const h = createHarness();
     h.upstream.routes.set(`GET ${upstream.split("?")[0]}`, () => Response.json({}));
@@ -2834,13 +3072,27 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     ["approvals/exec-abc/history", 404],
     ["tasks?mine=false", 400],
     ["tasks/not-a-uuid", 400],
-    [`tasks/${DOC}/stop`, 404],
+    [`tasks/${DOC}/history`, 404],
+    [`teams/${DOC}/tasks/${DOC}/assign`, 404],
     [`teams/${DOC}`, 404],
     ["teams/x/tasks", 400],
     [`teams/${DOC}/tasks?filter=open`, 400],
     ["runs/..%2Fx/timeline", 400],
     ["runs/r1/timeline?limit=500", 400],
-    ["interactions", 404],
+    // Every case list names a shown kind: a live chat takeover is never relayed.
+    ["interactions", 400],
+    ["interactions?state=pending", 400],
+    ["interactions?kind=takeover", 400],
+    ["interactions?kind=approval&state=open", 400],
+    ["interactions?kind=approval&limit=101", 400],
+    ["interactions?kind=approval&cursor=a.b", 400],
+    ["interactions?kind=approval&kind=approval", 400],
+    ["interactions?kind=approval&include=facts", 400],
+    ["interactions/not-a-uuid", 400],
+    [`interactions/${DOC}?expand=1`, 400],
+    [`interactions/${DOC}/takeover`, 404],
+    [`interactions/${DOC}/ask_more`, 404],
+    [`interactions/${DOC}/resolve/x`, 404],
   ])("refuses %s with %i before any upstream call", async (path, status) => {
     const h = createHarness();
     const c = await signIn(h);
@@ -2926,6 +3178,152 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect(h.upstream.calls.length).toBe(before);
   });
 
+  it.each([
+    ["approve", { decision: "approve", expected_action_hash: "ah-1" }, { decision: "approve", expected_action_hash: "ah-1" }],
+    ["deny", { decision: "deny", expected_action_hash: "ah-1" }, { decision: "deny", expected_action_hash: "ah-1" }],
+    [
+      "respond",
+      { decision: "respond", expected_action_hash: "ah-1", response: "  The Hanoi office.  " },
+      { decision: "respond", expected_action_hash: "ah-1", response: "The Hanoi office." },
+    ],
+  ] as const)("forwards a case %s once under the page's key, with the body rebuilt", async (_d, sent, forwarded) => {
+    const h = createHarness();
+    const up = `${W}/interactions/${DOC}/resolve`;
+    h.upstream.routes.set(`POST ${up}`, () => Response.json({ case: { id: DOC, kind: "approval", state: "approved" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, `interactions/${DOC}/resolve`, JSON.stringify(sent)), h.deps);
+    expect(res.status).toBe(200);
+    expect(h.upstream.callsTo(up).map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([
+      ["POST", KEY, forwarded],
+    ]);
+  });
+
+  it("passes a case conflict through with the case the upstream returned", async () => {
+    const h = createHarness();
+    const conflict = {
+      error: { code: "interaction_conflict", message: "Already decided.", details: { reason: "already_resolved" } },
+      case: { id: DOC, kind: "approval", state: "denied" },
+    };
+    h.upstream.routes.set(`POST ${W}/interactions/${DOC}/resolve`, () => Response.json(conflict, { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(
+      decide(c, `interactions/${DOC}/resolve`, JSON.stringify({ decision: "approve", expected_action_hash: "h" })),
+      h.deps,
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject(conflict);
+  });
+
+  it.each([
+    ["no key", { decision: "approve", expected_action_hash: "h" }, { "idempotency-key": "" }],
+    ["a key that is not a UUID", { decision: "approve", expected_action_hash: "h" }, { "idempotency-key": "retry-1" }],
+    ["no action hash", { decision: "approve" }, {}],
+    ["an action hash over 128 characters", { decision: "deny", expected_action_hash: "h".repeat(129) }, {}],
+    ["an ask-more", { decision: "ask_more", expected_action_hash: "h" }, {}],
+    ["a takeover decision", { decision: "takeover", expected_action_hash: "h" }, {}],
+    ["a respond without an answer", { decision: "respond", expected_action_hash: "h", response: "  " }, {}],
+    ["an answer over 4000 characters", { decision: "respond", expected_action_hash: "h", response: "a".repeat(4001) }, {}],
+    ["an answer with an approve", { decision: "approve", expected_action_hash: "h", response: "yes" }, {}],
+    ["an unknown field", { decision: "approve", expected_action_hash: "h", force: true }, {}],
+  ])("refuses a case decision with %s before any upstream call", async (_what, body, headers: Record<string, string>) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const asked = decide(c, `interactions/${DOC}/resolve`, JSON.stringify(body), headers);
+    if (headers["idempotency-key"] === "") asked.headers.delete("idempotency-key");
+    expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("takes a case decision as POST only, never with a query, on a case id only", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const body = JSON.stringify({ decision: "approve", expected_action_hash: "h" });
+    expect((await handle(get(c, `interactions/${DOC}/resolve`), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, `interactions/${DOC}`, body), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, "interactions?kind=approval", body), h.deps)).status).toBe(405);
+    expect((await handle(decide(c, `interactions/${DOC}/resolve?force=1`, body), h.deps)).status).toBe(400);
+    expect((await handle(decide(c, "interactions/x/resolve", body), h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it.each([
+    ["a task stop", `tasks/${DOC}/stop`, {}, {}],
+    ["an approval with a comment", `teams/${DOC}/tasks/${DOC}/approve`, { comment: "  Good " }, { comment: "Good" }],
+    ["an approval without one", `teams/${DOC}/tasks/${DOC}/approve`, { comment: " " }, {}],
+    ["a rejection with a reason", `teams/${DOC}/tasks/${DOC}/reject`, { reason: "Not yet" }, { reason: "Not yet" }],
+  ])("forwards %s once under the page's key, with the body rebuilt", async (_what, path, sent, forwarded) => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${W}/${path}`, () => Response.json({ task: { id: DOC, status: "completed" } }));
+    const c = await signIn(h);
+    const res = await handle(decide(c, path, JSON.stringify(sent)), h.deps);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ task: { id: DOC, status: "completed" } });
+    expect(h.upstream.callsTo(`${W}/${path}`).map((call) => [call.method, call.headers.get("idempotency-key"), call.body])).toEqual([
+      ["POST", KEY, forwarded],
+    ]);
+  });
+
+  it("passes a closed review through with its reason and the task, and a task still stopping as a 503", async () => {
+    const h = createHarness();
+    const closed = {
+      error: {
+        code: "action_closed",
+        message: "Left review.",
+        details: { reason: "state_changed", task: { id: DOC, status: "completed" } },
+      },
+    };
+    const review = `teams/${DOC}/tasks/${DOC}/approve`;
+    h.upstream.routes.set(`POST ${W}/${review}`, () => Response.json(closed, { status: 409 }));
+    const stopping = { error: { code: "runtime_unavailable", message: "Try again with the same request key." } };
+    h.upstream.routes.set(`POST ${W}/tasks/${DOC}/stop`, () => Response.json(stopping, { status: 503 }));
+    const c = await signIn(h);
+    const refused = await handle(decide(c, review, "{}"), h.deps);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject(closed);
+    const later = await handle(decide(c, `tasks/${DOC}/stop`, "{}"), h.deps);
+    expect(later.status).toBe(503);
+    expect(await later.json()).toMatchObject({ error: { code: "upstream_unavailable" } });
+    // The relay never repeats a side effect on its own.
+    expect(h.upstream.callsTo(`${W}/tasks/${DOC}/stop`)).toHaveLength(1);
+  });
+
+  it.each([
+    ["a stop with no key", `tasks/${DOC}/stop`, {}, ""],
+    ["a stop whose key is not a UUID", `tasks/${DOC}/stop`, {}, "retry-1"],
+    ["a stop with a reason", `tasks/${DOC}/stop`, { reason: "x" }, KEY],
+    ["a stop with a query", `tasks/${DOC}/stop?force=1`, {}, KEY],
+    ["a stop of a task that is not a UUID", "tasks/x/stop", {}, KEY],
+    ["a review with no key", `teams/${DOC}/tasks/${DOC}/approve`, {}, ""],
+    ["an approval with a reason", `teams/${DOC}/tasks/${DOC}/approve`, { reason: "x" }, KEY],
+    ["a rejection with a comment", `teams/${DOC}/tasks/${DOC}/reject`, { comment: "x" }, KEY],
+    ["a comment over 2000 characters", `teams/${DOC}/tasks/${DOC}/approve`, { comment: "a".repeat(2001) }, KEY],
+    ["a comment that is not text", `teams/${DOC}/tasks/${DOC}/approve`, { comment: 7 }, KEY],
+    ["a review of a team that is not a UUID", `teams/x/tasks/${DOC}/approve`, {}, KEY],
+    ["a review of a task that is not a UUID", `teams/${DOC}/tasks/x/reject`, {}, KEY],
+    ["a review with a query", `teams/${DOC}/tasks/${DOC}/reject?force=1`, {}, KEY],
+  ])("refuses %s before any upstream call", async (_what, path, body, key) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const asked = decide(c, path, JSON.stringify(body), key ? { "idempotency-key": key } : {});
+    if (!key) asked.headers.delete("idempotency-key");
+    expect((await handle(asked, h.deps)).status).toBe(400);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
+  it("takes a stop and a review as POST only, under the CSRF check of every POST", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    for (const path of [`tasks/${DOC}/stop`, `teams/${DOC}/tasks/${DOC}/approve`, `teams/${DOC}/tasks/${DOC}/reject`]) {
+      expect((await handle(get(c, path), h.deps)).status).toBe(405);
+      expect((await handle(decide(c, path, "{}", { [CSRF_HEADER]: "wrong" }), h.deps)).status).toBe(403);
+    }
+    expect(h.upstream.calls.length).toBe(before);
+  });
+
   it("takes decisions as POST only and reads as GET only, under the CSRF check of every POST", async () => {
     const h = createHarness();
     const c = await signIn(h);
@@ -2934,6 +3332,134 @@ describe("work group relay (approvals, own tasks, team tasks, run timelines)", (
     expect((await handle(decide(c, "approvals", "{}"), h.deps)).status).toBe(405);
     const forged = decide(c, "approvals/exec-abc/approve", JSON.stringify({ command_hash: "h" }), { [CSRF_HEADER]: "wrong" });
     expect((await handle(forged, h.deps)).status).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("DevBox relay (the boxes this person may read and their recent tasks)", () => {
+  const W = "/api/client/v1/workspaces/ws_1/devboxes";
+  const ID = "00000000-0000-4000-8000-0000000000b1";
+  const send = (c: { session: string; csrf: string }, path: string, method = "GET") =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method,
+      ...(method === "GET"
+        ? {}
+        : { headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT }, body: "{}" }),
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it.each([
+    ["devboxes", W],
+    [`devboxes/${ID}/tasks`, `${W}/${ID}/tasks`],
+  ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ ok: true }));
+    const c = await signIn(h);
+    const res = await handle(send(c, path), h.deps);
+    expect([res.status, await res.json()]).toEqual([200, { ok: true }]);
+    expect(h.upstream.calls.at(-1)?.path).toBe(upstream);
+  });
+
+  it.each([
+    ["devboxes?limit=5", "GET", 400],
+    [`devboxes/${ID}/tasks?limit=5`, "GET", 400],
+    ["devboxes/build/tasks", "GET", 400],
+    [`devboxes/%20${ID}/tasks`, "GET", 400],
+    ["devboxes/..%2Fx/tasks", "GET", 400],
+    [`devboxes/${ID}`, "GET", 404],
+    [`devboxes/${ID}/terminal`, "GET", 404],
+    [`devboxes/${ID}/tasks/1`, "GET", 404],
+    ["devboxes", "POST", 405],
+    [`devboxes/${ID}/tasks`, "POST", 405],
+    [`devboxes/${ID}/wake`, "POST", 404],
+  ])("refuses %s (%s) with %i before the upstream is asked", async (path, method, expected) => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    expect((await handle(send(c, path, method), h.deps)).status).toBe(expected);
+    expect(h.upstream.calls.length).toBe(before);
+  });
+});
+
+describe("devices group relay (the person's own devices and the grants on them)", () => {
+  const W = "/api/client/v1/workspaces/ws_1/devices";
+  const KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  const ID = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
+  const get = (c: { session: string }, path: string) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const post = (c: { session: string; csrf: string }, path: string, raw = "{}", headers: Record<string, string> = {}) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: APP,
+        [CSRF_HEADER]: c.csrf,
+        [ACCOUNT_HEADER]: ACCOUNT,
+        "idempotency-key": KEY,
+        ...headers,
+      },
+      body: raw,
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it.each([
+    ["devices", W],
+    ["devices/grants", `${W}/grants`],
+  ])("relays the read %s to exactly one upstream route", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${upstream}`, () => Response.json({ ok: true }));
+    const c = await signIn(h);
+    const res = await handle(get(c, path), h.deps);
+    expect([res.status, await res.json()]).toEqual([200, { ok: true }]);
+    expect(h.upstream.calls.at(-1)?.path).toBe(upstream);
+  });
+
+  it.each([
+    [`devices/${ID}/revoke`, `${W}/${ID}/revoke`],
+    [`devices/grants/${ID}/revoke`, `${W}/grants/${ID}/revoke`],
+  ])("relays %s once with the page's key and an empty body", async (path, upstream) => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${upstream}`, () => new Response("down", { status: 502 }));
+    const c = await signIn(h);
+    expect((await handle(post(c, path), h.deps)).status).toBeGreaterThanOrEqual(500);
+    const sent = h.upstream.callsTo(upstream);
+    // A failure is an unknown outcome: the relay never sends the revoke again.
+    expect(sent).toHaveLength(1);
+    expect([sent[0]?.method, sent[0]?.headers.get("idempotency-key"), sent[0]?.body]).toEqual(["POST", KEY, {}]);
+  });
+
+  it("refuses anything outside the four routes before the upstream is asked", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const status = async (request: Request) => (await handle(request, h.deps)).status;
+    for (const [path, expected] of [
+      ["devices?limit=5", 400],
+      ["devices/grants?device_id=x", 400],
+      [`devices/${ID}`, 404],
+      [`devices/${ID}/revoke`, 405],
+      [`devices/grants/${ID}`, 404],
+      [`devices/grants/${ID}/revoke`, 405],
+    ] as const)
+      expect(await status(get(c, path)), `GET ${path}`).toBe(expected);
+    for (const [path, expected] of [
+      ["devices", 405],
+      ["devices/grants", 405],
+      ["devices/grants/revoke", 404],
+      ["devices/not-a-uuid/revoke", 400],
+      ["devices/..%2Fx/revoke", 400],
+      [`devices/%20${ID}/revoke`, 400],
+      ["devices/grants/x/revoke", 400],
+      [`devices/${ID}/revoke?force=1`, 400],
+      [`devices/${ID}/revoke/again`, 404],
+    ] as const)
+      expect(await status(post(c, path)), `POST ${path}`).toBe(expected);
+    for (const path of [`devices/${ID}/revoke`, `devices/grants/${ID}/revoke`]) {
+      for (const raw of ["[]", "null", '{"force":true}', "not json"]) expect(await status(post(c, path, raw)), raw).toBe(400);
+      expect(await status(post(c, path, "{}", { "idempotency-key": "revoke-1" }))).toBe(400);
+      expect(await status(post(c, path, "{}", { [CSRF_HEADER]: "wrong" }))).toBe(403);
+      expect(await status(post(c, path, `{}${" ".repeat(1100)}`))).toBe(413);
+    }
     expect(h.upstream.calls.length).toBe(before);
   });
 });
@@ -2978,5 +3504,100 @@ describe("file tokens in a chat answer", () => {
     expect(res.status).toBe(200);
     expect(body.messages[0]?.content).toBe("[a](/v1/files/ws/a.pdf)");
     expect(body.messages[0]?.media_refs[0]?.path).toBe("/v1/files/ws/a.pdf");
+  });
+});
+
+describe("setup action relay (the cards of one conversation, and answering one)", () => {
+  const W = "/api/client/v1/workspaces/ws_1/actions";
+  const ID = "00000000-0000-4000-8000-0000000000a1";
+  const KEY = "agent:helper:app:direct:usr-1-0001";
+  const Q = `session_key=${encodeURIComponent(KEY)}`;
+  const get = (c: { session: string }, path: string) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, { cookies: { [SESSION_COOKIE]: c.session } });
+  const post = (c: { session: string; csrf: string }, path: string, raw: string, headers: Record<string, string> = {}) =>
+    req(`/bff/api/workspaces/ws_1/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: APP, [CSRF_HEADER]: c.csrf, [ACCOUNT_HEADER]: ACCOUNT, ...headers },
+      body: raw,
+      cookies: { [SESSION_COOKIE]: c.session, [CSRF_COOKIE]: c.csrf },
+    });
+
+  it("relays the list of one conversation with its query built again", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`GET ${W}`, () => Response.json({ actions: [] }));
+    const c = await signIn(h);
+    for (const [path, query] of [
+      [`actions?${Q}`, { session_key: KEY }],
+      [`actions?status=pending&${Q}`, { session_key: KEY, status: "pending" }],
+    ] as const) {
+      const res = await handle(get(c, path), h.deps);
+      expect([res.status, await res.json()]).toEqual([200, { actions: [] }]);
+      const call = h.upstream.calls.at(-1);
+      const [route, search] = (call?.path ?? "").split("?");
+      expect(route).toBe(W);
+      expect(Object.fromEntries(new URLSearchParams(search))).toEqual(query);
+    }
+  });
+
+  it("relays an answer once, as built again, and passes a conflict on whole", async () => {
+    const h = createHarness();
+    const conflict = { error: { code: "console_required", message: "m", details: { kind: "secret_request", console_url: null } } };
+    h.upstream.routes.set(`POST ${W}/${ID}/respond`, () => Response.json(conflict, { status: 409 }));
+    const c = await signIn(h);
+    const res = await handle(post(c, `actions/${ID}/respond`, '{"response":{"selected":["friendly"]}}'), h.deps);
+    expect([res.status, await res.json()]).toEqual([409, conflict]);
+    const sent = h.upstream.callsTo(`${W}/${ID}/respond`);
+    expect(sent.map((x) => [x.method, x.body, x.headers.get("idempotency-key")])).toEqual([
+      ["POST", { response: { selected: ["friendly"] } }, null],
+    ]);
+  });
+
+  it("never sends an answer again when the server fails", async () => {
+    const h = createHarness();
+    h.upstream.routes.set(`POST ${W}/${ID}/respond`, () => new Response("down", { status: 503 }));
+    const c = await signIn(h);
+    expect((await handle(post(c, `actions/${ID}/respond`, '{"response":{}}'), h.deps)).status).toBe(503);
+    expect(h.upstream.callsTo(`${W}/${ID}/respond`)).toHaveLength(1);
+  });
+
+  it("refuses anything else, a secret above all, before the upstream is asked", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const status = async (request: Request) => (await handle(request, h.deps)).status;
+    for (const [path, expected] of [
+      ["actions", 400],
+      ["actions?session_key=", 400],
+      [`actions?session_key=${"k".repeat(257)}`, 400],
+      [`actions?${Q}&${Q}`, 400],
+      [`actions?${Q}&status=resolved`, 400],
+      [`actions?${Q}&limit=5`, 400],
+      [`actions/${ID}`, 404],
+      [`actions/${ID}/respond`, 405],
+    ] as const)
+      expect(await status(get(c, path)), `GET ${path}`).toBe(expected);
+    const ok = '{"response":{}}';
+    for (const [path, expected] of [
+      [`actions?${Q}`, 405],
+      ["actions/not-a-uuid/respond", 400],
+      ["actions/..%2Fx/respond", 400],
+      [`actions/${ID}/respond?force=1`, 400],
+      [`actions/${ID}/cancel`, 404],
+      [`actions/${ID}/respond/again`, 404],
+    ] as const)
+      expect(await status(post(c, path, ok)), `POST ${path}`).toBe(expected);
+    const path = `actions/${ID}/respond`;
+    for (const raw of [
+      "{}",
+      "[]",
+      "not json",
+      '{"response":{"secret":"x"}}',
+      '{"response":{},"secret":{"key":"x"}}',
+      '{"response":{"fields":{"a":"b"}}}',
+    ])
+      expect(await status(post(c, path, raw)), raw).toBe(400);
+    expect(await status(post(c, path, `{"response":{"free_text":"${"x".repeat(9000)}"}}`))).toBe(413);
+    expect(await status(post(c, path, ok, { [CSRF_HEADER]: "wrong" }))).toBe(403);
+    expect(h.upstream.calls.length).toBe(before);
   });
 });

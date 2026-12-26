@@ -120,6 +120,9 @@ pub struct Request<'a> {
     pub gateway_risk: Risk,
     /// True when an approved session grant covers this exact resource and action.
     pub within_session_grant: bool,
+    /// True when the person was told that using the mouse or keyboard pauses the agent, or
+    /// what they were told is not known. Input then runs only while the provider can tell.
+    pub takeover_promised: bool,
 }
 
 /// Why a command did not complete.
@@ -164,13 +167,16 @@ impl<P: DesktopProvider> ResolveTarget for Desktop<'_, P> {
 /// access in the foreground); where its input may land, from its resource and target (a
 /// [`FocusConstraint`] the provider checks before every input event); that the provider
 /// supports the action; that no other control
-/// command is in flight on the installation (else the retryable `busy`); takeover; the
+/// command is in flight on the installation (else the retryable `busy`); the
 /// provider's preflight (permissions, lock screen, secure input, permission prompts); that
 /// a pointer action's capture is live and its points lie in it; local policy with the
 /// stricter of the Gateway's risk and the local floor, over the digest of the command's
 /// `args`; and then, immediately before the effect, the stop lanes again, that policy's
-/// pass and any approval are for these exact `args`, the full grant recheck and the target
-/// resolving inside the granted resource. Held input is released after every action, on every stop, pause,
+/// pass and any approval are for these exact `args`, the full grant recheck, the target
+/// resolving inside the granted resource and, for input, takeover: only input that may run
+/// otherwise pauses the device for the person, and the first input since they handed over
+/// control is refused as the retryable `busy` while they still use the mouse or keyboard.
+/// Held input is released after every action, on every stop, pause,
 /// takeover and uncertain failure, when enablement turns off, and when the session is
 /// dropped.
 pub struct ControlSession<P: DesktopProvider> {
@@ -179,7 +185,8 @@ pub struct ControlSession<P: DesktopProvider> {
     folders: Option<Box<dyn FolderProvider + Send>>,
     enablement: Enablement,
     captures: CaptureRegistry,
-    /// Clock time of the last input effect this session made.
+    /// Clock time at which this session last began sending input, since the person last
+    /// handed over control ([`Self::hand_over`]).
     last_input_ms: Option<u64>,
 }
 
@@ -244,6 +251,18 @@ impl<P: DesktopProvider> ControlSession<P> {
         self.provider.get_mut().release_all();
     }
 
+    /// The person handed over control: they resumed, or allowed input anew. What they did
+    /// with the mouse and keyboard until this session's next input is part of that (the
+    /// click, and the pointer coming to rest), so it takes nothing over; that input waits
+    /// until they have been still for a second, as the very first one does. Whatever they do
+    /// after it does take over. Mostly the agent has no work to interrupt here. The exception
+    /// is allowing one agent while another works: that also clears what the person did
+    /// since the other's last input, and the other's next input waits in the same way.
+    /// Never call it without a fresh act of the person.
+    pub fn hand_over(&mut self) {
+        self.last_input_ms = None;
+    }
+
     /// Runs one command. It is admitted on the device lane and on its session, agent and
     /// resource lanes of `req.store` before anything else, and those lanes are checked again
     /// immediately before the effect.
@@ -271,6 +290,7 @@ impl<P: DesktopProvider> ControlSession<P> {
             approval,
             gateway_risk,
             within_session_grant,
+            takeover_promised,
         } = req;
         let clock = &received.clock;
         let mut ctx = ctx.clone();
@@ -306,9 +326,6 @@ impl<P: DesktopProvider> ControlSession<P> {
             Access::Control => Some(store.control_slot().begin(&cmd.command_id)?),
             Access::Observe => None,
         };
-        if action.uses_input() {
-            self.check_takeover(store, now)?;
-        }
         let provider = self.provider.get_mut();
         provider.preflight(&action).map_err(refusal)?;
         let generation = provider.display_generation();
@@ -340,6 +357,7 @@ impl<P: DesktopProvider> ControlSession<P> {
         ctx.target = self.provider.get_mut().resolve(&cmd.target_id);
         ctx.now_ms = clock.now_ms();
         let cell = &self.provider;
+        let last_input = &mut self.last_input_ms;
         let deadline = cmd.local_deadline_ms(ctx.received_at_ms);
         // Before each recapture: the lanes still run at the admission's epochs and the
         // command's deadline has not passed.
@@ -352,18 +370,27 @@ impl<P: DesktopProvider> ControlSession<P> {
         };
         // The admission comes from the pass, which was decided under it.
         let outcome = execute_guarded(store, pass, &Desktop(cell), cmd, &ctx, |_grant| {
-            perform(
-                &mut *cell.borrow_mut(),
-                &action,
-                &points,
-                &focus,
-                &keep_going,
-            )
+            let provider = &mut *cell.borrow_mut();
+            if !action.uses_input() {
+                return perform(provider, &action, &points, &focus, &keep_going);
+            }
+            let began = clock.now_ms();
+            let idle = provider.ms_since_human_input();
+            if taken_over(idle, began, *last_input, takeover_promised) {
+                store.device_lane().pause();
+                return Err(FailureCode::TakenOver.into());
+            }
+            if still_active(idle, *last_input) {
+                return Err(FailureCode::Busy.into());
+            }
+            let result = perform(provider, &action, &points, &focus, &keep_going);
+            // Part of an input that failed may have been sent.
+            if !matches!(result, Err(RunError::Refused(_))) {
+                *last_input = Some(began);
+            }
+            result
         })?;
         let output = outcome?;
-        if action.uses_input() {
-            self.last_input_ms = Some(now);
-        }
         match (&action, output) {
             (DesktopAction::Capture { .. }, ActionOutput::Frame(frame)) => {
                 // A capture id comes from the OS's secure random source; without one the
@@ -457,21 +484,33 @@ impl<P: DesktopProvider> ControlSession<P> {
         }
         Ok(output)
     }
+}
 
-    /// Pauses the store's device lane when the person used the mouse or keyboard after
-    /// this session's last input. Resuming is a trusted local action with fresh authority.
-    fn check_takeover(&mut self, store: &GrantStore, now_ms: u64) -> Result<(), RunError> {
-        let idle = self.provider.get_mut().ms_since_human_input();
-        let (Some(last), Some(idle)) = (self.last_input_ms, idle) else {
-            return Ok(());
-        };
-        let human_at = now_ms.saturating_sub(idle);
-        if human_at > last {
-            store.device_lane().pause();
-            return Err(FailureCode::TakenOver.into());
-        }
-        Ok(())
+/// Whether the person has taken over: they used the mouse or keyboard, `idle_ms` ago, after
+/// this session's last input. While the provider cannot tell, they may be using it unseen,
+/// so if they were promised that this pauses the agent, it counts as if they had.
+fn taken_over(
+    idle_ms: Option<u64>,
+    now_ms: u64,
+    last_input_ms: Option<u64>,
+    promised: bool,
+) -> bool {
+    match idle_ms {
+        None => promised,
+        Some(idle) => last_input_ms.is_some_and(|last| now_ms.saturating_sub(idle) > last),
     }
+}
+
+/// How long the person must have left the mouse and keyboard alone before the first input
+/// after they handed over control.
+const STILL_MS: u64 = 1_000;
+
+/// Whether the person is still using the mouse or keyboard before this session's first input
+/// since they handed over control, so that input could land in the middle of theirs. It is
+/// no takeover, since what they do then may still be part of handing over: the input is
+/// refused as retryable and nothing pauses.
+fn still_active(idle_ms: Option<u64>, last_input_ms: Option<u64>) -> bool {
+    last_input_ms.is_none() && idle_ms.is_some_and(|idle| idle < STILL_MS)
 }
 
 /// What a folder command's run carries from its admission to its effect.

@@ -66,6 +66,10 @@ export const CLIENT_METHODS = [
   // conversation (`POST …/chat/files/open`). Takes `{workspaceId, sessionKey, path}` (see
   // `chatFileOpenOf`); a host answers the file, never a link to it.
   "chat.file.open",
+  // PROPOSAL (client method name): the same file, over the same route and params, when it is a
+  // raster image to show in the conversation. A host answers a `Blob` of at most
+  // `MAX_IMAGE_BYTES` whose bytes are the type it names (`chatImageType`), and saves nothing.
+  "chat.file.image",
   "chat.history",
   "chat.abort",
   "chat.session.status",
@@ -82,20 +86,46 @@ export const CLIENT_METHODS = [
   "teams.get",
   "teams.tasks.list",
   "teams.tasks.get",
+  // Deciding a team task in review: `{teamId, taskId, comment?, idempotencyKey}` to approve and
+  // `reason?` in place of `comment?` to reject (see `teamReviewOf`). Both answer `{reviewed, task}`.
+  "teams.tasks.approve",
+  "teams.tasks.reject",
   "native_task.list",
   "native_task.get",
+  // Stops the person's own running task: `{taskId, idempotencyKey}`, never a reason (see `taskStopOf`).
   "native_task.stop",
   "skills.list",
   "usage.summary",
   "quota.usage",
   "browser.device.list",
-  // PROPOSAL: the device grants of the open workspace (`GET .../devices/grants`) and
-  // revoking one (`POST .../devices/grants/{id}/revoke`). Revoke params are
-  // `{grantId, idempotencyKey}`; a host sends `idempotencyKey` as the `Idempotency-Key`
-  // header. No host relays either method yet.
+  // Revoking one of the person's devices (`POST .../devices/{id}/revoke`), the grants on those
+  // devices (`GET .../devices/grants`) and revoking one grant (`POST .../devices/grants/{id}/revoke`):
+  // served routes under this client's own method names. Revoke params are `{deviceId | grantId,
+  // idempotencyKey}`; a host sends `idempotencyKey` as the `Idempotency-Key` header.
+  "devices.revoke",
   "devices.grants.list",
   "devices.grants.revoke",
+  // The DevBoxes this person may read (`GET .../devboxes`, takes nothing) and the recent tasks of one
+  // (`GET .../devboxes/{id}/tasks`, takes `{devboxId}`): served routes under this client's own method
+  // names. Both answer the server's JSON unchanged (`devbox-routes.ts` reads it); neither wakes a box.
+  "devboxes.list",
+  "devboxes.tasks",
+  // The setup cards of one conversation and answering one (`GET .../actions`, `POST
+  // .../actions/{id}/respond`): served routes under this client's own method names. The list takes
+  // `{sessionKey, status?: "pending"}` (see `setupActionsOf`), the answer `{actionId, response}`
+  // (see `setupRespondOf`). Handing an answer over to the agent is `chat.send` with `setupActionId`.
+  "setup.actions.list",
+  "setup.actions.respond",
   "run.timeline.get",
+  // PROPOSAL (client method names): the interaction cases of the open workspace, the questions
+  // and approvals an agent asked a person (`…/interactions`). `interaction.list` takes nothing and
+  // answers `{cases, more}` (see `mapInteractionPages`); `interaction.get` takes `{caseId}` and
+  // answers `{case}`; `interaction.resolve` takes `{caseId, decision, expectedActionHash,
+  // response?, idempotencyKey}` (see `interactionResolveOf`) and answers `{resolved, case}`. A host
+  // sends `idempotencyKey` as the `Idempotency-Key` header.
+  "interaction.list",
+  "interaction.get",
+  "interaction.resolve",
   // Connected sources (Google sign-in handoff and the source-agnostic typed reads): see `sources.ts`.
   "sources.bindings.list",
   "sources.events.list",
