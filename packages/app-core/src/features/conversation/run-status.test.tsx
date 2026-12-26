@@ -367,6 +367,120 @@ describe("re-attaching to a run in flight", () => {
     }
   });
 
+  for (const outcome of ["succeeds", "fails"]) {
+    it.each(["another room", "another user", "a newer run"])(`ignores a Stop that ${outcome} after switching to %s`, async (next) => {
+      let finish: () => void = () => {};
+      const pending = new Promise<void>((resolve, reject) => {
+        finish = outcome === "succeeds" ? resolve : () => reject(new Error("Could not stop"));
+      });
+      // A different account may even be following a run with the same id.
+      const runId = next === "another user" ? "r1" : "r2";
+      const status = answers(RUNNING, { running: true, run_id: runId }, IDLE);
+      const { result, rerender } = harness({
+        "chat.history": () => ({ messages: [] }),
+        "chat.session.status": status,
+        "chat.abort": () => pending,
+      });
+      await advance(0);
+      act(() => {
+        void result.current.stop();
+      });
+      expect(result.current.run).toMatchObject({ runId: "r1", status: "stopping" });
+
+      if (next === "another room") rerender({ ...target, sessionKey: "agent:a1:app:direct:u_1-2" });
+      if (next === "another user") act(() => useSession.getState().setSession({ id: "other", name: "Lan" }, null));
+      await advance(next === "a newer run" ? RUN_RECHECK_FIRST_MS : 0);
+      expect(result.current.run).toMatchObject({ runId, status: "running" });
+      await act(async () => finish());
+      await advance(0);
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(result.current.run).toMatchObject({ runId, status: "running" });
+      expect(result.current.stopError).toBe(false);
+    });
+  }
+
+  it.each(["the first id", "verification", "another start"])("matches a pending Stop to its own run after %s", async (change) => {
+    const fake = createFakeAdapter();
+    let emitRun: (event: string, payload: unknown) => void = () => {};
+    let fail: () => void = () => {};
+    const { result } = harness(
+      {
+        "chat.history": () => ({ messages: [] }),
+        "chat.session.status": () => IDLE,
+        "chat.send": (_params, emit) => {
+          emitRun = emit;
+          emit("agent", { type: "run.started", sessionKey: target.sessionKey });
+          return {};
+        },
+        "chat.abort": () =>
+          new Promise((_resolve, reject) => {
+            fail = () => reject(new Error("Could not stop"));
+          }),
+      },
+      LIVE,
+      target,
+      undefined,
+      fake.adapter,
+    );
+    await advance(0);
+    act(() => result.current.send("xin chào"));
+    await advance(0);
+    act(() => {
+      void result.current.stop();
+    });
+    expect(result.current.run?.status).toBe("stopping");
+    act(() => {
+      if (change === "verification") fake.setSession({ status: "signed-in", account: TEST_ACCOUNT });
+      else if (change === "another start") emitRun("agent", { type: "run.started", sessionKey: target.sessionKey });
+      else emitRun("agent", { type: "chunk", sessionKey: target.sessionKey, runId: "r1", payload: { content: "Chào" } });
+    });
+    if (change === "the first id") expect(result.current.run?.runId).toBe("r1");
+    await act(async () => fail());
+    expect(result.current.run?.status).toBe("running");
+    expect(result.current.stopError).toBe(change !== "another start");
+  });
+
+  it("offers Stop again when it fails for the current run and clears the error after retry", async () => {
+    const { result } = harness({
+      "chat.history": () => ({ messages: [] }),
+      "chat.session.status": answers(RUNNING, IDLE),
+      "chat.abort": answers(new Error("Could not stop"), { aborted: true }),
+    });
+    await advance(0);
+    await act(() => result.current.stop());
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    expect(result.current.stopError).toBe(true);
+    await act(() => result.current.stop());
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    expect(result.current.stopError).toBe(false);
+  });
+
+  it("still checks the stopped run when the same conversation finishes verification", async () => {
+    const fake = createFakeAdapter();
+    let finish: () => void = () => {};
+    const { result } = harness(
+      {
+        "chat.history": () => ({ messages: [] }),
+        "chat.session.status": answers(RUNNING, IDLE),
+        "chat.abort": () => new Promise<void>((resolve) => (finish = resolve)),
+      },
+      LIVE,
+      target,
+      undefined,
+      fake.adapter,
+    );
+    await advance(0);
+    act(() => {
+      void result.current.stop();
+    });
+    act(() => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT }));
+    expect(result.current.run?.status).toBe("stopping");
+    await act(async () => finish());
+    await advance(0);
+    expect(result.current.run).toBeNull();
+  });
+
   it("asks at once after stopping a run it did not start, and frees the composer when it ended", async () => {
     const status = answers(RUNNING, IDLE);
     const abort = vi.fn(() => ({ aborted: true }));

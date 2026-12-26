@@ -15,7 +15,8 @@ import type { Approval, NativeTask } from "../../features/work/parse";
 import { SignInAgain, StatusChip } from "../../features/work/parts";
 import { reviewLinkState } from "../../features/work/return-path";
 import { useConnectionState, useLocale, useT } from "../../runtime";
-import { readFailure, useReadFailure } from "../../shared/read-failure";
+import { useWithdrawal, withdraws } from "../../shared/held-read";
+import { readFailure } from "../../shared/read-failure";
 import { ReadRetry, type RetryableRead, useRetryInPlace } from "../../shared/retry-action";
 import { CardEmpty, HomeCard } from "./home-card";
 import { homeMessages } from "./messages";
@@ -40,16 +41,16 @@ type ReadState =
   | { state: "failed"; failed: Failed }
   | { state: "ready"; stale?: Failed | "offline" };
 
-function useReadState(query: RetryableRead & { data: unknown; fetchStatus: string }): ReadState {
+function useReadState(query: RetryableRead & { data: unknown; fetchStatus: string; errorUpdatedAt: number }): ReadState {
   const { failed, error, busy, retry } = useRetryInPlace(query);
-  const { retryable } = useReadFailure(error);
+  const failure = useWithdrawal(query, query.queryKey);
   const paused = query.fetchStatus === "paused";
-  const kept = query.data !== undefined && (!failed || retryable);
+  const kept = query.data !== undefined && (!failed || (failure.retryable && !withdraws(failure)));
   // A paused read starts by itself when a connection returns, so it offers no Try again.
   if (kept && paused) return { state: "ready", stale: "offline" };
   if (failed) {
-    const failure = { error, busy, retry };
-    return kept ? { state: "ready", stale: failure } : { state: "failed", failed: failure };
+    const notice = { error, busy, retry };
+    return kept ? { state: "ready", stale: notice } : { state: "failed", failed: notice };
   }
   if (kept) return { state: "ready" };
   return { state: paused ? "offline" : "pending" };
