@@ -291,7 +291,7 @@ describe("a first message not sent yet", () => {
     expect(draftCount()).toBe(0);
   });
 
-  it("leaves alone what was written after Cancel when the cancelled send answers", async () => {
+  it.each([NEW_KEY, undefined])("stays on the new draft when a cancelled send answers with key %s", async (sessionKey) => {
     let answer: (v: unknown) => void = () => {};
     const router = renderAt("/chat/new", <NewConversationScreen />, {
       "agents.list": () => AGENTS,
@@ -304,9 +304,10 @@ describe("a first message not sent yet", () => {
     await screen.findByText("conversation open");
     await act(() => router.navigate("/chat/new"));
     await write("Second");
-    await act(async () => answer({ runId: "r1", sessionKey: NEW_KEY }));
-    await act(() => router.navigate("/chat/new"));
+    await act(async () => answer({ runId: "r1", sessionKey }));
+    expect(router.state.location.pathname).toBe("/chat/new");
     expect((await field()).value).toBe("Second");
+    expect(draftCount()).toBe(1);
   });
 
   it("comes back with the agent it was written for, or the first one if that agent is gone", async () => {

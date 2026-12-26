@@ -130,9 +130,12 @@ describe("chatReducer streaming", () => {
   });
 
   it("stops: stopping state, then cancelled with partial text kept", () => {
-    let s = run(initialChatState, ev("run.started"), ev("chunk", { content: "Đang" }), { type: "stopRequested" });
+    const request = Symbol();
+    let s = run(initialChatState, ev("run.started"), ev("chunk", { content: "Đang" }), { type: "stopRequested", request });
     expect(s.run?.status).toBe("stopping");
-    expect(chatReducer(s, { type: "stopFailed" }).run?.status).toBe("running");
+    const retry = chatReducer(s, { type: "stopRequested", request: Symbol() });
+    expect(chatReducer(retry, { type: "stopFailed", request })).toBe(retry);
+    expect(chatReducer(s, { type: "stopFailed", request }).run?.status).toBe("running");
     s = chatReducer(s, ev("run.cancelled"));
     expect(s.local[0]).toMatchObject({ text: "Đang", interrupted: "stopped" });
     expect(s.run?.status).toBe("cancelled");

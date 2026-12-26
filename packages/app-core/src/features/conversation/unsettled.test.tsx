@@ -162,6 +162,90 @@ describe("unsettled messages for the app session", () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  for (const [name, next, account] of [
+    ["conversation", ROOM_2, ACC_A],
+    ["agent", { ...ROOM_1, agentId: "a2" }, ACC_A],
+    ["workspace", ROOM_1, ACC_B_WORKSPACE],
+    ["account", ROOM_1, ACC_OTHER_USER],
+  ] as const) {
+    it(`wait for the original conversation when the ${name} changes on reconnect`, async () => {
+      const send = vi.fn(() => ({ runId: "r1" }));
+      const { result, rerender, setConnection, switchTo } = setup({ "chat.send": send }, { initial: "offline" });
+      await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+      act(() => result.current.send("xin chào"));
+      act(() => {
+        setConnection("connected");
+        if (account !== ACC_A) switchTo(account);
+        else rerender(next);
+      });
+      await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+      expect(result.current.messages).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+      expect(unsettledCount()).toBe(1);
+
+      if (account !== ACC_A) switchTo(ACC_A);
+      else rerender(ROOM_1);
+      await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("sent"));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.lastCall?.at(0)).toMatchObject({ agentId: ROOM_1.agentId, sessionKey: ROOM_1.sessionKey, message: "xin chào" });
+      expect(unsettledCount()).toBe(0);
+    });
+  }
+
+  it("check a queued retry against its own history even when the new room has the same words", async () => {
+    const text = "chào bạn";
+    const key = verifiedKey(ACC_A, JSON.stringify([ROOM_1.agentId, ROOM_1.sessionKey]));
+    // An uncertain turn whose retry was queued behind a setup answer.
+    recordUnsettled(key, [{ id: "m1", author: { kind: "me", name: "Duy" }, text, delivery: "queued", afterUnknown: true }], true);
+    const send = vi.fn(() => ({ runId: "r1" }));
+    const checked: string[] = [];
+    const history: FixtureHandler = (params, _emit, options) => {
+      const { sessionKey } = params as ChatTarget;
+      if (options?.fresh) checked.push(sessionKey);
+      return { messages: sessionKey === ROOM_2.sessionKey ? [{ role: "user", content: text }] : [] };
+    };
+    const { result, rerender, setConnection } = setup({ "chat.history": history, "chat.send": send }, { initial: "offline" });
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("queued"));
+    act(() => {
+      setConnection("connected");
+      rerender(ROOM_2);
+    });
+    await waitFor(() => expect(lastText(result.current.messages)?.text).toBe(text));
+    expect(checked).toEqual([]);
+    expect(keptUnsettled(key)[0]?.delivery).toBe("queued");
+    expect(send).not.toHaveBeenCalled();
+
+    rerender(ROOM_1);
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("sent"));
+    expect(checked).toEqual([ROOM_1.sessionKey]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.lastCall?.at(0)).toMatchObject({ sessionKey: ROOM_1.sessionKey, message: text });
+  });
+
+  it("ignore a send from a previous room and a retry before the new room has its own state", async () => {
+    const send = vi.fn(() => ({ runId: "r1" }));
+    send.mockImplementationOnce(() => {
+      throw new RpcError({ code: "RATE_LIMITED", message: "", retryable: true });
+    });
+    const { result, rerender, whileOpening } = setup({ "chat.send": send });
+    await waitFor(() => expect(result.current.historyStatus).toBe("success"));
+    const sendHere = result.current.send;
+    act(() => sendHere("chưa gửi"));
+    await waitFor(() => expect(lastText(result.current.messages)?.delivery).toBe("failed"));
+    const id = result.current.messages.at(-1)!.id;
+
+    whileOpening((chat) => void chat.retry(id));
+    rerender(ROOM_2);
+    act(() => sendHere("tin nhắn cũ"));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.messages).toEqual([]);
+
+    rerender(ROOM_1);
+    await act(() => result.current.retry(id));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.lastCall?.at(0)).toMatchObject({ sessionKey: ROOM_1.sessionKey, message: "chưa gửi" });
+  });
+
   it("send a kept queued message when its conversation reopens while connected", async () => {
     const send = vi.fn(() => ({ runId: "r1" }));
     const { result, rerender, setConnection } = setup({ "chat.send": send }, { initial: "offline" });

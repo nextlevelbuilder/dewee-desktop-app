@@ -133,13 +133,13 @@ export default function NewConversationScreen() {
       // No key: the server starts a new conversation and answers its key once the run started.
       const sent = await transport.request<{ sessionKey?: unknown }>("chat.send", { agentId, message, stream: true });
       const key = typeof sent?.sessionKey === "string" && sent.sessionKey ? sent.sessionKey : null;
-      settleFirstMessage(send, null);
+      const stillWanted = settleFirstMessage(send, null);
       const runId = startedRun(sent);
       if (runId && !signedOut()) noteFirstRun(runId, verified);
-      // The run has started: open it now; the list catches up on its own.
+      // Even a cancelled send can have started a real conversation. Refresh the list
+      // but open it only for the send that still owned the draft in this workspace.
       void queryClient.invalidateQueries({ queryKey: listKey });
-      // Another account or workspace is open now: the conversation is not one of its own.
-      if (scopeOf(useSession.getState()) !== scope) return;
+      if (!stillWanted || scopeOf(useSession.getState()) !== scope) return;
       if (key) navigate(`/chat/${encodeURIComponent(key)}`, { replace: true, state: startedState({ agentId, sessionKey: key }) });
       else navigate("/chat", { replace: true });
     } catch (err) {

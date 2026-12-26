@@ -21,6 +21,8 @@ export interface RunState {
   agentName?: string;
   agentId?: string;
   status: RunStatus;
+  /** Local Stop request, kept as chunks arrive and the run acquires an id. A new run starts without it. */
+  stop?: symbol | "failed";
   /** Streamed text not yet committed as a message. */
   text: string;
   /** The agent is reasoning; its private reasoning is never stored or shown. */
@@ -177,8 +179,8 @@ export type ChatAction =
     }
   | { type: "remove"; id: string }
   | { type: "event"; event: AgentEvent; sessionKey: string; agentName: string; at: number }
-  | { type: "stopRequested" }
-  | { type: "stopFailed" }
+  | { type: "stopRequested"; request: symbol }
+  | { type: "stopFailed"; request: symbol }
   | { type: "dismissRun" }
   /** The server reports no run in flight (after reconnect): an active run lost its end event. */
   | { type: "serverIdle" }
@@ -416,11 +418,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case "event":
       return onEvent(state, action);
     case "stopRequested":
-      return state.run && (state.run.status === "running" || state.run.status === "retrying")
-        ? { ...state, run: { ...state.run, status: "stopping" } }
-        : state;
+      return state.run && isRunActive(state.run) ? { ...state, run: { ...state.run, status: "stopping", stop: action.request } } : state;
     case "stopFailed":
-      return state.run?.status === "stopping" ? { ...state, run: { ...state.run, status: "running" } } : state;
+      return state.run?.status === "stopping" && state.run.stop === action.request
+        ? { ...state, run: { ...state.run, status: "running", stop: "failed" } }
+        : state;
     case "dismissRun":
       return state.run && (state.run.status === "failed" || state.run.status === "cancelled") ? { ...state, run: null } : state;
   }
