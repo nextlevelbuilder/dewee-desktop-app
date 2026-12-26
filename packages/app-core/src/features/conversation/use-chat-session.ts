@@ -247,7 +247,6 @@ export function useChatSession(target: ChatTarget | null) {
   const statusOnRef = useRef(statusOn);
   statusOnRef.current = statusOn;
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
-  const [stopError, setStopError] = useState(false);
   const stateRef = useRef<ChatState>(state);
   stateRef.current = state;
   /**
@@ -425,7 +424,6 @@ export function useChatSession(target: ChatTarget | null) {
       // The run on screen went too, so the server is asked again whether one is in flight.
       openedFor.current = null;
       if (signedOut) following.current = null;
-      setStopError(false);
       asked.current = { last: null, named: new Map(), waiting: 0 };
     }
     lastBase.current = base;
@@ -887,6 +885,20 @@ export function useChatSession(target: ChatTarget | null) {
     if (runId && stored?.runId === runId) followRun(from, { ...stored, by: "other" });
   }, []);
 
+  // A switch can render the next target while the reducer still holds the previous room.
+  // Both the message's owner and the callback's target must still be on screen. Only an
+  // outcome already in flight can follow the same conversation through verification.
+  const targetsHere = useCallback(
+    (from: string | undefined, allowRetag = false): from is string =>
+      !!from &&
+      from === owner &&
+      (ownerNow.current === from || (allowRetag && aliases.current.has(from))) &&
+      mounted.current &&
+      scopeOf(useSession.getState()) === scope &&
+      !signedOutSince(account, signOuts),
+    [owner, scope, account, signOuts],
+  );
+
   /**
    * Sends one message of the conversation this callback was made for. `from` is the owner
    * the message belongs to, captured by the caller before any await; every outcome is
@@ -970,7 +982,8 @@ export function useChatSession(target: ChatTarget | null) {
     (raw: string, toAgentId?: string, media?: MediaRef[]) => {
       const text = raw.trim();
       // Signed out on purpose, and the view has not started clean yet: what was written goes with it.
-      if (!text || !agentId || signedOutSince(loaded.current.verified, loaded.current.signOuts)) return;
+      const { owner: from, verified, signOuts } = loaded.current;
+      if (!text || !agentId || !targetsHere(from) || signedOutSince(verified, signOuts)) return;
       const id = newClientId();
       const to = routing ? toAgentId : undefined;
       const queued = transport.state() !== "connected";
@@ -985,9 +998,9 @@ export function useChatSession(target: ChatTarget | null) {
         toAgentId: to,
         media: files,
       });
-      if (!queued) void dispatchSend(loaded.current.owner, id, text, to, files);
+      if (!queued) void dispatchSend(from, id, text, to, files);
     },
-    [transport, agentId, me?.name, dispatchSend, routing],
+    [transport, agentId, me?.name, dispatchSend, routing, targetsHere],
   );
 
   // Back online: re-check the run, refresh history, then send what never left this device.
@@ -1057,7 +1070,7 @@ export function useChatSession(target: ChatTarget | null) {
     }
     return { text, to: run.agentId };
   };
-  const again = askAgain();
+  const again = current ? askAgain() : undefined;
   const sending = state.local.some((m) => m.delivery === "sending");
   /** Hands a card's stored answer to the agent: a turn without words that names the card. */
   const sendHandOver = useCallback(
@@ -1118,12 +1131,12 @@ export function useChatSession(target: ChatTarget | null) {
       // let that finish, then check again right before sending.
       await signOutsSettled();
       // Switched away while checking: the result stays with its own conversation, unsent.
-      if (ownerNow.current !== from) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
+      if (!targetsHere(from)) return settleSend(from, id, { delivery: "unknown", checkFailed: true });
       // Discarded while checking (its account signed out on purpose, here or in another window): nothing to send.
       if (signedOutSince(verified, signOuts) || (kept && !keptUnsettled(from).some((x) => x.id === id))) return;
       await dispatchSend(from, id, m.text, m.toAgentId, m.media, true);
     },
-    [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend],
+    [transport, queryClient, scope, agentId, sessionKey, me?.id, ownSession, dispatchSend, targetsHere],
   );
 
   /** "Retry" for a refused message, "Check and retry" for one whose outcome is unknown. */
@@ -1131,14 +1144,14 @@ export function useChatSession(target: ChatTarget | null) {
     async (id: string) => {
       const { owner: from, verified, signOuts } = stateRef.current;
       const m = stateRef.current.local.find((x) => x.id === id);
-      if (!m || !from || signedOutSince(verified, signOuts)) return;
+      if (!m || !targetsHere(from) || signedOutSince(verified, signOuts)) return;
       // Not before the wait a rate limit asked for, whether the message was refused or its
       // outcome is unknown. Checked before anything settles, which would clear the wait.
       if (m.failure?.retryAt !== undefined && Date.now() < m.failure.retryAt) return;
       if (m.delivery === "unknown") return checkAndSend(m);
       if (m.delivery === "failed" && m.failure?.retryable !== false) return dispatchSend(from, id, m.text, m.toAgentId, m.media);
     },
-    [checkAndSend, dispatchSend],
+    [checkAndSend, dispatchSend, targetsHere],
   );
 
   // Answers waiting to be handed over go in the same queue, first and one at a time: never beside
@@ -1149,11 +1162,11 @@ export function useChatSession(target: ChatTarget | null) {
     if (!runInFlight) readAnswered(false);
     const failingSince = readsFailingSince.current;
     const runUnreadable = failingSince !== null && Date.now() - failingSince >= OUTBOX_RUN_UNKNOWN_MS;
-    if (!state.owner || signedOutSince(state.verified, state.signOuts)) return;
+    if (!targetsHere(state.owner) || signedOutSince(state.verified, state.signOuts)) return;
     if (connection !== "connected" || (runInFlight && !runUnreadable) || outboxHolds.current > 0) return;
     const from = state.owner;
-    const here = () => mounted.current && ownerNow.current === from;
-    if (answersHere && current && handOverNext(from, { free: !sending, here, send: sendHandOver, watch: watchRuns })) return;
+    const here = () => targetsHere(from);
+    if (answersHere && handOverNext(from, { free: !sending, here, send: sendHandOver, watch: watchRuns })) return;
     for (const m of stateRef.current.local) {
       if (m.delivery !== "queued") continue;
       // Its earlier attempt may have reached the server: looked for again right before it goes out.
@@ -1164,7 +1177,7 @@ export function useChatSession(target: ChatTarget | null) {
     state.owner,
     state.verified,
     state.signOuts,
-    current,
+    targetsHere,
     connection,
     runInFlight,
     outboxTick,
@@ -1178,19 +1191,22 @@ export function useChatSession(target: ChatTarget | null) {
   ]);
 
   const stop = useCallback(async () => {
-    if (!agentId || !sessionKey || !isRunActive(stateRef.current.run)) return;
-    setStopError(false);
-    dispatch({ type: "stopRequested" });
+    const { owner: from, run } = stateRef.current;
+    if (!agentId || !sessionKey || !targetsHere(from) || !run || !isRunActive(run)) return;
+    const opening = statusReads.current?.signal;
+    const request = Symbol();
+    dispatch({ type: "stopRequested", request });
     try {
       await transport.request("chat.abort", { agentId, sessionKey });
     } catch {
-      dispatch({ type: "stopFailed" });
-      setStopError(true);
+      dispatch({ type: "stopFailed", request });
       return;
     }
     // A run this page did not start reports no end event: ask at once rather than at the next re-check.
-    if (stateRef.current.run?.resumed) void checkRun();
-  }, [transport, agentId, sessionKey, checkRun]);
+    // A quick answer may arrive before the reducer has applied stopRequested.
+    const now = stateRef.current.run;
+    if (!opening?.aborted && targetsHere(from, true) && now?.resumed && (now === run || now.stop === request)) void checkRun();
+  }, [transport, agentId, sessionKey, checkRun, targetsHere]);
 
   const dismissRun = useCallback(() => {
     // Read and put away: an answer about it still on its way does not bring it back.
@@ -1205,9 +1221,10 @@ export function useChatSession(target: ChatTarget | null) {
    */
   const { text: againText, to: againTo } = again ?? {};
   const retryRun = useCallback(() => {
+    if (!targetsHere(stateRef.current.owner)) return;
     dismissRun();
     if (againText) send(againText, againTo && againTo !== agentId ? againTo : undefined);
-  }, [send, agentId, dismissRun, againText, againTo]);
+  }, [send, agentId, dismissRun, againText, againTo, targetsHere]);
 
   /**
    * Reads the page before the earliest message shown. The first read pins where the newest
@@ -1277,7 +1294,7 @@ export function useChatSession(target: ChatTarget | null) {
     },
     // Earlier messages: offered only while the transport says there are some.
     older: hasOlder ? { loading: olderBusy, error: olderFailure?.error, failed: !!olderFailure, load: loadOlder } : undefined,
-    stopError,
+    stopError: current && state.run?.stop === "failed",
     unkept,
     discardUnkept,
     send,

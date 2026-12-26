@@ -10,7 +10,7 @@ import {
   stubMatchMedia,
   TEST_ACCOUNT,
 } from "../../features/start/test-runtime.test-utils";
-import { APPROVALS_LIVE_RECHECK_MS } from "../../features/work/hooks";
+import { APPROVALS_LIVE_RECHECK_MS, workKeys } from "../../features/work/hooks";
 import { useSession } from "../../shell/session";
 import HomeScreen from "./index";
 
@@ -164,6 +164,35 @@ describe("live Home", () => {
     fireEvent.click(retry);
     expect(await needs.findByRole("link", { name: /Task t1/ })).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("One thing waits for you.");
+  });
+
+  it("keeps refused approvals out of the cache across a rate limit and a return to Home", async () => {
+    let answer: FixtureHandler = served()["exec.approval.list"]!;
+    const { queryClient, router } = home({ ...served(), "exec.approval.list": (...args) => answer(...args) });
+    const needs = within(await card("Needs you"));
+    await needs.findByRole("link", { name: /Run a\/1/ });
+    const queryKey = workKeys.approvals("ws-test:u-test");
+    const reread = () => act(async () => void (await queryClient().refetchQueries({ queryKey })));
+    answer = denied;
+    await reread();
+    await needs.findByText("You don't have access to approvals.");
+    expect(queryClient().getQueryData(queryKey)).toBeUndefined();
+    expect(needs.queryByRole("link", { name: /Run a\/1/ })).toBeNull();
+    answer = busy;
+    await reread();
+    await needs.findByText("Approvals couldn't load.");
+    expect(needs.queryByRole("link", { name: /Run a\/1/ })).toBeNull();
+    expect(needs.getByRole("link", { name: /Task t1/ })).toBeTruthy();
+    expect(greeting()).not.toMatch(/wait/);
+    await act(() => router.navigate("/tasks"));
+    await act(() => router.navigate("/"));
+    const back = within(await card("Needs you"));
+    await back.findByText("Approvals couldn't load.");
+    expect(back.queryByRole("link", { name: /Run a\/1/ })).toBeNull();
+    answer = () => ({ pending: [approval("new")] });
+    await reread();
+    expect(await back.findByRole("link", { name: /Run new/ })).toBeTruthy();
+    expect(back.queryByRole("link", { name: /Run a\/1/ })).toBeNull();
   });
 
   it("keeps what it read after a passing failure, marked as possibly old, and drops it after a refusal", async () => {

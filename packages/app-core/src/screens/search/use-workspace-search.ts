@@ -1,4 +1,5 @@
 import {
+  type ConnectionState,
   mapWorkspaceSearch,
   RpcError,
   SEARCH_LIMIT_MAX,
@@ -8,11 +9,11 @@ import {
   searchQuery,
   workspaceSearchOf,
 } from "@dewee/core";
-import { type Query, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type Query, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { recheckWhileHeld, useWithdrawal, withdraws } from "../../shared/held-read";
-import { UnreadableReplyError } from "../../shared/read-failure";
+import { readFailure, UnreadableReplyError } from "../../shared/read-failure";
 import { readRequest, refetchPressed } from "../../shared/read-retry";
 import { useSession } from "../../shell/session";
 
@@ -74,6 +75,12 @@ function onlySection(raw: unknown, scope: SearchScope): SearchSection {
   const section = parseSections(raw).find((s) => s.scope === scope);
   if (!section) throw new UnreadableSearchError();
   return section;
+}
+
+/** A rejected cursor or an unreadable page says nothing about access to the rest of the search. */
+function refusesSearch(error: unknown, connection: ConnectionState): boolean {
+  const failure = readFailure(error, connection);
+  return failure.kind !== "invalid" && failure.kind !== "unreadable" && withdraws(failure);
 }
 
 /** `section` with its next page; a page that says the section is refused or off replaces it. */
@@ -181,10 +188,12 @@ export interface ShownSection extends SearchSection {
  */
 export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScope[]) {
   const { transport } = useRuntime();
+  const queryClient = useQueryClient();
   const principal = useSession((s) => s.user?.id ?? "none");
   const ws = useSession((s) => s.workspace?.id ?? "none");
   const enabled = q !== null && scopes.length > 0;
-  const queryKey = [principal, ws, "search.query", q, scopes.join(",")];
+  const scopeKey = scopes.join(",");
+  const queryKey = useMemo(() => [principal, ws, "search.query", q, scopeKey], [principal, ws, q, scopeKey]);
   const keyText = JSON.stringify(queryKey);
   /** Counts requests started and answers taken, so an older one is told from a newer one. */
   const moment = useRef(0);
@@ -221,7 +230,7 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
             if (page.status === "timeout" || page.status === "error") throw new PageFailedError();
             section = withPage(section, page);
           } catch (moreError) {
-            if (ctx.signal.aborted) throw moreError;
+            if (ctx.signal.aborted || refusesSearch(moreError, transport.state())) throw moreError;
             return { ...section, moreError };
           }
         }
@@ -246,14 +255,17 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
   const controllers = useRef(new Set<AbortController>());
   /** The search already sent again because the browser came back online. */
   const resent = useRef<string | null>(null);
-  // A new search, workspace or person: earlier pages and Try again answers belong to the old one.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `keyText` is the trigger.
+  // A new search or a refusal discards every page and pending section request for the old answer.
   useEffect(() => {
+    if (withdrawn) {
+      depth.current = { key: keyText, by: {} };
+      listed.current = { key: keyText, by: {} };
+    }
     setExtras({});
     resent.current = null;
     for (const c of controllers.current) c.abort();
     controllers.current.clear();
-  }, [keyText]);
+  }, [keyText, withdrawn]);
   useEffect(() => {
     const live = controllers.current;
     return () => {
@@ -308,7 +320,7 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
       try {
         const body = workspaceSearchOf({ q, scopes: [scope], ...(next ? { cursor: next.cursor } : {}) });
         const section = onlySection(await transport.request("search.query", body, { signal: controller.signal }), scope);
-        if (keyNow.current !== asked) return;
+        if (controller.signal.aborted || keyNow.current !== asked) return;
         if (next && (section.status === "timeout" || section.status === "error")) throw new PageFailedError();
         const at = ++moment.current;
         if (!next || !answered(section)) {
@@ -320,6 +332,23 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
         settle((was) => ({ ...was, pages: [...was.pages, { at, section }], busy: false, last: { at } }));
       } catch (error) {
         if (controller.signal.aborted || keyNow.current !== asked) return;
+        if (refusesSearch(error, transport.state())) {
+          // A request-level refusal covers the search, unlike a section marked forbidden in a
+          // successful reply. Stop any older recheck before it can put those results back.
+          const held = queryClient.getQueryCache().find<SearchAnswer, unknown>({ queryKey, exact: true });
+          if (!held) return;
+          await held.cancel({ silent: true });
+          held.setState({
+            data: undefined,
+            dataUpdatedAt: 0,
+            status: "error",
+            fetchStatus: "idle",
+            error,
+            errorUpdatedAt: Date.now(),
+            errorUpdateCount: held.state.errorUpdateCount + 1,
+          });
+          return;
+        }
         const at = ++moment.current;
         // A cursor the server no longer takes ends paging for this section; anything else is shown.
         const badCursor = next && error instanceof RpcError && error.code === "INVALID_REQUEST";
@@ -328,7 +357,7 @@ export function useWorkspaceSearch(q: string | null, scopes: readonly SearchScop
         controllers.current.delete(controller);
       }
     },
-    [q, transport],
+    [q, transport, queryClient, queryKey],
   );
 
   const sections = data?.sections.map((first): ShownSection => {

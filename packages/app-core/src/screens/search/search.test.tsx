@@ -594,6 +594,70 @@ describe("Search screen with the workspace search", () => {
       expect(screen.queryByText("More results couldn't be loaded")).toBeNull();
     });
 
+    it("withdraws all results when Show more is refused, even if an older recheck finishes later", async () => {
+      const first = answer(section("knowledge", "ok", [doc]), section("agents", "ok", [named("Ann")], { next_cursor: "next" }));
+      let release = () => {};
+      let recheck = false;
+      const { request } = show(
+        {
+          "search.query": (params) => {
+            if ((params as { cursor?: string }).cursor)
+              throw new RpcError({ code: "PERMISSION_DENIED", message: "No.", details: { relayCode: "forbidden" } });
+            if (!recheck) return first;
+            return new Promise((resolve) => {
+              release = () => resolve(first);
+            });
+          },
+        },
+        "/search?q=sa",
+      );
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      expect(names()).toEqual(hrefs("Ann"));
+      expect(screen.getByRole("link", { name: /Báo giá/ })).toBeTruthy();
+      recheck = true;
+      await flush(RECHECK_MS);
+      expect(searches(request)).toHaveLength(2);
+      await more();
+      expect(screen.getByText("You don't have access to this")).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+      expect(screen.queryByRole("link", { name: /Báo giá/ })).toBeNull();
+      release();
+      await flush(RECHECK_MS * 2);
+      expect(screen.getByText("You don't have access to this")).toBeTruthy();
+      expect(searches(request)).toHaveLength(3);
+      type("other");
+      recheck = false;
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await flush(50);
+      expect(names()).toEqual(hrefs("Ann"));
+    });
+
+    it("withdraws the first page too when a recheck's further request loses the search scope", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat", "Dan");
+      show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob", "Cat", "Dan"));
+      state.fail = (params) => {
+        if (params.cursor) throw new RpcError({ code: "PERMISSION_DENIED", message: "No.", details: { relayCode: "scope_required" } });
+      };
+      await flush(RECHECK_MS);
+      expect(screen.getByRole("link", { name: "Sign in again" })).toBeTruthy();
+      expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+    });
+
+    it("ends paging without withdrawing results when Show more sends an expired cursor", async () => {
+      const { state, handlers } = server("Ann", "Bob", "Cat");
+      show(handlers, "/search?q=sa&scope=people");
+      await flush(SEARCH_DEBOUNCE_MS + 50);
+      state.fail = () => {
+        throw new RpcError({ code: "INVALID_REQUEST", message: "Expired cursor." });
+      };
+      await more();
+      expect(names()).toEqual(hrefs("Ann", "Bob"));
+      expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    });
+
     it("does not list again what a refused section had, and explains the refusal", async () => {
       const { state, handlers } = server("Ann", "Bob", "Cat", "Dan");
       show(handlers, "/search?q=sa&scope=people");

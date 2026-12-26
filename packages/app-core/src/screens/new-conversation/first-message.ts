@@ -92,9 +92,10 @@ export function forgetFirstMessage(verified: string | null, scopedKey: string): 
 /**
  * The outcome of `send`, applied where its message is kept now: its key may have become
  * verified since, and its screen may be closed. Started, the text is no longer a draft.
- * A message cancelled or signed out meanwhile is left alone.
+ * Returns false if cancelled or signed out meanwhile, so a late reply cannot take
+ * the person away from what they are doing now.
  */
-export function settleFirstMessage(send: symbol, problem: Problem | null): void {
+export function settleFirstMessage(send: symbol, problem: Problem | null): boolean {
   for (const map of [kept, scoped]) {
     for (const [key, message] of map) {
       if (message.sending !== send) continue;
@@ -104,7 +105,8 @@ export function settleFirstMessage(send: symbol, problem: Problem | null): void 
         writeDraft(map === kept ? key : null, key, "");
       }
       changed();
-      return;
+      return true;
     }
   }
+  return false;
 }
