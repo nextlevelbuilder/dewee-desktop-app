@@ -7,6 +7,8 @@ const MARKS = /\p{M}/gu;
 
 function foldChar(c: string): string {
   if (c === "đ" || c === "Đ") return "d";
+  // An emoji is two code units: one private-use character stands for it, so no two emoji fold alike.
+  if (c.length > 1) return String.fromCharCode(0xe000 + ((c.codePointAt(0) ?? 0) % 0x1900));
   const f = c.normalize("NFD").replace(MARKS, "").toLowerCase();
   return f.length === 1 ? f : c.toLowerCase().slice(0, 1) || c;
 }

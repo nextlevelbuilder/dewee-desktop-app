@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::backend::{CaptureSource, KeyboardFocus, StackedWindow};
-use dewee_desktop_control::{DisplayId, DisplayInfo, KeyCombo, PixelPoint, WindowId, WindowInfo};
+use dewee_desktop_control::{
+    DisplayId, DisplayInfo, KeyCombo, PixelPoint, TakeoverSupport, WindowId, WindowInfo,
+};
 use dewee_provider_shared::DRAG_STEPS;
 use std::cell::RefCell;
 
@@ -55,6 +57,8 @@ struct TestBackend {
     opened: Vec<AppId>,
     raised: Vec<WindowId>,
     slept: u64,
+    /// The watch for the person's input does not run.
+    unwatched: bool,
 }
 
 fn bounds(x: i64, y: i64, width: u32, height: u32) -> Bounds {
@@ -182,6 +186,13 @@ impl Backend for TestBackend {
     }
     fn cursor(&self) -> Option<OsPoint> {
         self.cursor
+    }
+    fn takeover_support(&self) -> TakeoverSupport {
+        if self.unwatched {
+            TakeoverSupport::BestEffort
+        } else {
+            TakeoverSupport::Reliable
+        }
     }
     fn seconds_since_human_input(&self) -> Option<f64> {
         Some(1.5)
@@ -1182,4 +1193,12 @@ fn hit_test_override_allows_through_click_through_overlays_and_still_fails_close
         p.perform(&plain, &[IN_FIXTURE], &on_app(FIXTURE)),
         Err(ProviderError::TargetGone)
     );
+}
+
+#[test]
+fn takeover_is_reliable_only_while_the_persons_input_is_watched() {
+    let mut p = provider();
+    assert_eq!(p.info().takeover, TakeoverSupport::Reliable);
+    p.backend.unwatched = true;
+    assert_eq!(p.info().takeover, TakeoverSupport::BestEffort);
 }

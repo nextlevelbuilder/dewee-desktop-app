@@ -1,21 +1,26 @@
 /**
- * Connects the BFF sign-in adapter to the shell's workspace menu (`useSession`):
+ * Connects a host's sign-in adapter (the web's BFF, the desktop's native session) to the shell's workspace menu (`useSession`):
  * - publishes the workspaces the member can open, with the adapter's `switchWorkspace`
  *   as the menu's switcher, and publishes again whenever the shell resets them;
  * - settles the shell's unconfirmed-workspace hold. After a switch that failed or timed
  *   out, side effects stay held until the adapter has read the list again and reported
  *   the active workspace (`confirmActiveWorkspace`); a failed read is retried with backoff.
  */
-import { confirmActiveWorkspace, type SessionWorkspace, useSession } from "@dewee/app-core";
-import type { BffSignInAdapter } from "./bff-sign-in-adapter";
+import { confirmActiveWorkspace, type SessionWorkspace, useSession, type WorkspaceSwitcher } from "../../shell/session";
+import type { SignInAdapter } from "./sign-in-adapter";
 
 /** Waits between attempts to confirm the active workspace; the last one repeats. */
 export const CONFIRM_RETRY_MS = [2_000, 5_000, 15_000, 30_000] as const;
 
-type WorkspaceSource = Pick<
-  BffSignInAdapter,
-  "getSession" | "subscribe" | "listWorkspaces" | "onWorkspacesChanged" | "switchWorkspace" | "confirmWorkspace"
->;
+/** What the workspace menu needs from a host that lets a person choose between workspaces. */
+export interface WorkspaceSource extends Pick<SignInAdapter, "getSession" | "subscribe"> {
+  /** The workspaces that can be opened now, as last listed. */
+  listWorkspaces(): readonly SessionWorkspace[];
+  onWorkspacesChanged(listener: () => void): () => void;
+  readonly switchWorkspace: WorkspaceSwitcher;
+  /** Which workspace is active after a switch without a definite answer; null when none is. */
+  confirmWorkspace(): Promise<SessionWorkspace | null>;
+}
 
 export interface BridgeOptions {
   session?: typeof useSession;
@@ -65,7 +70,8 @@ export function connectWorkspaces(adapter: WorkspaceSource, opts: BridgeOptions 
     adapter
       .confirmWorkspace()
       .then((active) => {
-        if (stopped) return;
+        // A switch begun meanwhile answers for itself; confirming now would discard its answer.
+        if (stopped || store.getState().switchingTo) return;
         if (active && store.getState().workspaceUnconfirmed) confirm(active);
         if (store.getState().workspaceUnconfirmed) throw new Error("Workspace still unconfirmed");
         attempt = 0;
@@ -82,6 +88,8 @@ export function connectWorkspaces(adapter: WorkspaceSource, opts: BridgeOptions 
       })
       .finally(() => {
         confirming = false;
+        // That switch may have ended by now, and left the workspace unknown again.
+        if (!stopped) settle();
       });
   };
 

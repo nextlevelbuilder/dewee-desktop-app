@@ -9,13 +9,15 @@ import {
   RpcError,
 } from "@dewee/core";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoHandlers } from "../../features/conversation/demo";
 import { DEMO_ME } from "../../features/conversation/demo-data";
 import { RuntimeProvider } from "../../runtime";
 import { useSession } from "../../shell/session";
 import NewRoomScreen from ".";
+
+const Where = () => <output data-testid="path">{useLocation().pathname}</output>;
 
 function setup(agentsList?: FixtureHandler) {
   const handlers: Record<string, FixtureHandler> = { ...demoHandlers };
@@ -34,6 +36,7 @@ function setup(agentsList?: FixtureHandler) {
     >
       <MemoryRouter initialEntries={["/chat/new"]}>
         <NewRoomScreen />
+        <Where />
       </MemoryRouter>
     </RuntimeProvider>,
   );
@@ -87,5 +90,38 @@ describe("new room agents", () => {
     await flush(50);
     expect(await screen.findByRole("link", { name: "Sign in" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+});
+
+describe("new room and input methods", () => {
+  afterEach(cleanup);
+  // The two ways browsers mark a key that belongs to an input method; WebKit uses only the code.
+  const MARKS = [{ isComposing: true }, { keyCode: 229 }];
+
+  it("stays on the form for the Escape that cancels a word in the room name", async () => {
+    setup();
+    const name = await screen.findByRole("textbox", { name: /^Name/ });
+    for (const mark of MARKS) fireEvent.keyDown(name, { key: "Escape", ...mark });
+    expect(screen.getByTestId("path").textContent).toBe("/chat/new");
+    fireEvent.keyDown(name, { key: "Escape" });
+    expect(screen.getByTestId("path").textContent).toBe("/chat");
+  });
+
+  it("does not pick, move or close for keys that belong to a word being typed in the people field", async () => {
+    setup();
+    const people = await screen.findByRole("combobox");
+    fireEvent.focus(people);
+    const first = people.getAttribute("aria-activedescendant");
+    const added = () => screen.queryAllByRole("button", { name: /^Remove / }).length;
+    const before = added();
+    for (const mark of MARKS) for (const key of ["ArrowDown", "Enter", "Escape"]) fireEvent.keyDown(people, { key, ...mark });
+    expect(people.getAttribute("aria-expanded")).toBe("true");
+    expect(people.getAttribute("aria-activedescendant")).toBe(first);
+    expect(added()).toBe(before);
+    fireEvent.keyDown(people, { key: "Enter" });
+    expect(added()).toBe(before + 1);
+    // Android can mark any key, so Backspace in the empty field still removes the last person.
+    fireEvent.keyDown(people, { key: "Backspace", keyCode: 229 });
+    expect(added()).toBe(before);
   });
 });

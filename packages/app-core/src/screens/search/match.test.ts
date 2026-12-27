@@ -7,6 +7,12 @@ describe("search matching", () => {
     expect(fold("Tết")).toHaveLength(3);
   });
 
+  it("folds an emoji to one character of its own", () => {
+    expect(fold("🎉a")).toHaveLength(2);
+    expect(findMatch("done 🎉", "🎈")).toBe(-1);
+    expect(findMatch("done 🎉", "🎉")).toBe(5);
+  });
+
   it("finds queries with or without diacritics", () => {
     expect(findMatch("soạn báo giá nhập thêm", "bao gia")).toBe(5);
     expect(findMatch("soạn báo giá nhập thêm", "báo giá")).toBe(5);

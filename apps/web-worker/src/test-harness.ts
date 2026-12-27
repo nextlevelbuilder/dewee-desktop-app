@@ -2,10 +2,12 @@
  * In-memory stand-ins for Durable Object storage, static assets and the upstream Dewee
  * client API, used by the Worker tests. Test-only: nothing imports it from `index.ts`.
  */
+import { consoleOriginOf } from "@dewee/core/connector-reconnect";
 import type { WorkerVars } from "./config";
 import type { Deps, RateLimiter } from "./handler";
 import { IssuerReadiness } from "./issuer-readiness";
 import { createTokenClient, redirectUriFor } from "./oauth";
+import { readMeta } from "./server-check";
 import { type SessionStorage, SessionStore } from "./session-store";
 
 export const APP = "https://staging.chat.example";
@@ -190,6 +192,10 @@ export function createHarness(vars: WorkerVars = VARS): Harness {
   const now = () => clock.now;
   const tokens = () =>
     createTokenClient({ issuer: ISSUER, clientSecret: SECRET, redirectUri: redirectUriFor(APP), fetch: upstream.fetch, now });
+  const readConsole = async () => {
+    const check = await readMeta(ISSUER, upstream.fetch);
+    return check ? consoleOriginOf(check.meta) : undefined;
+  };
   const limits = { ip: new MemoryLimiter(20), pending: new MemoryLimiter(5), session: new MemoryLimiter(600) };
   const deps: Deps = {
     vars,
@@ -203,7 +209,7 @@ export function createHarness(vars: WorkerVars = VARS): Harness {
       if (!store) {
         const storage = new MemoryStorage();
         storages.set(id, storage);
-        store = new SessionStore(storage, tokens, now);
+        store = new SessionStore(storage, tokens, now, readConsole);
         stores.set(id, store);
       }
       return store;

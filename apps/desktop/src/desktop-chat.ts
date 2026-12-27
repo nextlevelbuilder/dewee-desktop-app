@@ -15,18 +15,26 @@ import {
   type ClientMethod,
   chatErrorShape,
   chatFileOpenOf,
+  chatTurnOf,
   connectorReconnectOf,
   defineMessages,
+  devboxIdOf,
+  deviceGrantRevokeOf,
+  deviceRevokeOf,
   Emitter,
   FILE_OTHER_WORKSPACE,
   type HistoryPage,
+  INTERACTION_LIST_READS,
   installedKindOf,
+  interactionCaseIdOf,
+  interactionResolveOf,
   isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeSearchOf,
   type Locale,
+  MAX_IMAGE_BYTES,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -35,6 +43,9 @@ import {
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
+  mapInteractionOne,
+  mapInteractionPages,
+  mapInteractionResolve,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapKnowledgeSearch,
@@ -42,6 +53,7 @@ import {
   mapNativeTaskOne,
   mapRunTimeline,
   mapSessionsPage,
+  mapTeamReview,
   mapTraceDetail,
   mapUsageCaps,
   mapWorkspaceSearch,
@@ -54,6 +66,7 @@ import {
   type RelayTurn,
   type RequestOptions,
   RpcError,
+  rasterImageType,
   readApprovalsAs,
   readDecidedApprovals,
   readHistory,
@@ -63,7 +76,11 @@ import {
   runTimelineOf,
   SESSIONS_PAGE,
   sessionKeySegment,
+  setupActionsOf,
+  setupRespondOf,
   takeFrame,
+  taskStopOf,
+  teamReviewOf,
   traceIdOf,
   translate,
   uploadOfParams,
@@ -93,6 +110,7 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "connectors.list",
   "connectors.reconnect",
   "chat.file.open",
+  "chat.file.image",
   "installed.list",
   "activity.trace.get",
   "exec.approval.list",
@@ -101,9 +119,12 @@ export const DESKTOP_CHAT_METHODS: ReadonlySet<ClientMethod> = new Set<ClientMet
   "exec.approval.deny",
   "native_task.list",
   "native_task.get",
+  "native_task.stop",
   "teams.list",
   "teams.tasks.list",
   "teams.tasks.get",
+  "teams.tasks.approve",
+  "teams.tasks.reject",
   "run.timeline.get",
 ]);
 
@@ -125,6 +146,18 @@ function fileOpened(raw: unknown): DesktopFileOpened {
   )
     return { outcome: raw.outcome, filename: raw.filename, ...(raw.unmarked ? { unmarked: true as const } : {}) };
   throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
+}
+
+/**
+ * The host's answer to an image read, as a `Blob` of the raster type its bytes begin as, or an
+ * unexpected-answer error for anything else. The host answers raw bytes, which reach the page as an
+ * `ArrayBuffer`, or as an array of numbers where Tauri has to fall back to its message bridge.
+ */
+function imageBlob(raw: unknown): Blob {
+  const bytes = raw instanceof ArrayBuffer || Array.isArray(raw) ? new Uint8Array(raw) : undefined;
+  const type = bytes && bytes.length <= MAX_IMAGE_BYTES ? rasterImageType(bytes) : undefined;
+  if (!bytes || !type) throw new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "The app gave an unexpected answer." });
+  return new Blob([bytes], { type });
 }
 
 /** A file link clicked in a workspace the app has since left: refused, never opened in the one open now. */
@@ -180,7 +213,6 @@ const SESSION_ENDS: ReadonlySet<string> = new Set(["ACCOUNT_CHANGED", "UNAUTHENT
 interface Params {
   agentId?: string;
   sessionKey?: string;
-  message?: string;
   /** `chat.history`: read the page that ends right before this position. */
   before?: string;
   /** `chat.history`: read from this position to the newest message. */
@@ -197,21 +229,10 @@ function params(v: unknown): Params {
     media: mediaOfParams(v),
     agentId: str(v.agentId),
     sessionKey: str(v.sessionKey),
-    message: str(v.message),
     before: str(v.before),
     since: str(v.since),
     cursor: str(v.cursor),
   };
-}
-
-/**
- * The first workspace in a relay list this member can open now (active or ready), as the
- * host picks at sign-in and the web app does. One still being set up is not used.
- */
-function pickWorkspace(raw: unknown): string | null {
-  const list = isRec(raw) && Array.isArray(raw.workspaces) ? raw.workspaces.filter(isRec) : [];
-  const pick = list.find((w) => (w.status === "active" || w.status === "ready") && str(w.id));
-  return str(pick?.id) ?? null;
 }
 
 export interface DesktopChat {
@@ -228,32 +249,33 @@ export interface DesktopChat {
 /**
  * `session` is the session the WebView last saw; `refresh` asks the host for it again,
  * applying any change (and so cutting running turns) before it resolves. `locale` is the
- * app's language, for the messages this module writes itself.
+ * app's language, for the messages this module writes itself. `workspaces.usable` is the workspace
+ * the app shows as open, or null; `workspaces.refresh` reads the list and has the host open one.
  */
 export function createDesktopChat(
   relay: ClientRelay,
   session: () => SignInSession,
   refresh: () => Promise<void>,
-  locale: () => Locale = () => "en",
+  locale: () => Locale,
+  workspaces: { usable(): string | null; refresh(signal?: AbortSignal): Promise<void> },
 ): DesktopChat {
   const agentEvents = new Emitter<unknown>();
   const turns = new Set<{ cut: boolean }>();
-  /** A workspace read for a session whose account has none, kept for that session. */
-  let listed: { session: SignInSession; id: string } | null = null;
 
   /**
-   * The workspace requests go to: the account's, else the first ready one the relay lists.
-   * A side effect passes no signal.
+   * The workspace requests go to: always the one the app shows. With none, the list is read and the
+   * host opens the first open one, as it does at sign-in. A side effect passes no signal.
    */
   const workspace = async (signal?: AbortSignal): Promise<string> => {
-    const current = session();
-    if (current.status !== "signed-in") throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue." });
-    const own = current.account.workspace?.id;
-    if (own) return own;
-    if (listed?.session === current) return listed.id;
-    const id = pickWorkspace(await relay.workspaces({ signal }));
-    if (!id) throw noWorkspace();
-    if (session() === current) listed = { session: current, id };
+    const before = session();
+    if (before.status !== "signed-in") throw new ClientError("sign-in", { code: "UNAUTHENTICATED", message: "Sign in to continue." });
+    const open = workspaces.usable();
+    if (open !== null) return open;
+    await workspaces.refresh(signal);
+    const now = session();
+    if (now.status !== "signed-in" || now.account.id !== before.account.id) throw accountChanged(locale());
+    const id = workspaces.usable();
+    if (id === null) throw noWorkspace();
     return id;
   };
 
@@ -277,13 +299,14 @@ export function createDesktopChat(
   };
 
   /**
-   * The workspace for a side effect, as long as the session is still the one the request
-   * was made in: a session change while the list was read means nothing is sent.
+   * The workspace for a side effect, as long as it is still meant for it: nothing is sent when the
+   * account changed while the list was read, nor to another workspace than the one it was made in.
    */
   const sideEffectWorkspace = async (): Promise<string> => {
     const before = session();
     const id = await workspace();
-    if (session() !== before) throw accountChanged(locale());
+    const own = before.status === "signed-in" ? before.account.workspace?.id : undefined;
+    if (own !== undefined && own !== id) throw noWorkspace();
     return id;
   };
 
@@ -292,12 +315,13 @@ export function createDesktopChat(
    * started (the message was accepted); fails when the server refused it before that, or
    * when no answer came, in which case the outcome is unknown and the turn is never resent.
    * Without `sessionKey` the turn starts a new conversation: the server makes its key and
-   * names it in `chat.started`, and the answer carries it.
+   * names it in `chat.started`, and the answer carries it. A turn that hands over an answered
+   * setup card names it and says nothing itself (`chatTurnOf`).
    */
-  const send = async (p: Params): Promise<{ runId?: string; sessionKey?: string }> => {
-    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+  const send = async (p: Params, said: ReturnType<typeof chatTurnOf>): Promise<{ runId?: string; sessionKey?: string }> => {
+    if (!p.agentId || !AGENT_KEY.test(p.agentId)) throw invalid("A message and an agent are required.");
     if (p.media === null) throw invalid("The attached files are not valid.");
-    const { agentId, sessionKey, message } = p;
+    const { agentId, sessionKey } = p;
     const media = p.media ? { media: mediaWire(p.media) } : {};
     const workspaceId = await sideEffectWorkspace();
     const turn = { cut: false };
@@ -342,9 +366,9 @@ export function createDesktopChat(
         }
         turns.delete(turn);
         if (wasEnded || turn.cut) return;
-        agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
+        agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted.", interrupted: true } });
       };
-      void relay.stream({ workspaceId, message, agentKey: agentId, ...(sessionKey ? { sessionKey } : {}), ...media }, onFrame).then(
+      void relay.stream({ workspaceId, ...said, agentKey: agentId, ...(sessionKey ? { sessionKey } : {}), ...media }, onFrame).then(
         () => finish(),
         (error: unknown) => finish(error),
       );
@@ -370,7 +394,6 @@ export function createDesktopChat(
   function cut() {
     for (const turn of turns) turn.cut = true;
     turns.clear();
-    listed = null;
   }
 
   return {
@@ -385,7 +408,7 @@ export function createDesktopChat(
         case "chat.history":
           return (await history(p, signal)) as T;
         case "chat.send":
-          return (await send(p)) as T;
+          return (await send(p, chatTurnOf(raw))) as T;
         case "chat.session.status": {
           // The host checks and encodes the key too; refusing here first spares a request.
           const sessionKey = p.sessionKey;
@@ -454,6 +477,13 @@ export function createDesktopChat(
           if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
           return fileOpened(await relay.fileOpen(params)) as T;
         }
+        // An image an agent delivered, to show in the conversation: the host answers its bytes
+        // (bounded, checked against the served type) and saves nothing.
+        case "chat.file.image": {
+          const params = chatFileOpenOf(raw);
+          if ((await sideEffectWorkspace()) !== params.workspaceId) throw otherWorkspace();
+          return imageBlob(await relay.fileImage(params, { signal })) as T;
+        }
         case "installed.list": {
           const kind = installedKindOf(raw);
           return mapInstalled(await relay.installed({ workspaceId: await workspace(signal), kind }, { signal })) as T;
@@ -501,6 +531,27 @@ export function createDesktopChat(
           const taskId = workTaskIdOf(raw);
           return mapNativeTaskOne(await relay.workTask({ workspaceId: await workspace(signal), taskId }, { signal })) as T;
         }
+        // Stopping the person's own task, and reviewing a team task: like a decision, each goes
+        // once under the key of the person's one confirmation. The stop sends no reason.
+        case "native_task.stop": {
+          const { taskId, idempotencyKey } = taskStopOf(raw);
+          return mapNativeTaskOne(await relay.workTaskStop({ workspaceId: await sideEffectWorkspace(), taskId, idempotencyKey })) as T;
+        }
+        case "teams.tasks.approve":
+        case "teams.tasks.reject": {
+          const decision = method === "teams.tasks.approve" ? "approve" : "reject";
+          const { teamId, taskId, body, idempotencyKey } = teamReviewOf(decision, raw);
+          const text = body.comment ?? body.reason;
+          const answer = await relay.teamTaskReview({
+            workspaceId: await sideEffectWorkspace(),
+            teamId,
+            taskId,
+            decision,
+            ...(text ? { text } : {}),
+            idempotencyKey,
+          });
+          return mapTeamReview(decision, answer, teamId) as T;
+        }
         case "teams.list":
           return mapWorkTeams(await relay.teams(await workspace(signal), { signal })) as T;
         case "teams.tasks.list": {
@@ -515,6 +566,65 @@ export function createDesktopChat(
         case "run.timeline.get": {
           const query = runTimelineOf(raw);
           return mapRunTimeline(await relay.runTimeline({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        // The person's own devices and the grants on them: two reads, and two revokes, each a side
+        // effect sent once under the person's one key. An unknown outcome is re-read by the
+        // screen, never resent.
+        case "browser.device.list":
+          return (await relay.devices(await workspace(signal), { signal })) as T;
+        case "devices.grants.list":
+          return (await relay.deviceGrants(await workspace(signal), { signal })) as T;
+        case "devices.revoke": {
+          const params = deviceRevokeOf(raw);
+          return (await relay.deviceRevoke({ workspaceId: await sideEffectWorkspace(), ...params })) as T;
+        }
+        case "devices.grants.revoke": {
+          const params = deviceGrantRevokeOf(raw);
+          return (await relay.deviceGrantRevoke({ workspaceId: await sideEffectWorkspace(), ...params })) as T;
+        }
+        // The DevBoxes this person may read and one box's recent tasks. Neither read wakes a box.
+        case "devboxes.list":
+          return (await relay.devboxes(await workspace(signal), { signal })) as T;
+        case "devboxes.tasks": {
+          const id = devboxIdOf(raw);
+          return (await relay.devboxTasks(await workspace(signal), id, { signal })) as T;
+        }
+        // The setup cards of one conversation, and answering one: a side effect sent once. The
+        // screen reads the list again after anything but a clear answer.
+        case "setup.actions.list": {
+          const query = setupActionsOf(raw);
+          return (await relay.setupActions({ workspaceId: await workspace(signal), ...query }, { signal })) as T;
+        }
+        case "setup.actions.respond": {
+          const answer = setupRespondOf(raw);
+          return (await relay.setupActionRespond({ workspaceId: await sideEffectWorkspace(), ...answer })) as T;
+        }
+        // Interaction cases: the pending questions and approvals an agent asked this person, one
+        // read per kind shown (a takeover is answered in the console). Params are checked here
+        // first, and the host checks them again.
+        case "interaction.list": {
+          const workspaceId = await workspace(signal);
+          const pages = await Promise.all(INTERACTION_LIST_READS.map((kind) => relay.interactions({ workspaceId, kind }, { signal })));
+          return mapInteractionPages(pages) as T;
+        }
+        case "interaction.get": {
+          const caseId = interactionCaseIdOf(raw);
+          return mapInteractionOne(await relay.interaction({ workspaceId: await workspace(signal), caseId }, { signal })) as T;
+        }
+        // A decision: a side effect, sent once to the workspace the person acted in, under the key
+        // of their one confirmed decision. An unknown outcome is re-read by the screen, never resent.
+        case "interaction.resolve": {
+          const { caseId, body, idempotencyKey } = interactionResolveOf(raw);
+          const workspaceId = await sideEffectWorkspace();
+          const answer = await relay.interactionResolve({
+            workspaceId,
+            caseId,
+            decision: body.decision,
+            expectedActionHash: body.expected_action_hash,
+            ...(body.response === undefined ? {} : { response: body.response }),
+            idempotencyKey,
+          });
+          return mapInteractionResolve(body.decision, answer) as T;
         }
         case "chat.media.upload":
           return (await upload(raw, options)) as T;

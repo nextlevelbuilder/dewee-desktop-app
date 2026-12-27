@@ -1,4 +1,5 @@
 import { Menu, MenuGroup, MenuItem, MenuNote } from "@dewee/ui";
+import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useT } from "../runtime";
 import { shellMessages } from "./messages";
 import { switchWorkspace, useClearWorkspaceData, useSession } from "./session";
@@ -13,6 +14,7 @@ export function WorkspaceMenu() {
   const workspace = useSession((s) => s.workspace);
   const workspaces = useSession((s) => s.workspaces);
   const listed = useSession((s) => s.workspacesListed);
+  const waiting = useWorkspaceWatch().listing?.waiting ?? [];
   const clearScopedData = useClearWorkspaceData();
   if (!workspace) return null;
   return (
@@ -43,6 +45,19 @@ export function WorkspaceMenu() {
           </MenuItem>
         ))}
       </MenuGroup>
+      {/* Named so nobody wonders where they went, but never selectable. */}
+      {waiting.length > 0 && (
+        <MenuGroup label={t("workspacesWaiting")}>
+          {waiting.map((w) => (
+            <MenuNote key={w.id}>
+              <b style={{ overflowWrap: "anywhere" }}>
+                <bdi>{w.name || t("workspaceUnnamed")}</bdi>
+              </b>
+              <span>{t(w.status === "not_ready" ? "setupStatus" : "inactiveStatus")}</span>
+            </MenuNote>
+          ))}
+        </MenuGroup>
+      )}
       {!listed && <MenuNote>{t("workspacesSoon")}</MenuNote>}
     </Menu>
   );

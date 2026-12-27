@@ -4,7 +4,8 @@
  * a chat file's upload, the Usage screen's usage and spend cap reads, the Knowledge
  * screen's document list and detail reads and its search, the Audit log's activity read and the trace
  * detail behind its rows, and the Connectors screen's connector list and installed
- * inventory reads and its reconnect, and the workspace search);
+ * inventory reads and its reconnect, the workspace search, and the Devices screen's device and
+ * grant reads and revokes, the stop of the person's own task and the review of a team task);
  * every other method is refused here as unsupported, and the matching features are
  * gated in the capabilities. Relay shapes (snake_case) are translated to the Gateway
  * shapes the shared screens read by `@dewee/core` `client-relay`, as on desktop.
@@ -22,13 +23,23 @@ import {
   chatErrorShape,
   chatFileOpenBody,
   chatFileOpenOf,
+  chatImageType,
+  chatTurnOf,
   connectorReconnectOf,
   DECIDED_APPROVALS_LIMIT,
+  devboxIdOf,
+  deviceGrantRevokeOf,
+  deviceRevokeOf,
   dispositionFileName,
   Emitter,
   FILE_OTHER_WORKSPACE,
+  type FileOpenParams,
   type HistoryPage,
+  INTERACTION_LIST_READS,
+  INTERACTIONS_LIMIT,
   installedKindOf,
+  interactionCaseIdOf,
+  interactionResolveOf,
   isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
@@ -36,6 +47,7 @@ import {
   knowledgeDocumentsSearch,
   knowledgeSearchOf,
   MAX_FILE_BYTES,
+  MAX_IMAGE_BYTES,
   type MediaRef,
   mapActivityPage,
   mapAgents,
@@ -44,6 +56,9 @@ import {
   mapConnectorReconnect,
   mapConnectors,
   mapInstalled,
+  mapInteractionOne,
+  mapInteractionPages,
+  mapInteractionResolve,
   mapKnowledgeDocumentDetail,
   mapKnowledgeDocumentsPage,
   mapKnowledgeSearch,
@@ -51,12 +66,14 @@ import {
   mapNativeTaskOne,
   mapRunTimeline,
   mapSessionsPage,
+  mapTeamReview,
   mapTraceDetail,
   mapUsageCaps,
   mapWorkspaceSearch,
   mapWorkTeams,
   mapWorkTeamTask,
   mapWorkTeamTasks,
+  mayBeChatImage,
   mediaOfParams,
   mediaWire,
   NoAnswerError,
@@ -75,9 +92,13 @@ import {
   SESSIONS_PAGE,
   servedFileType,
   sessionKeySegment,
+  setupActionsOf,
+  setupRespondOf,
   sourcesCall,
   type Transport,
   takeFrame,
+  taskStopOf,
+  teamReviewOf,
   traceIdOf,
   uploadOfParams,
   usageSummaryQuery,
@@ -111,7 +132,6 @@ const invalid = (message: string) => new ClientError("incomplete-request", { cod
 interface Params {
   agentId?: string;
   sessionKey?: string;
-  message?: string;
   /** `chat.history`: read the page that ends right before this position. */
   before?: string;
   /** `chat.history`: read from this position to the newest message. */
@@ -128,7 +148,6 @@ function params(v: unknown): Params {
     media: mediaOfParams(v),
     agentId: str(v.agentId),
     sessionKey: str(v.sessionKey),
-    message: str(v.message),
     before: str(v.before),
     since: str(v.since),
     cursor: str(v.cursor),
@@ -176,13 +195,16 @@ const fileTooLarge = () =>
     details: { relayCode: "file_too_large" },
   });
 
+/** An answer that is not the raster image it was asked for as: never shown, and asking again would not change it. */
+const notAnImage = () => new ClientError("unexpected-answer", { code: "UNAVAILABLE", message: "This file is not an image Dewee shows." });
+
 /**
  * A file answer's bytes, counted as they arrive. The BFF passes on exactly `MAX_FILE_BYTES` of a
  * file larger than that and then fails the download, as it never declares a file's length up
  * front: a download that fails once that many bytes arrived is a file too large to open here,
- * and one that fails earlier lost its connection. More bytes than the cap are never read.
+ * and one that fails earlier lost its connection. More bytes than `max` are never read.
  */
-async function readFileBody(res: Response, signal: AbortSignal | undefined): Promise<Uint8Array<ArrayBuffer>[]> {
+async function readFileBody(res: Response, signal: AbortSignal | undefined, max = MAX_FILE_BYTES): Promise<Uint8Array<ArrayBuffer>[]> {
   const parts: Uint8Array<ArrayBuffer>[] = [];
   if (!res.body) return parts;
   const reader = res.body.getReader();
@@ -193,12 +215,12 @@ async function readFileBody(res: Response, signal: AbortSignal | undefined): Pro
       read = await reader.read();
     } catch (error) {
       if (signal?.aborted) throw error;
-      if (size >= MAX_FILE_BYTES) throw fileTooLarge();
+      if (size >= max) throw fileTooLarge();
       throw new NoAnswerError({ code: "UNAVAILABLE", message: "Dewee is not reachable." });
     }
     if (read.done) return parts;
     size += read.value.byteLength;
-    if (size > MAX_FILE_BYTES) {
+    if (size > max) {
       void reader.cancel().catch(() => {});
       throw fileTooLarge();
     }
@@ -317,7 +339,7 @@ export class BffTransport implements Transport {
       case "chat.history":
         return (await this.history(p, options)) as T;
       case "chat.send":
-        return (await this.send(p)) as T;
+        return (await this.send(p, chatTurnOf(raw))) as T;
       case "chat.session.status": {
         // The relay answers `{running, run_id}`; `parseRunStatus` reads it as it comes.
         const segment = sessionKeySegment(p.sessionKey);
@@ -435,6 +457,20 @@ export class BffTransport implements Transport {
         const path = `${await this.workspacePath(fresh)}/tasks/${workTaskIdOf(raw)}`;
         return mapNativeTaskOne(await this.client.json("GET", path, undefined, signal)) as T;
       }
+      // Stopping the person's own task, and reviewing a team task: side effects like a decision,
+      // so no signal, and the key of the person's one confirmation. The stop sends no reason.
+      case "native_task.stop": {
+        const { taskId, idempotencyKey } = taskStopOf(raw);
+        const path = `${await this.workspacePath()}/tasks/${taskId}/stop`;
+        return mapNativeTaskOne(await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      case "teams.tasks.approve":
+      case "teams.tasks.reject": {
+        const kind = method === "teams.tasks.approve" ? "approve" : "reject";
+        const { teamId, taskId, body, idempotencyKey } = teamReviewOf(kind, raw);
+        const path = `${await this.workspacePath()}/teams/${teamId}/tasks/${taskId}/${kind}`;
+        return mapTeamReview(kind, await this.client.json("POST", path, body, undefined, { idempotencyKey }), teamId) as T;
+      }
       case "teams.list":
         return mapWorkTeams(await this.client.json("GET", `${await this.workspacePath(fresh)}/teams`, undefined, signal)) as T;
       case "teams.tasks.list": {
@@ -453,8 +489,68 @@ export class BffTransport implements Transport {
         const path = `${await this.workspacePath(fresh)}/runs/${encodeURIComponent(runId)}/timeline${query}`;
         return mapRunTimeline(await this.client.json("GET", path, undefined, signal)) as T;
       }
+      // The person's own devices and the grants on them: two reads, and two revokes. A revoke is a
+      // side effect: no signal, the CSRF header of every POST and the key of the person's one
+      // confirmation. An unknown outcome is re-read by the screen, never sent again here.
+      case "browser.device.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devices`, undefined, signal)) as T;
+      case "devices.grants.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devices/grants`, undefined, signal)) as T;
+      case "devices.revoke": {
+        const { deviceId, idempotencyKey } = deviceRevokeOf(raw);
+        const path = `${await this.workspacePath()}/devices/${deviceId}/revoke`;
+        return (await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      case "devices.grants.revoke": {
+        const { grantId, idempotencyKey } = deviceGrantRevokeOf(raw);
+        const path = `${await this.workspacePath()}/devices/grants/${grantId}/revoke`;
+        return (await this.client.json("POST", path, {}, undefined, { idempotencyKey })) as T;
+      }
+      // The DevBoxes this person may read and one box's recent tasks. Neither read wakes a box.
+      case "devboxes.list":
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes`, undefined, signal)) as T;
+      case "devboxes.tasks": {
+        const id = devboxIdOf(raw);
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/devboxes/${id}/tasks`, undefined, signal)) as T;
+      }
+      // The setup cards of one conversation, and answering one: a side effect, so no signal. The
+      // screen reads the list again after anything but a clear answer; nothing is sent again here.
+      case "setup.actions.list": {
+        const { sessionKey, status } = setupActionsOf(raw);
+        const query = new URLSearchParams({ session_key: sessionKey, ...(status ? { status } : {}) });
+        return (await this.client.json("GET", `${await this.workspacePath(fresh)}/actions?${query}`, undefined, signal)) as T;
+      }
+      case "setup.actions.respond": {
+        const { actionId, response } = setupRespondOf(raw);
+        return (await this.client.json("POST", `${await this.workspacePath()}/actions/${actionId}/respond`, { response })) as T;
+      }
+      // Interaction cases: the pending questions and approvals an agent asked this person, one
+      // read per kind shown (a takeover is answered in the console), and one decision.
+      case "interaction.list": {
+        const ws = await this.workspacePath(fresh);
+        const pages = await Promise.all(
+          INTERACTION_LIST_READS.map((kind) =>
+            this.client.json("GET", `${ws}/interactions?kind=${kind}&state=pending&limit=${INTERACTIONS_LIMIT}`, undefined, signal),
+          ),
+        );
+        return mapInteractionPages(pages) as T;
+      }
+      case "interaction.get": {
+        const path = `${await this.workspacePath(fresh)}/interactions/${interactionCaseIdOf(raw)}`;
+        return mapInteractionOne(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // A decision: a side effect, so it takes no signal and goes with the CSRF header of every
+      // POST, under the key of the person's one confirmed decision. A refusal carries the case as
+      // it stands (`interactionConflictCase`); an unknown outcome is re-read, never sent again.
+      case "interaction.resolve": {
+        const { caseId, body, idempotencyKey } = interactionResolveOf(raw);
+        const path = `${await this.workspacePath()}/interactions/${caseId}/resolve`;
+        return mapInteractionResolve(body.decision, await this.client.json("POST", path, body, undefined, { idempotencyKey })) as T;
+      }
       case "chat.file.open":
         return (await this.openFile(raw, signal)) as T;
+      case "chat.file.image":
+        return (await this.readImage(raw, signal)) as T;
       case "chat.media.upload":
         return (await this.upload(raw, options)) as T;
       case "chat.abort": {
@@ -497,18 +593,40 @@ export class BffTransport implements Transport {
    */
   private async openFile(raw: unknown, signal: AbortSignal | undefined): Promise<OpenedFile> {
     const params = chatFileOpenOf(raw);
+    const res = await this.askForFile(params, signal);
+    const parts = await readFileBody(res, signal);
+    const mimeType = servedFileType(res.headers.get("content-type"));
+    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
+    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
+  }
+
+  /**
+   * An image an agent delivered, to show in the conversation: the same request as `openFile`, but
+   * only a raster type is read, at most `MAX_IMAGE_BYTES` of it, and only bytes that are the type
+   * the BFF served are handed on (`chatImageType`). Aborting `signal` ends the read.
+   */
+  private async readImage(raw: unknown, signal: AbortSignal | undefined): Promise<Blob> {
+    const res = await this.askForFile(chatFileOpenOf(raw), signal);
+    const served = res.headers.get("content-type");
+    if (!mayBeChatImage({ name: "", mimeType: servedFileType(served) })) {
+      void res.body?.cancel().catch(() => {});
+      throw notAnImage();
+    }
+    const blob = new Blob(await readFileBody(res, signal, MAX_IMAGE_BYTES));
+    const type = chatImageType(served, new Uint8Array(await blob.slice(0, 16).arrayBuffer()));
+    if (!type) throw notAnImage();
+    return blob.slice(0, blob.size, type);
+  }
+
+  /** Asks for a file by checked params, only while the workspace it belongs to is the open one. */
+  private async askForFile(params: FileOpenParams, signal: AbortSignal | undefined): Promise<Response> {
     if (this.source.workspaceId() !== params.workspaceId)
       throw new ClientError("incomplete-request", {
         code: "INVALID_REQUEST",
         message: "This file belongs to another workspace.",
         details: { relayCode: FILE_OTHER_WORKSPACE },
       });
-    const path = `${await this.workspacePath()}/chat/files/open`;
-    const res = await this.client.call("POST", path, chatFileOpenBody(params), signal);
-    const parts = await readFileBody(res, signal);
-    const mimeType = servedFileType(res.headers.get("content-type"));
-    const filename = dispositionFileName(res.headers.get("content-disposition"), agentFileBaseName(params.path));
-    return { blob: new Blob(parts, { type: mimeType }), filename, mimeType };
+    return this.client.call("POST", `${await this.workspacePath()}/chat/files/open`, chatFileOpenBody(params), signal);
   }
 
   /**
@@ -540,10 +658,11 @@ export class BffTransport implements Transport {
    * Sends a message and streams the answer on the `agent` channel. Resolves once the run
    * started (the message was accepted); fails when the server refused it before that.
    * Without `sessionKey` the turn starts a new conversation: the server makes its key and
-   * names it in `chat.started`, and the answer carries it.
+   * names it in `chat.started`, and the answer carries it. A turn that hands over an answered
+   * setup card names it and says nothing itself (`chatTurnOf`).
    */
-  private async send(p: Params): Promise<{ runId?: string; sessionKey?: string }> {
-    if (!p.agentId || !AGENT_KEY.test(p.agentId) || !p.message) throw invalid("A message and an agent are required.");
+  private async send(p: Params, turn: ReturnType<typeof chatTurnOf>): Promise<{ runId?: string; sessionKey?: string }> {
+    if (!p.agentId || !AGENT_KEY.test(p.agentId)) throw invalid("A message and an agent are required.");
     if (p.media === null) throw invalid("The attached files are not valid.");
     const path = `${await this.workspacePath()}/chat/stream`;
     const controller = new AbortController();
@@ -556,7 +675,8 @@ export class BffTransport implements Transport {
         {
           agent_key: p.agentId,
           ...(p.sessionKey ? { session_key: p.sessionKey } : {}),
-          message: p.message,
+          message: turn.message,
+          ...(turn.setupActionId ? { setup_action_id: turn.setupActionId } : {}),
           ...(p.media ? { media: mediaWire(p.media) } : {}),
         },
         controller.signal,
@@ -588,7 +708,7 @@ export class BffTransport implements Transport {
       } finally {
         this.streams.delete(controller);
         if (!ended && !controller.signal.aborted) {
-          this.agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted." } });
+          this.agentEvents.emit({ ...ctx, type: "run.failed", payload: { message: "The answer was interrupted.", interrupted: true } });
         }
       }
     };

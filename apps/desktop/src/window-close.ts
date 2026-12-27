@@ -18,8 +18,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
  * last unsent-work report (`createUnsentReporter`): with nothing unsent the app ends; with
  * unsent work it refuses, then asks the main window to close so this prompt shows
  * (`src-tauri/src/end_session.rs`). Linux is not asked; there the host asks the desktop
- * to inhibit logouts while unsent work is reported, and this prompt does not show (same
- * file).
+ * to inhibit logouts while unsent work is reported (same file). This prompt then shows
+ * only where the desktop itself asks windows to close, as KDE Plasma does on Wayland.
  */
 export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
   let unlisten: (() => void) | null = null;
@@ -46,6 +46,27 @@ export function onCloseRequested(confirm: () => Promise<boolean>): () => void {
     stopped = true;
     unlisten?.();
   };
+}
+
+/** The host's refusal of a restart while unsent work would be lost (`end_session::UNSENT_WORK`). */
+const UNSENT_WORK = "unsent-work";
+
+/**
+ * Asks the host for a restart that ends the app without the close prompt (an update, a new
+ * macOS permission). Resolves `unsent-work` when the host refused it because unsent work
+ * would be lost; rejects when it failed.
+ */
+export async function requestRestart(
+  invoke: (command: string) => Promise<unknown>,
+  command: string,
+): Promise<"restarting" | "unsent-work"> {
+  try {
+    await invoke(command);
+    return "restarting";
+  } catch (error) {
+    if (error === UNSENT_WORK) return "unsent-work";
+    throw error;
+  }
 }
 
 /** Calls a native host command (`hostBridge.invoke`). */

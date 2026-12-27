@@ -7,6 +7,7 @@ import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack, SamplesNotice } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
 import { useRuntime, useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
 import { useDock } from "../../shell/mini-app-dock";
@@ -43,7 +44,7 @@ export default function NewRoomScreen() {
   }, [ready]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) goBack(navigate, "/chat");
+      if (e.key === "Escape" && !e.defaultPrevented && !isComposingKey(e)) goBack(navigate, "/chat");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

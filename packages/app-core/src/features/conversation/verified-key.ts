@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useSession } from "../../shell/session";
 import { type SignInAdapter, useSignInSession } from "../start/sign-in-adapter";
 import type { SignedInAccount } from "../start/sign-in-flow";
@@ -74,7 +74,45 @@ export function keepUntilSignOut(store: KeptPerIdentity): () => void {
   };
 }
 
+/** How often each account was signed out on purpose, by account tag. Counts only, for the app session. */
+const signOuts = new Map<string, number>();
+const signOutListeners = new Set<() => void>();
+
+/**
+ * How often the account of `key` has been signed out on purpose; 0 for a key without a verified
+ * identity. A view that reads what is kept notes this count with it: once the count differs, its
+ * copy is from before the sign-out and must not be kept again, whoever signs in next.
+ */
+export function signOutCount(key: string | null | undefined): number {
+  const tag = key ? accountOf(key) : null;
+  return (tag && signOuts.get(tag)) || 0;
+}
+
+/** `signOutCount(key)` for a component, which renders again when that account signs out. */
+export function useSignOutCount(key: string | null): number {
+  const now = useCallback(() => signOutCount(key), [key]);
+  return useSyncExternalStore(onSignOut, now, now);
+}
+
+/**
+ * Tells whether the account of `key` has signed out on purpose since this component last rendered.
+ * A write under `key` asks it first: a handler of before the sign-out must not keep anything again.
+ */
+export function useSignedOutCheck(key: string | null): () => boolean {
+  const signOuts = useSignOutCount(key);
+  return useCallback(() => signOutCount(key) !== signOuts, [key, signOuts]);
+}
+
+/** Calls `listener` whenever an account was signed out on purpose, here or in another window. */
+export function onSignOut(listener: () => void): () => void {
+  signOutListeners.add(listener);
+  return () => {
+    signOutListeners.delete(listener);
+  };
+}
+
 function discardAccount(tag: string): void {
+  signOuts.set(tag, (signOuts.get(tag) ?? 0) + 1);
   for (const store of stores) {
     try {
       const gone = [...store.keys()].filter((key) => accountOf(key) === tag);
@@ -84,6 +122,7 @@ function discardAccount(tag: string): void {
       console.error("Sign-out cleanup failed", error);
     }
   }
+  for (const listener of signOutListeners) listener();
 }
 
 /**
@@ -309,14 +348,17 @@ export function setSignOutAdapter(adapter: SignInAdapter | null): void {
 
 /**
  * A message is a hint, never proof: any page of this origin could post one. It names the
- * account only by digest, so this window finds the account among the keys it holds, then
- * discards only once its own adapter confirms that account is gone from this device (now,
- * or at a later session change within `HEARD_SIGN_OUT_MS`, since the other window's
- * sign-out may reach this adapter later; see `SignInAdapter.subscribe`).
+ * account only by digest, so this window finds the account among the keys it holds and the
+ * account signed in here (which may keep something before its session ends), then discards
+ * only once its own adapter confirms that account is gone from this device (now, or at a
+ * later session change within `HEARD_SIGN_OUT_MS`, since the other window's sign-out may
+ * reach this adapter later; see `SignInAdapter.subscribe`).
  */
 async function heardSignOut(data: unknown): Promise<void> {
   if (!isSignOutMessage(data)) return;
   const tags = new Set<string>();
+  const session = signOutAdapter?.getSession();
+  if (session?.status === "signed-in") tags.add(accountTag(session.account));
   for (const store of stores) {
     for (const key of store.keys()) {
       const tag = accountOf(key);

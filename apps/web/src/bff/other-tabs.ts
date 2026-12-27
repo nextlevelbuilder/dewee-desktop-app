@@ -4,7 +4,8 @@
  * while this page sits unused, still showing the account and its unsent work. The page reads
  * the session again when it is shown or focused, and when another tab of this app announces
  * a sign-out (`SIGN_OUT_CHANNEL`). Such a message is only a hint that any page of the origin
- * could post, so its content is not read; the session read decides.
+ * could post, so its content is not read; the session read decides. All the message does by itself
+ * is keep a request refused before it from being sent again.
  *
  * Session reads count against the BFF's per-address session limit, which relay requests share
  * (and which people behind one address share). A page switched to and from often reads again
@@ -16,7 +17,7 @@
 import { SIGN_OUT_CHANNEL } from "@dewee/app-core";
 import type { BffSignInAdapter } from "./bff-sign-in-adapter";
 
-type Source = Pick<BffSignInAdapter, "recheckSession">;
+type Source = Pick<BffSignInAdapter, "recheckSession" | "signOutAnnounced">;
 
 /** The shortest time between two re-reads for focus or visibility. */
 export const RECHECK_INTERVAL_MS = 5_000;
@@ -50,6 +51,8 @@ export function watchOtherTabs(adapter: Source, env: TabEnvironment = browser())
   };
   /** An announced sign-out: read now, or once more after the read under way. */
   const readAnnounced = () => {
+    // At once, not after the read: the same person may be signed in again by the time it answers.
+    adapter.signOutAnnounced();
     if (reading) readAgain = true;
     else read();
   };

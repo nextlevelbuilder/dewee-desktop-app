@@ -212,10 +212,12 @@ impl std::error::Error for ProviderError {}
 /// How reliably a provider can tell that the person touched the mouse or keyboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TakeoverSupport {
-    /// Human input is told apart from the provider's own (macOS HID idle time with a
-    /// private event source; X11 with XInput device ids).
+    /// Human input is being watched and told apart from the provider's own (macOS with an
+    /// event tap that skips the provider's tagged events; X11 with XInput device ids). A
+    /// provider says so only while its watch runs.
     Reliable,
-    /// Only a signal that may miss or include the provider's own input (Wayland). The UI
+    /// Only a signal that may miss the person's input or include the provider's own
+    /// (Wayland; macOS while its watch does not run, which it may again later). The UI
     /// labels takeover as best effort; stop rests on the hotkey and the indicator.
     BestEffort,
     /// No signal.
@@ -230,7 +232,7 @@ pub struct ProviderInfo {
     /// Wire names of the actions it supports; others fail as `unsupported_environment`,
     /// never silently. This is the `actions` list the broker reports on attach.
     pub actions: Vec<&'static str>,
-    /// How takeover is detected.
+    /// How takeover is detected now; it can change while the provider runs.
     pub takeover: TakeoverSupport,
     /// True when the provider can tell whose window input would land in, and so refuses
     /// input into Dewee Desktop's own windows ([`ProviderError::OwnWindow`]). Where it
@@ -504,8 +506,9 @@ pub trait DesktopProvider {
     fn release_all(&mut self);
 
     /// Milliseconds since the person last used the mouse or keyboard, not counting the
-    /// provider's own input; `None` when the provider cannot tell (see
-    /// [`ProviderInfo::takeover`]).
+    /// provider's own input. Time in which it could not see their input counts as input.
+    /// `None` whenever it cannot tell now (see [`ProviderInfo::takeover`]): it is asked
+    /// immediately before input is sent, and input under a promised takeover is then refused.
     fn ms_since_human_input(&mut self) -> Option<u64>;
 
     /// What `target` (`screen`, `display:<id>` or `window:<id>`) is on the desktop right

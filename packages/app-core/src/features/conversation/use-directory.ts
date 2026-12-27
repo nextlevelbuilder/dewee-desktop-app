@@ -40,8 +40,11 @@ export function useAgents() {
  *
  * The list's status, error and Try again describe the first page only: a failed further page
  * leaves the list shown and is retried on its own (`more`).
+ *
+ * `rereadOnShow` reads the list again when the page becomes visible again, for a screen left open
+ * for hours (Home).
  */
-export function useSessions(enabled = true) {
+export function useSessions(enabled = true, { rereadOnShow = false }: { rereadOnShow?: boolean } = {}) {
   const { transport } = useRuntime();
   const scope = useConversationScope();
   const t = useT(convMessages);
@@ -78,6 +81,7 @@ export function useSessions(enabled = true) {
     getNextPageParam: (last: SessionsPage) => last.nextCursor,
     select,
     enabled,
+    ...(rereadOnShow ? { refetchOnWindowFocus: true } : {}),
     ...useReadRetry(queryKey),
     networkMode: "always",
   });

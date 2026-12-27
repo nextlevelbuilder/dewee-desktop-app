@@ -51,6 +51,8 @@ pub struct State {
     /// The server lets this client reach workspaces (its operator switch).
     pub gateway_on: bool,
     pub suspended: bool,
+    /// The workspace list to answer instead of the usual one.
+    pub workspaces: Option<Value>,
     /// Answer the capability read with a page of this status, as a server without the
     /// route does (its generic 404 page, or a success page).
     pub capabilities_page: Option<u16>,
@@ -126,6 +128,18 @@ pub struct State {
     pub approval_conflict: Option<String>,
     /// Each decision as it arrived: its route, its `Idempotency-Key` and its body.
     pub decisions: Vec<(String, Option<String>, String)>,
+    /// A case decision answers 409 `interaction_conflict` with this `details.reason`, and the
+    /// case as it stands, when set.
+    pub interaction_conflict: Option<String>,
+    /// A stop answers 503: the task has not stopped yet.
+    pub stop_pending: bool,
+    /// Every team task review is refused as `action_closed` with this reason.
+    pub review_closed: Option<String>,
+    /// A case read answers 403 `interaction_forbidden` when set.
+    pub interaction_read_refused: bool,
+    /// Bytes of padding added to the case a case conflict answers with, and to the message of a
+    /// refused case read, so an answer can be made larger than an error body is read.
+    pub interaction_padding: usize,
     /// The server check's answer (`GET /api/client/v1/meta`); None answers 404, as a server
     /// without it.
     pub meta: Option<Value>,
@@ -160,6 +174,9 @@ pub struct State {
     /// notified when it is held), then rotate and answer it, whether or not the client
     /// still waits, as a server that already took the request does.
     pub hold_refresh: bool,
+    /// Hold the next server check after its answer was chosen until `proceed` is notified
+    /// (`arrived` is notified when it is held).
+    pub hold_meta: bool,
     /// Each workspace request that passed the sign-in check: its route and its person.
     pub calls: Vec<(String, String)>,
     /// Hold a chat stream after its first frame until released or the flag goes off.
@@ -281,6 +298,7 @@ impl FakeServer {
                 enabled: true,
                 gateway_on: true,
                 suspended: false,
+                workspaces: None,
                 capabilities_page: None,
                 ticket_ws_url: Some("wss://gateway.example/ws"),
                 computer_use_on: true,
@@ -307,6 +325,11 @@ impl FakeServer {
                 approvals_decider: true,
                 approval_conflict: None,
                 decisions: Vec::new(),
+                interaction_conflict: None,
+                stop_pending: false,
+                review_closed: None,
+                interaction_read_refused: false,
+                interaction_padding: 0,
                 meta: None,
                 meta_page: None,
                 meta_reads: Vec::new(),
@@ -322,6 +345,7 @@ impl FakeServer {
                 hold_once: None,
                 left_while_held: false,
                 hold_refresh: false,
+                hold_meta: false,
                 calls: Vec::new(),
                 hold_stream: false,
                 refresh_calls: 0,
@@ -382,8 +406,11 @@ impl FakeServer {
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").is_some_and(|scope| {
+                let scope = scope.strip_suffix(" actions").unwrap_or(scope);
+                let scope = scope.strip_suffix(" devbox").unwrap_or(scope);
                 scope == "workspaces chat computer work usage knowledge activity connectors"
-                    || scope == "workspaces chat computer work usage knowledge activity connectors search"
+                    || scope == "workspaces chat computer work usage knowledge activity connectors devices search"
+                    || scope == "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls"
             });
         if let Some(scope) = q.get("scope") {
             self.with(|s| s.authorize_scopes.push(scope.clone()));
@@ -443,6 +470,10 @@ impl FakeServer {
                     s.meta_reads.push(bearer.is_some());
                     (s.meta.clone(), s.meta_page)
                 });
+                if self.with(|s| std::mem::take(&mut s.hold_meta)) {
+                    self.arrived.notify_one();
+                    self.proceed.notified().await;
+                }
                 match (page, meta) {
                     (Some(status), _) => {
                         let page = format!("HTTP/1.1 {status} Page\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>");
@@ -651,10 +682,12 @@ impl FakeServer {
             .await;
         }
         if route == "/api/client/v1/workspaces" {
-            let list = json!({ "workspaces": [
-                { "id": "ws_setup", "name": "Setting up", "role": "member", "status": "setting_up" },
-                { "id": "ws_acme", "name": "Acme", "role": "owner", "status": "ready" },
-            ]});
+            let list = self.with(|s| s.workspaces.clone()).unwrap_or_else(|| {
+                json!({ "workspaces": [
+                    { "id": "ws_setup", "name": "Setting up", "role": "member", "status": "setting_up" },
+                    { "id": "ws_acme", "name": "Acme", "role": "owner", "status": "ready" },
+                ]})
+            });
             return respond(stream, 200, &list).await;
         }
         if !self.with(|s| s.gateway_on) {
@@ -777,6 +810,71 @@ impl FakeServer {
                     ticket["ws_url"] = json!(url);
                 }
                 respond(stream, 200, &ticket).await
+            }
+            // The DevBox reads. Neither takes a query.
+            ("GET", Some("devboxes")) if query.is_empty() => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                let devbox = json!({ "id": FAKE_DEVBOX, "name": "build", "state": "sleeping", "preset": "small" });
+                let list = json!({ "devboxes": [devbox], "truncated": false });
+                respond(stream, 200, &list).await
+            }
+            ("GET", Some(t))
+                if query.is_empty() && t.starts_with("devboxes/") && t.ends_with("/tasks") =>
+            {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                respond(stream, 200, &json!({ "tasks": [] })).await
+            }
+            // The setup cards of one conversation, and an answer to one, which this server always
+            // sends to the console.
+            ("GET", Some("actions")) => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                respond(stream, 200, &json!({ "actions": [] })).await
+            }
+            ("POST", Some(t)) if t.starts_with("actions/") && t.ends_with("/respond") => {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                let refusal = json!({ "error": { "code": "console_required", "message": "m", "details": { "kind": "secret_request", "console_url": "https://console.example/workspaces/ws_acme" } } });
+                respond(stream, 409, &refusal).await
+            }
+            // The devices group, shaped as the server answers: the person's own devices, their
+            // active grants, and a revoke that needs an `Idempotency-Key` and an empty body.
+            ("GET", Some("devices")) if query.is_empty() => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                let device = json!({ "kind": "desktop", "id": FAKE_DEVICE, "name": "Studio Mac", "platform": "macos", "broker_version": null, "last_seen_at": null, "state": "offline" });
+                respond(stream, 200, &json!({ "devices": [device] })).await
+            }
+            ("GET", Some("devices/grants")) if query.is_empty() => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                respond(stream, 200, &json!({ "grants": [] })).await
+            }
+            ("POST", Some(t)) if t.starts_with("devices/") && t.ends_with("/revoke") => {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                if key.is_none() || body != "{}" {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                let kind = if t.starts_with("devices/grants/") {
+                    "grant"
+                } else {
+                    "device"
+                };
+                let id = t.rsplit('/').nth(1).unwrap_or_default();
+                respond(
+                    stream,
+                    200,
+                    &json!({ kind: { "id": id, "state": "revoked" } }),
+                )
+                .await
             }
             ("GET", Some("sessions")) => respond(stream, 200, &json!({ "sessions": [] })).await,
             // The usage group, shaped as the server answers; caps only for an owner or admin.
@@ -911,6 +1009,89 @@ impl FakeServer {
                     &json!({ "approval": { "id": "apv-1", "status": status } }),
                 )
                 .await
+            }
+            // A task stop, or a team task review, shaped as the server answers: an `Idempotency-Key`
+            // and the task after it; or the set refusal, a closed review with the task inside its
+            // details and a stop that has not taken effect yet as a 503.
+            ("POST", Some(t))
+                if t.starts_with("tasks/") && t.ends_with("/stop")
+                    || t.starts_with("teams/")
+                        && (t.ends_with("/approve") || t.ends_with("/reject")) =>
+            {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                if key.is_none() {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                if t.ends_with("/stop") {
+                    if self.with(|s| s.stop_pending) {
+                        let wait = "The task has not stopped yet.";
+                        return respond(stream, 503, &error("runtime_unavailable", wait)).await;
+                    }
+                    let task = json!({ "task_id": FAKE_DOCUMENT, "status": "cancelled" });
+                    return respond(stream, 200, &json!({ "task": task })).await;
+                }
+                if let Some(reason) = self.with(|s| s.review_closed.clone()) {
+                    let task = json!({ "id": FAKE_DOCUMENT, "status": "completed" });
+                    let closed = json!({ "error": { "code": "action_closed", "message": "This task is no longer in review.", "details": { "reason": reason, "task": task } } });
+                    return respond(stream, 409, &closed).await;
+                }
+                let status = if t.ends_with("/approve") {
+                    "completed"
+                } else {
+                    "cancelled"
+                };
+                let task = json!({ "id": FAKE_DOCUMENT, "status": status });
+                respond(stream, 200, &json!({ "task": task })).await
+            }
+            // An interaction case decision, shaped as the server answers: an `Idempotency-Key`,
+            // a decision and the reviewed action hash; the decided case, or the set conflict with
+            // the case as it stands beside the error.
+            ("POST", Some(t)) if t.starts_with("interactions/") && t.ends_with("/resolve") => {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                let asked: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                if key.is_none() || !asked["expected_action_hash"].is_string() {
+                    return respond(stream, 400, &error("invalid_request", "Not valid.")).await;
+                }
+                if let Some(reason) = self.with(|s| s.interaction_conflict.clone()) {
+                    let padding = "x".repeat(self.with(|s| s.interaction_padding));
+                    let case = json!({ "id": FAKE_CASE, "kind": "approval", "state": "approved", "action_hash": "ah-1", "decided_by": "someone-else", "padding": padding });
+                    let conflict = json!({ "error": { "code": "interaction_conflict", "message": "This case was already decided.", "details": { "reason": reason } }, "case": case });
+                    return respond(stream, 409, &conflict).await;
+                }
+                let state = match asked["decision"].as_str() {
+                    Some("approve") => "approved",
+                    Some("deny") => "denied",
+                    _ => "responded",
+                };
+                let case = json!({ "id": FAKE_CASE, "kind": "approval", "state": state, "action_hash": "ah-1" });
+                respond(stream, 200, &json!({ "case": case })).await
+            }
+            ("GET", Some(t)) if t == "interactions" || t.starts_with("interactions/") => {
+                self.with(|s| s.work_reads.push(target.to_string()));
+                if self.with(|s| s.interaction_read_refused) {
+                    let padding = "x".repeat(self.with(|s| s.interaction_padding));
+                    let refused = json!({ "error": { "code": "interaction_forbidden", "message": padding, "details": { "reason": "forbidden" } } });
+                    return respond(stream, 403, &refused).await;
+                }
+                let case = json!({ "id": FAKE_CASE, "kind": "approval", "state": "pending", "action_hash": "ah-1", "action_summary": "Send the invoice", "can_decide": true });
+                let answer = if t == "interactions" {
+                    json!({ "cases": [case] })
+                } else {
+                    json!({ "case": case })
+                };
+                respond(stream, 200, &answer).await
             }
             ("GET", Some(t))
                 if t == "approvals"
@@ -1149,11 +1330,17 @@ impl FakeServer {
     }
 }
 
+/// The one DevBox the fake server holds.
+pub const FAKE_DEVBOX: &str = "00000000-0000-4000-8000-0000000000b1";
+
 /// The device id the fake server enrols every installation as.
 pub const FAKE_DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
 
 /// The one Knowledge Base document the fake server holds.
 pub const FAKE_DOCUMENT: &str = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b";
+
+/// The interaction case the fake server answers.
+pub const FAKE_CASE: &str = "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
 
 /// The one trace the fake server holds.
 pub const FAKE_TRACE: &str = "3c2b1a0f-8e7d-4c6b-9a5f-4e3d2c1b0a9f";

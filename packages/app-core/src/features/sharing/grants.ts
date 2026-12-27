@@ -2,9 +2,9 @@ import { UnreadableReplyError } from "../../shared/read-failure";
 
 /**
  * Device grants as read by the Devices screen from `devices.grants.list`
- * (`GET /api/client/v1/workspaces/{id}/devices/grants`, an upstream draft): one list whose
+ * (`GET /api/client/v1/workspaces/{id}/devices/grants`): one list whose
  * rows carry `kind: "browser" | "desktop"`. Every row is checked here, at the boundary:
- * a browser or desktop row that breaks the draft shape is dropped and counted, and a row
+ * a browser or desktop row that breaks the served shape is dropped and counted, and a row
  * of any other kind is kept as a read-only row (it can never be revoked from this
  * client). The server's `scope_summary` is English only, so the screen composes its own
  * localised scope from the structured fields and keeps the summary for an English
@@ -14,6 +14,7 @@ export type GrantState = "active" | "expired" | "revoked";
 
 export interface GrantAgent {
   id: string;
+  /** Empty when the server says the agent no longer exists. */
   name: string;
 }
 
@@ -35,7 +36,7 @@ export interface BrowserGrant extends GrantBase {
   tabOnly: boolean;
 }
 
-export type DesktopResource = { kind: "desktop" } | { kind: "app"; app: string } | { kind: "other" };
+export type DesktopResource = { kind: "desktop" } | { kind: "app"; app: string } | { kind: "folder" } | { kind: "other" };
 
 export interface DesktopGrant extends GrantBase {
   kind: "desktop";
@@ -72,7 +73,7 @@ export class GrantListError extends UnreadableReplyError {
   }
 }
 
-/** The draft caps a browser grant's agents at this many. */
+/** The server caps a browser grant's agents at this many. */
 export const MAX_GRANT_AGENTS = 20;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -95,8 +96,7 @@ function toDate(v: unknown): Date | undefined {
 function toAgent(v: unknown): GrantAgent | undefined {
   if (!isRecord(v)) return undefined;
   const id = str(v.id);
-  const name = str(v.name);
-  return id && name ? { id, name } : undefined;
+  return id && typeof v.name === "string" ? { id, name: v.name.trim() } : undefined;
 }
 
 /** A list where every item maps, or undefined when it is not a list or any item fails. */
@@ -111,8 +111,8 @@ function every<T>(v: unknown, map: (item: unknown) => T | undefined): T[] | unde
   return out;
 }
 
-/** A bare host name: letters, digits, dots, hyphens, an optional port; no scheme, path or space. */
-const HOST = /^[a-z0-9*]([a-z0-9.*-]*[a-z0-9])?(:\d{1,5})?$/i;
+/** A bare host name or a bracketed IPv6 address, with an optional port; no scheme, path or space. */
+const HOST = /^([a-z0-9*]([a-z0-9.*-]*[a-z0-9])?|\[[0-9a-f:.]*:[0-9a-f:.]*\])(:\d{1,5})?$/i;
 const toHost = (v: unknown): string | undefined => {
   const s = str(v);
   return s && s.length <= 253 && HOST.test(s) ? s.toLowerCase() : undefined;
@@ -135,6 +135,8 @@ function toResource(v: unknown): DesktopResource | undefined {
     const app = s.slice(4).trim();
     return app ? { kind: "app", app } : undefined;
   }
+  // Named by an opaque id only: the server never sends the folder's path.
+  if (s.startsWith("folder:")) return { kind: "folder" };
   return { kind: "other" };
 }
 
@@ -153,7 +155,7 @@ function base(raw: Record<string, unknown>): GrantBase | undefined {
 }
 
 /**
- * Known kinds need every field of the draft, with a known state and expiry, or the row is
+ * Known kinds need every field of the contract, with a known state and expiry, or the row is
  * dropped (it would be described wrongly). A row of another kind needs only an id and a
  * device, and is kept read-only.
  */
@@ -168,8 +170,7 @@ export function toGrant(raw: unknown): Grant | null {
     const agents = every(raw.agents, toAgent);
     const access = oneOf(raw.access, ["read", "control"] as const);
     const sites = every(raw.sites, toHost);
-    if (!agents || agents.length === 0 || agents.length > MAX_GRANT_AGENTS || !access || !sites || typeof raw.tab_only !== "boolean")
-      return null;
+    if (!agents || agents.length > MAX_GRANT_AGENTS || !access || !sites || typeof raw.tab_only !== "boolean") return null;
     return { ...common, kind, agents, access, sites, tabOnly: raw.tab_only };
   }
   const agent = toAgent(raw.agent);

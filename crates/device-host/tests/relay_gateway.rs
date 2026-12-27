@@ -4,7 +4,10 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays};
+use dewee_desktop_control::{
+    Bounds, Clock, DisplayId, DisplayInfo, FakeProvider, LiveDisplays, LiveTakeover,
+    TakeoverSupport,
+};
 use dewee_device_broker::{CONSENT_TTL_MS, MAX_CONSENTS};
 use dewee_device_host::broker::StopSwitch;
 use dewee_device_host::host::{run, Event, Exit, HostOptions};
@@ -183,6 +186,17 @@ impl Broker {
         self.events
             .send(Event::Line(parse_host_message(line.as_bytes())))
             .unwrap();
+    }
+
+    /// The host's indicator shows what `state` says.
+    fn indicate(&self, state: &Value) {
+        let mut line = json!({"type": "indicator"});
+        for key in ["grant_id", "live_grants", "live_agents"] {
+            if let Some(value) = state["active_grant"].get(key) {
+                line[key] = value.clone();
+            }
+        }
+        self.host(line);
     }
 
     /// The next message the broker wrote that `matches`, pumping the Gateway meanwhile so
@@ -487,6 +501,19 @@ fn grant(
     actions: Value,
     generation: u64,
 ) -> String {
+    grant_lasting(broker, peer, n, access, actions, generation, 600_000)
+}
+
+/// As [`grant`], with the Gateway giving it only `lifetime_ms`.
+fn grant_lasting(
+    broker: &mut Broker,
+    peer: &mut Peer,
+    n: u32,
+    access: &str,
+    actions: Value,
+    generation: u64,
+    lifetime_ms: u64,
+) -> String {
     let request_id = format!("req-{n}");
     peer.event(
         "computer.grant.request",
@@ -509,6 +536,7 @@ fn grant(
     let consent_id = p["consent_id"].as_str().unwrap();
     let grant_id = format!("g-{n}");
     let issued = now();
+    let written = broker.out.lines().len();
     peer.ok(
         &create,
         json!({"grant": {
@@ -516,9 +544,25 @@ fn grant(
             "session_id": "sess-1", "mode": p["mode"], "resource": "desktop:dev-1",
             "actions": actions, "consent_id": consent_id, "policy_epoch": EPOCH,
             "lease_generation": generation, "issued_at_ms": issued,
-            "expires_at_ms": issued + 600_000,
+            "expires_at_ms": issued + lifetime_ms,
         }}),
     );
+    // As the desktop host does: it reads the grant in the state, and says its indicator shows.
+    let until = Instant::now() + WAIT;
+    let told = loop {
+        let lines = broker.out.lines();
+        let told = lines[written..]
+            .iter()
+            .find(|l| l["type"] == "state" || l["type"] == "grant_failed");
+        if let Some(told) = told {
+            break told.clone();
+        }
+        assert!(Instant::now() < until, "the grant was not reported");
+        peer.pump(Duration::from_millis(5));
+    };
+    if told["type"] == "state" {
+        broker.indicate(&told);
+    }
     grant_id
 }
 
@@ -895,13 +939,32 @@ fn a_cancelled_command_never_starts_and_a_revoked_grant_stops_authorizing() {
     broker.finish();
 }
 
-#[test]
-fn stop_takeover_and_resume_are_reported_as_the_control_state() {
+/// A provider whose watch reports the person, who has been still, and the person.
+fn watched_person() -> (FakeProvider, Arc<Mutex<LiveTakeover>>) {
+    let person = Arc::new(Mutex::new(LiveTakeover {
+        support: TakeoverSupport::Reliable,
+        human_idle_ms: Some(60_000),
+    }));
     let provider = FakeProvider {
-        // The person is always active, so the second input finds a takeover.
-        human_idle_ms: Some(0),
+        live_takeover: Some(Arc::clone(&person)),
         ..FakeProvider::default()
     };
+    (provider, person)
+}
+
+/// The person uses the mouse or keyboard from now on.
+fn acts(person: &Mutex<LiveTakeover>) {
+    person.lock().unwrap().human_idle_ms = Some(0);
+}
+
+/// The person has left the mouse and keyboard alone for a second.
+fn is_still(person: &Mutex<LiveTakeover>) {
+    person.lock().unwrap().human_idle_ms = Some(1_000);
+}
+
+#[test]
+fn stop_takeover_and_resume_are_reported_as_the_control_state() {
+    let (provider, person) = watched_person();
     let (mut broker, _gateway, mut peer, _key) = attached(provider);
 
     broker.host(json!({"type": "stop", "scope": "all"}));
@@ -949,8 +1012,15 @@ fn stop_takeover_and_resume_are_reported_as_the_control_state() {
             GENERATION + 1,
         )
     };
+    // Until the person is still, the first input is refused as retryable, and no control
+    // state is reported: the next one below is the takeover's.
+    acts(&person);
+    let outcome = run_command(&mut peer, typed("cmd-early"));
+    refused(&outcome, "busy");
+    is_still(&person);
     let outcome = run_command(&mut peer, typed("cmd-1"));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    acts(&person);
     let outcome = run_command(&mut peer, typed("cmd-2"));
     refused(&outcome, "taken_over");
     let state = peer.expect("computer.control.state");
@@ -1410,6 +1480,136 @@ fn an_approval_that_does_not_take_effect_is_reported_to_the_host() {
 }
 
 #[test]
+fn a_grant_that_expires_is_reported_without_waiting_for_anything_else() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        Duration::from_millis(50),
+        Duration::from_millis(200),
+        Clock::new(move || now() + offset.load(Ordering::SeqCst)),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+
+    let control = grant_lasting(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+        120_000,
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["active_grant"]["grant_id"] == json!(control)
+    });
+    // A weaker grant, made later, outlives it.
+    let observe = grant(
+        &mut broker,
+        &mut peer,
+        2,
+        "observe",
+        json!(["displays.list"]),
+        GENERATION,
+    );
+    let both = broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["active_grant"]["live_grants"] == 2
+    });
+    assert_eq!(both["active_grant"]["grant_id"], json!(control));
+    assert_eq!(both["active_grant"]["agent_name"], "Research assistant");
+
+    // Only time passes: the bar must not go on showing control that has ended.
+    ahead.store(121_000, Ordering::SeqCst);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state"
+            && l["active_grant"]["grant_id"] == json!(observe)
+            && l["active_grant"]["live_grants"] == 1
+    });
+    ahead.store(1_000_000, Ordering::SeqCst);
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l.get("active_grant").is_none()
+    });
+    broker.finish();
+}
+
+/// How soon a message must come to have come from its own timer, not the grant poll's.
+const PROMPTLY: Duration = Duration::from_secs(3);
+
+#[test]
+fn while_offline_time_alone_still_changes_the_shown_grant() {
+    // The broker's clock runs ahead of the system's by `ahead` ms.
+    let ahead = Arc::new(AtomicU64::new(0));
+    let offset = Arc::clone(&ahead);
+    // The relay is not retried during the test, so nothing but the grants wakes the broker.
+    let backoff = Duration::from_secs(600);
+    let mut broker = Broker::with_clock(
+        FakeProvider::default(),
+        backoff,
+        backoff,
+        Clock::new(move || now() + offset.load(Ordering::SeqCst)),
+    );
+    let key = broker.public_key();
+    let gateway = Gateway::new();
+    broker.connect(&gateway.url());
+    let mut peer = gateway.accept();
+    peer.attach(&key, GENERATION, "running", json!([]));
+    broker.expect(&mut Some(&mut peer), is_state("attached"));
+    let control = grant_lasting(
+        &mut broker,
+        &mut peer,
+        1,
+        "control",
+        json!(["keyboard.type"]),
+        GENERATION,
+        120_000,
+    );
+    let control_ends = now() + 120_000;
+    let observe = grant(
+        &mut broker,
+        &mut peer,
+        2,
+        "observe",
+        json!(["displays.list"]),
+        GENERATION,
+    );
+    broker.expect(&mut Some(&mut peer), |l| {
+        l["type"] == "state" && l["active_grant"]["live_grants"] == 2
+    });
+    drop(peer);
+    let offline = broker.expect(&mut None, is_state("offline"));
+    assert_eq!(offline["active_grant"]["grant_id"], json!(control));
+
+    // Half a second before it ends, the broker looks at the time once and waits.
+    ahead.store(control_ends - 500 - now(), Ordering::SeqCst);
+    broker.public_key();
+    let asked = Instant::now();
+    broker.expect(&mut None, |l| {
+        l["type"] == "state" && l["active_grant"]["grant_id"] == json!(observe)
+    });
+    assert!(asked.elapsed() < PROMPTLY, "{:?}", asked.elapsed());
+
+    // The clock jumps, as over a sleep, during a wait of minutes.
+    ahead.store(1_000_000, Ordering::SeqCst);
+    broker.expect(&mut None, |l| {
+        l["type"] == "state" && l.get("active_grant").is_none()
+    });
+    // It is corrected: what may run again shows again, though nothing was live before.
+    ahead.store(0, Ordering::SeqCst);
+    let back = broker.expect(&mut None, |l| {
+        l["type"] == "state" && l.get("active_grant").is_some()
+    });
+    assert_eq!(back["active_grant"]["grant_id"], json!(control));
+    assert_eq!(back["relay"], "offline");
+    broker.finish();
+}
+
+#[test]
 fn a_refused_approval_names_its_request_however_many_are_waiting() {
     // The broker's clock runs ahead of the system's by `ahead` ms.
     let ahead = Arc::new(AtomicU64::new(0));
@@ -1849,11 +2049,7 @@ fn approval_request(id: &str, resource: &str) -> Value {
 
 #[test]
 fn a_takeover_pause_closes_approval_prompts_and_opens_none() {
-    let provider = FakeProvider {
-        // The person is always active, so the second input finds a takeover.
-        human_idle_ms: Some(0),
-        ..FakeProvider::default()
-    };
+    let (provider, person) = watched_person();
     let (mut broker, _gateway, mut peer, _key) = attached(provider);
     let dir = tempfile::tempdir().unwrap();
     let resource = picked_folder(&mut broker, &mut peer, dir.path());
@@ -1886,6 +2082,7 @@ fn a_takeover_pause_closes_approval_prompts_and_opens_none() {
     };
     let outcome = run_command(&mut peer, typed("cmd-1"));
     assert_eq!(outcome["status"], "succeeded", "{outcome}");
+    acts(&person);
     let outcome = run_command(&mut peer, typed("cmd-2"));
     refused(&outcome, "taken_over");
     broker.expect(&mut Some(&mut peer), |l| {

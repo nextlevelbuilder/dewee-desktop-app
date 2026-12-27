@@ -170,6 +170,21 @@ describe("composer drafts per workspace", () => {
     expect(box().value).toBe("");
   });
 
+  it("do not come back from a change in the same batch as the sign-out, and what is typed next is kept", async () => {
+    const { router } = setup();
+    type("nháp cũ");
+    await act(async () => {
+      void announceSignOut(TEST_ACCOUNT);
+      type("nháp cũ thêm");
+    });
+    expect(box().value).toBe("");
+    expect(draftCount()).toBe(0);
+    type("nháp mới");
+    await act(() => router.navigate("/settings"));
+    await act(() => router.navigate("/chat/s-1"));
+    expect(box().value).toBe("nháp mới");
+  });
+
   it("are discarded once this window sees the sign-out another window announced while this composer was open", async () => {
     const signOutThere = await otherWindowSignsOut(TEST_ACCOUNT);
     const { router, signIn, end } = setup();

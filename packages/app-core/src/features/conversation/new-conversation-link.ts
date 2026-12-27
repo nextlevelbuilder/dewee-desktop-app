@@ -20,3 +20,15 @@ export function useNewConversationLink(): NewConversationLink {
   const { demo } = useRuntime();
   return newConversationLink(demo, useAvailability("rooms"));
 }
+
+/**
+ * The link that opens the new conversation screen with `agentId` picked. The choice travels in the
+ * navigation state, which only this app writes.
+ */
+export const newConversationWith = (agentId: string) => ({ to: "/chat/new" as const, state: { conversationWith: agentId } });
+
+/** The agent a navigation state asks to write to, read defensively since history entries outlive their code. */
+export function conversationWith(state: unknown): string | null {
+  if (typeof state !== "object" || state === null || !("conversationWith" in state)) return null;
+  return typeof state.conversationWith === "string" && state.conversationWith ? state.conversationWith : null;
+}

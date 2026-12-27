@@ -26,7 +26,8 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
 use super::api::{
-    Api, ApiError, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, SOURCE_NOT_CONNECTED,
+    Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, CONSOLE_REQUIRED,
+    SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
 };
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
@@ -35,8 +36,12 @@ use super::managed::{ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
 use super::peer::{self, Lookup};
 use super::reads::{Reads, Running};
-use super::search::{server_knows_search_scope, workspace_search_body, WorkspaceSearchRequest};
+use super::search::{
+    server_knows_devbox_scope, server_knows_search_scope, workspace_search_body,
+    WorkspaceSearchRequest,
+};
 use super::secret::{random_token, Pkce, Secret};
+use super::setup_actions::server_knows_actions_scope;
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
 use super::tombstones::{LoadError, Mark, Tombstones};
@@ -144,6 +149,10 @@ pub struct AccountView {
     /// file token the server signs into an agent's file link. None when it cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
+    /// The origin of that server's console, when its server check named one at this sign-in. For
+    /// links the person opens only: no token ever goes to it. A `Box<str>` keeps `SessionView` small.
+    #[serde(rename = "consoleOrigin", skip_serializing_if = "Option::is_none")]
+    pub console_origin: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -264,7 +273,7 @@ impl ClientError {
         }
     }
 
-    fn with_relay_code(mut self, relay_code: &str) -> Self {
+    pub(crate) fn with_relay_code(mut self, relay_code: &str) -> Self {
         self.details = Some(json!({ "relay_code": relay_code }));
         self
     }
@@ -303,6 +312,17 @@ impl ClientError {
         .with_relay_code("account_changed")
     }
 
+    /// The server does not list this workspace as open for this person.
+    fn workspace_not_open() -> Self {
+        Self::new("NOT_FOUND", "This workspace is not open.").with_relay_code("workspace_not_open")
+    }
+
+    /// The account works in another workspace than the one the caller meant to leave.
+    fn workspace_in_use() -> Self {
+        Self::new("FAILED_PRECONDITION", "Another workspace is open.")
+            .with_relay_code("workspace_in_use")
+    }
+
     /// A file opened from chat could not be saved or shown on this device.
     pub(crate) fn file_not_saved() -> Self {
         Self::new("UNAVAILABLE", "The file could not be saved on this device.")
@@ -334,6 +354,7 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         message,
         retry_after_seconds,
         reason,
+        conflict_case,
         owner_can_reconnect,
     } = error
     else {
@@ -379,6 +400,16 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
         (409, "run_in_progress") => "SESSION_CONFLICT",
         // An approval no longer takes the decision as asked; `reason` says why.
         (409, "approval_conflict" | "approval_expired") => "FAILED_PRECONDITION",
+        // An interaction case no longer takes the decision as asked; `reason` says why and
+        // `case` is the case as it stands.
+        (409, "interaction_conflict") => "FAILED_PRECONDITION",
+        // A team task left review first; `reason` says why and `task` is the task as it stands.
+        (409, "action_closed") => "FAILED_PRECONDITION",
+        // A setup card that is answered in the console, was answered otherwise, or is being
+        // answered now.
+        (409, CONSOLE_REQUIRED | "response_conflict" | "action_in_progress") => {
+            "FAILED_PRECONDITION"
+        }
         (429, _) => "RATE_LIMITED",
         (413, _) => "REQUEST_TOO_LARGE",
         (400, _) => "INVALID_REQUEST",
@@ -400,6 +431,14 @@ pub fn map_api_error(error: &ApiError, side_effect: bool) -> ClientError {
     let mut details = json!({ "relay_code": code, "status": status });
     if let Some(reason) = reason {
         details["reason"] = json!(reason);
+    }
+    if let Some(case) = conflict_case {
+        let field = match code.as_str() {
+            TEAM_REVIEW_CLOSED => "task",
+            CONSOLE_REQUIRED => "console_url",
+            _ => "case",
+        };
+        details[field] = (**case).clone();
     }
     if code == SOURCE_NOT_CONNECTED {
         // Whether this person may reconnect the source, so the screen offers the right step.
@@ -994,12 +1033,14 @@ impl SessionManager {
     /// Sign in through the system browser. `on_waiting` gets the time (ms since the
     /// epoch) when the pending browser step expires; `on_hint` gets what the person
     /// should know while it is pending; `locale` is the language of the page the
-    /// browser shows when it returns.
+    /// browser shows when it returns. `workspace_controls` asks for that scope too: the page sets
+    /// it only when the signed-in capability read of this same server proved it takes it.
     pub async fn begin(
         &self,
         origin: &str,
         kind: &str,
         locale: PageLocale,
+        workspace_controls: bool,
         on_waiting: impl FnOnce(u64),
         on_hint: impl Fn(WaitHint) + Send + Sync + 'static,
     ) -> Result<AccountView, AuthFailure> {
@@ -1026,14 +1067,29 @@ impl SessionManager {
             .await
             .map_err(|_| AuthFailure::LocalCheck)?
             .map_err(|_| AuthFailure::LocalCheck)?;
-        // `search` is asked for only when the server's check says it knows it: a server without
-        // workspace search refuses a sign-in naming a scope it does not know. A check without a
-        // usable answer leaves it out, so the sign-in works as before and search reads "sign in
-        // again" until a later sign-in on a server that knows it.
-        let knows_search = matches!(
-            self.host.api.meta(&issuer).await,
-            Ok(Some(ref meta)) if server_knows_search_scope(meta)
-        );
+        // `devices` and `search` are asked for only when the server's check says it knows
+        // workspace search: a server refuses a sign-in naming a scope it does not know. A check
+        // without a usable answer leaves both out, so the sign-in works as before and Devices and
+        // search read "sign in again" until a later sign-in on a server that knows them.
+        let meta = self.host.api.meta(&issuer).await.ok().flatten();
+        let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
+        let mut scope = match (knows_search, workspace_controls) {
+            (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,
+            (true, false) => SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH,
+            (false, _) => SIGN_IN_SCOPE,
+        }
+        .to_string();
+        // `devbox` has its own word in the check. An earlier sign-in without it reads "sign in
+        // again".
+        if meta.as_ref().is_some_and(server_knows_devbox_scope) {
+            scope.push_str(" devbox");
+        }
+        // `actions` (setup cards) is asked for only when the check says the server has them.
+        if meta.as_ref().is_some_and(server_knows_actions_scope) {
+            scope.push_str(" actions");
+        }
+        // The same check says where the console is, kept with the account for links to it.
+        let console = meta.as_ref().and_then(console_origin_of);
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;
         let state = random_token(32).map_err(|_| AuthFailure::Failed)?;
         let mut loopback = Loopback::bind(same_user)
@@ -1050,17 +1106,10 @@ impl SessionManager {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             // `computer` is granted only while the workspace has Computer Use on, and `work`, `usage`,
-            // `knowledge`, `activity`, `connectors` and `search` only while the server's group of
-            // that name is on; otherwise the server drops them without an error and every other
+            // `knowledge`, `activity`, `connectors`, `devices` and `search` only while the server's
+            // group of that name is on; otherwise the server drops them without an error and every other
             // feature works as before.
-            .append_pair(
-                "scope",
-                if knows_search {
-                    SIGN_IN_SCOPE_WITH_SEARCH
-                } else {
-                    SIGN_IN_SCOPE
-                },
-            );
+            .append_pair("scope", &scope);
         // With a start page, the browser opens a loopback address without the secrets and
         // is redirected from there, so they never travel as a process argument.
         let open_at = if self.host.start_page {
@@ -1090,8 +1139,15 @@ impl SessionManager {
                     CallbackError::Unchecked => AuthFailure::LocalCheck,
                     CallbackError::Refused(_) => AuthFailure::Failed,
                 })?;
-            self.complete(&issuer, &code, &pkce.verifier, &redirect_uri, attempt)
-                .await
+            self.complete(
+                &issuer,
+                &code,
+                &pkce.verifier,
+                &redirect_uri,
+                attempt,
+                console,
+            )
+            .await
         }
         .await;
         let mut pending = lock(&self.pending);
@@ -1118,6 +1174,7 @@ impl SessionManager {
         verifier: &Secret,
         redirect_uri: &str,
         attempt: u64,
+        console_origin: Option<String>,
     ) -> Result<AccountView, AuthFailure> {
         let sign_in = new_sign_in_id().ok_or(AuthFailure::Failed)?;
         let tokens = self
@@ -1149,6 +1206,7 @@ impl SessionManager {
         // A new sign-in id: no mark from an earlier sign-out can name this sign-in.
         let mut record = record;
         record.sign_in = sign_in;
+        record.set_console_origin(console_origin);
         lock(&self.stored_this_run).insert(record.sign_in.clone());
         let (id, saved, token) = (record.id.clone(), record.clone(), tokens.refresh.clone());
         let saved = self
@@ -1215,15 +1273,13 @@ impl SessionManager {
             .get_json(issuer, "/api/client/v1/workspaces", &[], access)
             .await
             .map_err(|_| AuthFailure::Failed)?;
-        let list = workspaces["workspaces"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        // An unreadable list does not say that no workspace is open, so the sign-in is not taken.
+        let list = listed_workspaces(&workspaces).ok_or(AuthFailure::Failed)?;
         Ok(AccountRecord::new(
             issuer.as_str(),
             user_id,
             name,
-            first_open(&list),
+            first_open(list),
         ))
     }
 
@@ -1305,9 +1361,15 @@ impl SessionManager {
                     .await
                     .map_err(|_| AuthFailure::SecureStore)?;
                 self.forget_list();
+                // No usable answer keeps the console origin this account had.
+                if let Ok(meta) = self.host.api.meta(&candidate.issuer).await {
+                    self.keep_console(&mut candidate.record, meta.as_ref())
+                        .await;
+                }
+                let view = account_view(&candidate.record);
                 *active = Some(candidate);
                 self.publish(&active, None);
-                Ok(account_view(&record))
+                Ok(view)
             }
             Err(RefreshError::Definitive | RefreshError::LostThenRefused) => {
                 self.remove_stored(&record).await;
@@ -1451,7 +1513,45 @@ impl SessionManager {
             let active = self.active.lock().await;
             self.flush_removals(&active).await;
         }
-        let _ = self.bearer(None).await;
+        if let Ok((issuer, _, generation)) = self.bearer(None).await {
+            self.reread_console(&issuer, generation).await;
+        }
+    }
+
+    /// Read the active account's console origin from the server check again, without holding the
+    /// session lock, so no request waits for it. The session's number does not grow and nobody is
+    /// notified: only a link's address changed, and a new number would end the running requests.
+    /// The WebView reads it with the session, at its next load.
+    async fn reread_console(&self, issuer: &Issuer, generation: u64) {
+        let Ok(meta) = self.host.api.meta(issuer).await else {
+            return;
+        };
+        let mut active = self.active.lock().await;
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return;
+        }
+        let Some(account) = active.as_mut() else {
+            return;
+        };
+        if self.keep_console(&mut account.record, meta.as_ref()).await {
+            lock(&self.view).session = SessionView::SignedIn {
+                account: account_view(&account.record),
+            };
+        }
+    }
+
+    /// Keep the console origin `meta` names with a stored account; true when it changed. A store
+    /// that refuses it leaves the earlier one for the next start. Callers hold the session lock.
+    async fn keep_console(&self, record: &mut AccountRecord, meta: Option<&Value>) -> bool {
+        let before = record.console_origin.clone();
+        record.set_console_origin(meta.and_then(console_origin_of));
+        if record.console_origin == before {
+            return false;
+        }
+        let saved = record.clone();
+        let _ = self.store(move |a| a.save_record(&saved)).await;
+        self.forget_list();
+        true
     }
 
     /// A valid access token for the active session, refreshing it when needed.
@@ -1558,6 +1658,51 @@ impl SessionManager {
                 .await
         })
         .await
+    }
+
+    /// Make a workspace the one the active account opens, now and at every later start. The
+    /// server's list is read again with this session, and only a workspace it names as open is
+    /// taken. `from` is the workspace being left, or `None` to open a first one: when the account
+    /// works in any other one by then, nothing changes, so only a person who saw the workspace in
+    /// use can replace it. An answer that comes after the session changed writes nothing.
+    ///
+    /// As with the console origin, a secure store that refuses the record keeps the workspace for
+    /// this run; the next start has the one stored before, or none.
+    pub async fn open_workspace(
+        &self,
+        workspace_id: &str,
+        from: Option<&str>,
+    ) -> Result<(), ClientError> {
+        if !valid_segment(workspace_id) {
+            return Err(ClientError::invalid("invalid workspace id"));
+        }
+        // Read before the request: a session that starts later, even of the same account, differs.
+        let generation = self.generation.load(Ordering::SeqCst);
+        let answer = self.workspaces(None).await?;
+        // An unreadable list refuses nothing.
+        let list = listed_workspaces(&answer)
+            .ok_or_else(|| map_api_error(&ApiError::Unreadable, false))?;
+        let target = list
+            .iter()
+            .filter_map(open_ref)
+            .find(|w| w.id == workspace_id)
+            .ok_or_else(ClientError::workspace_not_open)?;
+        let mut active = self.active.lock().await;
+        self.check_unchanged(generation)?;
+        let account = active.as_mut().ok_or_else(ClientError::signed_out)?;
+        let current = account.record.workspace.as_ref().map(|w| w.id.as_str());
+        if current == Some(target.id.as_str()) {
+            return Ok(());
+        }
+        if current != from {
+            return Err(ClientError::workspace_in_use());
+        }
+        account.record.set_workspace(Some(target));
+        let saved = account.record.clone();
+        let _ = self.store(move |a| a.save_record(&saved)).await;
+        self.forget_list();
+        self.publish(&active, None);
+        Ok(())
     }
 
     pub async fn agents(&self, workspace_id: &str, id: Option<&str>) -> Result<Value, ClientError> {
@@ -1831,36 +1976,12 @@ impl SessionManager {
         request: &ChatFileOpenRequest,
         cache_root: &std::path::Path,
     ) -> Result<SavedFile, ClientError> {
-        check_session_key(&request.session_key)?;
-        if !files::is_agent_file_path(&request.path) {
-            return Err(ClientError::invalid(
-                "This link doesn't name a file Dewee can open.",
-            ));
-        }
-        let path = workspace_path(&request.workspace_id, "chat/files/open")?;
-        let before = self.snapshot();
-        let SessionView::SignedIn { account } = &before.session else {
-            return Err(ClientError::signed_out());
-        };
-        let body = json!({ "session_key": request.session_key, "path": request.path });
-        let api = &self.host.api;
-        let download = self
-            .call(Call::Read(None), |issuer, token| {
-                let (path, body) = (path.clone(), &body);
-                async move {
-                    api.download(&issuer, &path, body, &token, files::MAX_FILE_BYTES)
-                        .await
-                }
-            })
+        let (download, account_id) = self
+            .chat_file_download(request, files::MAX_FILE_BYTES, None)
             .await?;
-        // Saved only for the account it was opened as.
-        let same = matches!(&self.snapshot().session, SessionView::SignedIn { account: now } if now.id == account.id);
-        if !same {
-            return Err(ClientError::account_changed());
-        }
         let fallback = files::path_base_name(&request.path);
         let name = files::disposition_file_name(download.disposition.as_deref(), &fallback);
-        let dir = files::account_folder(cache_root, &account.id);
+        let dir = files::account_folder(cache_root, &account_id);
         let saved =
             files::save(&dir, &name, &download.bytes).map_err(|_| ClientError::file_not_saved())?;
         if let Some(error) = &saved.unmarked {
@@ -1883,6 +2004,63 @@ impl SessionManager {
             passive_type: files::is_passive_type(download.content_type.as_deref()),
             unmarked,
         })
+    }
+
+    /// An image an agent delivered in the person's own conversation, to show there: the same
+    /// request as `chat_file_open`, but at most `files::MAX_IMAGE_BYTES` are read, nothing is
+    /// saved, and the bytes go back only when they are the raster type the server served them as
+    /// (`files::is_shown_image`). `id` lets the app cancel it.
+    pub async fn chat_file_image(
+        &self,
+        request: &ChatFileOpenRequest,
+        id: Option<&str>,
+    ) -> Result<Vec<u8>, ClientError> {
+        let (download, _) = self
+            .chat_file_download(request, files::MAX_IMAGE_BYTES, id)
+            .await?;
+        if !files::is_shown_image(download.content_type.as_deref(), &download.bytes) {
+            return Err(
+                ClientError::new("UNAVAILABLE", "This file is not an image Dewee shows.")
+                    .with_relay_code(UNEXPECTED_ANSWER),
+            );
+        }
+        Ok(download.bytes)
+    }
+
+    /// Reads at most `max` bytes of a file an agent delivered, after checking the conversation and
+    /// the path, and names the account it was read as: an answer that arrives once another
+    /// account is signed in is dropped.
+    async fn chat_file_download(
+        &self,
+        request: &ChatFileOpenRequest,
+        max: usize,
+        id: Option<&str>,
+    ) -> Result<(Download, String), ClientError> {
+        check_session_key(&request.session_key)?;
+        if !files::is_agent_file_path(&request.path) {
+            return Err(ClientError::invalid(
+                "This link doesn't name a file Dewee can open.",
+            ));
+        }
+        let path = workspace_path(&request.workspace_id, "chat/files/open")?;
+        let read = self.start_read(id)?;
+        let before = self.snapshot();
+        let SessionView::SignedIn { account } = &before.session else {
+            return Err(ClientError::signed_out());
+        };
+        let body = json!({ "session_key": request.session_key, "path": request.path });
+        let api = &self.host.api;
+        let download = self
+            .call(Call::Read(read.as_ref()), |issuer, token| {
+                let (path, body) = (path.clone(), &body);
+                async move { api.download(&issuer, &path, body, &token, max).await }
+            })
+            .await?;
+        let same = matches!(&self.snapshot().session, SessionView::SignedIn { account: now } if now.id == account.id);
+        if !same {
+            return Err(ClientError::account_changed());
+        }
+        Ok((download, account.id.clone()))
     }
 
     /// Reconnect one connector (`POST …/connectors/{id}/reconnect`): a side effect (the server
@@ -2067,8 +2245,7 @@ impl SessionManager {
         self.get_read(path, query, id).await
     }
 
-    /// One of this person's tasks (`GET …/tasks/{uuid}`). No query. Stopping a task is not
-    /// relayed: the server does not serve it to this app.
+    /// One of this person's tasks (`GET …/tasks/{uuid}`). No query.
     pub async fn work_task(
         &self,
         request: &WorkTaskRequest,
@@ -2080,6 +2257,79 @@ impl SessionManager {
         let tail = format!("tasks/{}", request.task_id);
         let path = workspace_path(&request.workspace_id, &tail)?;
         self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Stop this person's own running task (`POST …/tasks/{uuid}/stop`): a side effect with the
+    /// fixed body `{}`, so no reason is ever sent, under the key of the person's one confirmation.
+    /// A 503 may mean the task has not stopped yet; the app reads the task again and may then send
+    /// the same key.
+    pub async fn work_task_stop(
+        &self,
+        request: &WorkTaskStopRequest,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.task_id) {
+            return Err(ClientError::invalid("invalid task id").with_relay_code(NOT_SENT));
+        }
+        let tail = format!("tasks/{}/stop", request.task_id);
+        self.work_action(
+            &request.workspace_id,
+            &tail,
+            json!({}),
+            &request.idempotency_key,
+        )
+        .await
+    }
+
+    /// Approve or reject a team task in review (`POST …/teams/{uuid}/tasks/{uuid}/approve` or
+    /// `/reject`), with the optional comment or reason under `team_review_body`. A task that left
+    /// review first is a 409 `action_closed`, which keeps its reason code and the task as it
+    /// stands (`details.task`).
+    pub async fn team_task_review(
+        &self,
+        request: &TeamTaskReviewRequest,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_document_id(&request.team_id) {
+            return Err(not_sent("invalid team id"));
+        }
+        if !valid_document_id(&request.task_id) {
+            return Err(not_sent("invalid task id"));
+        }
+        let body = team_review_body(&request.decision, request.text.as_deref())
+            .ok_or_else(|| not_sent("invalid review body"))?;
+        let tail = format!(
+            "teams/{}/tasks/{}/{}",
+            request.team_id, request.task_id, request.decision
+        );
+        self.work_action(&request.workspace_id, &tail, body, &request.idempotency_key)
+            .await
+    }
+
+    /// One side effect of the work group whose ids and body are already checked. Params this host
+    /// refuses carry the `not_sent` relay code: nothing reached the server. It is sent once: only a
+    /// 401 sends it again, with a fresh token, as the same account and under the same key. No
+    /// answer is an unknown outcome, which the app reconciles by reading the task.
+    async fn work_action(
+        &self,
+        workspace_id: &str,
+        tail: &str,
+        body: Value,
+        key: &str,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(key) {
+            return Err(ClientError::invalid("invalid idempotency key").with_relay_code(NOT_SENT));
+        }
+        let path =
+            workspace_path(workspace_id, tail).map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
     }
 
     /// The workspace's teams (`GET …/teams`); the server needs team management.
@@ -2136,6 +2386,188 @@ impl SessionManager {
         let tail = format!("runs/{}/timeline", request.run_id);
         let path = workspace_path(&request.workspace_id, &tail)?;
         self.get_read(path, query, id).await
+    }
+
+    /// One page of pending interaction cases of one kind
+    /// (`GET …/interactions?kind=&state=pending&limit=100`): `kind` is `approval` or
+    /// `consultation`, nothing else. A live chat takeover is never read here: answering one needs
+    /// `live.handle` and the live transcript, which only the console offers. The server decides
+    /// which cases this person sees.
+    pub async fn interactions(
+        &self,
+        request: &InteractionsRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !INTERACTION_KINDS.contains(&request.kind.as_str()) {
+            return Err(ClientError::invalid("invalid case kind"));
+        }
+        let path = workspace_path(&request.workspace_id, "interactions")?;
+        let query = vec![
+            ("kind", request.kind.clone()),
+            ("state", "pending".to_owned()),
+            ("limit", INTERACTIONS_LIMIT.to_owned()),
+        ];
+        self.get_read(path, query, id).await
+    }
+
+    /// One interaction case (`GET …/interactions/{uuid}`). No query; a case this person may not
+    /// see is the same `not_found` as a missing one.
+    pub async fn interaction(
+        &self,
+        request: &InteractionRequest,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(&request.case_id) {
+            return Err(ClientError::invalid("invalid case id"));
+        }
+        let tail = format!("interactions/{}", request.case_id);
+        let path = workspace_path(&request.workspace_id, &tail)?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Decide one interaction case (`POST …/interactions/{uuid}/resolve`): a side effect the
+    /// server takes only from a person the case asked. The body is `{decision,
+    /// expected_action_hash, response?}` under `interaction_resolve_body` (`approve`, `deny` or
+    /// `respond` with its answer; never `ask_more`), and the key is the person's one confirmed
+    /// decision's UUID. Params this host refuses carry the `not_sent` relay code: nothing reached
+    /// the server. It is sent once: only a 401 sends it again, with a fresh token, as the same
+    /// account and under the same key. A conflict (409 `interaction_conflict`) keeps its reason
+    /// code and the case as it stands (`details.case`); no answer is an unknown outcome, which
+    /// the app reconciles by reading the case.
+    pub async fn interaction_resolve(
+        &self,
+        request: &InteractionResolveRequest,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_document_id(&request.case_id) {
+            return Err(not_sent("invalid case id"));
+        }
+        if !valid_document_id(&request.idempotency_key) {
+            return Err(not_sent("invalid idempotency key"));
+        }
+        let body = interaction_resolve_body(
+            &request.decision,
+            &request.expected_action_hash,
+            request.response.as_deref(),
+        )
+        .ok_or_else(|| not_sent("invalid decision body"))?;
+        let tail = format!("interactions/{}/resolve", request.case_id);
+        let path = workspace_path(&request.workspace_id, &tail)
+            .map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        let key = request.idempotency_key.as_str();
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
+    }
+
+    /// The DevBoxes this person may read (`GET …/devboxes`). No query.
+    pub async fn devboxes(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "devboxes")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The recent tasks of one DevBox (`GET …/devboxes/{uuid}/tasks`). No query; an id that is not
+    /// a UUID is refused before a request.
+    pub async fn devbox_tasks(
+        &self,
+        workspace_id: &str,
+        devbox_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        if !valid_document_id(devbox_id) {
+            return Err(ClientError::invalid("invalid DevBox id"));
+        }
+        let path = workspace_path(workspace_id, &format!("devboxes/{devbox_id}/tasks"))?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The signed-in person's own devices (`GET …/devices`). No query.
+    pub async fn devices(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "devices")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// The active grants on those devices (`GET …/devices/grants`). No query.
+    pub async fn device_grants(
+        &self,
+        workspace_id: &str,
+        id: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let path = workspace_path(workspace_id, "devices/grants")?;
+        self.get_read(path, Vec::new(), id).await
+    }
+
+    /// Revoke one device (`POST …/devices/{uuid}/revoke`): ends its enrolment, its grants and
+    /// its session.
+    pub async fn device_revoke(&self, request: &DeviceRevokeRequest) -> Result<Value, ClientError> {
+        self.revoke_at(
+            &request.workspace_id,
+            "devices",
+            &request.device_id,
+            &request.idempotency_key,
+        )
+        .await
+    }
+
+    /// Revoke one device grant (`POST …/devices/grants/{uuid}/revoke`); the device stays
+    /// enrolled.
+    pub async fn device_grant_revoke(
+        &self,
+        request: &DeviceGrantRevokeRequest,
+    ) -> Result<Value, ClientError> {
+        self.revoke_at(
+            &request.workspace_id,
+            "devices/grants",
+            &request.grant_id,
+            &request.idempotency_key,
+        )
+        .await
+    }
+
+    /// One revoke of the devices group, by the rule of packages/core/src/device-routes.ts: a
+    /// side effect with the fixed body `{}`, the id and the key each a UUID. Params this host
+    /// refuses carry the `not_sent` relay code: nothing reached the server. It is sent once: only
+    /// a 401 sends it again, with a fresh token, as the same account and under the same key. No
+    /// answer is an unknown outcome, which the app reconciles by reading the list again.
+    async fn revoke_at(
+        &self,
+        workspace_id: &str,
+        group: &str,
+        id: &str,
+        key: &str,
+    ) -> Result<Value, ClientError> {
+        let not_sent = |message: &str| ClientError::invalid(message).with_relay_code(NOT_SENT);
+        if !valid_document_id(id) {
+            return Err(not_sent("invalid device or grant id"));
+        }
+        if !valid_document_id(key) {
+            return Err(not_sent("invalid idempotency key"));
+        }
+        let path = workspace_path(workspace_id, &format!("{group}/{id}/revoke"))
+            .map_err(|error| error.with_relay_code(NOT_SENT))?;
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let path = path.clone();
+            async move {
+                api.post_json_keyed(&issuer, &path, &json!({}), &token, key)
+                    .await
+            }
+        })
+        .await
     }
 
     /// One `GET` read of an already checked path and query.
@@ -2241,8 +2673,21 @@ impl SessionManager {
         on_frame: &mut (dyn FnMut(StreamFrame) + Send),
     ) -> Result<(), ClientError> {
         let path = workspace_path(&request.workspace_id, "chat/stream")?;
-        check_text(&request.message, 32 * 1024, "message")?;
         let mut body = json!({ "message": request.message });
+        if let Some(action_id) = &request.setup_action_id {
+            // Handing over an answered setup card: it names the card and its conversation and says
+            // nothing itself.
+            if !valid_document_id(action_id)
+                || !request.message.is_empty()
+                || request.session_key.is_none()
+                || request.media.is_some()
+            {
+                return Err(ClientError::invalid("invalid setup card turn"));
+            }
+            body["setup_action_id"] = json!(action_id);
+        } else {
+            check_text(&request.message, 32 * 1024, "message")?;
+        }
         if let Some(agent_key) = &request.agent_key {
             if !valid_agent_key(agent_key) {
                 return Err(ClientError::invalid("invalid agent key"));
@@ -2397,7 +2842,7 @@ pub struct KnowledgeEntitiesRequest {
 /// A Knowledge Base document or trace id in the server's shape: a UUID (any case), and nothing
 /// else, so it can only ever name one document or trace as one path segment. Nothing is trimmed:
 /// a value with any whitespace or byte-order mark around it is refused, as the web relay does.
-fn valid_document_id(value: &str) -> bool {
+pub(crate) fn valid_document_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(i, b)| match i {
@@ -2463,9 +2908,16 @@ pub struct KnowledgeSearchRequest {
 /// The scopes a sign-in asks for.
 pub(crate) const SIGN_IN_SCOPE: &str =
     "workspaces chat computer work usage knowledge activity connectors";
-/// `SIGN_IN_SCOPE` and `search`, asked for only of a server whose check knows workspace search.
-pub(crate) const SIGN_IN_SCOPE_WITH_SEARCH: &str =
-    "workspaces chat computer work usage knowledge activity connectors search";
+/// `SIGN_IN_SCOPE` with `devices` and `search`, asked for only of a server whose check knows
+/// workspace search. The check does not name `devices`; the server learned that scope before it
+/// learned `search`, so one that knows `search` knows both.
+pub(crate) const SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH: &str =
+    "workspaces chat computer work usage knowledge activity connectors devices search";
+/// `SIGN_IN_SCOPE_WITH_DEVICES_AND_SEARCH` with `workspace_controls`, which stopping a task also
+/// needs. No public answer of a server says it knows this scope, so it is asked only when the page
+/// says so (see `begin`).
+pub(crate) const SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS: &str =
+    "workspaces chat computer work usage knowledge activity connectors devices search workspace_controls";
 
 /// A field that was sent, `null` included: `Some(None)` for `null`, so it is told apart from
 /// a field that is absent (`None`, through `#[serde(default)]`).
@@ -2584,8 +3036,9 @@ pub struct InstalledRequest {
     pub kind: String,
 }
 
-/// Opening a file an agent linked in the person's own conversation (`chat.file.open`). A
-/// PROPOSAL until the server route ships.
+/// Opening a file an agent linked in the person's own conversation (`chat.file.open`), or
+/// reading one to show there (`chat.file.image`). The server route is served upstream behind a
+/// flag; the contract is in `contracts/chat-file/README.md`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatFileOpenRequest {
@@ -2879,20 +3332,37 @@ pub struct StreamRequest {
     /// Files uploaded for this turn, by the references the server answered.
     #[serde(default)]
     pub media: Option<Vec<MediaRef>>,
+    /// The answered setup card this turn hands over; the message is then empty.
+    #[serde(default)]
+    pub setup_action_id: Option<String>,
+}
+
+/// The entries of a workspace answer, or `None` when it cannot be read: it has no list, or an entry
+/// lacks the `id` or `status` the server names for every workspace. The page reads it the same way
+/// (`packages/core/src/workspace-list.ts`). A missing name blocks nothing.
+fn listed_workspaces(answer: &Value) -> Option<&[Value]> {
+    let list = answer["workspaces"].as_array()?;
+    list.iter()
+        .all(|w| w["id"].as_str().is_some_and(|id| !id.is_empty()) && w["status"].is_string())
+        .then_some(list)
 }
 
 /// The first workspace this member can open now (active or ready), as the web app picks.
 /// One still being set up is skipped: the app lists workspaces again until one opens.
 pub(crate) fn first_open(list: &[Value]) -> Option<WorkspaceRef> {
-    list.iter()
-        .filter(|w| w["status"] == "active" || w["status"] == "ready")
-        .find_map(|w| {
-            let id = w["id"].as_str()?;
-            valid_segment(id).then(|| WorkspaceRef {
-                id: id.to_string(),
-                name: w["name"].as_str().unwrap_or(id).to_string(),
-            })
-        })
+    list.iter().find_map(open_ref)
+}
+
+/// A listed workspace, when it can be opened now and its id is one path segment.
+fn open_ref(entry: &Value) -> Option<WorkspaceRef> {
+    if entry["status"] != "active" && entry["status"] != "ready" {
+        return None;
+    }
+    let id = entry["id"].as_str().filter(|id| valid_segment(id))?;
+    Some(WorkspaceRef {
+        id: id.to_string(),
+        name: entry["name"].as_str().unwrap_or(id).to_string(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -2952,6 +3422,155 @@ pub struct RunTimelineRequest {
     pub workspace_id: String,
     pub run_id: String,
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceRevokeRequest {
+    pub workspace_id: String,
+    pub device_id: String,
+    /// The key of the person's one confirmed revoke, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceGrantRevokeRequest {
+    pub workspace_id: String,
+    pub grant_id: String,
+    /// The key of the person's one confirmed revoke, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionsRequest {
+    pub workspace_id: String,
+    /// `approval` or `consultation`.
+    pub kind: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionRequest {
+    pub workspace_id: String,
+    pub case_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InteractionResolveRequest {
+    pub workspace_id: String,
+    pub case_id: String,
+    /// `approve`, `deny` or `respond`.
+    pub decision: String,
+    /// The reviewed case's action hash, so the server refuses the decision when the action changed.
+    pub expected_action_hash: String,
+    /// The answer to a question; only with `respond`, where it is required.
+    pub response: Option<String>,
+    /// The key of the person's one confirmed decision, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkTaskStopRequest {
+    pub workspace_id: String,
+    pub task_id: String,
+    /// The key of the person's one confirmed stop, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TeamTaskReviewRequest {
+    pub workspace_id: String,
+    pub team_id: String,
+    pub task_id: String,
+    /// `approve` or `reject`.
+    pub decision: String,
+    /// The comment of an approval or the reason of a rejection.
+    pub text: Option<String>,
+    /// The key of the person's one confirmed review, a UUID made in the app.
+    pub idempotency_key: String,
+}
+
+/// The upstream's longest review comment or reason, in code points once trimmed
+/// (`TEAM_REVIEW_TEXT_MAX` in packages/core/src/work-routes.ts).
+const TEAM_REVIEW_TEXT_MAX: usize = 2000;
+
+/// The review body to forward, or None when it is not one the server takes; the rule of
+/// `teamReviewBody` in packages/core/src/work-routes.ts: `{comment?}` to approve, `{reason?}` to
+/// reject, the text trimmed, left out when empty, at most `TEAM_REVIEW_TEXT_MAX` code points and
+/// with no control character other than a line break or tab.
+fn team_review_body(decision: &str, text: Option<&str>) -> Option<Value> {
+    let field = match decision {
+        "approve" => "comment",
+        "reject" => "reason",
+        _ => return None,
+    };
+    let text = text
+        .unwrap_or_default()
+        .trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let control = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}');
+    if text.chars().any(control) || text.chars().count() > TEAM_REVIEW_TEXT_MAX {
+        return None;
+    }
+    let mut body = serde_json::Map::new();
+    if !text.is_empty() {
+        body.insert(field.to_owned(), json!(text));
+    }
+    Some(Value::Object(body))
+}
+
+/// The interaction case kinds this app reads (`INTERACTION_KINDS` in
+/// packages/core/src/work-routes.ts).
+const INTERACTION_KINDS: [&str; 2] = ["approval", "consultation"];
+
+/// The most cases one read asks for (`INTERACTIONS_LIMIT` in packages/core/src/work-routes.ts).
+const INTERACTIONS_LIMIT: &str = "100";
+
+/// The upstream's longest `expected_action_hash` (`ACTION_HASH_MAX`).
+const ACTION_HASH_MAX: usize = 128;
+
+/// The upstream's longest answer, in code points once trimmed (`INTERACTION_RESPONSE_MAX`).
+const INTERACTION_RESPONSE_MAX: usize = 4000;
+
+/// The resolve body to forward, or None when it is not one the server takes; the rule of
+/// `interactionResolveBody` in packages/core/src/work-routes.ts. `decision` is `approve`, `deny`
+/// or `respond`; the hash is printable ASCII of at most `ACTION_HASH_MAX`; `response` is required
+/// to respond and refused otherwise, trimmed, non-empty, at most `INTERACTION_RESPONSE_MAX` code
+/// points and with no control character other than a line break or tab.
+fn interaction_resolve_body(
+    decision: &str,
+    expected_action_hash: &str,
+    response: Option<&str>,
+) -> Option<Value> {
+    if !matches!(decision, "approve" | "deny" | "respond") {
+        return None;
+    }
+    let hash = expected_action_hash;
+    if hash.is_empty()
+        || hash.len() > ACTION_HASH_MAX
+        || !hash.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    {
+        return None;
+    }
+    if decision != "respond" {
+        return response
+            .is_none()
+            .then(|| json!({ "decision": decision, "expected_action_hash": hash }));
+    }
+    let answer =
+        response?.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let control = |c: char| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}');
+    if answer.is_empty()
+        || answer.chars().any(control)
+        || answer.chars().count() > INTERACTION_RESPONSE_MAX
+    {
+        return None;
+    }
+    Some(json!({ "decision": "respond", "expected_action_hash": hash, "response": answer }))
 }
 
 /// The most decided approvals one read asks for (`DECIDED_APPROVALS_LIMIT` in
@@ -3068,7 +3687,7 @@ const SESSION_KEY_MAX: usize = 512;
 /// (`packages/core/src/session-key.ts`): at most 512 characters; no slash, backslash,
 /// control character or dot segment; and no `%` that does not begin an escape of two hex
 /// digits. Sending, history, stop and the status read all take a key under it.
-fn check_session_key(key: &str) -> Result<(), ClientError> {
+pub(crate) fn check_session_key(key: &str) -> Result<(), ClientError> {
     let bytes = key.as_bytes();
     let bare_percent = bytes.iter().enumerate().any(|(i, &b)| {
         b == b'%'
@@ -3145,6 +3764,7 @@ fn account_view(record: &AccountRecord) -> AccountView {
             .map(|u| u.origin())
             .filter(url::Origin::is_tuple)
             .map(|o| o.ascii_serialization()),
+        console_origin: record.console_origin.as_deref().map(Into::into),
     }
 }
 
@@ -3363,6 +3983,7 @@ mod computer_tests {
             message: "server text rk_secret_value".into(),
             retry_after_seconds: None,
             reason: Some("computer_use_disabled".into()),
+            conflict_case: None,
             owner_can_reconnect: false,
         };
         let refused = computer_error(map_api_error(&server, true));

@@ -286,7 +286,11 @@ describe("Usage screen outside demo builds", () => {
 
   it("shows a $0 monthly cap as a $0 cap that allows no spend, never as no cap", async () => {
     show({ "usage.summary": () => ({ spent: 0, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) });
-    expect(await screen.findByText("This cap is 0, so runs that would cost money are refused.")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "This cap is 0, so runs that would cost money are refused. Once any spend counts against it, free runs can be refused too.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByText("of $0.00")).toBeTruthy();
     expect(screen.getByText("No spend allowed")).toBeTruthy();
     expect(screen.queryByText("No monthly cap set")).toBeNull();
@@ -297,8 +301,68 @@ describe("Usage screen outside demo builds", () => {
       locale: "vi",
       handlers: { "usage.summary": () => ({ spent: 0, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) },
     });
-    expect(await screen.findByText("Hạn mức này bằng 0, nên các lượt chạy tốn chi phí đều bị từ chối.")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "Hạn mức này bằng 0, nên các lượt chạy tốn chi phí đều bị từ chối. Khi đã có chi tiêu tính vào hạn mức, lượt chạy miễn phí cũng có thể bị từ chối.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByText("Không cho phép chi tiêu")).toBeTruthy();
+  });
+
+  it.each([
+    ["en", "Cap reached", "No more spend allowed", "No spend allowed"],
+    ["vi", "Đã chạm hạn mức", "Không được chi thêm", "Không cho phép chi tiêu"],
+  ] as const)(
+    "says a zero cap is reached once spend is recorded, not only that none is allowed (%s)",
+    async (locale, reached, more, none) => {
+      renderScreen(<UsageScreen />, {
+        locale,
+        handlers: { "usage.summary": () => ({ spent: 4, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) },
+      });
+      // The chip never wraps, so it holds only the short status; the rest is text beside it.
+      expect((await screen.findByText(reached)).className).toContain("chip");
+      expect(screen.getByText(more).className).not.toContain("chip");
+      expect(screen.queryByText(none)).toBeNull();
+    },
+  );
+
+  it("does not say a $0 cap is reached when the server reports no spend figure", async () => {
+    show({ "usage.summary": () => ({ currency: "USD", acceptedTasks: 1 }), "quota.usage": () => ({ currency: "USD", monthlyCap: 0 }) });
+    expect(await screen.findByText("No spend allowed")).toBeTruthy();
+    expect(screen.queryByText(/Cap reached/)).toBeNull();
+    expect(screen.queryByText("No more spend allowed")).toBeNull();
+  });
+
+  it.each([
+    [
+      "en",
+      "This cap is 0, so scheduled runs are refused when they would cost money. Once any spend counts against it, free runs can be refused too.",
+      "This cap is 0, so batch-import runs are refused when they would cost money. Once any spend counts against it, free runs can be refused too.",
+      /^This cap is 0/,
+    ],
+    [
+      "vi",
+      "Hạn mức này bằng 0, nên lượt chạy theo lịch sẽ bị từ chối nếu tốn chi phí. Khi đã có chi tiêu tính vào hạn mức, lượt chạy miễn phí cũng có thể bị từ chối.",
+      "Hạn mức này bằng 0, nên lượt chạy batch-import sẽ bị từ chối nếu tốn chi phí. Khi đã có chi tiêu tính vào hạn mức, lượt chạy miễn phí cũng có thể bị từ chối.",
+      /^Hạn mức này bằng 0/,
+    ],
+  ] as const)("explains a zero cap on one run origin by that origin, and only a zero one (%s)", async (locale, cron, other, any) => {
+    const originCaps = [
+      { origin: "cron", monthlyCap: 0 },
+      { origin: "batch-import", monthlyCap: 0 },
+      { origin: "event", monthlyCap: 5 },
+    ];
+    renderScreen(<UsageScreen />, {
+      locale,
+      handlers: {
+        "usage.summary": () => ({ spent: 4, currency: "USD" }),
+        "quota.usage": () => ({ currency: "USD", monthlyCap: null, originCaps }),
+      },
+    });
+    expect(await screen.findByText(cron)).toBeTruthy();
+    expect(screen.getByText(other)).toBeTruthy();
+    // Neither the $5 cap nor the workspace, which has no cap, is said to refuse runs.
+    expect(screen.getAllByText(any)).toHaveLength(2);
   });
 
   it("labels each origin-scoped cap with its origin and never shows it as the workspace monthly cap", async () => {
@@ -455,6 +519,34 @@ describe("Usage screen outside demo builds", () => {
       show({ "usage.summary": () => ({ spent: 9, currency: "USD" }), "quota.usage": () => ({ currency: "USD", monthlyCap: null }) });
       await screen.findByText("No monthly cap set");
       expect(screen.queryByText("Every spend cap, this window")).toBeNull();
+    });
+
+    it.each([
+      ["en", /^This cap is 0, so the runs it covers are refused/, /^This cap is 0/],
+      ["vi", /^Hạn mức này bằng 0, nên các lượt chạy thuộc hạn mức/, /^Hạn mức này bằng 0/],
+    ] as const)("explains each zero cap in force once, and no other cap (%s)", async (locale, listed, any) => {
+      const zero = { window: "day", enabled: true, scope: [], costLimit: 0 };
+      renderScreen(<UsageScreen />, {
+        locale,
+        handlers: {
+          "usage.summary": () => ({ spent: 4, currency: "USD" }),
+          "quota.usage": () => ({
+            currency: "USD",
+            monthlyCap: 0,
+            caps: [
+              zero,
+              { ...zero, window: "month", scope: [{ kind: "agent" }] },
+              // Explained by its own row above the list.
+              { ...zero, window: "month" },
+              { ...zero, enabled: false },
+              { ...zero, costLimit: 5 },
+              { window: "day", enabled: true, scope: [], tokenLimit: 0 },
+            ],
+          }),
+        },
+      });
+      expect(await screen.findAllByText(listed)).toHaveLength(2);
+      expect(screen.getAllByText(any)).toHaveLength(3);
     });
 
     it("words the caps list in Vietnamese", async () => {

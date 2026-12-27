@@ -17,6 +17,15 @@
 .ak-side.ak-w280 {
   width: 280px;
 }
+/* A list row that is a button: the row's own look, none of the browser's. A long label beside a
+   name moves below it rather than breaking the name. */
+.ak-pick {
+  flex-wrap: wrap;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+}
 .ak-page {
   flex: 999 1 560px;
   min-width: 0;

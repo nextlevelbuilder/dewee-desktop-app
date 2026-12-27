@@ -4,10 +4,13 @@
  * `session-store.ts`; this file only adapts storage, alarms and configuration.
  */
 import { DurableObject } from "cloudflare:workers";
+import { consoleOriginOf } from "@dewee/core/connector-reconnect";
 import { resolveConfig, type WorkerVars } from "./config";
-import { createTokenClient, redirectUriFor, type TokenClient, type TokenSet, type UserIdentity } from "./oauth";
+import { createTokenClient, redirectUriFor, type TokenClient } from "./oauth";
+import { readMeta } from "./server-check";
 import {
   type AccessResult,
+  type NewSession,
   type PendingLogin,
   type SessionApi,
   SessionStore,
@@ -28,7 +31,7 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
 
   constructor(ctx: DurableObjectState, env: WorkerVars) {
     super(ctx, env);
-    this.store = new SessionStore(ctx.storage, () => {
+    const tokens = () => {
       const config = resolveConfig(env);
       if (!config?.signIn.available) return offline;
       return createTokenClient({
@@ -36,7 +39,13 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
         clientSecret: config.signIn.clientSecret,
         redirectUri: redirectUriFor(config.appOrigin),
       });
-    });
+    };
+    const readConsole = async () => {
+      const signIn = resolveConfig(env)?.signIn;
+      const check = signIn?.available ? await readMeta(signIn.issuer, fetch) : null;
+      return check ? consoleOriginOf(check.meta) : undefined;
+    };
+    this.store = new SessionStore(ctx.storage, tokens, Date.now, readConsole);
   }
 
   private async schedule(): Promise<void> {
@@ -62,7 +71,7 @@ export class BffSession extends DurableObject<WorkerVars> implements SessionApi 
     return this.store.supersedeLogin();
   }
 
-  async create(input: { tokens: TokenSet; user: UserIdentity; csrf: string }): Promise<void> {
+  async create(input: NewSession): Promise<void> {
     await this.store.create(input);
     await this.schedule();
   }

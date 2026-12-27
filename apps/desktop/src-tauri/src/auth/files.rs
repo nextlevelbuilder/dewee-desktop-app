@@ -17,6 +17,8 @@ use sha2::{Digest, Sha256};
 
 /// Largest file opened: 50 MiB, as on the web.
 pub const MAX_FILE_BYTES: usize = 50 * 1024 * 1024;
+/// Largest image handed to the conversation to show there: 10 MiB, as on the web.
+pub const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 /// Longest path sent.
 pub const MAX_FILE_PATH: usize = 1024;
 /// The folder under the app's cache that holds opened files, one folder per account inside.
@@ -108,14 +110,40 @@ pub fn is_agent_file_path(path: &str) -> bool {
 
 /// Whether a served type is a passive one (`PASSIVE_TYPES`).
 pub fn is_passive_type(content_type: Option<&str>) -> bool {
-    let essence = content_type
+    PASSIVE_TYPES.contains(&type_essence(content_type).as_str())
+}
+
+/// A served type alone, in lower case, without its parameters.
+fn type_essence(content_type: Option<&str>) -> String {
+    content_type
         .unwrap_or_default()
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase();
-    PASSIVE_TYPES.contains(&essence.as_str())
+        .to_ascii_lowercase()
+}
+
+/// The raster image type `bytes` begin as (PNG, JPEG, GIF or WebP, by signature), or none. The
+/// same signatures as `rasterImageType` in `packages/core/src/chat-file.ts`.
+fn raster_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Whether an answer may be shown as an image in the conversation: it was served as a raster type
+/// and its bytes begin as that same type. SVG, HTML and a mislabelled file never are.
+pub fn is_shown_image(content_type: Option<&str>, bytes: &[u8]) -> bool {
+    raster_type(bytes).is_some_and(|is| is == type_essence(content_type))
 }
 
 /// Characters a saved name never holds: controls, invisible and direction marks, path

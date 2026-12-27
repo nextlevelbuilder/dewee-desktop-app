@@ -20,6 +20,8 @@ const INDEX_KEY: &str = "accounts";
 pub const MAX_ACCOUNTS: usize = 20;
 /// Longest display text kept per field, so one account's record fits in one entry.
 const MAX_TEXT: usize = 128;
+/// Longest console origin kept, room for the longest host name; a longer one is not kept at all.
+const MAX_ORIGIN: usize = 272;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -98,6 +100,10 @@ pub struct AccountRecord {
     /// the field existed.
     #[serde(default)]
     pub sign_in: String,
+    /// The console origin the server named last (at sign-in, a start or a switch), for links the person opens. None when
+    /// it named none, and in records written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_origin: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,17 +115,30 @@ pub struct WorkspaceRef {
 impl AccountRecord {
     /// A record for a person on a server; its id is short and stable for that pair.
     pub fn new(issuer: &str, user_id: &str, name: &str, workspace: Option<WorkspaceRef>) -> Self {
-        Self {
+        let mut record = Self {
             id: account_id(issuer, user_id),
             issuer: issuer.to_string(),
             user_id: clip(user_id),
             name: clip(name),
-            workspace: workspace.map(|w| WorkspaceRef {
-                id: clip(&w.id),
-                name: clip(&w.name),
-            }),
+            workspace: None,
             sign_in: String::new(),
-        }
+            console_origin: None,
+        };
+        record.set_workspace(workspace);
+        record
+    }
+
+    /// Keep the workspace the account opens, its texts cut to the record's limits.
+    pub fn set_workspace(&mut self, workspace: Option<WorkspaceRef>) {
+        self.workspace = workspace.map(|w| WorkspaceRef {
+            id: clip(&w.id),
+            name: clip(&w.name),
+        });
+    }
+
+    /// Keep the console origin the server named, unless it is too long for the record's entry.
+    pub fn set_console_origin(&mut self, origin: Option<String>) {
+        self.console_origin = origin.filter(|o| o.len() <= MAX_ORIGIN);
     }
 }
 
@@ -226,6 +245,12 @@ impl Accounts {
         self.store.set(&token_key(account_id), token.expose())
     }
 
+    /// Write a stored account's record alone; its token, the list and the active account stay.
+    pub fn save_record(&self, record: &AccountRecord) -> Result<(), StoreError> {
+        let raw = serde_json::to_string(record).map_err(|_| StoreError::Unavailable)?;
+        self.store.set(&record_key(&record.id), &raw)
+    }
+
     /// Store a new or refreshed account and make it the active one.
     pub fn save_active(&self, record: &AccountRecord, token: &Secret) -> Result<(), StoreError> {
         let mut index = self.stored_index()?;
@@ -234,8 +259,7 @@ impl Accounts {
             return Err(StoreError::Full);
         }
         self.set_refresh_token(&record.id, token)?;
-        let raw = serde_json::to_string(record).map_err(|_| StoreError::Unavailable)?;
-        self.store.set(&record_key(&record.id), &raw)?;
+        self.save_record(record)?;
         if !known {
             index.accounts.push(record.id.clone());
         }
@@ -365,12 +389,19 @@ mod tests {
             id: format!("ws_{n:040}"),
             name: "W".repeat(500),
         });
-        AccountRecord::new(
+        let mut record = AccountRecord::new(
             "https://dewee.acme.example:8443",
             &format!("user_{n:040}"),
             &"N".repeat(500),
             workspace,
-        )
+        );
+        record.sign_in = "0".repeat(24);
+        record.set_console_origin(Some(format!(
+            "https://{}",
+            "c".repeat(MAX_ORIGIN - "https://".len())
+        )));
+        assert!(record.console_origin.is_some());
+        record
     }
 
     fn largest_entry(store: &MemoryStore) -> usize {
@@ -402,6 +433,17 @@ mod tests {
             .save_active(&record(0), &Secret::new("dfr_again".into()))
             .unwrap();
         assert_eq!(accounts.index().unwrap().active, Some(record(0).id));
+    }
+
+    #[test]
+    fn reads_a_record_without_a_console_origin_and_keeps_no_oversized_one() {
+        let mut record = record(1);
+        record.set_console_origin(Some(format!("https://{}", "c".repeat(MAX_ORIGIN))));
+        assert_eq!(record.console_origin, None);
+        // As an earlier version of the app wrote it: without the field.
+        let raw = serde_json::to_string(&record).unwrap();
+        assert!(!raw.contains("console_origin"));
+        assert_eq!(serde_json::from_str::<AccountRecord>(&raw).unwrap(), record);
     }
 
     #[test]

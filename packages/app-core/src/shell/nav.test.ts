@@ -114,10 +114,14 @@ describe("showsDock", () => {
 
 describe("shellThemeFor", () => {
   it("forces dark only on the Workbench boards", () => {
-    expect(shellThemeFor("workbench")).toBe("dark");
-    expect(shellThemeFor("workbench-chat")).toBe("dark");
-    expect(shellThemeFor("diff-review")).toBeUndefined();
-    expect(shellThemeFor("chat")).toBeUndefined();
-    expect(shellThemeFor(undefined)).toBeUndefined();
+    for (const workbench of ["dark", "demo"] as const) expect(shellThemeFor("workbench", workbench)).toBe("dark");
+    expect(shellThemeFor("workbench-chat", "dark")).toBe("dark");
+    expect(shellThemeFor("diff-review", "dark")).toBeUndefined();
+    expect(shellThemeFor("chat", "dark")).toBeUndefined();
+    expect(shellThemeFor(undefined, "dark")).toBeUndefined();
+  });
+
+  it("follows the person's theme where the Workbench lists real DevBoxes or is unavailable", () => {
+    for (const workbench of ["live", "gated"] as const) expect(shellThemeFor("workbench", workbench)).toBeUndefined();
   });
 });

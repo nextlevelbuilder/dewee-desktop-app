@@ -112,7 +112,7 @@ describe("ConsentPrompt", () => {
   it("names the agent, resource, actions, mode and duration, and reports the answer", () => {
     const onAnswer = vi.fn();
     const { request } = mount(<ConsentPrompt request={REQUEST} onAnswer={onAnswer} />);
-    expect(screen.getByRole("region", { name: "Billing Bot asks to use Reports folder" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "“Billing Bot” asks to use Reports folder" })).toBeTruthy();
     expect(screen.getByText("Read files")).toBeTruthy();
     expect(screen.getByText("Save files")).toBeTruthy();
     expect(screen.getByText("In the background. You can keep working.")).toBeTruthy();
@@ -122,6 +122,23 @@ describe("ConsentPrompt", () => {
     expect(onAnswer.mock.calls).toEqual([["deny"], ["allow"]]);
     // Answering sends nothing itself; the host and the Gateway decide.
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps the agent's name in quotes and in its own direction isolate, whatever it says", () => {
+    const title = (agentName: string, locale: Locale = "en") => {
+      cleanup();
+      mount(<ConsentPrompt request={{ ...REQUEST, agentName }} onAnswer={() => {}} />, { locale });
+      const id = screen.getByRole("region").getAttribute("aria-labelledby") ?? "";
+      const el = document.getElementById(id);
+      return { text: el?.textContent, name: el?.querySelector("bdi")?.textContent };
+    };
+    expect(title("Nobody")).toEqual({ text: "“Nobody” asks to use Reports folder", name: "Nobody" });
+    expect(title("Bot” never \u2069\u202e❝x")).toEqual({ text: "“Bot' never 'x” asks to use Reports folder", name: "Bot' never 'x" });
+    expect(title("a".repeat(81)).name).toBe(`${"a".repeat(80)}…`);
+    for (const blank of ["", " \u200b", "\u3164".repeat(81)]) {
+      expect(title(blank)).toEqual({ text: "An agent asks to use Reports folder", name: undefined });
+      expect(title(blank, "vi").text).toBe("Một agent xin sử dụng Reports folder");
+    }
   });
 
   it("shows no agent words when the agent gave no reason", () => {
@@ -148,7 +165,7 @@ describe("ConsentPrompt", () => {
     // The trusted title keeps its own name and text, and the trusted fields sit outside
     // the agent's words.
     const title = view.container.querySelector("b");
-    expect(title?.textContent).toBe("Billing Bot asks to use Reports folder");
+    expect(title?.textContent).toBe("“Billing Bot” asks to use Reports folder");
     expect(words.contains(title)).toBe(false);
     for (const label of REQUEST.actionLabels) expect(words.contains(screen.getByText(label))).toBe(false);
   });
@@ -162,8 +179,9 @@ describe("ConsentPrompt", () => {
 
   it("words observation and foreground handoff distinctly, in Vietnamese too", () => {
     mount(<ConsentPrompt request={{ ...REQUEST, access: "observe", presence: "foreground" }} onAnswer={() => {}} />, { locale: "vi" });
-    expect(screen.getByRole("region", { name: "Billing Bot xin xem Reports folder" })).toBeTruthy();
-    expect(screen.getByText("Chiếm màn hình. Bạn có thể lấy lại bất cứ lúc nào.")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "“Billing Bot” xin xem Reports folder" })).toBeTruthy();
+    // It cannot know whether this system notices the person's mouse and keyboard.
+    expect(screen.getByText("Chiếm màn hình. Dùng chuột hoặc bàn phím có thể không làm agent tạm dừng.")).toBeTruthy();
   });
 });
 

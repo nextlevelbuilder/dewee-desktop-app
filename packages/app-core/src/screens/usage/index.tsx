@@ -40,8 +40,12 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
   const money = (v: number | undefined): ReactNode => (v === undefined ? <NotReported /> : formatMoney(v, s.currency, locale));
   const status = capStatus(s.spent, s.cap);
   const capLabel = { under: t("capUnder"), near: t("capNear"), reached: t("capReached") };
-  // A $0 cap has no share to be near or past: it allows no spend at all.
-  const chip = s.cap === 0 ? <Chip tone="bad">{t("capZero")}</Chip> : status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>;
+  // A $0 cap has no share to be near or past: it allows no spend at all, and spend already
+  // recorded (from before it was set) has reached it. A chip never wraps, so it stays short
+  // enough for a narrow card and the rest is text beside it.
+  const zeroSpent = s.cap === 0 && s.spent !== undefined && s.spent > 0;
+  const zeroLabel = zeroSpent ? t("capReached") : t("capZero");
+  const chip = s.cap === 0 ? <Chip tone="bad">{zeroLabel}</Chip> : status && <Chip tone={capTone[status]}>{capLabel[status]}</Chip>;
   return (
     <div className="ak-grid-stats">
       <StatCard label={t("acceptedTasks")} value={n(s.acceptedTasks)} />
@@ -54,6 +58,7 @@ function Stats({ s: summary, current }: { s: UsageSummary; current: boolean }) {
             <span className="row wrap" style={{ gap: 6 }}>
               {t("ofCap", { cap: formatMoney(s.cap, s.currency, locale) })}
               {chip}
+              {zeroSpent && <span>{t("capNoMore")}</span>}
             </span>
           )
         }

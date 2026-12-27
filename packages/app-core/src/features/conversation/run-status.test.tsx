@@ -129,15 +129,65 @@ describe("parseRunStatus", () => {
     expect(parseRunStatus({ isRunning: true, runId: "r2" })).toEqual({ running: true, runId: "r2" });
     expect(parseRunStatus({ isRunning: false })).toEqual({ running: false });
     expect(parseRunStatus({ status: "running", runId: "r3" })).toEqual({ running: true, runId: "r3" });
-    expect(parseRunStatus({ status: "idle" })).toEqual({ running: false });
+    for (const status of ["completed", "failed", "cancelled"]) expect(parseRunStatus({ status }), status).toEqual({ running: false });
     // `running` decides when both flags are present.
     expect(parseRunStatus({ running: false, isRunning: true })).toEqual({ running: false });
     for (const unknown of [{ isRunning: "true" }, { running: 1 }, { running: "false" }, {}, [], null, "running", 1])
       expect(parseRunStatus(unknown), JSON.stringify(unknown)).toBeNull();
   });
+
+  it("takes a status it does not know for unknown, whatever the flag beside it says", () => {
+    for (const status of ["queued", "starting", "idle", "", "COMPLETED", "toString"])
+      for (const beside of [{}, { running: false }])
+        expect(parseRunStatus({ status, ...beside }), JSON.stringify({ status, ...beside })).toBeNull();
+    expect(parseRunStatus({ status: "queued", running: true })).toEqual({ running: true });
+  });
+
+  it("reads how the last run ended, and ignores one it does not understand without losing the answer", () => {
+    const ended = {
+      run_id: "r1",
+      outcome: "failed",
+      recovery_code: "made_up",
+      recovery_action: "made_up",
+      ended_at: "2026-01-01T00:00:00Z",
+    };
+    expect(parseRunStatus({ ...IDLE, last_run: ended })).toEqual({ running: false, lastRun: { runId: "r1", outcome: "failed" } });
+    for (const last_run of [
+      null,
+      "failed",
+      [],
+      {},
+      { ...ended, run_id: "" },
+      { ...ended, run_id: 1 },
+      { ...ended, outcome: "expired" },
+      { run_id: "r1" },
+    ])
+      expect(parseRunStatus({ ...IDLE, last_run }), JSON.stringify(last_run)).toEqual({ running: false });
+    expect(parseRunStatus({ ...RUNNING, last_run: ended })).toEqual({ running: true, runId: "r1" });
+  });
 });
 
 describe("re-attaching to a run in flight", () => {
+  it("keeps the run and holds waiting messages while the status is one it does not know, asking on under the backoff", async () => {
+    const status = answers(RUNNING, { status: "queued", running: false }, { status: "queued", running: false }, IDLE);
+    const send = vi.fn(() => ({ runId: "r2" }));
+    const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status, "chat.send": send });
+    await advance(0);
+    act(() => setState("offline"));
+    act(() => result.current.send("next"));
+    act(() => setState("connected"));
+    await advance(0);
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    await advance(RUN_RECHECK_FIRST_MS);
+    expect(status).toHaveBeenCalledTimes(3);
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    expect(send).not.toHaveBeenCalled();
+    await advance(RUN_RECHECK_FIRST_MS * 2);
+    expect(status).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("asks nothing while the server does not report the status read", async () => {
     const status = answers(RUNNING);
     const { result, setState } = harness({ "chat.history": () => ({ messages: [] }), "chat.session.status": status }, { chat: "live" });
@@ -189,13 +239,14 @@ describe("re-attaching to a run in flight", () => {
     await advance(RUN_RECHECK_FIRST_MS);
     expect(status).toHaveBeenCalledTimes(2);
     // r1 ended: its answer is read now, not only once r2 ends, and the placeholder follows r2.
-    expect(history.mock.calls.length).toBe(reads + 1);
+    // The other read learns where r2's turn begins, as for every run first seen here.
+    expect(history.mock.calls.length).toBe(reads + 2);
     expect(result.current.run).toMatchObject({ runId: "r2", status: "running", resumed: true });
     // r2 is followed from a fresh backoff, and its end clears the run like any other.
     await advance(RUN_RECHECK_FIRST_MS);
     expect(status).toHaveBeenCalledTimes(3);
     expect(result.current.run).toBeNull();
-    expect(history.mock.calls.length).toBe(reads + 2);
+    expect(history.mock.calls.length).toBe(reads + 3);
     expect(send).not.toHaveBeenCalled();
   });
 
@@ -314,6 +365,120 @@ describe("re-attaching to a run in flight", () => {
         unmount();
       }
     }
+  });
+
+  for (const outcome of ["succeeds", "fails"]) {
+    it.each(["another room", "another user", "a newer run"])(`ignores a Stop that ${outcome} after switching to %s`, async (next) => {
+      let finish: () => void = () => {};
+      const pending = new Promise<void>((resolve, reject) => {
+        finish = outcome === "succeeds" ? resolve : () => reject(new Error("Could not stop"));
+      });
+      // A different account may even be following a run with the same id.
+      const runId = next === "another user" ? "r1" : "r2";
+      const status = answers(RUNNING, { running: true, run_id: runId }, IDLE);
+      const { result, rerender } = harness({
+        "chat.history": () => ({ messages: [] }),
+        "chat.session.status": status,
+        "chat.abort": () => pending,
+      });
+      await advance(0);
+      act(() => {
+        void result.current.stop();
+      });
+      expect(result.current.run).toMatchObject({ runId: "r1", status: "stopping" });
+
+      if (next === "another room") rerender({ ...target, sessionKey: "agent:a1:app:direct:u_1-2" });
+      if (next === "another user") act(() => useSession.getState().setSession({ id: "other", name: "Lan" }, null));
+      await advance(next === "a newer run" ? RUN_RECHECK_FIRST_MS : 0);
+      expect(result.current.run).toMatchObject({ runId, status: "running" });
+      await act(async () => finish());
+      await advance(0);
+      expect(status).toHaveBeenCalledTimes(2);
+      expect(result.current.run).toMatchObject({ runId, status: "running" });
+      expect(result.current.stopError).toBe(false);
+    });
+  }
+
+  it.each(["the first id", "verification", "another start"])("matches a pending Stop to its own run after %s", async (change) => {
+    const fake = createFakeAdapter();
+    let emitRun: (event: string, payload: unknown) => void = () => {};
+    let fail: () => void = () => {};
+    const { result } = harness(
+      {
+        "chat.history": () => ({ messages: [] }),
+        "chat.session.status": () => IDLE,
+        "chat.send": (_params, emit) => {
+          emitRun = emit;
+          emit("agent", { type: "run.started", sessionKey: target.sessionKey });
+          return {};
+        },
+        "chat.abort": () =>
+          new Promise((_resolve, reject) => {
+            fail = () => reject(new Error("Could not stop"));
+          }),
+      },
+      LIVE,
+      target,
+      undefined,
+      fake.adapter,
+    );
+    await advance(0);
+    act(() => result.current.send("xin chào"));
+    await advance(0);
+    act(() => {
+      void result.current.stop();
+    });
+    expect(result.current.run?.status).toBe("stopping");
+    act(() => {
+      if (change === "verification") fake.setSession({ status: "signed-in", account: TEST_ACCOUNT });
+      else if (change === "another start") emitRun("agent", { type: "run.started", sessionKey: target.sessionKey });
+      else emitRun("agent", { type: "chunk", sessionKey: target.sessionKey, runId: "r1", payload: { content: "Chào" } });
+    });
+    if (change === "the first id") expect(result.current.run?.runId).toBe("r1");
+    await act(async () => fail());
+    expect(result.current.run?.status).toBe("running");
+    expect(result.current.stopError).toBe(change !== "another start");
+  });
+
+  it("offers Stop again when it fails for the current run and clears the error after retry", async () => {
+    const { result } = harness({
+      "chat.history": () => ({ messages: [] }),
+      "chat.session.status": answers(RUNNING, IDLE),
+      "chat.abort": answers(new Error("Could not stop"), { aborted: true }),
+    });
+    await advance(0);
+    await act(() => result.current.stop());
+    expect(result.current.run).toMatchObject({ runId: "r1", status: "running" });
+    expect(result.current.stopError).toBe(true);
+    await act(() => result.current.stop());
+    await advance(0);
+    expect(result.current.run).toBeNull();
+    expect(result.current.stopError).toBe(false);
+  });
+
+  it("still checks the stopped run when the same conversation finishes verification", async () => {
+    const fake = createFakeAdapter();
+    let finish: () => void = () => {};
+    const { result } = harness(
+      {
+        "chat.history": () => ({ messages: [] }),
+        "chat.session.status": answers(RUNNING, IDLE),
+        "chat.abort": () => new Promise<void>((resolve) => (finish = resolve)),
+      },
+      LIVE,
+      target,
+      undefined,
+      fake.adapter,
+    );
+    await advance(0);
+    act(() => {
+      void result.current.stop();
+    });
+    act(() => fake.setSession({ status: "signed-in", account: TEST_ACCOUNT }));
+    expect(result.current.run?.status).toBe("stopping");
+    await act(async () => finish());
+    await advance(0);
+    expect(result.current.run).toBeNull();
   });
 
   it("asks at once after stopping a run it did not start, and frees the composer when it ended", async () => {

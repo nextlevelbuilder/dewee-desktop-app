@@ -12,7 +12,8 @@ pub(crate) const SETTINGS_MENU_ID: &str = "dewee-settings";
 /// ends the app without asking: tao implements no
 /// `applicationShouldTerminate:`, so the runtime reports only the final, non-preventable
 /// `RunEvent::Exit`. This Quit closes the main window instead (`on_menu_event`). The
-/// Dock's Quit and logging out still send `terminate:` directly and are not covered.
+/// Dock's Quit and logging out still send `terminate:` directly; `end_session.rs` answers
+/// those.
 ///
 /// Only macOS installs it; it builds on every platform so the tests check it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

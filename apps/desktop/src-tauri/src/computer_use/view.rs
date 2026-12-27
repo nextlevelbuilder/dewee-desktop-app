@@ -129,6 +129,17 @@ pub struct LastActivity {
     pub at_ms: u64,
 }
 
+/// What is wrong with the access indicator while an agent holds access; none when it is on
+/// screen with nothing over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IndicatorNotice {
+    /// It is shown, but this system does not say whether another window is over it.
+    MayBeCovered,
+    /// It is not on screen, so no agent can do anything.
+    NotShown,
+}
+
 /// The whole view, sent on every change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,6 +162,8 @@ pub struct ComputerUseView {
     pub last_activity: Option<LastActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grant_failed: Option<GrantFailed>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indicator: Option<IndicatorNotice>,
 }
 
 impl ComputerUseView {
@@ -168,6 +181,7 @@ impl ComputerUseView {
             active_grant: None,
             last_activity: None,
             grant_failed: None,
+            indicator: None,
         }
     }
 
@@ -180,6 +194,7 @@ impl ComputerUseView {
         self.active_grant = None;
         self.last_activity = None;
         self.grant_failed = None;
+        self.indicator = None;
     }
 }
 
@@ -218,7 +233,12 @@ mod tests {
             serde_json::to_value(&view).unwrap()["grantFailed"],
             "approve-again"
         );
+        view.indicator = Some(IndicatorNotice::NotShown);
+        assert_eq!(
+            serde_json::to_value(&view).unwrap()["indicator"],
+            "not-shown"
+        );
         view.clear_broker();
-        assert_eq!(view.grant_failed, None);
+        assert_eq!((view.grant_failed, view.indicator), (None, None));
     }
 }

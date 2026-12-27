@@ -6,6 +6,7 @@ import { reconnectAttempts } from "../../screens/plugins/reconnect-attempts";
 import { resetSessionState, useSession } from "../../shell/session";
 import { type SignInSession, useSignInAdapter } from "./sign-in-adapter";
 import type { SignedInAccount } from "./sign-in-flow";
+import { WorkspaceWatchProvider } from "./workspace-watch";
 
 const accountOf = (session: SignInSession): SignedInAccount | null => (session.status === "signed-in" ? session.account : null);
 
@@ -146,7 +147,7 @@ export function SessionObserver({ children }: { children?: ReactNode }) {
     <SessionScopeContext.Provider value={scope}>
       {/* First child: its effects run before the screens' own, as when it was their sibling. */}
       <FollowSession scope={scope} />
-      {children}
+      <WorkspaceWatchProvider>{children}</WorkspaceWatchProvider>
     </SessionScopeContext.Provider>
   );
 }

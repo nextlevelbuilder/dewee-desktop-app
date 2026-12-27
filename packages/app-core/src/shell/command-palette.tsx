@@ -1,8 +1,10 @@
 import { searchQuery } from "@dewee/core";
 import { Dialog, formatShortcut, Icon } from "@dewee/ui";
 import { useId, useMemo, useState } from "react";
-import { useNavigate } from "react-router";
-import { useAvailability, useRuntime, useT } from "../runtime";
+import { Link, useNavigate } from "react-router";
+import { useAvailability, useGateReason, useRuntime, useT } from "../runtime";
+import { findMatch } from "../screens/search/match";
+import { isComposingKey } from "../shared/composing-key";
 import { shellMessages } from "./messages";
 import { RAIL_ITEMS, SETTINGS_ITEM } from "./nav";
 import { GLOBAL_SHORTCUTS } from "./shortcut-registry";
@@ -27,8 +29,14 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
   const [active, setActive] = useState(0);
   const listId = useId();
   const searchOn = useAvailability("search");
+  const searchable = searchQuery(query);
   // The Search page, offered while it is open to this person and the query is long enough for it.
-  const searchText = searchOn === "live" || searchOn === "demo" ? searchQuery(query) : null;
+  const searchText = searchOn === "live" || searchOn === "demo" ? searchable : null;
+  const searchPath = searchable ? `/search?q=${encodeURIComponent(searchable)}` : "/search";
+  // Search is offered here but not to this person: say why, once they type something it would take.
+  // A server without search, or one that has not answered yet, is left alone.
+  const gateReason = useGateReason("search");
+  const refused = searchOn === "gated" && searchable && (gateReason === "scope-required" || gateReason === "forbidden") ? gateReason : null;
 
   const commands = useMemo<Command[]>(() => {
     const nav = [...RAIL_ITEMS, SETTINGS_ITEM].map((r) => ({
@@ -49,8 +57,8 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
     ];
   }, [t, navigate, preferences, onShowShortcuts]);
 
-  const q = query.trim().toLowerCase();
-  const matched = q ? commands.filter((c) => c.label.toLowerCase().includes(q)) : commands;
+  // Forgives missing Vietnamese accents, as the Search page does: "cong viec" finds "Công việc".
+  const matched = query.trim() ? commands.filter((c) => findMatch(c.label, query) >= 0) : commands;
   // After the matching commands, so Enter still opens a page whose name was typed.
   const results: Command[] = searchText
     ? [
@@ -58,7 +66,7 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
         {
           id: "search-workspace",
           label: t("searchWorkspaceFor", { q: searchText }),
-          run: () => navigate(`/search?q=${encodeURIComponent(searchText)}`),
+          run: () => navigate(searchPath),
         },
       ]
     : matched;
@@ -95,7 +103,7 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
           }}
           onKeyDown={(e) => {
             // Keys that confirm an input method's composition (Vietnamese Telex, for example) are not commands.
-            if (e.nativeEvent.isComposing) return;
+            if (isComposingKey(e.nativeEvent)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => Math.min(a + 1, results.length - 1));
@@ -132,6 +140,26 @@ export function CommandPalette({ open, onClose, onShowShortcuts }: { open: boole
             {c.hint && <span className="kbd">{c.hint}</span>}
           </div>
         ))}
+      </div>
+      {/* Always in the dialog, so the reason is announced when it appears. */}
+      <div role="status" aria-live="polite">
+        {refused && (
+          <div className="col small muted" style={{ padding: "10px 18px", borderTop: "1px solid var(--rule)", gap: 6 }}>
+            <span className="row" style={{ gap: 6 }}>
+              <Icon name="lock" size={12} />
+              <strong>{t("searchNav")}</strong>
+            </span>
+            <span>
+              {t(refused === "forbidden" ? "capForbiddenTitle" : "capScopeTitle")}.{" "}
+              {t(refused === "forbidden" ? "capForbiddenBody" : "capScopeBody")}
+            </span>
+            {refused === "scope-required" && (
+              <Link className="btn btn-sm" style={{ alignSelf: "flex-start" }} to="/login" state={{ from: searchPath }} onClick={close}>
+                {t("signInAgain")}
+              </Link>
+            )}
+          </div>
+        )}
       </div>
     </Dialog>
   );

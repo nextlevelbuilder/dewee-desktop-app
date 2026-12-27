@@ -40,9 +40,23 @@ describe("the host's Computer Use", () => {
     answers.computer_use_permissions = { accessibility: "denied", screenRecording: "granted" };
     expect(await cu.permissions?.()).toBeNull();
     await cu.requestPermission?.("screen-recording");
-    cu.restartApp?.();
+    expect(await cu.restartApp?.()).toBe("restarting");
     expect(host.calls).toContainEqual(["computer_use_request_permission", { permission: "screen-recording" }]);
     expect(host.calls).toContainEqual(["computer_use_restart_app", undefined]);
+  });
+
+  it("says when unsent work holds the restart, and passes on any other failure", async () => {
+    const host = bridge(RUNNING);
+    const invoke = host.invoke.bind(host);
+    let refusal = "unsent-work";
+    host.invoke = async <T>(command: string, args?: Record<string, unknown>) => {
+      if (command === "computer_use_restart_app") throw refusal;
+      return invoke<T>(command, args);
+    };
+    const cu = await createComputerUseHost(host);
+    expect(await cu.restartApp?.()).toBe("unsent-work");
+    refusal = "no";
+    await expect(cu.restartApp?.()).rejects.toBe("no");
   });
 
   it("shows the host's view and follows its changes", async () => {

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, screen } from "@testing-library/react";
-import { Link } from "react-router";
+import { Link, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it } from "vitest";
 import { expectSwitchedOff, type Handlers, rejectWith, renderScreen } from "../../features/agents/screen-test-harness";
+import NewConversationScreen from "../new-conversation";
 import AgentsScreen from ".";
 
 afterEach(cleanup);
@@ -224,6 +225,30 @@ describe("Agents screen outside demo builds", () => {
     show({ "agents.list": () => [{ id: "raw-id-123" }], "agent.identity.get": () => ({ id: "raw-id-123" }), "skills.list": () => [] });
     expect(await screen.findByRole("heading", { name: "Unnamed agent" })).toBeTruthy();
     expect(screen.queryByText("raw-id-123")).toBeNull();
+  });
+
+  it("shows what the roster says when the server has no profile read, with a way to write to the agent", async () => {
+    const element = (
+      <Routes>
+        <Route path="/agents/:agentId?" element={<AgentsScreen />} />
+        <Route path="/chat/new" element={<NewConversationScreen />} />
+      </Routes>
+    );
+    const agents = [
+      { id: "a1", displayName: "Alpha", name: "Alpha" },
+      { id: "a2", displayName: "Beta", name: "Beta" },
+    ];
+    renderScreen(element, {
+      handlers: { "agents.list": () => ({ agents }), "agent.identity.get": rejectWith("METHOD_NOT_FOUND") },
+      path: "/agents/a2",
+      capabilities: { chat: "live", agents: "live" },
+    });
+    await screen.findByRole("heading", { name: "Beta" });
+    screen.getByText(/doesn't report this agent's details yet/);
+    expect(screen.queryByText("Not available on this server")).toBeNull();
+    expect(screen.queryByText("Workspace skills")).toBeNull();
+    fireEvent.click(screen.getByRole("link", { name: "Message" }));
+    expect((await screen.findByLabelText<HTMLSelectElement>("Agent")).value).toBe("a2");
   });
 
   it("uses the roster name when the identity has none", async () => {

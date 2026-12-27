@@ -2,6 +2,7 @@ import {
   App,
   ComputerUseBar,
   type ComputerUseHost,
+  connectWorkspaces,
   createRouter,
   createSignedOutParts,
   guardFileDrops,
@@ -107,6 +108,8 @@ async function boot(): Promise<void> {
     // No `pwa`: the desktop app is installed and updated natively (`updater`), so install
     // and service-worker prompts stay hidden.
   };
+  // The workspace menu and the offers to open another workspace, for as long as the page lives.
+  if (session) connectWorkspaces(session.workspaces);
   const router = createRouter("hash");
   // Settings… (Cmd+,) in the macOS app menu opens the Settings screen. Without a native host
   // (a demo page in a plain browser) there is no menu to follow.

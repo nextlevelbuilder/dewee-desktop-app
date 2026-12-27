@@ -201,9 +201,18 @@ const PUNCTUATION_CODE: Record<string, string> = {
   "]": "BracketRight",
 };
 
+/**
+ * The physical key a shortcut also matches by: punctuation always, a digit only when the
+ * shortcut names Shift, as Shift+9 types "(" and never "9" on most layouts.
+ */
+function physicalCode({ modifiers, key }: ParsedShortcut): string | undefined {
+  const k = key.toLowerCase();
+  return PUNCTUATION_CODE[k] ?? (modifiers.has("shift") && /^\d$/.test(k) ? `Digit${k}` : undefined);
+}
+
 interface KeyEventLike {
   key: string;
-  /** Physical key; used for punctuation whose `key` changes with Shift (Shift+. gives ">"). */
+  /** Physical key; used where `key` changes with Shift (Shift+. gives ">"), see `physicalCode`. */
   code?: string;
   metaKey: boolean;
   ctrlKey: boolean;
@@ -217,14 +226,15 @@ interface KeyEventLike {
  * keyboard layout produces them.
  */
 export function matchesShortcut(event: KeyEventLike, shortcut: string, platform: ShortcutPlatform = detectShortcutPlatform()): boolean {
-  const { modifiers, key } = parseShortcut(shortcut);
+  const parsed = parseShortcut(shortcut);
+  const { modifiers, key } = parsed;
   const wantMeta = platform === "mac" && modifiers.has("mod");
   const wantCtrl = modifiers.has("ctrl") || (platform === "other" && modifiers.has("mod"));
   if (event.metaKey !== wantMeta || event.ctrlKey !== wantCtrl || event.altKey !== modifiers.has("alt")) return false;
   if (modifiers.has("shift") && !event.shiftKey) return false;
   const k = eventKeyName(key);
   const ek = event.key.toLowerCase();
-  const code = PUNCTUATION_CODE[k];
+  const code = physicalCode(parsed);
   return ek === k || (code !== undefined && event.code === code);
 }
 
@@ -269,10 +279,10 @@ export function shortcutsCollide(a: string, b: string, platform: ShortcutPlatfor
   const y = chordShape(b, platform);
   if (x.meta !== y.meta || x.ctrl !== y.ctrl || x.alt !== y.alt) return false;
   if (x.key === y.key) return true;
-  // A shortcut on unshifted punctuation also matches its physical key, which types the
+  // A shortcut on unshifted punctuation (or on Shift and a digit) also matches its physical key, which types the
   // shifted character too: "." matches a key event of ">" on the Period key.
   const base = (k: string) => SHIFTED[k] ?? k;
   if (base(x.key) !== base(y.key)) return false;
-  const plain = x.key === base(x.key) ? x.key : y.key;
-  return PUNCTUATION_CODE[plain] !== undefined;
+  const plain = x.key === base(x.key) ? a : b;
+  return physicalCode(parseShortcut(plain)) !== undefined;
 }

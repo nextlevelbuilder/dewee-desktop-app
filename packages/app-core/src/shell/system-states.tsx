@@ -1,14 +1,17 @@
 import { formatTime, type Vars } from "@dewee/core";
 import { Button, logoUrl, Skeleton, StateNotice } from "@dewee/ui";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { DESKTOP_RELEASES_URL } from "../features/start/build-info";
+import { useWorkspaceWatch } from "../features/start/workspace-watch";
 import { useLocale, useRuntime, useT } from "../runtime";
 import { useSignOutAction } from "./account-menu";
 import { LOAD_TIMEOUT_MS, rateLimitRemainingSeconds, type StatusArea, useAppStatus } from "./app-status";
+import { isolatedName } from "./isolated-name";
+import { useHeadingFocusAfter } from "./main-heading-focus";
 import { shellMessages } from "./messages";
 import { usePwaHost } from "./pwa";
-import { type SessionWorkspace, type SwitchFailure, useSession } from "./session";
+import { type SessionWorkspace, type SwitchFailure, switchWorkspace, useClearWorkspaceData, useSession } from "./session";
 
 type ShellKey = keyof (typeof shellMessages)["en"];
 type T = (key: ShellKey, vars?: Vars) => string;
@@ -197,6 +200,7 @@ const AREA_KEY: Record<StatusArea, ShellKey> = {
   approvals: "areaApprovals",
   usage: "areaUsage",
   devices: "areaDevices",
+  devboxes: "areaDevboxes",
   knowledge: "areaKnowledge",
   audit: "areaAudit",
   connectors: "areaConnectors",
@@ -260,6 +264,7 @@ const SWITCH_FAILURE_KEY: Record<SwitchFailure, ShellKey> = {
   failed: "switchFailed",
   mismatch: "switchMismatch",
   timeout: "switchTimeout",
+  incomplete: "switchIncomplete",
 };
 
 function switchFailedText(t: T, failed: { target: SessionWorkspace; reason: SwitchFailure }, current: SessionWorkspace | null): string {
@@ -267,8 +272,8 @@ function switchFailedText(t: T, failed: { target: SessionWorkspace; reason: Swit
 }
 
 /**
- * Why a switch did not happen. Only a definite refusal names the current workspace and can
- * be dismissed; otherwise the active workspace is unknown, and the banner stays until the
+ * Why a switch did not happen. Only a definite refusal, or a switch the host gave up, names the
+ * current workspace and can be dismissed; otherwise the active workspace is unknown, and the banner stays until the
  * session layer confirms it.
  */
 function SwitchFailedBanner() {
@@ -289,11 +294,55 @@ function SwitchFailedBanner() {
   return (
     <div className="sysbanner bad">
       <span className="grow">{switchFailedText(t, failed, current)}</span>
-      {failed.reason === "refused" && (
+      {(failed.reason === "refused" || failed.reason === "incomplete") && (
         <Button small onClick={() => useSession.setState({ switchFailed: null })}>
           {t("close")}
         </Button>
       )}
+    </div>
+  );
+}
+
+/**
+ * The first workspace that became ready while another one is in use, and that this host can switch
+ * to. An offer only: the person stays where they are until they press Open.
+ */
+function useReadyOffer(): SessionWorkspace | null {
+  const { ready } = useWorkspaceWatch();
+  const current = useSession((s) => s.workspace);
+  const switcher = useSession((s) => s.switcher);
+  if (!switcher || !current) return null;
+  return ready.find((w) => w.id !== current.id) ?? null;
+}
+
+function WorkspaceReadyBanner() {
+  const t = useT(shellMessages);
+  const offer = useReadyOffer();
+  const { dismiss } = useWorkspaceWatch();
+  const clearScopedData = useClearWorkspaceData();
+  if (!offer) return null;
+  return (
+    <FocusReturningBanner>
+      <span className="grow" style={{ overflowWrap: "anywhere" }}>
+        {t("workspaceReady", { name: isolatedName(offer.name || t("workspaceUnnamed")) })}
+      </span>
+      <Button small onClick={() => void switchWorkspace(offer, clearScopedData)}>
+        {t("openWorkspace")}
+      </Button>
+      <Button small onClick={() => dismiss(offer)}>
+        {t("close")}
+      </Button>
+    </FocusReturningBanner>
+  );
+}
+
+/** A banner whose own buttons make it go: the focus then moves to the page's heading. */
+function FocusReturningBanner({ children }: { children: ReactNode }) {
+  const banner = useRef<HTMLDivElement>(null);
+  useHeadingFocusAfter(banner);
+  return (
+    <div className="sysbanner" ref={banner}>
+      {children}
     </div>
   );
 }
@@ -337,6 +386,8 @@ function useAnnouncement(t: T): string {
   const current = useSession((s) => s.workspace);
   const late = useSession((s) => s.lateSwitch);
   const signOutFailed = useSession((s) => s.signOutFailed);
+  const { opened } = useWorkspaceWatch();
+  const offer = useReadyOffer();
   const [text, setText] = useState("");
   const until = rateLimit?.until;
   const auto = rateLimit?.autoRetry;
@@ -355,8 +406,10 @@ function useAnnouncement(t: T): string {
     if (signOutFailed) parts.push(signOutFailed === "timeout" ? t("signOutTimeout") : t("signOutFailed"));
     if (late) parts.push(t("switchLate", { name: late.name }));
     else if (failed) parts.push(switchFailedText(t, failed, current));
+    if (opened) parts.push(t("workspaceOpened", { name: isolatedName(opened.name || t("workspaceUnnamed")) }));
+    if (offer) parts.push(t("workspaceReady", { name: isolatedName(offer.name || t("workspaceUnnamed")) }));
     setText(parts.join(" "));
-  }, [until, auto, areas, failed, late, signOutFailed, locale]);
+  }, [until, auto, areas, failed, late, signOutFailed, opened, offer?.id, locale]);
   return text;
 }
 
@@ -372,6 +425,7 @@ export function SystemBanners() {
       </div>
       <SignOutBanner />
       <SwitchFailedBanner />
+      <WorkspaceReadyBanner />
       <RateLimitBanner />
       <DegradedBanner />
     </>

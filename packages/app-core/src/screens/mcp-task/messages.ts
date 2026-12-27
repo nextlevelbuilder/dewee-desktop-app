@@ -15,6 +15,8 @@ export const mcpTaskMessages = defineMessages({
     cancelOffNotRunning: "Only a running task can be cancelled.",
     cancelOffUnserved:
       "Cancelling a task from this app isn't available on this Dewee server yet. Ask the agent in its conversation to stop.",
+    cancelOffScope:
+      "This sign-in doesn't include stopping tasks. If you are an owner or admin of this workspace, sign in again and allow workspace controls. Only they can cancel their own tasks here.",
     teamTasksOffTitle: "Team tasks aren't available to you",
     teamTasksOffBody:
       "Opening a team's tasks needs team management in this workspace, or this Dewee server doesn't share team tasks yet. Ask a workspace admin if you need it.",
@@ -114,6 +116,35 @@ export const mcpTaskMessages = defineMessages({
     "stop.signed-out": "Dewee didn't take this cancel because your session has expired. Sign in again, then check the task.",
     "stop.unknown": "Dewee didn't confirm. We checked again; the task now shows as: {status}. Nothing was resent.",
     close: "Close",
+    // team task review
+    approveTask: "Approve task",
+    rejectTask: "Reject task",
+    approveTitle: "Approve this task?",
+    approveBody: "“{task}” leaves review and is marked completed.",
+    rejectTitle: "Reject this task?",
+    rejectBody: "“{task}” leaves review and is cancelled. It is not sent back for more work.",
+    approveComment: "Comment (optional)",
+    rejectReason: "Reason (optional)",
+    keepInReview: "Keep in review",
+    reviewAgain: "Decide again…",
+    "review.approved": "You approved this task.",
+    "review.rejected": "You rejected this task.",
+    "review.closed": "This task no longer takes a review, so your decision was not applied.",
+    "review.closedChanged": "This task left review before your decision arrived, so it was not applied.",
+    "review.closedNoRetries": "This task has no retries left, so your decision was not applied.",
+    "review.nowShows": "It now shows as: {status}.",
+    "review.unknown": "Dewee didn't confirm. We checked again; the task now shows as: {status}. Nothing was resent.",
+    "review.refused": "Dewee refused this decision, so the task keeps its current state.",
+    "review.not-sent": "This app didn't send the decision because the request was incomplete. Nothing changed on Dewee.",
+    "review.signed-out": "Dewee didn't take this decision because your session has expired. Sign in again, then check the task.",
+    "review.paused":
+      "Not sent. Changes are paused while Dewee confirms which workspace is active, so nothing was decided. Try again once that is confirmed.",
+    "reviewRefusedWhy.access":
+      "Reason: reviewing team tasks needs team management in this workspace. Ask a workspace admin if you need it.",
+    "reviewRefusedWhy.invalid": "Reason: Dewee can't take this decision as sent. Shorten or remove the text, then decide again.",
+    "reviewRefusedWhy.membership": "Reason: your access to this workspace was removed.",
+    "reviewRefusedWhy.unsupported": "Reason: this Dewee server doesn't offer reviewing team tasks. Review it in the task's room.",
+    "reviewRefusedWhy.not-accepted": "Reason: Dewee didn't accept it. Asking again won't change that.",
   },
   vi: {
     back: "← Công việc",
@@ -128,6 +159,8 @@ export const mcpTaskMessages = defineMessages({
     notFoundBody: "Có thể việc đã bị xoá, hoặc bạn không có quyền xem.",
     cancelOffNotRunning: "Chỉ có thể huỷ công việc đang chạy.",
     cancelOffUnserved: "Máy chủ Dewee này chưa hỗ trợ huỷ công việc từ ứng dụng này. Hãy nhờ agent dừng lại trong cuộc trò chuyện của nó.",
+    cancelOffScope:
+      "Lần đăng nhập này chưa gồm quyền dừng công việc. Nếu bạn là chủ sở hữu hoặc quản trị viên của không gian làm việc này, hãy đăng nhập lại và cho phép kiểm soát không gian làm việc. Chỉ họ mới có thể huỷ công việc của mình tại đây.",
     teamTasksOffTitle: "Bạn chưa xem được việc của nhóm",
     teamTasksOffBody:
       "Mở việc của nhóm cần quyền quản lý nhóm trong không gian làm việc này, hoặc máy chủ Dewee này chưa chia sẻ việc của nhóm. Hãy hỏi quản trị viên nếu bạn cần.",
@@ -222,5 +255,35 @@ export const mcpTaskMessages = defineMessages({
     "stop.signed-out": "Dewee chưa nhận yêu cầu huỷ vì phiên đăng nhập của bạn đã hết hạn. Hãy đăng nhập lại, rồi kiểm tra công việc.",
     "stop.unknown": "Dewee chưa xác nhận. Chúng tôi đã kiểm tra lại; công việc hiện ở trạng thái: {status}. Không có gì được gửi lại.",
     close: "Đóng",
+    // duyệt việc của nhóm
+    approveTask: "Duyệt công việc",
+    rejectTask: "Từ chối công việc",
+    approveTitle: "Duyệt công việc này?",
+    approveBody: "“{task}” sẽ rời bước chờ duyệt và được đánh dấu hoàn tất.",
+    rejectTitle: "Từ chối công việc này?",
+    rejectBody: "“{task}” sẽ rời bước chờ duyệt và bị huỷ. Công việc không được trả lại để làm tiếp.",
+    approveComment: "Nhận xét (không bắt buộc)",
+    rejectReason: "Lý do (không bắt buộc)",
+    keepInReview: "Để chờ duyệt",
+    reviewAgain: "Quyết định lại…",
+    "review.approved": "Bạn đã duyệt công việc này.",
+    "review.rejected": "Bạn đã từ chối công việc này.",
+    "review.closed": "Công việc này không còn nhận duyệt nên quyết định của bạn chưa được áp dụng.",
+    "review.closedChanged": "Công việc đã rời bước chờ duyệt trước khi quyết định của bạn tới nên quyết định chưa được áp dụng.",
+    "review.closedNoRetries": "Công việc này đã hết lượt thử lại nên quyết định của bạn chưa được áp dụng.",
+    "review.nowShows": "Công việc hiện ở trạng thái: {status}.",
+    "review.unknown": "Dewee chưa xác nhận. Chúng tôi đã kiểm tra lại; công việc hiện ở trạng thái: {status}. Không có gì được gửi lại.",
+    "review.refused": "Dewee từ chối quyết định này nên công việc giữ nguyên trạng thái hiện tại.",
+    "review.not-sent": "Ứng dụng chưa gửi quyết định vì yêu cầu chưa đầy đủ. Không có gì thay đổi trên Dewee.",
+    "review.signed-out": "Dewee chưa nhận quyết định này vì phiên đăng nhập của bạn đã hết hạn. Hãy đăng nhập lại, rồi kiểm tra công việc.",
+    "review.paused":
+      "Chưa gửi. Các thay đổi đang tạm dừng trong khi Dewee xác nhận không gian làm việc nào đang hoạt động, nên chưa có gì được quyết định. Hãy thử lại sau khi xác nhận xong.",
+    "reviewRefusedWhy.access":
+      "Lý do: duyệt việc của nhóm cần quyền quản lý nhóm trong không gian làm việc này. Hãy hỏi quản trị viên nếu bạn cần.",
+    "reviewRefusedWhy.invalid":
+      "Lý do: Dewee không thể nhận quyết định này theo yêu cầu. Hãy rút gọn hoặc bỏ nội dung, rồi quyết định lại.",
+    "reviewRefusedWhy.membership": "Lý do: quyền truy cập của bạn vào không gian làm việc này đã bị thu hồi.",
+    "reviewRefusedWhy.unsupported": "Lý do: máy chủ Dewee này chưa hỗ trợ duyệt việc của nhóm. Hãy duyệt trong phòng của công việc.",
+    "reviewRefusedWhy.not-accepted": "Lý do: Dewee không chấp nhận. Yêu cầu lại cũng sẽ không thay đổi kết quả.",
   },
 });

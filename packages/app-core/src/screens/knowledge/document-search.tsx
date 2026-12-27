@@ -3,6 +3,7 @@ import { Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { useEffect, useState } from "react";
 import { useLocation, useSearchParams } from "react-router";
 import { useT } from "../../runtime";
+import { isComposingKey } from "../../shared/composing-key";
 import { refetchPressed } from "../../shared/read-retry";
 import { DocumentTable } from "./document-list";
 import { searchTextOf, searchTooLong } from "./documents";
@@ -68,7 +69,7 @@ export function DocumentSearchBox() {
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && text) {
+          if (e.key === "Escape" && text && !isComposingKey(e.nativeEvent)) {
             e.preventDefault();
             setText("");
           }

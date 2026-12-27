@@ -1,11 +1,9 @@
 import { parseUpdateView, type UpdaterHost, type UpdateView } from "@dewee/app-core";
 import type { HostBridge } from "./desktop-session";
+import { requestRestart } from "./window-close";
 
 /** The event the host sends on every update change (`updater::EVENT`). */
 export const UPDATE_EVENT = "dewee://update";
-
-/** `update_install`'s refusal while unsent work would be lost (`updater::UNSENT_WORK`). */
-const UNSENT_WORK = "unsent-work";
 
 /**
  * In-app updates as the native host runs them: it checks after launch and on request,
@@ -37,14 +35,6 @@ export async function createUpdaterHost(bridge: Pick<HostBridge, "invoke" | "lis
     check() {
       bridge.invoke("update_check").catch((error: unknown) => console.warn("Dewee could not check for updates", error));
     },
-    async install() {
-      try {
-        await bridge.invoke("update_install");
-        return "restarting";
-      } catch (error) {
-        if (error === UNSENT_WORK) return "unsent-work";
-        throw error;
-      }
-    },
+    install: () => requestRestart((command) => bridge.invoke(command), "update_install"),
   };
 }

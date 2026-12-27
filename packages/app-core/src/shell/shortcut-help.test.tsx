@@ -39,6 +39,8 @@ describe("shortcut help", () => {
     expect(keysFor(dialog, "Choose the highlighted item")).toEqual(["Enter"]);
     expect(keysFor(dialog, "Send a message")).toEqual(["Enter"]);
     expect(keysFor(dialog, "Start a new line in a message")).toEqual(["Shift+Enter"]);
+    expect(keysFor(dialog, "Bold")).toEqual(["Ctrl+B"]);
+    expect(keysFor(dialog, "Quote")).toEqual(["Ctrl+Shift+9"]);
     expect(keysFor(dialog, "Open a mini-app result in the side panel")).toEqual(["Ctrl+Enter"]);
     expect(dialog.textContent).not.toMatch(/[⌘⇧⌃⌥]/);
   });
@@ -102,6 +104,17 @@ describe("shortcut help", () => {
 describe("shortcutGroups", () => {
   const flat = (host: Platform, mac: boolean) =>
     shortcutGroups({ host, platform: mac ? "mac" : "other", search: true }).flatMap((g) => g.rows.flatMap((r) => r.keys));
+
+  it("lists Ctrl/Cmd+F in the desktop app only, since a browser keeps it", () => {
+    for (const mac of [true, false]) {
+      expect(flat("desktop", mac)).toContain("Mod+F");
+      expect(flat("web", mac)).not.toContain("Mod+F");
+    }
+  });
+
+  it("lists the conversation list's filter on every host", () => {
+    for (const host of ["web", "desktop"] as const) expect(flat(host, false)).toContain("Mod+Shift+2");
+  });
 
   it("adds Settings and Quit for the macOS desktop app only", () => {
     expect(flat("desktop", true)).toEqual(expect.arrayContaining(["Mod+,", "Mod+Q"]));

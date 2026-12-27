@@ -36,6 +36,7 @@ export const usageMessages = defineMessages({
     capNear: "Near cap",
     capReached: "Cap reached",
     capZero: "No spend allowed",
+    capNoMore: "No more spend allowed",
     spendTitle: "Spend by agent and service",
     spendCaption: "Spend this period by consumer, with share of total",
     shareOf: "{pct}% of spend",
@@ -51,8 +52,13 @@ export const usageMessages = defineMessages({
     editOff: "Changing budgets is a workspace policy change and is off in this build.",
     limitsUnavailable: "Budget limits aren't reported by your server yet.",
     noMonthlyCap: "No monthly cap set",
-    zeroMonthlyCap: "This cap is 0, so runs that would cost money are refused.",
+    zeroMonthlyCap:
+      "This cap is 0, so runs that would cost money are refused. Once any spend counts against it, free runs can be refused too.",
     originMonthlyCap: "Monthly cap, {origin} only",
+    zeroOriginCap:
+      "This cap is 0, so {origin} are refused when they would cost money. Once any spend counts against it, free runs can be refused too.",
+    zeroListedCap:
+      "This cap is 0, so the runs it covers are refused when they would cost money. Once any spend counts against it, free runs can be refused too.",
     originInteractive: "interactive runs",
     originProactive: "proactive agent runs",
     originCron: "scheduled runs",
@@ -118,6 +124,7 @@ export const usageMessages = defineMessages({
     capNear: "Gần hạn mức",
     capReached: "Đã chạm hạn mức",
     capZero: "Không cho phép chi tiêu",
+    capNoMore: "Không được chi thêm",
     spendTitle: "Chi tiêu theo agent và dịch vụ",
     spendCaption: "Chi tiêu trong kỳ theo từng mục, kèm tỉ lệ trên tổng",
     shareOf: "{pct}% tổng chi",
@@ -133,8 +140,13 @@ export const usageMessages = defineMessages({
     editOff: "Đổi ngân sách là thay đổi chính sách workspace và đang tắt trong bản này.",
     limitsUnavailable: "Máy chủ chưa báo hạn mức ngân sách.",
     noMonthlyCap: "Chưa đặt hạn mức tháng",
-    zeroMonthlyCap: "Hạn mức này bằng 0, nên các lượt chạy tốn chi phí đều bị từ chối.",
+    zeroMonthlyCap:
+      "Hạn mức này bằng 0, nên các lượt chạy tốn chi phí đều bị từ chối. Khi đã có chi tiêu tính vào hạn mức, lượt chạy miễn phí cũng có thể bị từ chối.",
     originMonthlyCap: "Hạn mức tháng, chỉ cho {origin}",
+    zeroOriginCap:
+      "Hạn mức này bằng 0, nên {origin} sẽ bị từ chối nếu tốn chi phí. Khi đã có chi tiêu tính vào hạn mức, lượt chạy miễn phí cũng có thể bị từ chối.",
+    zeroListedCap:
+      "Hạn mức này bằng 0, nên các lượt chạy thuộc hạn mức sẽ bị từ chối nếu tốn chi phí. Khi đã có chi tiêu tính vào hạn mức, lượt chạy miễn phí cũng có thể bị từ chối.",
     originInteractive: "lượt chạy tương tác",
     originProactive: "lượt chạy chủ động của agent",
     originCron: "lượt chạy theo lịch",

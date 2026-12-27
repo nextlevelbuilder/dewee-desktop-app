@@ -5,6 +5,7 @@
 
 import type { ClientReason, HistoryAttachment, MediaRef } from "@dewee/core";
 import type { TurnRefusal } from "./errors";
+import type { SetupCard } from "./setup-card";
 import type { TypeRefusal } from "./use-attachments";
 
 /** Delivery state of a message the user typed on this device. */
@@ -39,6 +40,8 @@ export interface ChatMessage {
   text: string;
   /** Epoch milliseconds; undefined when the server sent no usable time (shown without one). */
   at?: number;
+  /** An agent's words before it used a tool, or a tool's files: not the reply its turn ended with. */
+  midTurn?: boolean;
   /** Only for messages typed on this device that are not yet confirmed. */
   delivery?: DeliveryState;
   /**
@@ -59,6 +62,11 @@ export interface ChatMessage {
   };
   /** An "unknown" send whose check against history could not be completed. */
   checkFailed?: boolean;
+  /**
+   * An earlier attempt to send it ended with an unknown outcome, so when it waits ("queued") it is
+   * checked against history before it goes out.
+   */
+  afterUnknown?: boolean;
   /** Agent this message was addressed to when it differs from the conversation's own. */
   toAgentId?: string;
   /**
@@ -80,6 +88,13 @@ export interface ChatMessage {
   fileNames?: string[];
   /** The upload reference of each of `fileNames`, by position, for a preview this device holds. Memory only. */
   fileRefs?: string[];
+  /** The own rows with these words history held when this one was sent (`copyKey`), once history was read. Memory only. */
+  ownHeld?: string[];
+  /**
+   * On a history row: the message of this device it took over (`copyKey`), when the reducer can
+   * tell which one, so what the person did to that message carries over. Memory only.
+   */
+  tookOver?: string;
   /** Own messages already in history when this one was sent; used to reconcile without clocks. */
   ownBefore?: number;
   /**
@@ -95,6 +110,13 @@ export interface ChatMessage {
   /** Agent reply scoped to the person who asked ("for {name}"). */
   forName?: string;
   widget?: WidgetData;
+  /** A setup card the agent showed, as a row of its own (display only). Memory only: history lists none. */
+  setupCard?: SetupCard;
+  /**
+   * The turn that hands an answered setup card to the agent: kept so that the card's run is not
+   * taken for an earlier question's, and never shown (`visibleMessages`). It carries no words.
+   */
+  cardTurn?: boolean;
   thread?: ThreadSummary;
   seenBy?: string;
   edited?: boolean;

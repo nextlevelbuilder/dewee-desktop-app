@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isComposingKey } from "./composing-key";
 
 /** Space kept between the popover and the edge of the window. */
 const EDGE = 12;
@@ -119,7 +120,7 @@ export function OverflowText({ text, className, below }: { text: string; classNa
     };
     // Captured on the document, so one Escape closes only the popover and nothing behind it.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || isComposingKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       close();

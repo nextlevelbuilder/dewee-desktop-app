@@ -1,18 +1,20 @@
-import { Skeleton, StateNotice } from "@dewee/ui";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import type { TeamReviewKind } from "@dewee/core";
+import { Button, Skeleton, StateNotice } from "@dewee/ui";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import { type BoardCard, nativeCard, teamCard } from "../../features/work/board";
 import { canQuery, useNativeTask, useRunTimeline, useTeamTask, useWorkScope, type WorkScope } from "../../features/work/hooks";
 import { workMessages } from "../../features/work/messages";
-import { DisabledAction, GuardedButton, LoadError, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
+import { DisabledAction, GuardedButton, LoadError, SignInAgain, StatusChip, TechDetails, WorkDemoBadge } from "../../features/work/parts";
 import { useSamples, useWorkSamples } from "../../features/work/samples";
 import { useWorkSignedOut, WorkSignedOut } from "../../features/work/signed-out";
 import { buildRunView } from "../../features/work/timeline";
-import { useAvailability, useRuntime, useT } from "../../runtime";
+import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { McpForm } from "./mcp-form";
 import { mcpTaskMessages } from "./messages";
 import { AuthorityPanel, McpAppFrame, NextStep } from "./panels";
+import { ReviewDialog } from "./review-dialog";
 import { RunTimeline } from "./run-timeline";
 import { StopDialog } from "./stop-dialog";
 
@@ -30,9 +32,10 @@ export default function McpTaskScreen() {
   const teamTasksOn = canQuery(useAvailability("team-tasks"));
   const teamOff = tasksOn && teamId !== "" && !teamTasksOn;
   const on = tasksOn && !teamOff;
-  // No host relays a task stop yet (the server does not serve it to this app), so the control is
-  // offered only where the stop is: demo builds and a runtime that reports it.
+  // The server admits a stop only from a workspace owner or admin whose sign-in includes workspace
+  // controls. A person it would refuse gets no control; a sign-in without them says so.
   const stopOn = canQuery(useAvailability("task-stop"));
+  const stopGate = useGateReason("task-stop");
   const native = useNativeTask(taskId, on && teamId === "");
   const team = useTeamTask(teamId, taskId, on && teamId !== "");
   const query = teamId ? team : native;
@@ -52,6 +55,17 @@ export default function McpTaskScreen() {
     setStopOpenFor((open) => (open && open.taskId !== taskId ? null : open));
   }, [taskId]);
   const closeStop = useCallback(() => setStopOpenFor(null), []);
+  // A review confirmation follows the same rule as the stop confirmation.
+  const [reviewOpenFor, setReviewOpenFor] = useState<{ scope: WorkScope; taskId: string; decision: TeamReviewKind } | null>(null);
+  const reviewDecision =
+    reviewOpenFor !== null && reviewOpenFor.scope === scope && reviewOpenFor.taskId === team.data?.id ? reviewOpenFor.decision : null;
+  useEffect(() => {
+    setReviewOpenFor((open) => (open && open.taskId !== taskId ? null : open));
+  }, [taskId]);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const closeReview = useCallback(() => setReviewOpenFor(null), []);
+  // The buttons that opened the review are gone once the task left review: focus goes to the title.
+  const reviewReturnFocus = () => (team.data?.status === "in_review" ? null : headingRef.current);
   const cancelOffId = useId();
   const workSamples = useWorkSamples();
   const mcp = useSamples("mcp-task", loadSamples);
@@ -131,7 +145,7 @@ export default function McpTaskScreen() {
             <span className="mono small muted">{meta}</span>
             {demo && <WorkDemoBadge />}
           </div>
-          <h1 id="task-title" className="h2" style={{ margin: 0 }}>
+          <h1 id="task-title" ref={headingRef} tabIndex={-1} className="h2" style={{ margin: 0 }}>
             {card.title}
           </h1>
         </div>
@@ -139,7 +153,25 @@ export default function McpTaskScreen() {
           {card.progress !== undefined ? t("progress", { status: tw(`status.${card.status}`), pct: card.progress }) : undefined}
         </StatusChip>
         <DisabledAction label={t("pause")} reason={t("pauseOff")} />
-        {native.data && !stopOn ? (
+        {team.data?.status === "in_review" && (
+          <span className="row wrap" style={{ gap: 8 }}>
+            {(["reject", "approve"] as const).map((decision) => (
+              <Button
+                key={decision}
+                variant={decision === "approve" ? "primary" : "secondary"}
+                onClick={() => setReviewOpenFor({ scope, taskId: team.data?.id ?? "", decision })}
+              >
+                {t(decision === "approve" ? "approveTask" : "rejectTask")}
+              </Button>
+            ))}
+          </span>
+        )}
+        {native.data && !stopOn && stopGate === "forbidden" ? null : native.data && !stopOn && stopGate === "scope-required" ? (
+          <span className="col" style={{ gap: 6, alignItems: "flex-start" }}>
+            <DisabledAction label={t("cancelTask")} reason={t("cancelOffScope")} />
+            <SignInAgain />
+          </span>
+        ) : native.data && !stopOn ? (
           <DisabledAction label={t("cancelTask")} reason={t("cancelOffUnserved")} />
         ) : native.data ? (
           <span className="col" style={{ gap: 2, alignItems: "flex-start" }}>
@@ -210,6 +242,7 @@ export default function McpTaskScreen() {
         </section>
         <AuthorityPanel authority={sample?.DEMO_AUTHORITY} />
       </div>
+      {team.data && <ReviewDialog task={team.data} decision={reviewDecision} onClose={closeReview} returnFocus={reviewReturnFocus} />}
       {native.data && <StopDialog task={native.data} open={stopOpen} onClose={closeStop} />}
     </main>
   );

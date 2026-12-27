@@ -364,9 +364,12 @@ describe("Knowledge search as the person types", () => {
     type("  \u3000");
     const listed = await screen.findByRole("link", { name: "Listed only" }, { timeout: 300 });
     expect(listed.getAttribute("href")).toBe(`/knowledge/${LISTED.id}`);
-    // Escape empties the box as well.
+    // Escape empties the box as well, but not the one that cancels a word in an input method.
     type("returns");
     await screen.findByRole("link", { name: "Return policy" }, wait);
+    fireEvent.keyDown(box(), { key: "Escape", isComposing: true });
+    fireEvent.keyDown(box(), { key: "Escape", keyCode: 229 });
+    expect(box().value).toBe("returns");
     fireEvent.keyDown(box(), { key: "Escape" });
     expect(box().value).toBe("");
     await screen.findByRole("link", { name: "Listed only" }, { timeout: 300 });

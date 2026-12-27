@@ -7,6 +7,7 @@ import {
 } from "@dewee/app-core";
 import type { Locale, ServerCapabilities } from "@dewee/core";
 import type { HostBridge } from "./desktop-session";
+import { requestRestart } from "./window-close";
 
 /** The event the host sends on every Computer Use change (`computer_use::EVENT`). */
 export const COMPUTER_USE_EVENT = "dewee://computer-use";
@@ -55,7 +56,7 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
     async requestPermission(permission) {
       await bridge.invoke("computer_use_request_permission", { permission });
     },
-    restartApp: () => send("computer_use_restart_app"),
+    restartApp: () => requestRestart((command) => bridge.invoke(command), "computer_use_restart_app"),
   };
 }
 

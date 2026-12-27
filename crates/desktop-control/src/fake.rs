@@ -92,6 +92,16 @@ impl LiveDisplays {
     }
 }
 
+/// What a [`FakeProvider`] can tell about the person, shared with a test that changes it
+/// while the provider runs, as a watch that ends, starts again or sees input would.
+#[derive(Debug, Clone, Copy)]
+pub struct LiveTakeover {
+    /// Takeover support it reports.
+    pub support: TakeoverSupport,
+    /// Milliseconds since human input that it reports.
+    pub human_idle_ms: Option<u64>,
+}
+
 /// A fake provider with an in-memory desktop: displays, windows, apps, a cursor, a focused
 /// window, typed text and a clipboard. Tests script failures, human input and display
 /// changes.
@@ -126,12 +136,15 @@ pub struct FakeProvider {
     /// When set, the next input action presses its button or keys and then fails after
     /// starting, leaving them held, once.
     pub fail_after_press: bool,
-    /// Milliseconds since human input that the fake reports.
+    /// Milliseconds since human input that the fake reports; by default longer than any
+    /// clock has run.
     pub human_idle_ms: Option<u64>,
     /// Actions the fake claims to support.
     pub supported: Vec<&'static str>,
     /// Takeover support it reports.
     pub takeover: TakeoverSupport,
+    /// When set, what it reports instead of `takeover` and `human_idle_ms`.
+    pub live_takeover: Option<Arc<Mutex<LiveTakeover>>>,
     /// Whether it reports that it can tell whose window input lands in.
     pub reads_window_owners: bool,
     /// Display-configuration generation it reports; tests bump it to change displays.
@@ -232,9 +245,10 @@ impl Default for FakeProvider {
             releases: 0,
             preflight_error: None,
             fail_after_press: false,
-            human_idle_ms: None,
+            human_idle_ms: Some(u64::MAX),
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
+            live_takeover: None,
             reads_window_owners: true,
             display_generation: 0,
             live_displays: None,
@@ -262,6 +276,16 @@ fn px(points: u32, scale: f64) -> u32 {
 }
 
 impl FakeProvider {
+    fn live_takeover(&self) -> LiveTakeover {
+        match &self.live_takeover {
+            Some(live) => *live.lock().unwrap_or_else(PoisonError::into_inner),
+            None => LiveTakeover {
+                support: self.takeover,
+                human_idle_ms: self.human_idle_ms,
+            },
+        }
+    }
+
     fn display(&self, id: &DisplayId) -> Result<&DisplayInfo, ProviderError> {
         self.displays
             .iter()
@@ -450,7 +474,7 @@ impl DesktopProvider for FakeProvider {
         ProviderInfo {
             name: "fake",
             actions: self.supported.clone(),
-            takeover: self.takeover,
+            takeover: self.live_takeover().support,
             reads_window_owners: self.reads_window_owners,
         }
     }
@@ -613,7 +637,7 @@ impl DesktopProvider for FakeProvider {
     }
 
     fn ms_since_human_input(&mut self) -> Option<u64> {
-        self.human_idle_ms
+        self.live_takeover().human_idle_ms
     }
 
     fn resolve(&self, target: &TargetId) -> TargetState {

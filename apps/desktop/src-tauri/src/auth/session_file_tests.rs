@@ -271,3 +271,116 @@ async fn opened_files_are_cleared_when_the_account_signs_out() {
     );
     assert_eq!(error.code, "UNAUTHENTICATED");
 }
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest of the image";
+
+fn image_answer(content_type: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut raw = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(bytes);
+    raw
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_read_returns_the_bytes_of_a_raster_image() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    for (content_type, bytes) in [
+        ("image/png", PNG),
+        ("image/JPEG; q=1", b"\xff\xd8\xff\xe0jfif".as_slice()),
+        ("image/gif", b"GIF89a.."),
+        ("image/webp", b"RIFF\x04\0\0\0WEBPVP8 "),
+    ] {
+        h.server
+            .with(|s| s.file_answer = Some(image_answer(content_type, bytes)));
+        let read = h
+            .manager
+            .chat_file_image(&file_open(FILE_PATH), Some("image-1"))
+            .await
+            .unwrap();
+        assert_eq!(read, bytes, "{content_type}");
+    }
+    let sent: Value = serde_json::from_str(&h.server.with(|s| s.file_opens[0].clone())).unwrap();
+    assert_eq!(sent, json!({ "session_key": KEY, "path": FILE_PATH }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_read_refuses_svg_html_and_bytes_that_are_not_the_type_served() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    for (content_type, bytes) in [
+        ("image/svg+xml", b"<svg xmlns='x'/>".as_slice()),
+        ("text/html", b"<html>"),
+        ("application/pdf", b"%PDF-1.7"),
+        // Labelled as an image, but it is something else, or another image type.
+        ("image/png", b"<svg onload=alert(1)>"),
+        ("image/png", b"GIF89a.."),
+        ("image/svg+xml", PNG),
+        ("application/octet-stream", PNG),
+        ("image/png", b""),
+    ] {
+        h.server
+            .with(|s| s.file_answer = Some(image_answer(content_type, bytes)));
+        let error = h
+            .manager
+            .chat_file_image(&file_open(FILE_PATH), None)
+            .await
+            .expect_err(content_type);
+        assert_eq!(error.code, "UNAVAILABLE", "{content_type}");
+        assert_eq!(
+            error.details,
+            Some(json!({ "relay_code": UNEXPECTED_ANSWER }))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_past_its_own_smaller_limit_is_refused() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    // One byte past the limit with no declared length, then exactly at it.
+    for (extra, fits) in [(1, false), (0, true)] {
+        let mut raw =
+            b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n".to_vec();
+        let head = raw.len();
+        raw.extend_from_slice(PNG);
+        raw.resize(head + files::MAX_IMAGE_BYTES + extra, b'x');
+        h.server.with(|s| s.file_answer = Some(raw));
+        let read = h.manager.chat_file_image(&file_open(FILE_PATH), None).await;
+        match read {
+            Ok(bytes) => {
+                assert!(fits);
+                assert_eq!(bytes.len(), files::MAX_IMAGE_BYTES);
+            }
+            Err(error) => {
+                assert!(!fits);
+                assert_eq!(error.code, "REQUEST_TOO_LARGE");
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_image_read_checks_its_path_and_stops_when_cancelled_before_anything_is_sent() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    for path in ["/v1/media/a.png", "/v1/files/a/../b.png"] {
+        let error = h
+            .manager
+            .chat_file_image(&file_open(path), None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INVALID_REQUEST", "{path}");
+    }
+    h.manager.cancel_read("image-2");
+    let error = h
+        .manager
+        .chat_file_image(&file_open(FILE_PATH), Some("image-2"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "CANCELLED");
+    assert!(h.server.with(|s| s.file_opens.is_empty()));
+}

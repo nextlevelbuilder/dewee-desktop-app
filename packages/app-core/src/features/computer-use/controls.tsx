@@ -2,6 +2,7 @@ import { ariaKeyShortcut, Button, Chip, formatShortcut, Icon, matchesShortcut, s
 import { useCallback, useEffect, useId } from "react";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { STOP_SHORTCUT, useDeviceControl } from "../../shell/device-control";
+import { AGENT_SLOT, AgentLine, quotableName } from "./agent-name";
 import { type ConsentAnswer, type ConsentRequest, type ControlLane, controlsEnabled, type LaneState, useLaneState } from "./control-lane";
 import { computerUseMessages } from "./messages";
 
@@ -25,12 +26,15 @@ export function ConsentPrompt({ request, onAnswer }: { request: ConsentRequest; 
   const reasonId = useId();
   const enabled = useEnabled();
   if (!enabled) return null;
-  const vars = { agent: request.agentName, resource: request.resourceLabel };
+  const title = t(request.access === "control" ? "consentControl" : "consentObserve", {
+    agent: AGENT_SLOT,
+    resource: request.resourceLabel,
+  });
   return (
     <section className="card pad col" aria-labelledby={titleId} style={{ gap: 10 }}>
       <div className="small sub">{t("consentLabel")}</div>
       <b id={titleId} style={{ fontSize: 16 }}>
-        {t(request.access === "control" ? "consentControl" : "consentObserve", vars)}
+        <AgentLine line={title} name={quotableName(request.agentName)} />
       </b>
       {request.actionLabels.length > 0 && (
         <div className="col" style={{ gap: 4 }}>

@@ -195,6 +195,17 @@ describe("Dialog focus management", () => {
     expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true);
   });
 
+  it("stays open for the Escape that cancels a word in an input method", () => {
+    openDialog();
+    const box = screen.getByRole("textbox", { name: "Middle" });
+    fireEvent.keyDown(box, { key: "Escape", isComposing: true });
+    // WebKit marks that key only with code 229.
+    fireEvent.keyDown(box, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("returns focus to the opener after Escape or an inner close button", () => {
     const opener = openDialog();
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Middle" }), { key: "Escape" });

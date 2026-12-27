@@ -24,6 +24,8 @@ export function safeReturnPath(value: string | null | undefined): string | null 
  */
 export interface ReviewLinkState {
   workScope: string;
+  /** The agent's request open in the Inbox, so Back to this entry opens it again. */
+  openCase?: string;
 }
 
 export const reviewLinkState = (scope: string): ReviewLinkState => ({ workScope: scope });
@@ -32,4 +34,10 @@ export const reviewLinkState = (scope: string): ReviewLinkState => ({ workScope:
 export function reviewLinkScope(state: unknown): string | undefined {
   const scope = (state as Partial<ReviewLinkState> | null | undefined)?.workScope;
   return typeof scope === "string" ? scope : undefined;
+}
+
+/** The agent's request that was open on this entry, if any. It counts only for the entry's own session. */
+export function openCaseId(state: unknown): string | undefined {
+  const id = (state as Partial<ReviewLinkState> | null | undefined)?.openCase;
+  return typeof id === "string" ? id : undefined;
 }

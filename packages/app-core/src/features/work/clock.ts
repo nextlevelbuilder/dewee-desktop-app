@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { InteractionCase } from "./interactions";
 import { type Approval, isActionableNow } from "./parse";
 
 /** Longest delay `setTimeout` accepts; longer values fire immediately. */
@@ -35,6 +36,19 @@ export function useActionableApprovals(approvals: readonly Approval[] | undefine
   const live = (approvals ?? []).filter((a) => isActionableNow(a, now));
   // The item's own Date, so the timer is not re-armed on every render.
   const soonest = live.reduce<Date | null>((s, a) => (a.expiresAt && (!s || a.expiresAt < s) ? a.expiresAt : s), null);
+  useIsPast(soonest);
+  return live;
+}
+
+/**
+ * The cases this person can still decide now: the server says they may decide it and its deadline
+ * has not passed. Re-renders when the soonest deadline passes, so an open Inbox drops the case at
+ * that moment without reading the list again. A case they may only see is not theirs to act on.
+ */
+export function useActionableCases(cases: readonly InteractionCase[] | undefined): InteractionCase[] {
+  const now = Date.now();
+  const live = (cases ?? []).filter((c) => c.canDecide && (!c.deadline || c.deadline.getTime() > now));
+  const soonest = live.reduce<Date | null>((s, c) => (c.deadline && (!s || c.deadline < s) ? c.deadline : s), null);
   useIsPast(soonest);
   return live;
 }

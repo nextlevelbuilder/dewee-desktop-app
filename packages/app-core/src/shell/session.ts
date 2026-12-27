@@ -25,8 +25,10 @@ export interface SessionWorkspace {
  *   workspace is unknown.
  * - `mismatch`: the server answered with a different workspace than requested.
  * - `timeout`: no answer in time. A later answer naming the target is still applied.
+ * - `incomplete`: it timed out, and the host then said it will never make it
+ *   (`WorkspaceSwitchIncomplete`). Told only once the active workspace is confirmed.
  */
-export type SwitchFailure = "refused" | "failed" | "mismatch" | "timeout";
+export type SwitchFailure = "refused" | "failed" | "mismatch" | "timeout" | "incomplete";
 
 /**
  * PROPOSAL: what a session layer's switcher throws when the server definitely refused the
@@ -38,6 +40,17 @@ export class WorkspaceSwitchRefused extends Error {
   constructor(message = "The server refused the workspace switch") {
     super(message);
     this.name = "WorkspaceSwitchRefused";
+  }
+}
+
+/**
+ * What a host's switcher throws for a switch that nobody refused, but that can no longer move the
+ * person: it failed before it changed anything, or a later confirmation or choice took its place.
+ */
+export class WorkspaceSwitchIncomplete extends Error {
+  constructor(options?: ErrorOptions) {
+    super("The workspace switch was not completed", options);
+    this.name = "WorkspaceSwitchIncomplete";
   }
 }
 
@@ -62,7 +75,7 @@ export interface SessionState {
   workspacesListed: boolean;
   /** Target of an in-flight switch; the shell shows no workspace content meanwhile. */
   switchingTo: SessionWorkspace | null;
-  /** Last switch that did not happen, and why. A refusal can be dismissed; the others last until confirmed. */
+  /** Last switch that did not happen, and why. `refused` and `incomplete` can be dismissed; the others last until confirmed. */
   switchFailed: { target: SessionWorkspace; reason: SwitchFailure } | null;
   /**
    * The active workspace is unknown: a switch failed, timed out or got a different answer
@@ -125,6 +138,31 @@ const signedOutState = {
 let generation = 0;
 
 /**
+ * Targets of switches that timed out and have no answer yet. A host may announce the new workspace
+ * as a session change before the switch itself answers; the person is told about that one too.
+ */
+const overdue = new Set<{ readonly id: string }>();
+
+/**
+ * The person's last choice, while it is a switch that timed out and they have not been told how it
+ * ended. `ended` is set once it is certain that it will not happen. Forgotten with the next choice,
+ * and when the person or the workspace changes.
+ */
+let lastTimedOut: TimedOutChoice | null = null;
+interface TimedOutChoice {
+  readonly target: SessionWorkspace;
+  ended: "refused" | "incomplete" | null;
+}
+
+/** How the last timed-out choice ended without a move, for the one time it is shown; null when not known. */
+function takeLateEnding(): SessionState["switchFailed"] {
+  if (!lastTimedOut?.ended) return null;
+  const { target, ended } = lastTimedOut;
+  lastTimedOut = null;
+  return { target, reason: ended };
+}
+
+/**
  * Current signed-in identity as reported by the server. Display only: it grants
  * nothing, and is cleared on sign-out or workspace switch before new data loads.
  */
@@ -140,7 +178,10 @@ export const useSession = create<SessionState>((set, get) => ({
       return;
     }
     const changed = s.user?.id !== user?.id || s.workspace?.id !== workspace?.id;
-    if (changed) generation++;
+    if (changed) {
+      generation++;
+      lastTimedOut = null;
+    }
     set({
       user,
       workspace,
@@ -177,7 +218,7 @@ function clearRegistered(): void {
  * - stops device control when the principal ends or changes, and hides that session's
  *   details (see `stopForSessionEnd`);
  * - invalidates any switch in flight and clears the switch banners and the
- *   unconfirmed-workspace marker;
+ *   unconfirmed-workspace marker, but says so when `next` is where a timed-out switch led;
  * - shows `next` (or nobody), clears the inbox count, then the dock with its installed
  *   catalog (session first, so saved pins are never overwritten);
  * - resets workspace-scoped status (rate limit, degraded areas).
@@ -197,8 +238,13 @@ export function resetSessionState(
   if (s.user && principalChanged) stopForSessionEnd();
   generation++;
   const workspace = nextUser ? (next?.workspace ?? null) : null;
+  if (principalChanged || !nextUser) overdue.clear();
+  lastTimedOut = null;
+  // Not when the person is waiting for this very workspace again.
+  const late = workspace && s.switchingTo?.id !== workspace.id && [...overdue].some((w) => w.id === workspace.id);
   useSession.setState({
     ...switchState,
+    lateSwitch: late ? workspace : null,
     user: nextUser,
     workspace,
     inboxCount: 0,
@@ -221,9 +267,11 @@ export function confirmActiveWorkspace(active: SessionWorkspace, clearScopedData
   const s = useSession.getState();
   generation++;
   if (s.workspace?.id === active.id) {
-    useSession.setState({ ...switchState, workspace: active });
+    // A timed-out switch that ended meanwhile: only now is it known that the person is still here.
+    useSession.setState({ ...switchState, workspace: active, switchFailed: takeLateEnding() });
     return;
   }
+  lastTimedOut = null;
   useSession.setState({ ...switchState, workspace: active, inboxCount: 0 });
   clearScopedData();
   clearDock();
@@ -259,8 +307,9 @@ const isWorkspace = (a: Answer): a is SessionWorkspace => typeof a === "object" 
  * - a definite refusal says the user is still in the current workspace;
  * - any other outcome (error, different answer, no answer within `timeoutMs`) marks the
  *   active workspace unconfirmed until the session layer confirms it. A late answer naming
- *   the target is applied with a notice.
- * A result that arrives after sign-out, an account change or a confirmation is discarded.
+ *   the target is applied with a notice. A late refusal, or the host's word that it gave the
+ *   switch up, is told once the active workspace is confirmed.
+ * Any other result that arrives after sign-out, an account change or a confirmation is discarded.
  * While unconfirmed, choosing the current workspace again re-runs the switch to settle it.
  */
 export async function switchWorkspace(
@@ -273,6 +322,7 @@ export async function switchWorkspace(
   const switcher = before.switcher;
   if (!switcher) return "failed";
   const mine = ++generation;
+  lastTimedOut = null;
   const { apps, activeId, installed } = useDock.getState();
   useSession.setState({ switchingTo: target, switchFailed: null, lateSwitch: null, inboxCount: 0 });
   clearScopedData();
@@ -302,13 +352,26 @@ export async function switchWorkspace(
     workspaceUnconfirmed: reason !== "refused",
   });
   if (reason === "timeout") {
+    const choice: TimedOutChoice = { target, ended: null };
+    lastTimedOut = choice;
+    const waited = { id: target.id };
+    overdue.add(waited);
+    const answered = () => overdue.delete(waited);
+    call.then(answered, answered);
     call.then(
       (late) => {
         if (mine !== generation || late.id !== target.id) return;
         confirmActiveWorkspace(late, clearScopedData);
         useSession.setState({ lateSwitch: late });
       },
-      () => {},
+      (error: unknown) => {
+        // Any other error leaves the outcome unknown, and so nothing to tell.
+        if (lastTimedOut !== choice) return;
+        if (error instanceof WorkspaceSwitchRefused) choice.ended = "refused";
+        else if (error instanceof WorkspaceSwitchIncomplete) choice.ended = "incomplete";
+        else return;
+        if (!useSession.getState().workspaceUnconfirmed) useSession.setState({ switchFailed: takeLateEnding() });
+      },
     );
   }
   return "failed";

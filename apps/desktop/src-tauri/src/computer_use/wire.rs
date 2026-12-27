@@ -159,6 +159,19 @@ pub fn approval(approval_id: &str, answer: Answer) -> Option<HostLine> {
     HostLine::new(json!({ "type": "approval", "approval_id": approval_id, "answer": answer }))
 }
 
+/// `indicator`: the access indicator is on screen and tells of this access, or is not on
+/// screen. The broker runs no command until its words match the access that is live.
+pub fn indicator(shown: Option<&ShownAccess>) -> HostLine {
+    let mut line = json!({ "type": "indicator" });
+    // The broker would end on an id it refuses; without one it runs nothing.
+    if let Some(shown) = shown.filter(|s| valid_id(&s.grant_id)) {
+        line["grant_id"] = json!(shown.grant_id);
+        line["live_grants"] = json!(shown.live_grants);
+        line["live_agents"] = json!(shown.live_agents);
+    }
+    HostLine(format!("{line}\n"))
+}
+
 pub fn stop() -> HostLine {
     HostLine(String::from("{\"type\":\"stop\",\"scope\":\"all\"}\n"))
 }
@@ -178,16 +191,48 @@ pub struct Mode {
     pub presence: String,
 }
 
-/// The grant the broker shows as active.
+/// The strongest grant the broker holds live, and how many are live beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct ActiveGrant {
     pub grant_id: String,
     pub agent_id: String,
+    /// The agent's name in the request the person approved: untrusted until
+    /// `consent::shown_grant` made it plain. None from an older broker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     pub mode: Mode,
     pub resource: String,
     pub actions: Vec<String>,
     pub expires_at_ms: u64,
+    /// How many grants are live, and for how many agents, this one included. An older
+    /// broker does not say, and tells of this one only.
+    #[serde(default = "one")]
+    pub live_grants: u32,
+    #[serde(default = "one")]
+    pub live_agents: u32,
+}
+
+/// The access the indicator's words tell of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownAccess {
+    pub grant_id: String,
+    pub live_grants: u32,
+    pub live_agents: u32,
+}
+
+impl From<&ActiveGrant> for ShownAccess {
+    fn from(g: &ActiveGrant) -> Self {
+        Self {
+            grant_id: g.grant_id.clone(),
+            live_grants: g.live_grants,
+            live_agents: g.live_agents,
+        }
+    }
+}
+
+fn one() -> u32 {
+    1
 }
 
 /// The relay's connection, as the broker reports it.
@@ -209,6 +254,22 @@ pub struct BrokerState {
     pub active_grant: Option<ActiveGrant>,
 }
 
+/// Whether the broker's desktop provider notices the person using the mouse or keyboard,
+/// and so pauses the agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Takeover {
+    Reliable,
+    /// It may miss it.
+    BestEffort,
+    /// It never does (Wayland).
+    None,
+    /// The broker did not say, or said something this host does not know.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
 /// `consent_request`. `reason` is the agent's own words: untrusted, shown apart.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ConsentRequest {
@@ -222,6 +283,8 @@ pub struct ConsentRequest {
     /// For a request naming a folder picked before, the name it had when it was picked.
     #[serde(default)]
     pub folder_label: Option<String>,
+    #[serde(default)]
+    pub takeover: Takeover,
 }
 
 /// What a write approval shows: where, how and how much, and the start of the content
@@ -267,6 +330,8 @@ pub const FOLDER_PICK: &str = "folder:pick";
 pub enum BrokerEvent {
     Ready {
         broker_version: String,
+        /// Whether windows can be read in this session; false when the broker does not say.
+        reads_windows: bool,
     },
     PublicKey {
         key: String,
@@ -305,6 +370,8 @@ struct Tag {
 
 #[derive(Deserialize)]
 struct ReadyWire {
+    #[serde(default)]
+    reads_windows: bool,
     broker_version: String,
 }
 
@@ -340,6 +407,7 @@ pub fn parse_broker_line(line: &[u8]) -> BrokerEvent {
     let event = match tag.kind.as_str() {
         "ready" => body::<ReadyWire>(line).map(|w| BrokerEvent::Ready {
             broker_version: w.broker_version,
+            reads_windows: w.reads_windows,
         }),
         "public_key" => body::<KeyWire>(line).map(|w| BrokerEvent::PublicKey { key: w.key }),
         "state" => body::<BrokerState>(line).map(BrokerEvent::State),
@@ -455,7 +523,17 @@ mod tests {
         assert_eq!(
             p(json!({"type": "ready", "broker_version": "0.1.0", "actions": []})),
             BrokerEvent::Ready {
-                broker_version: "0.1.0".into()
+                broker_version: "0.1.0".into(),
+                reads_windows: false,
+            }
+        );
+        assert_eq!(
+            p(
+                json!({"type": "ready", "broker_version": "0.1.0", "actions": [], "reads_windows": true})
+            ),
+            BrokerEvent::Ready {
+                broker_version: "0.1.0".into(),
+                reads_windows: true,
             }
         );
         assert_eq!(
@@ -473,7 +551,30 @@ mod tests {
         };
         assert_eq!(state.relay, Relay::Attached);
         assert!(state.paused && !state.stopped);
-        assert_eq!(state.active_grant.unwrap().agent_id, "a-1");
+        // A line from before the name and the counts tells of this one grant only.
+        let old = state.active_grant.unwrap();
+        assert_eq!(old.agent_id, "a-1");
+        assert_eq!(
+            (old.agent_name, old.live_grants, old.live_agents),
+            (None, 1, 1)
+        );
+        let BrokerEvent::State(state) = p(
+            json!({"type": "state", "relay": "attached", "stopped": false, "paused": false,
+            "active_grant": {"grant_id": "g-1", "agent_id": "a-1", "agent_name": "Bot",
+            "mode": {"access": "control", "presence": "foreground"},
+            "resource": "desktop:dev-1", "actions": ["pointer.click"], "expires_at_ms": 9,
+            "live_grants": 3, "live_agents": 2}}),
+        ) else {
+            panic!("state")
+        };
+        let grant = state.active_grant.unwrap();
+        assert_eq!(
+            serde_json::to_value(&grant).unwrap(),
+            json!({"grantId": "g-1", "agentId": "a-1", "agentName": "Bot",
+                "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["pointer.click"], "expiresAtMs": 9,
+                "liveGrants": 3, "liveAgents": 2})
+        );
         let BrokerEvent::ConsentRequest(c) =
             p(json!({"type": "consent_request", "request_id": "req-1",
             "agent_name": "Bot", "mode": {"access": "observe", "presence": "background"},
@@ -483,6 +584,23 @@ mod tests {
         };
         assert_eq!((c.request_id.as_str(), c.reason), ("req-1", None));
         assert_eq!(c.folder_label, None);
+        // An older broker does not say whether it notices the person's own input.
+        assert_eq!(c.takeover, Takeover::Unknown);
+        for (name, takeover) in [
+            ("reliable", Takeover::Reliable),
+            ("best_effort", Takeover::BestEffort),
+            ("none", Takeover::None),
+            ("later", Takeover::Unknown),
+        ] {
+            let BrokerEvent::ConsentRequest(c) =
+                p(json!({"type": "consent_request", "request_id": "req-1",
+                "agent_name": "Bot", "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["pointer.click"], "takeover": name}))
+            else {
+                panic!("consent")
+            };
+            assert_eq!(c.takeover, takeover, "{name}");
+        }
         let BrokerEvent::ConsentRequest(f) =
             p(json!({"type": "consent_request", "request_id": "req-2",
             "agent_name": "Bot", "mode": {"access": "observe", "presence": "foreground"},

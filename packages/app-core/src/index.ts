@@ -26,8 +26,10 @@ export {
   type SignInAdapter,
   SignInAdapterProvider,
   type SignInSession,
+  type WorkspaceListSource,
 } from "./features/start/sign-in-adapter";
 export { type ServerInfo, type SignedInAccount, type SignInError, SignInFailure, type SignInHint } from "./features/start/sign-in-flow";
+export { CONFIRM_RETRY_MS, connectWorkspaces, type WorkspaceSource } from "./features/start/workspace-bridge";
 export { parseUpdateView, type UpdaterHost, type UpdateView } from "./features/updates/host";
 export { RAIL, ROUTES, type ScreenId, type ScreenRoute } from "./routes";
 export {
@@ -47,5 +49,12 @@ export {
 } from "./runtime";
 export { guardFileDrops } from "./shell/file-drop-guard";
 export { type DockApp, useDock } from "./shell/mini-app-dock";
-export { confirmActiveWorkspace, type SessionWorkspace, useSession, type WorkspaceSwitcher, WorkspaceSwitchRefused } from "./shell/session";
+export {
+  confirmActiveWorkspace,
+  type SessionWorkspace,
+  useSession,
+  type WorkspaceSwitcher,
+  WorkspaceSwitchIncomplete,
+  WorkspaceSwitchRefused,
+} from "./shell/session";
 export { createSignedOutParts } from "./signed-out";

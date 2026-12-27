@@ -16,22 +16,30 @@ import {
   MEDIA_FORM_OVERHEAD,
 } from "@dewee/core/chat-media";
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
+import { isDevboxId } from "@dewee/core/devbox-routes";
+import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
+import { isSetupActionId, SETUP_RESPOND_BODY_MAX, SETUP_SESSION_KEY_MAX, setupRespondBody } from "@dewee/core/setup-action-routes";
 import {
   APPROVAL_QUERY,
   approvalDecisionBody,
   approvalsQuery,
   DECISION_BODY_MAX,
   DECISION_KEY,
+  interactionResolveBody,
+  interactionsQuery,
   isApprovalId,
+  isInteractionCaseId,
   isRunId,
+  isTaskStopBody,
   isWorkUuid,
   type QueryRules,
   TASKS_QUERY,
   TEAM_TASKS_QUERY,
   TEAMS_QUERY,
   TIMELINE_QUERY,
+  teamReviewBody,
   workQuery,
 } from "@dewee/core/work-routes";
 import { SEARCH_BODY_MAX, workspaceSearchBody } from "@dewee/core/workspace-search";
@@ -46,7 +54,7 @@ export type RelayOperation = {
   upstreamPath: string;
   /** Validated JSON body for POST operations. */
   body?: Record<string, unknown>;
-  /** A connector reconnect or an approval decision only: the page's checked `Idempotency-Key`, sent upstream as that header. */
+  /** A connector reconnect, a decision, a team task review, a task stop or a device revoke only: the page's checked `Idempotency-Key`, sent upstream as that header. */
   idempotencyKey?: string;
   stream: boolean;
   /** Workspace list only: the browser asked to read the upstream again (`?fresh=1`), not a cached answer. */
@@ -567,6 +575,15 @@ export async function resolveOperation(request: Request, path: string, search: U
   // The work group: approvals, the person's own tasks, team tasks and run timelines.
   const work = await workOperation(request, parts, base, search);
   if (work) return work;
+  // The devices group: the person's own devices and the grants on them.
+  const devices = await deviceOperation(request, parts, base, search);
+  if (devices) return devices;
+  // The DevBox reads: the boxes this person may read and one box's recent tasks.
+  const devboxes = devboxOperation(method, parts, base, search);
+  if (devboxes) return devboxes;
+  // The setup action cards of one conversation, and answering one of them.
+  const actions = await setupActionOperation(request, parts, base, search);
+  if (actions) return actions;
 
   // The installed skills or packages; the upstream also checks the asked kind's own permission.
   if (tail === "installed") {
@@ -755,6 +772,115 @@ function segment(raw: string | undefined, valid: (v: string) => boolean): string
   }
 }
 
+/**
+ * The devices group's four routes (`@dewee/core/device-routes`), or undefined when `parts` names
+ * none of them. The reads take no query. A revoke is a side effect under the rule of the connector
+ * reconnect: the id is decoded once, checked as a UUID (never trimmed) and encoded again; the
+ * page's `Idempotency-Key` must be a UUID and is the only header passed on; the body must be `{}`
+ * and `{}` is what is forwarded. `devices/grants` is the grants read, never a device id. The
+ * session, origin and CSRF checks of every POST apply, and a revoke is never sent again on its own.
+ */
+async function deviceOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  if (parts[2] !== "devices") return undefined;
+  const rest = parts.slice(3);
+  const grants = rest[0] === "grants";
+  const read = rest.length === 0 || (grants && rest.length === 1);
+  if (read) {
+    if (request.method !== "GET") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    return grants
+      ? { name: "device.grants", method: "GET", upstreamPath: `${base}/devices/grants`, stream: false }
+      : { name: "devices", method: "GET", upstreamPath: `${base}/devices`, stream: false };
+  }
+  const [raw, action, ...more] = grants ? rest.slice(1) : rest;
+  if (action !== "revoke" || more.length) return undefined;
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const id = segment(raw, isDeviceRouteId);
+  if (id === null) return badRequest();
+  const key = request.headers.get("idempotency-key");
+  if (!isDeviceRevokeKey(key)) return badRequest();
+  const body = await readBody(request, DEVICE_REVOKE_BODY_MAX);
+  if (body instanceof Response) return body;
+  if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).length) return badRequest();
+  return {
+    name: grants ? "device.grant.revoke" : "device.revoke",
+    method: "POST",
+    upstreamPath: `${base}/devices/${grants ? "grants/" : ""}${encodeURIComponent(id)}/revoke`,
+    body: {},
+    idempotencyKey: key,
+    stream: false,
+  };
+}
+
+/**
+ * The two DevBox reads (`@dewee/core/devbox-routes`), or undefined when `parts` names neither. Both
+ * are GET only and take no query. The id is decoded once, checked as a UUID (never trimmed) and
+ * encoded again as one upstream path segment.
+ */
+function devboxOperation(method: string, parts: string[], base: string, search: URLSearchParams): RelayOperation | Response | undefined {
+  if (parts[2] !== "devboxes") return undefined;
+  const [raw, child, ...more] = parts.slice(3);
+  if (raw !== undefined && (child !== "tasks" || more.length)) return undefined;
+  if (method !== "GET") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  if (raw === undefined) return { name: "devboxes", method: "GET", upstreamPath: `${base}/devboxes`, stream: false };
+  const id = segment(raw, isDevboxId);
+  if (id === null) return badRequest();
+  return { name: "devbox.tasks", method: "GET", upstreamPath: `${base}/devboxes/${encodeURIComponent(id)}/tasks`, stream: false };
+}
+
+/**
+ * The setup action cards' two routes (`@dewee/core/setup-action-routes`), or undefined when
+ * `parts` names neither. The list always names one conversation (`session_key`, under the one
+ * session key rule) and at most `status=pending`; its query is built again. An answer is a side
+ * effect: the id is decoded once, checked as a UUID and encoded again, and the body is rebuilt as
+ * `{response}` from the fields an answer can have, so a secret has no field to travel in and is
+ * refused here. The upstream takes no key for it: the same answer again gets the stored outcome.
+ * The session, origin and CSRF checks of every POST apply, and an answer is never sent again on
+ * its own.
+ */
+async function setupActionOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  if (parts[2] !== "actions") return undefined;
+  if (parts.length === 3) {
+    if (request.method !== "GET") return wrongMethod();
+    const keys = [...search.keys()];
+    const session = search.get("session_key");
+    const status = search.get("status");
+    if (new Set(keys).size !== keys.length || keys.some((k) => k !== "session_key" && k !== "status")) return badRequest();
+    if (!isSessionKey(session) || session.length > SETUP_SESSION_KEY_MAX) return badRequest();
+    if (status !== null && status !== "pending") return badRequest();
+    const query = new URLSearchParams({ session_key: session, ...(status ? { status } : {}) });
+    return { name: "setup.actions", method: "GET", upstreamPath: `${base}/actions?${query}`, stream: false };
+  }
+  if (parts.length !== 5 || parts[4] !== "respond") return undefined;
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const id = segment(parts[3], isSetupActionId);
+  if (id === null) return badRequest();
+  const raw = await readBody(request, SETUP_RESPOND_BODY_MAX);
+  if (raw instanceof Response) return raw;
+  const body = setupRespondBody(raw);
+  if (!body) return badRequest();
+  return {
+    name: "setup.action.respond",
+    method: "POST",
+    upstreamPath: `${base}/actions/${encodeURIComponent(id)}/respond`,
+    body,
+    stream: false,
+  };
+}
+
 /** A read of the work group: GET only, its query rebuilt under `rules`. */
 function workRead(method: string, search: URLSearchParams, rules: QueryRules, name: string, path: string): RelayOperation | Response {
   if (method !== "GET") return wrongMethod();
@@ -764,14 +890,40 @@ function workRead(method: string, search: URLSearchParams, rules: QueryRules, na
 }
 
 /**
+ * One side effect of the work group: a POST with no query, under the person's one UUID key (the
+ * only header passed on), whose body `rebuild` takes or refuses.
+ */
+async function workAction(
+  request: Request,
+  search: URLSearchParams,
+  name: string,
+  upstreamPath: string,
+  rebuild: (raw: unknown) => object | null,
+): Promise<RelayOperation | Response> {
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const key = request.headers.get("idempotency-key");
+  if (key === null || !DECISION_KEY.test(key)) return badRequest();
+  const raw = await readBody(request, DECISION_BODY_MAX);
+  if (raw instanceof Response) return raw;
+  const body = rebuild(raw);
+  if (!body) return badRequest();
+  return { name, method: "POST", upstreamPath, body: { ...body }, idempotencyKey: key, stream: false };
+}
+
+/**
  * The work group's routes (`@dewee/core/work-routes`), or undefined when `parts` names none of
  * them. Every id is decoded once, checked (never trimmed) and encoded again, so it names one
- * resource. A decision is the group's only write: its `Idempotency-Key` must be a UUID and is the
- * only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
+ * resource. The group writes only a decision, a review and a stop. A decision's `Idempotency-Key`
+ * must be a UUID and is the only header passed on, and its body is rebuilt as `{command_hash, reason?}`, or as `{reason?}`
  * for a workflow approval the client named (`approval_type`), which the Gateway serves without a
  * hash; the type is checked and never forwarded (`approvalDecisionBody`). An approval is named by
- * the id the client sends, which is its row id whenever the client has one. The session, origin
- * and CSRF checks of every POST apply. The task stop is not relayed: the upstream does not serve it.
+ * the id the client sends, which is its row id whenever the client has one. An interaction case
+ * decision follows the same key rule, its body rebuilt as `{decision, expected_action_hash,
+ * response?}` (`interactionResolveBody`). So do the review of a team task, rebuilt as `{comment?}`
+ * to approve or `{reason?}` to reject (`teamReviewBody`), and the stop of the person's own task,
+ * whose body must be empty (`isTaskStopBody`). The session, origin and CSRF checks of every POST
+ * apply.
  */
 async function workOperation(
   request: Request,
@@ -780,7 +932,7 @@ async function workOperation(
   search: URLSearchParams,
 ): Promise<RelayOperation | Response | undefined> {
   const method = request.method;
-  const [, , group, id, sub, subId] = parts;
+  const [, , group, id, sub, subId, action] = parts;
   if (group === "approvals") {
     if (parts.length === 3) {
       // A decided status is relayed only for the person's own approvals (`approvalsQuery`).
@@ -813,21 +965,60 @@ async function workOperation(
   }
   if (group === "tasks") {
     if (parts.length === 3) return workRead(method, search, TASKS_QUERY, "tasks", `${base}/tasks`);
-    if (parts.length !== 4) return undefined;
+    if (parts.length > 5 || (parts.length === 5 && sub !== "stop")) return undefined;
     const task = segment(id, isWorkUuid);
     if (task === null) return badRequest();
-    return workRead(method, search, {}, "task", `${base}/tasks/${encodeURIComponent(task)}`);
+    const path = `${base}/tasks/${encodeURIComponent(task)}`;
+    if (parts.length === 4) return workRead(method, search, {}, "task", path);
+    // Stopping the person's own task: an exactly empty body, so no reason is ever passed on.
+    return workAction(request, search, "task.stop", `${path}/stop`, (raw) => (isTaskStopBody(raw) ? {} : null));
   }
   if (group === "teams") {
     if (parts.length === 3) return workRead(method, search, TEAMS_QUERY, "teams", `${base}/teams`);
-    if (sub !== "tasks" || parts.length > 6) return undefined;
+    if (sub !== "tasks" || parts.length > 7) return undefined;
+    if (parts.length === 7 && action !== "approve" && action !== "reject") return undefined;
     const team = segment(id, isWorkUuid);
     if (team === null) return badRequest();
     const path = `${base}/teams/${encodeURIComponent(team)}/tasks`;
     if (parts.length === 5) return workRead(method, search, TEAM_TASKS_QUERY, "team.tasks", path);
     const task = segment(subId, isWorkUuid);
     if (task === null) return badRequest();
-    return workRead(method, search, {}, "team.task", `${path}/${encodeURIComponent(task)}`);
+    const taskPath = `${path}/${encodeURIComponent(task)}`;
+    if (action !== "approve" && action !== "reject") return workRead(method, search, {}, "team.task", taskPath);
+    return workAction(request, search, `team.task.${action}`, `${taskPath}/${action}`, (raw) => teamReviewBody(action, raw));
+  }
+  // Interaction cases: approval and consultation reads only (a takeover is answered in the
+  // console), and a decision rebuilt as `{decision, expected_action_hash, response?}` under the
+  // person's one UUID key, the only header passed on.
+  if (group === "interactions") {
+    if (parts.length === 3) {
+      if (method !== "GET") return wrongMethod();
+      const q = interactionsQuery(search.entries());
+      if (q === null) return badRequest();
+      return { name: "interactions", method: "GET", upstreamPath: `${base}/interactions${q}`, stream: false };
+    }
+    if (parts.length > 5) return undefined;
+    const kase = segment(id, isInteractionCaseId);
+    if (kase === null) return badRequest();
+    const path = `${base}/interactions/${encodeURIComponent(kase)}`;
+    if (parts.length === 4) return workRead(method, search, {}, "interaction", path);
+    if (sub !== "resolve") return undefined;
+    if (method !== "POST") return wrongMethod();
+    if ([...search.keys()].length) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !DECISION_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, DECISION_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = interactionResolveBody(raw);
+    if (!body) return badRequest();
+    return {
+      name: "interaction.resolve",
+      method: "POST",
+      upstreamPath: `${path}/resolve`,
+      body: { ...body },
+      idempotencyKey: key,
+      stream: false,
+    };
   }
   if (group === "runs" && parts.length === 5 && sub === "timeline") {
     const run = segment(id, isRunId);

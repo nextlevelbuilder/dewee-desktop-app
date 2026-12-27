@@ -19,8 +19,10 @@ use crate::backend::{Backend, CaptureRequest, InputEvent, KeyboardFocus, Stacked
 use crate::provider::{app_id, is_unbundled, pick_window};
 use block2::RcBlock;
 use dewee_desktop_control::{
-    AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, WindowId, WindowInfo,
+    AppId, AppInfo, Bounds, DisplayId, DisplayInfo, OsPoint, ProviderError, TakeoverSupport,
+    WindowId, WindowInfo,
 };
+use dewee_provider_shared::Keeper;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
@@ -37,7 +39,7 @@ use objc2_foundation::{NSError, NSString};
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{mpsc, Mutex};
+use std::sync::mpsc;
 use std::time::Duration;
 use windows::RawWindow;
 
@@ -65,8 +67,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 /// window list, ScreenCaptureKit, Accessibility, NSWorkspace and NSPasteboard.
 pub struct System {
     source: CFRetained<CGEventSource>,
-    own_tag: i64,
-    takeover: Mutex<Option<takeover::Watch>>,
+    takeover: Keeper<takeover::Watch>,
     prompt_owners: Vec<String>,
     last_refusal: Option<String>,
 }
@@ -86,23 +87,12 @@ impl System {
             .ok_or(ProviderError::UnsupportedEnvironment)?;
         let own_tag = takeover::next_own_tag();
         CGEventSource::set_user_data(Some(&source), own_tag);
-        let takeover = takeover::Watch::start(own_tag);
         Ok(Self {
             source,
-            own_tag,
-            takeover: Mutex::new(takeover),
+            takeover: Keeper::new(move || takeover::Watch::start(own_tag)),
             prompt_owners: PROMPT_OWNERS.iter().map(|s| (*s).to_owned()).collect(),
             last_refusal: None,
         })
-    }
-
-    fn ensure_takeover(&self) {
-        if let Ok(mut slot) = self.takeover.lock() {
-            let alive = slot.as_ref().is_some_and(takeover::Watch::running);
-            if !alive {
-                *slot = takeover::Watch::start(self.own_tag);
-            }
-        }
     }
 
     /// Also treats windows of process `name` as permission or authentication prompts.
@@ -392,10 +382,12 @@ impl Backend for System {
         Some(OsPoint { x: p.x, y: p.y })
     }
 
+    fn takeover_support(&self) -> TakeoverSupport {
+        self.takeover.support()
+    }
+
     fn seconds_since_human_input(&self) -> Option<f64> {
-        self.ensure_takeover();
-        let slot = self.takeover.lock().ok()?;
-        slot.as_ref()?.seconds_since_human_input()
+        self.takeover.seconds_since_human_input()
     }
 
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {

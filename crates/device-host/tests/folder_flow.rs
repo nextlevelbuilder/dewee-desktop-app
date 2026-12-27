@@ -5,14 +5,16 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use dewee_desktop_control::{Clock, Enablement, FakeProvider, GrantCreate};
+use dewee_desktop_control::{
+    Clock, Enablement, FakeProvider, GrantCreate, LiveTakeover, TakeoverSupport,
+};
 use dewee_device_broker::{
     FileJournal, GovernanceMode, Grant, Policy, PolicyLayer, Risk, StoreJournal,
 };
 use dewee_device_host::broker::{
     ApprovalAsk, Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
 };
-use dewee_device_host::ipc::{Answer, ApprovalAnswer, BrokerMessage, ConsentAnswer};
+use dewee_device_host::ipc::{Answer, ApprovalAnswer, BrokerMessage, ConsentAnswer, ShownAccess};
 use dewee_device_protocol::{
     params_digest, ApprovalId, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId,
     RequestId, ResourceRef, TenantId,
@@ -22,7 +24,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -176,6 +178,17 @@ impl Env {
             lease_generation: self.broker.lease_generation(&create.resource),
         };
         self.broker.accept_grant(grant, &create.consent_id).unwrap();
+        self.indicate();
+    }
+
+    /// The host's indicator shows what the broker reports now.
+    fn indicate(&mut self) {
+        let shown = self.broker.active_grant().map(|g| ShownAccess {
+            grant_id: g.grant_id,
+            live_grants: g.live_grants,
+            live_agents: g.live_agents,
+        });
+        self.broker.set_indicator(shown);
     }
 
     /// Picks the folder for a fresh `folder:pick` request and accepts the grant.
@@ -621,6 +634,31 @@ fn a_write_runs_only_with_an_approval_given_here_once_for_those_parameters() {
     env.assert_no_path_sent();
 }
 
+/// The refusal spends nothing: the approval still answers the same write under a new command
+/// id, as the Gateway sends a repeated call, without a second prompt.
+#[test]
+fn an_approval_is_kept_while_the_indicator_is_missing() {
+    let mut env = Env::new(true);
+    let resource = env.picked_grant();
+    let held = env.approved("apr-1", &resource, draft(b"approved"), Answer::Allow);
+    env.broker.set_indicator(None);
+    assert_eq!(env.run_bytes(&held)["outcome"]["code"], "busy");
+    assert!(!env.granted.join("draft.md").exists());
+
+    env.indicate();
+    // The first command's answer stands; only a new one runs.
+    let request = env.approval_request("apr-1", &resource, "files.write", &draft(b"approved"));
+    assert!(matches!(
+        env.broker.approval_request(&request),
+        Ok(ApprovalAsk::AlreadyApproved(_))
+    ));
+    let mut again: Value = serde_json::from_slice(&held).unwrap();
+    again["command_id"] = json!("cmd-again");
+    let ran = env.run_bytes(&again.to_string().into_bytes());
+    assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
+    assert_eq!(fs::read(env.granted.join("draft.md")).unwrap(), b"approved");
+}
+
 /// A change to the preview the person sees.
 type Forge = fn(&mut Value);
 
@@ -1063,4 +1101,61 @@ fn an_approval_is_bound_to_the_agent_session_and_grant_that_asked() {
     let cmd = env.command_with(&resource, "files.write", args, Some(approval));
     assert_eq!(env.run_bytes(&cmd)["outcome"]["code"], "approval_required");
     assert!(!env.granted.join("draft.md").exists());
+}
+
+#[test]
+fn a_folder_grant_never_hides_what_an_agent_can_do_on_the_desktop() {
+    let mut env = Env::new(true);
+    let observe = env.request(
+        "req-see",
+        "desktop:dev-1",
+        "observe",
+        &["displays.list", "screen.capture"],
+    );
+    env.broker.consent_request(&observe).unwrap();
+    let create = env.answer("req-see", Answer::Allow, None).unwrap().unwrap();
+    env.accept(&create, "g-see");
+    env.now.fetch_add(1_000, Ordering::SeqCst);
+    // The folder grant may write, comes later and lasts longer.
+    let folder = env.picked_grant();
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!((shown.grant_id.as_str(), shown.live_grants), ("g-see", 2));
+
+    env.broker.revoke_grant(&GrantId::new("g-see").unwrap());
+    let shown = env.broker.active_grant().unwrap();
+    assert_eq!(
+        (shown.grant_id.as_str(), shown.live_grants),
+        ("g-folder", 1)
+    );
+    assert_eq!(shown.resource, folder);
+}
+
+#[test]
+fn a_consent_to_a_folder_forgives_nothing_the_person_did_with_the_mouse() {
+    let live = Arc::new(Mutex::new(LiveTakeover {
+        support: TakeoverSupport::Reliable,
+        human_idle_ms: Some(60_000),
+    }));
+    let provider = FakeProvider {
+        live_takeover: Some(Arc::clone(&live)),
+        ..FakeProvider::default()
+    };
+    let mut env = Env::with_provider(true, provider);
+    let desktop = env.request("req-desk", "desktop:dev-1", "control", &["keyboard.type"]);
+    env.broker.consent_request(&desktop).unwrap();
+    let create = env.answer("req-desk", Answer::Allow, None);
+    env.accept(&create.unwrap().unwrap(), "g-desk");
+    let screen = ResourceRef::new("desktop:dev-1").unwrap();
+    let type_x = |env: &mut Env| {
+        let typing = env.command(&screen, "keyboard.type", json!({"text": "x"}));
+        let mut cmd: Value = serde_json::from_slice(&typing).unwrap();
+        cmd["target_id"] = json!("screen");
+        cmd["grant_id"] = json!("g-desk");
+        env.run_bytes(cmd.to_string().as_bytes())["outcome"].clone()
+    };
+    assert_eq!(type_x(&mut env)["status"], "succeeded");
+    env.now.fetch_add(1_000, Ordering::SeqCst);
+    live.lock().unwrap().human_idle_ms = Some(100);
+    env.picked_grant();
+    assert_eq!(type_x(&mut env)["code"], "taken_over");
 }

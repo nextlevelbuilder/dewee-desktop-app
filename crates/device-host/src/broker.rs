@@ -9,7 +9,7 @@
 //! command is refused; nothing here reaches the provider another way.
 
 use crate::ipc::{
-    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest,
+    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, ShownAccess,
 };
 use crate::output::encode_output;
 use crate::relay::wire::{ApprovalResolve, Decision};
@@ -17,23 +17,25 @@ use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
     parse_grant_request, ApprovalPreview, ApprovalRequest, Clock, ControlSession, DesktopAction,
     DesktopProvider, Enablement, FilesAction, FolderProvider, GrantCreate, GrantRequest, Received,
-    Request, RunError, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS, MIN_GRANT_TTL_SECONDS,
+    Request, RunError, TakeoverSupport, MAX_CONTROL_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS,
+    MIN_GRANT_TTL_SECONDS,
 };
 use dewee_device_broker::{
     Approval, ApproverKind, AuthorityContext, ConsentError, ConsentScope, ConsentWindow, FolderId,
     FolderOwner, GenerationWentBack, Grant, GrantError, GrantStore, JournalError, LaneState,
     LoadOutcome, Policy, Resolved, Risk, StopLane, StoreJournal, TargetState,
-    MAX_APPROVAL_LIFETIME_MS,
+    MAX_APPROVAL_LIFETIME_MS, MAX_CONSENTS,
 };
 use dewee_device_protocol::{
     is_folder_resource, parse_command, Access, ApprovalId, CommandEnvelope, CommandId, DeviceId,
     FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId, ResourceRef,
     TargetId, TenantId, UnknownReason, FOLDER_PICK,
 };
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The most grant requests waiting for the person's answer. A new one beyond it replaces
 /// the oldest, whose prompt the host then no longer can answer.
@@ -94,9 +96,56 @@ struct GivenApproval {
 #[derive(Debug)]
 struct PendingConsent {
     request: GrantRequest,
+    /// What the prompt says about the person taking over.
+    takeover: TakeoverSupport,
     /// Broker time after which it has ended unanswered.
     until_ms: u64,
 }
+
+/// What the person was shown when they allowed a request.
+#[derive(Debug, Clone)]
+struct Shown {
+    /// The agent's name in the request. Untrusted text: shown, never decided on.
+    agent_name: String,
+    /// What the prompt said about the person taking over.
+    takeover: TakeoverSupport,
+}
+
+/// A grant this device holds, as the host shows it.
+#[derive(Debug)]
+struct HeldGrant {
+    grant: Grant,
+    /// What the person saw when they allowed it.
+    shown: Option<Shown>,
+}
+
+/// How much `grant` lets its agent do, to show the person the strongest one they have
+/// live: control of the desktop or an app, then seeing it, then the clipboard alone, then a
+/// folder. Within one kind, control before observe, the whole desktop before one app, and
+/// the one that lasts longest first.
+fn strength(grant: &Grant) -> (u8, bool, bool, u64) {
+    let control = grant.mode.access == Access::Control;
+    let kind = if is_folder_resource(grant.resource.as_str(), true) {
+        0
+    } else if grant
+        .actions
+        .iter()
+        .all(|a| a.as_str().starts_with("clipboard."))
+    {
+        1
+    } else if !control {
+        2
+    } else {
+        3
+    };
+    let whole_desktop = grant.resource.as_str().starts_with("desktop:");
+    (kind, control, whole_desktop, grant.expires_at_ms)
+}
+
+/// The most grants kept to show, unless more are live. The expired ones past it are revoked
+/// in the store as well, longest expired first.
+pub const MAX_HELD_GRANTS: usize = 64;
+
 /// How many answered control commands are remembered, so one sent again is answered with
 /// its first outcome instead of acting twice. Observe commands are not remembered: they
 /// have no effect, so one sent again runs again, and no capture is kept in memory.
@@ -114,6 +163,8 @@ struct StopInner {
     device: Mutex<Arc<StopLane>>,
     /// A stop that has not reached the store yet.
     tripped: AtomicBool,
+    /// How many times the host has said its indicator is gone, read and not handled yet.
+    indicator_gone: AtomicUsize,
     on_trip: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -140,6 +191,7 @@ impl StopSwitch {
             interrupt: Arc::new(StopLane::new()),
             device: Mutex::new(Arc::new(StopLane::new())),
             tripped: AtomicBool::new(false),
+            indicator_gone: AtomicUsize::new(0),
             on_trip: Box::new(on_trip),
         }))
     }
@@ -155,6 +207,28 @@ impl StopSwitch {
         self.device_lane().stop();
         self.0.tripped.store(true, Ordering::SeqCst);
         (self.0.on_trip)();
+    }
+
+    /// The host said its access indicator is no longer on screen. Commands queued ahead of
+    /// that line do not run either; the action running now goes on.
+    pub fn indicator_gone(&self) {
+        self.0.indicator_gone.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn indicator_gone_ahead(&self) -> bool {
+        self.0.indicator_gone.load(Ordering::SeqCst) > 0
+    }
+
+    /// One such line was handled. A line that did not come through the reader was not counted.
+    fn indicator_gone_handled(&self) {
+        let waiting = &self.0.indicator_gone;
+        let mut n = waiting.load(Ordering::SeqCst);
+        while n > 0 {
+            match waiting.compare_exchange_weak(n, n - 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(now) => n = now,
+            }
+        }
     }
 
     fn device_lane(&self) -> Arc<StopLane> {
@@ -286,6 +360,8 @@ pub struct Broker<P: DesktopProvider> {
     switch: StopSwitch,
     device_id: Option<DeviceId>,
     connection: Option<Connection>,
+    /// The policy epoch of the last connection, kept while there is none.
+    policy_epoch: Option<u64>,
     /// While any is pending, no input action runs: an agent must never answer the consent
     /// prompt itself by clicking or typing into it.
     pending: VecDeque<PendingConsent>,
@@ -293,7 +369,13 @@ pub struct Broker<P: DesktopProvider> {
     approvals: VecDeque<PendingApproval>,
     /// Approvals given and not used yet.
     given: VecDeque<GivenApproval>,
-    grants: Vec<Grant>,
+    /// What the person saw of the allowed requests whose grant has not come yet, by
+    /// consent id, oldest first.
+    approved: VecDeque<(String, Shown)>,
+    grants: Vec<HeldGrant>,
+    /// What the host's access indicator says, while it is on screen. It counts only while a
+    /// grant stays live: the host takes it down with the last one.
+    indicator: Option<ShownAccess>,
     answered: VecDeque<(CommandId, OutgoingMessage)>,
     /// The installation's lease generation last adopted from the Gateway, adopted again
     /// when a resume opens the store afresh.
@@ -390,10 +472,13 @@ impl<P: DesktopProvider> Broker<P> {
             switch,
             device_id: None,
             connection: None,
+            policy_epoch: None,
             pending: VecDeque::new(),
             approvals: VecDeque::new(),
             given: VecDeque::new(),
+            approved: VecDeque::new(),
             grants: Vec::new(),
+            indicator: None,
             answered: VecDeque::new(),
             installation_generation: None,
             no_target,
@@ -435,6 +520,9 @@ impl<P: DesktopProvider> Broker<P> {
 
     /// Sets or clears the verified connection. Clearing it refuses every later command.
     pub fn set_connection(&mut self, connection: Option<Connection>) {
+        if let Some(c) = &connection {
+            self.policy_epoch = Some(c.policy.epoch);
+        }
         self.connection = connection;
     }
 
@@ -458,13 +546,16 @@ impl<P: DesktopProvider> Broker<P> {
         self.pending.clear();
         self.approvals.clear();
         self.given.clear();
+        self.approved.clear();
         self.grants.clear();
     }
 
     /// Resumes after a takeover pause or a stop. A stopped device lane never runs again,
     /// so after a stop the store is closed and opened afresh on the same journal, with no
     /// grants and a new consent window: work continues only under new consent. If the
-    /// store cannot be opened again, the broker stays stopped.
+    /// store cannot be opened again, the broker stays stopped. What the person did with the
+    /// mouse or keyboard before the agent's next input pauses nothing, and that input waits
+    /// until they are still: see [`ControlSession::hand_over`].
     pub fn resume(&mut self) -> Result<(), JournalError> {
         self.sync_stop();
         match self.store.device_lane().state() {
@@ -486,6 +577,7 @@ impl<P: DesktopProvider> Broker<P> {
             }
             LaneState::Running => {}
         }
+        self.session.hand_over();
         self.switch.0.interrupt.resume();
         Ok(())
     }
@@ -500,21 +592,78 @@ impl<P: DesktopProvider> Broker<P> {
         self.store.device_lane().state() == LaneState::Paused
     }
 
-    /// The most recently issued grant that has not expired.
-    pub fn active_grant(&self) -> Option<ActiveGrant> {
+    /// The grants that can still authorize a command: not expired, and issued under the
+    /// policy epoch last known, connected or not.
+    fn live_grants(&self) -> impl Iterator<Item = &HeldGrant> {
         let now = self.clock.now_ms();
-        self.grants
-            .iter()
-            .filter(|g| g.expires_at_ms > now)
-            .max_by_key(|g| g.issued_at_ms)
-            .map(|g| ActiveGrant {
-                grant_id: g.grant_id.clone(),
-                agent_id: g.agent_id.clone(),
-                mode: g.mode,
-                resource: g.resource.clone(),
-                actions: g.actions.iter().cloned().collect(),
-                expires_at_ms: g.expires_at_ms,
-            })
+        self.grants.iter().filter(move |g| {
+            g.grant.expires_at_ms > now && Some(g.grant.policy_epoch) == self.policy_epoch
+        })
+    }
+
+    /// Whether any grant is held, expired ones included: a clock set back makes those live
+    /// again.
+    pub fn holds_grants(&self) -> bool {
+        !self.grants.is_empty()
+    }
+
+    /// The strongest live grant (see [`strength`]), with its own agent, scope and expiry,
+    /// and how many grants are live for how many agents. A weaker or another agent's grant
+    /// never hides it and never lends it anything.
+    pub fn active_grant(&self) -> Option<ActiveGrant> {
+        let HeldGrant { grant, shown } = self.live_grants().max_by_key(|g| strength(&g.grant))?;
+        let agents: BTreeSet<&str> = self
+            .live_grants()
+            .map(|g| g.grant.agent_id.as_str())
+            .collect();
+        Some(ActiveGrant {
+            grant_id: grant.grant_id.clone(),
+            agent_id: grant.agent_id.clone(),
+            agent_name: shown.as_ref().map(|s| s.agent_name.clone()),
+            mode: grant.mode,
+            resource: grant.resource.clone(),
+            actions: grant.actions.iter().cloned().collect(),
+            expires_at_ms: grant.expires_at_ms,
+            live_grants: self.live_grants().count(),
+            live_agents: agents.len(),
+        })
+    }
+
+    /// The host's access indicator is on screen, saying `shown`; or it is not on screen
+    /// (`None`). Words about a grant that is no longer live say nothing: the host was late.
+    pub fn set_indicator(&mut self, shown: Option<ShownAccess>) {
+        match shown {
+            None => {
+                self.indicator = None;
+                self.switch.indicator_gone_handled();
+            }
+            Some(shown) => {
+                if self
+                    .live_grants()
+                    .any(|g| g.grant.grant_id == shown.grant_id)
+                {
+                    self.indicator = Some(shown);
+                }
+            }
+        }
+    }
+
+    /// True while a command could run under access the person is not told of. With no live
+    /// grant there is nothing to show, and the command is refused for that.
+    fn indicator_missing(&self) -> bool {
+        self.active_grant().is_some_and(|active| {
+            self.switch.indicator_gone_ahead()
+                || !self.indicator.as_ref().is_some_and(|s| s.tells_of(&active))
+        })
+    }
+
+    /// How long until the next live grant expires, which changes [`Broker::active_grant`].
+    pub fn until_grant_expiry(&self) -> Option<Duration> {
+        let now = self.clock.now_ms();
+        self.live_grants()
+            .map(|g| g.grant.expires_at_ms)
+            .min()
+            .map(|at| Duration::from_millis(at.saturating_sub(now)))
     }
 
     fn context(&self, connection: &Connection, device_id: &DeviceId) -> AuthorityContext {
@@ -555,6 +704,7 @@ impl<P: DesktopProvider> Broker<P> {
         if self.pending.len() >= MAX_PENDING_CONSENTS {
             self.pending.pop_front();
         }
+        let takeover = self.session.provider().info().takeover;
         let prompt = ConsentRequest {
             request_id: request.request_id.clone(),
             agent_name: request.agent_name.clone(),
@@ -563,9 +713,14 @@ impl<P: DesktopProvider> Broker<P> {
             resource: request.resource.clone(),
             actions: request.actions.clone(),
             folder_label,
+            takeover,
         };
         let until_ms = self.clock.now_ms().saturating_add(CONSENT_REQUEST_TTL_MS);
-        self.pending.push_back(PendingConsent { request, until_ms });
+        self.pending.push_back(PendingConsent {
+            request,
+            takeover,
+            until_ms,
+        });
         Ok(prompt)
     }
 
@@ -657,7 +812,10 @@ impl<P: DesktopProvider> Broker<P> {
         {
             return Err(ConsentAnswerError::Lifetime);
         }
-        let Some(PendingConsent { request, .. }) = self.pending.remove(index) else {
+        let Some(PendingConsent {
+            request, takeover, ..
+        }) = self.pending.remove(index)
+        else {
             return Err(ConsentAnswerError::UnknownRequest);
         };
         if answer.answer == Answer::Deny {
@@ -688,7 +846,29 @@ impl<P: DesktopProvider> Broker<P> {
             consent_id: consent.as_str().to_owned(),
         };
         create.check().map_err(ConsentAnswerError::Invalid)?;
+        // Allowing input is the person's word on what they did until now. Allowing an agent
+        // to look, or into a folder, says nothing about another agent's input.
+        if create.mode.access == Access::Control
+            && !is_folder_resource(create.resource.as_str(), false)
+        {
+            self.session.hand_over();
+        }
+        // The store holds at most this many unused consents, so the oldest entry beyond it
+        // belongs to one that can no longer open a grant.
+        if self.approved.len() >= MAX_CONSENTS {
+            self.approved.pop_front();
+        }
+        let shown = Shown {
+            agent_name: request.agent_name,
+            takeover,
+        };
+        self.approved.push_back((create.consent_id.clone(), shown));
         Ok(Some(create))
+    }
+
+    /// Whether the provider can read windows, and so whose window input would land in.
+    pub fn reads_windows(&self) -> bool {
+        self.session.provider().info().reads_window_owners
     }
 
     /// The pending consent requests' ids, oldest first.
@@ -715,13 +895,24 @@ impl<P: DesktopProvider> Broker<P> {
     fn input_waits_for_consent(&mut self, cmd: &CommandEnvelope) -> bool {
         self.end_unanswered_consents();
         self.end_unanswered_approvals();
-        let guarded = self.session.provider().info().reads_window_owners;
+        let guarded = self.reads_windows();
         let asked_here = self.approvals.iter().any(|p| {
             !guarded
                 || (p.request.agent_id == cmd.agent_id && p.request.session_id == cmd.session_id)
         });
         (!self.pending.is_empty() || asked_here)
             && DesktopAction::parse(&cmd.action, &cmd.args).is_ok_and(|a| a.uses_input())
+    }
+
+    /// Whether the prompt of the command's grant said that the person using the mouse or
+    /// keyboard pauses the agent. A grant whose prompt is not known counts as if it did.
+    fn takeover_promised(&self, cmd: &CommandEnvelope) -> bool {
+        !self.grants.iter().any(|g| {
+            g.grant.grant_id == cmd.grant_id
+                && g.shown
+                    .as_ref()
+                    .is_some_and(|s| s.takeover != TakeoverSupport::Reliable)
+        })
     }
 
     /// The Gateway asks the person to approve one command before it sends it: the prompt
@@ -945,11 +1136,44 @@ impl<P: DesktopProvider> Broker<P> {
         };
         let ctx = self.context(connection, device_id);
         self.store.insert(grant.clone(), consent_id, &ctx)?;
-        self.grants.retain(|g| g.grant_id != grant.grant_id);
-        self.grants.push(grant);
-        let now = self.clock.now_ms();
-        self.grants.retain(|g| g.expires_at_ms > now);
+        let approved = self
+            .approved
+            .iter()
+            .position(|(id, _)| id == consent_id)
+            .and_then(|i| self.approved.remove(i))
+            .map(|(_, shown)| shown);
+        // The same grant sent again finds its consent used, and keeps what it had.
+        let held = self
+            .grants
+            .iter()
+            .position(|g| g.grant.grant_id == grant.grant_id)
+            .and_then(|i| self.grants.remove(i).shown);
+        self.grants.push(HeldGrant {
+            grant,
+            shown: approved.or(held),
+        });
+        self.let_go_of_expired_grants();
         Ok(())
+    }
+
+    /// Keeps at most [`MAX_HELD_GRANTS`] when any have expired. The store checks only the
+    /// current time, so an expired grant runs again if the clock is set back: one that is no
+    /// longer shown is revoked there first.
+    fn let_go_of_expired_grants(&mut self) {
+        let now = self.clock.now_ms();
+        while self.grants.len() > MAX_HELD_GRANTS {
+            let Some(id) = self
+                .grants
+                .iter()
+                .map(|g| &g.grant)
+                .filter(|g| g.expires_at_ms <= now)
+                .min_by_key(|g| g.expires_at_ms)
+                .map(|g| g.grant_id.clone())
+            else {
+                return;
+            };
+            self.revoke_grant(&id);
+        }
     }
 
     /// The current lease generation of `resource`. A device stop advances it for every
@@ -966,7 +1190,7 @@ impl<P: DesktopProvider> Broker<P> {
         self.installation_generation = Some(generation);
         let store = &self.store;
         self.grants
-            .retain(|g| g.lease_generation == store.generation(&g.resource));
+            .retain(|g| g.grant.lease_generation == store.generation(&g.grant.resource));
         Ok(())
     }
 
@@ -976,7 +1200,7 @@ impl<P: DesktopProvider> Broker<P> {
         let ended: Vec<GrantId> = self
             .grants
             .iter()
-            .map(|g| g.grant_id.clone())
+            .map(|g| g.grant.grant_id.clone())
             .filter(|id| !live.contains(id))
             .collect();
         for id in &ended {
@@ -992,7 +1216,7 @@ impl<P: DesktopProvider> Broker<P> {
 
     /// Revokes a grant, as the Gateway asked. Returns whether it was held.
     pub fn revoke_grant(&mut self, grant_id: &GrantId) -> bool {
-        self.grants.retain(|g| &g.grant_id != grant_id);
+        self.grants.retain(|g| &g.grant.grant_id != grant_id);
         self.store.revoke(grant_id)
     }
 
@@ -1052,8 +1276,10 @@ impl<P: DesktopProvider> Broker<P> {
         // same command sent again is still refused; a new command runs once the consent
         // has ended (allowed, denied or timed out).
         let consent_pending = self.input_waits_for_consent(parsed.command());
+        // The same while the person cannot see who has access: nothing is looked up or spent.
+        let indicator_missing = self.indicator_missing();
         let result = match (self.connection.clone(), self.device_id.clone()) {
-            _ if consent_pending => Err(RunError::Refused(FailureCode::Busy)),
+            _ if consent_pending || indicator_missing => Err(RunError::Refused(FailureCode::Busy)),
             // An approval for other arguments is refused before it is looked up, so it
             // spends nothing.
             (Some(_), Some(_)) if parsed.command().verify_approval().is_err() => {
@@ -1070,6 +1296,7 @@ impl<P: DesktopProvider> Broker<P> {
                 let approval = local.as_ref().or(inputs.approval);
                 let approved_here = is_high_risk(parsed.action.as_str());
                 let within_session_grant = inputs.within_session_grant && !approved_here;
+                let takeover_promised = self.takeover_promised(parsed.command());
                 let connection = &connection;
                 // A folder is open only while one of its commands runs, so nothing holds
                 // it open between commands; the run checks the grant and the folder.
@@ -1083,6 +1310,7 @@ impl<P: DesktopProvider> Broker<P> {
                     approval,
                     gateway_risk: inputs.gateway_risk,
                     within_session_grant,
+                    takeover_promised,
                 });
                 if let (Some(id), Some(folders)) = (opened, self.session.folders_mut()) {
                     folders.close(&id);

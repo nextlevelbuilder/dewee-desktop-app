@@ -561,6 +561,13 @@ describe("MessageList earlier messages", () => {
       },
     });
     Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 300 });
+    const place = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const log = this.closest("section");
+      const at = [...(log?.querySelectorAll("li.msg") ?? [])].indexOf(this);
+      const top = at < 0 || !log ? 0 : at * 100 - log.scrollTop;
+      const height = at < 0 ? 300 : 100;
+      return { top, bottom: top + height, height } as DOMRect;
+    });
     try {
       const view = render(list([msg("m4"), msg("m5"), msg("m6"), msg("m7"), msg("m8")], control()));
       const log = screen.getByRole("region", { name: "Messages" });
@@ -579,6 +586,7 @@ describe("MessageList earlier messages", () => {
       view.rerender(list([msg("x0"), msg("x1")], control()));
       expect(log.scrollTop).toBe(120);
     } finally {
+      place.mockRestore();
       if (height) Object.defineProperty(HTMLElement.prototype, "scrollHeight", height);
       else Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
       if (client) Object.defineProperty(HTMLElement.prototype, "clientHeight", client);

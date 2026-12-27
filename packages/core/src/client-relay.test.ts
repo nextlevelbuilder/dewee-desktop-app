@@ -69,6 +69,16 @@ describe("relay stream frames", () => {
       { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
     ],
     [
+      "tool.call.completed",
+      { tool_call: { id: "t1", name: "search" }, ui_action: { schema: "dewee.ui-action.v1" } },
+      { ...base, type: "tool.result", payload: { id: "t1", name: "search", ui_action: { schema: "dewee.ui-action.v1" } } },
+    ],
+    [
+      "tool.call.completed",
+      { tool_call: { id: "t1", name: "search" }, ui_action: "not a card" },
+      { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
+    ],
+    [
       "tool.call.error",
       { tool_call: { id: "t1", name: "search" } },
       { ...base, type: "tool.result", payload: { id: "t1", name: "search" } },
@@ -361,11 +371,12 @@ describe("history paging", () => {
         id: "p0",
         role: "assistant",
         content: "Screenshot's in",
+        midTurn: true,
         createdAt: undefined,
         attachments: [{ ...image, path: "/v1/files/ws/shot.png" }],
       },
       // A tool's file is shown, never opened: only an agent's own turn delivered it.
-      { id: "p1", role: "assistant", content: "", createdAt: undefined, attachments: [image] },
+      { id: "p1", role: "assistant", content: "", midTurn: true, createdAt: undefined, attachments: [image] },
       {
         id: "p2",
         role: "assistant",
@@ -404,6 +415,30 @@ describe("files a person's history turn carried", () => {
         ],
       },
     ]);
+  });
+
+  it("marks an agent's words before a tool as mid-turn, never its last ones", () => {
+    const messages = [
+      { role: "user", content: "Look it up" },
+      { role: "assistant", content: "Let me look" },
+      { role: "tool", content: "found" },
+      { role: "assistant", content: "Here it is" },
+    ];
+    const marks = mapHistory({ messages }).messages.map((m) => [m.content, m.midTurn]);
+    expect(marks).toEqual([
+      ["Look it up", undefined],
+      ["Let me look", true],
+      ["Here it is", undefined],
+    ]);
+  });
+
+  it("marks an agent's words as mid-turn by the tools it called, also when no tool's row follows", () => {
+    const call = { id: "t1", name: "search" };
+    const marks = (extra: object) =>
+      mapHistory({ messages: [{ role: "assistant", content: "Let me look", ...extra }] }).messages[0]?.midTurn;
+    expect(marks({ tool_calls: [call] })).toBe(true);
+    for (const tool_calls of [[], null, "search"]) expect(marks({ tool_calls })).toBeUndefined();
+    expect(mapHistory({ messages: [{ role: "user", content: "hi", tool_calls: [call] }] }).messages[0]?.midTurn).toBeUndefined();
   });
 
   it("keeps a turn that only carried files, and names a file without a name by nothing (its kind shows)", () => {
@@ -499,7 +534,7 @@ describe("files a person's history turn carried", () => {
         createdAt: undefined,
         attachments: [{ kind: "image", name: "shot.png", mimeType: "image/png", path: "/v1/files/ws/shot.png" }],
       },
-      { id: "p1", role: "assistant", content: "Only words", createdAt: undefined },
+      { id: "p1", role: "assistant", content: "Only words", midTurn: true, createdAt: undefined },
       { id: "p3", role: "user", content: "Read these", createdAt: undefined },
     ]);
   });

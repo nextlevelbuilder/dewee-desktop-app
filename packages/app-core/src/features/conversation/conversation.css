@@ -37,6 +37,22 @@ label.cv-off {
   gap: 16px;
   overflow: auto;
 }
+.cv-filter {
+  flex: none;
+  gap: 4px;
+}
+.cv-filter .input {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.cv-filter .btn-g {
+  flex: none;
+}
+/* The field has its own clear button, which a keyboard can reach. */
+.cv-filter .input::-webkit-search-cancel-button {
+  display: none;
+}
 .cv-main {
   flex: 999 1 420px;
   min-width: 0;
@@ -82,6 +98,94 @@ label.cv-off {
   display: flex;
   flex-direction: column;
 }
+/* Find in conversation: a bar above the log, never over it. */
+.cv-find {
+  padding: 8px 22px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+.cv-find .input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.cv-find-count {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cv-find .btn-g {
+  flex: none;
+}
+.cv-find-up {
+  transform: rotate(-90deg);
+}
+.cv-find-down {
+  transform: rotate(90deg);
+}
+/* The message found, for engines without ::highlight too. Drawn outside the row, so nothing moves. */
+.cv-list li.msg[aria-current="true"] {
+  border-radius: 6px;
+  background: var(--paper-2);
+  box-shadow: 0 0 0 6px var(--paper-2);
+}
+/* Selecting messages: a box before each one, and a bar between the log and the message field. */
+.cv-pick {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.cv-pick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.cv-list li.msg[data-picked] {
+  border-radius: 6px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 6px var(--accent-soft);
+}
+/* With the text to copy by hand it can be tall: on a short screen it scrolls in itself, so the log keeps room. */
+.cv-select {
+  flex: none;
+  max-height: 32vh;
+  overflow-y: auto;
+  gap: 4px;
+  padding: 8px 22px;
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+}
+.cv-select textarea {
+  resize: vertical;
+}
+/* Where the header is narrow its actions stay on one line and the name keeps its room: Select is a check
+   mark with a name and a tooltip, as tall as the buttons beside it, and "Demo data" is left to the top
+   bar, which shows it at every width. */
+@media (max-width: 1023px) {
+  .cv-select-label,
+  .cv-head .demo {
+    display: none;
+  }
+  .cv-head-actions .cv-select-open {
+    min-height: 30px;
+  }
+}
+/* The same marks as .hl; the match the reader is at is stronger and underlined. */
+::highlight(cv-find) {
+  background-color: oklch(0.93 0.09 95 / 0.75);
+}
+[data-theme="dark"] ::highlight(cv-find) {
+  background-color: oklch(0.78 0.12 95 / 0.28);
+}
+::highlight(cv-find-current) {
+  background-color: oklch(0.84 0.16 85);
+  color: oklch(0.2 0.02 85);
+  text-decoration: underline;
+}
 .cv-list {
   flex: 1;
   overflow: auto;
@@ -91,6 +195,10 @@ label.cv-off {
   gap: var(--space-message);
   /* Earlier messages are anchored by hand; the browser's own anchoring would move them twice. */
   overflow-anchor: none;
+}
+/* Above the list, on the same edges as its rows. */
+.cv-list-notice {
+  padding: 18px 22px 0;
 }
 .cv-older {
   align-self: center;
@@ -106,6 +214,54 @@ label.cv-off {
 }
 .cv-composer {
   padding: 10px 22px 16px;
+}
+/* One row at any width: where the buttons do not fit, the row scrolls instead of taking a second. */
+.cv-format {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.cv-format-btn {
+  flex: none;
+  min-width: 34px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  display: inline-grid;
+  place-items: center;
+}
+.cv-format-btn:hover {
+  background: var(--paper-2);
+}
+.cv-format-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.cv-format-btn:focus-visible {
+  outline-offset: -2px;
+}
+.cv-format-bold {
+  font-weight: 700;
+}
+.cv-format-italic {
+  font-style: italic;
+}
+.cv-format-strike {
+  text-decoration: line-through;
+}
+/* Beside the text, not among the chips, where on a phone it would take them a second row. */
+.cv-write {
+  align-items: flex-end;
+  gap: 6px;
+}
+.cv-format-toggle[aria-expanded="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+/* Empty, it stays for screen readers but gives back the card's gap. */
+.cv-format-note:empty {
+  margin-top: -8px;
 }
 .cv-files {
   list-style: none;
@@ -222,6 +378,60 @@ label.cv-off {
     opacity: 1;
   }
 }
+/* Without motion the dots hold still, dimmed as at rest; the words beside them say what is going on. */
+@media (prefers-reduced-motion: reduce) {
+  .cv-dots i {
+    animation: none;
+    opacity: 0.55;
+  }
+}
+[data-motion="reduce"] .cv-dots i {
+  animation: none;
+  opacity: 0.55;
+}
+/* The docked steps panel and its left edge, which resizes it (steps-panel-resize.tsx). The handle
+   lies mostly inside the panel, clear of the conversation's scrollbar. */
+.cv-steps {
+  position: relative;
+}
+.cv-steps-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 12px;
+  z-index: 1;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cv-steps-resize::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 1px;
+  width: 3px;
+}
+.cv-steps-resize:hover::before,
+.cv-steps-resize:active::before,
+.cv-steps-resize:focus-visible::before {
+  background: var(--accent);
+}
+/* The full-height accent line above is the focus mark; high-contrast themes draw the outline. */
+.cv-steps-resize:focus-visible {
+  outline-color: transparent;
+}
+@media (pointer: coarse) {
+  .cv-steps-resize {
+    left: -12px;
+    width: 24px;
+  }
+  .cv-steps-resize::before {
+    left: 10px;
+  }
+}
 .cv-sheet {
   position: fixed;
   left: 0;
@@ -255,6 +465,9 @@ label.cv-off {
 }
 .cv-frame .cv-list {
   padding: 14px;
+}
+.cv-frame .cv-list-notice {
+  padding: 14px 14px 0;
 }
 .cv-frame .cv-composer {
   padding: 8px 10px 10px;
@@ -307,6 +520,9 @@ label.cv-off {
   }
   .cv-list {
     padding: 14px;
+  }
+  .cv-list-notice {
+    padding: 14px 14px 0;
   }
   .cv-composer {
     padding: 8px 10px 10px;
@@ -484,6 +700,42 @@ label.cv-off {
 .md .md-files li {
   margin: 0;
 }
+/*
+ * An image an agent delivered: a thumbnail above its button. The box keeps the thumbnail's size
+ * while it loads and when there is no image to show, so the messages under it never move.
+ */
+.md .md-files .md-image-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 120px;
+}
+.md-image,
+.md-image-box {
+  width: 120px;
+  height: 90px;
+}
+.md-image-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper-2);
+  text-align: center;
+  line-height: 1.3;
+  overflow: hidden;
+}
+.md .md-image-item .md-file {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .md-file-status {
   display: flex;
   flex-wrap: wrap;
@@ -550,7 +802,8 @@ label.cv-off {
   outline: 2px solid var(--accent, currentColor);
   outline-offset: 2px;
 }
-.cv-msg-thumb img {
+.cv-msg-thumb img,
+.cv-msg-thumb canvas:not([hidden]) {
   display: block;
   width: 100%;
   height: 100%;
@@ -600,5 +853,45 @@ label.cv-off {
 @media (pointer: coarse) {
   .btn-g.cv-msg-act {
     min-height: 44px;
+  }
+  .cv-format-btn,
+  .cv-format-toggle {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+/* A phone zooms into a field with smaller text when it takes focus. */
+@media (pointer: coarse) {
+  .cv-find .input,
+  .cv-filter .input {
+    font-size: 16px;
+  }
+  .cv-filter .input {
+    min-height: 44px;
+  }
+  .cv-find .btn-g,
+  .cv-filter .btn-g {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+@media (pointer: coarse) {
+  /* A finger's target for each box and for the bar's buttons. */
+  .cv-pick {
+    width: 44px;
+    min-height: 44px;
+  }
+  .cv-select .btn-sm {
+    min-height: 44px;
+  }
+  .cv-select textarea {
+    font-size: 16px;
+  }
+}
+@media (max-width: 767px) {
+  .cv-find,
+  .cv-select {
+    padding: 8px 12px;
   }
 }

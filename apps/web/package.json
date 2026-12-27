@@ -8,7 +8,7 @@
     "build": "vite build",
     "check:sw": "node dev/check-service-worker.mjs",
     "preview": "vite preview",
-    "typecheck": "tsc -p . && tsc -p tsconfig.node.json && tsc -p tsconfig.sw.json",
+    "typecheck": "tsc -p . && tsc -p tsconfig.node.json && tsc -p tsconfig.sw.json && tsc -p dev/long-conversation",
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {

@@ -1,7 +1,7 @@
 [package]
 name = "dewee-provider-shared"
 version = "0.0.0"
-description = "PROPOSAL: OS-independent logic shared by the Dewee desktop providers (focus checks, capture planning, generated app ids); not linked from the desktop host"
+description = "PROPOSAL: OS-independent logic shared by the Dewee desktop providers (focus checks, capture planning, generated app ids, keeping the takeover watch running); not linked from the desktop host"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

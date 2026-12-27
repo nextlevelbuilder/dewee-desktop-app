@@ -188,6 +188,23 @@ function findNative(params: unknown): DemoNative {
   return t;
 }
 
+/** Decide a sample team task in review; one that already left review is refused, as the server does. */
+async function reviewTeamTask(params: unknown, status: "completed" | "cancelled") {
+  await delay(700);
+  const { teamId, taskId } = rec(params);
+  const task = teamTasks[String(teamId ?? "")]?.find((t) => t.id === taskId);
+  if (!task) throw new RpcError({ code: "NOT_FOUND", message: "Task not found" });
+  if (task.status !== "in_review") {
+    throw new RpcError({
+      code: "FAILED_PRECONDITION",
+      message: "The task is no longer in review",
+      details: { relayCode: "action_closed", reason: "state_changed", task },
+    });
+  }
+  Object.assign(task, { status, updated_at: iso(0) });
+  return { reviewed: true, task };
+}
+
 export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
   "exec.approval.list": () => ({ pending: [...pending.values()] }),
   "exec.approval.decided": () => ({ decided: [] }),
@@ -225,6 +242,8 @@ export const demoHandlers: Partial<Record<ClientMethod, FixtureHandler>> = {
     if (!task) throw new RpcError({ code: "NOT_FOUND", message: "Task not found" });
     return { task, comments: [], events: [], attachments: [] };
   },
+  "teams.tasks.approve": (params) => reviewTeamTask(params, "completed"),
+  "teams.tasks.reject": (params) => reviewTeamTask(params, "cancelled"),
   "run.timeline.get": (params) => {
     const runId = String(rec(params).runId ?? "");
     return { runId, items: timelines[runId] ?? [], limit: 200, offset: 0 };

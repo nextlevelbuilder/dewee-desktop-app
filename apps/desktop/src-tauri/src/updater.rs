@@ -20,9 +20,6 @@ use crate::end_session::Unsent;
 /// Event the host sends the main window whenever the update view changes.
 pub(crate) const EVENT: &str = "dewee://update";
 
-/// `update_install`'s refusal while unsent work would be lost (`apps/desktop/src/updater.ts`).
-const UNSENT_WORK: &str = "unsent-work";
-
 /// How long after launch the first check waits, so it never competes with sign-in.
 const LAUNCH_DELAY: Duration = Duration::from_secs(20);
 
@@ -225,9 +222,7 @@ pub(crate) fn update_check(app: AppHandle) {
 #[tauri::command]
 pub(crate) fn update_install(app: AppHandle) -> Result<(), String> {
     // The downloaded update stays ready; the WebView asks the person to send or discard.
-    if app.state::<Unsent>().has_unsent() {
-        return Err(UNSENT_WORK.into());
-    }
+    app.state::<Unsent>().allow_restart()?;
     let pending = app.state::<Updates>().lock().pending.take();
     let Some((update, bytes)) = pending else {
         return Err("No update is ready.".into());
