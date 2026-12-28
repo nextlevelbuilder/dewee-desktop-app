@@ -64,6 +64,7 @@
     "allow-client-devboxes",
     "allow-client-devbox-tasks",
     "allow-client-devbox-control",
+    "allow-client-room",
     "allow-client-setup-actions",
     "allow-client-setup-action-respond",
     "allow-client-trace",

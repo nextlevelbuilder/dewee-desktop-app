@@ -13,9 +13,11 @@ import { SelectButton } from "../../features/conversation/select-messages";
 import type { ChatMessage } from "../../features/conversation/types";
 import { COMPACT_QUERY, SamplesNotice, useMediaQuery } from "../../features/conversation/ui-helpers";
 import { useChatSession } from "../../features/conversation/use-chat-session";
-import { useRuntime, useT } from "../../runtime";
+import { NativeRoomForm } from "../../features/rooms/new-room";
+import { useAvailability, useRuntime, useT } from "../../runtime";
 import { shellMessages } from "../../shell/messages";
 import { useSession } from "../../shell/session";
+import NativeRoom from "../room";
 import { threadMessages } from "./messages";
 import { ThreadPanel } from "./thread-panel";
 import "../../features/conversation/conversation.css";
@@ -76,8 +78,15 @@ function Typing({ name }: { name: string }) {
   );
 }
 
-/** DM + thread (design board 05). Person DMs are demo samples; agent DMs are real agent sessions. */
 export default function ThreadScreen() {
+  const { demo } = useRuntime();
+  const direct = useAvailability("direct-messages");
+  const { peerId } = useParams();
+  if (!demo && direct === "live") return peerId ? <NativeRoom /> : <NativeRoomForm direct />;
+  return <PreviewThread />;
+}
+
+function PreviewThread() {
   const t = useT(threadMessages);
   const tc = useT(convMessages);
   const ts = useT(shellMessages);

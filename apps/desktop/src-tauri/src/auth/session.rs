@@ -1116,6 +1116,13 @@ impl SessionManager {
         if meta.as_ref().is_some_and(server_knows_actions_scope) {
             scope.push_str(" actions");
         }
+        if meta
+            .as_ref()
+            .and_then(|data| data.pointer("/supports/collab"))
+            == Some(&Value::Bool(true))
+        {
+            scope.push_str(" collab");
+        }
         // The same check says where the console is, kept with the account for links to it.
         let console = meta.as_ref().and_then(console_origin_of);
         let pkce = Pkce::generate().map_err(|_| AuthFailure::Failed)?;

@@ -26,6 +26,7 @@ import {
   type Locale,
   NoAnswerError,
   type RequestOptions,
+  type RoomOperation,
   RpcError,
   readWorkspaceListing,
   recheckOnRefusal,
@@ -310,6 +311,7 @@ export interface ClientRelay {
    * The setup cards of one conversation, and answering one of them (a side effect). The host
    * checks both again; the server's JSON is returned unchanged.
    */
+  room(request: { workspaceId: string; op: RoomOperation; params: Record<string, unknown> }): Promise<unknown>;
   setupActions(request: { workspaceId: string; sessionKey: string; status?: "pending" }, options?: ReadOptions): Promise<unknown>;
   setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
   /**
@@ -803,6 +805,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     devboxes: (workspaceId, options) => read("client_devboxes", { workspaceId }, options?.signal),
     devboxTasks: (workspaceId, devboxId, options) => read("client_devbox_tasks", { workspaceId, devboxId }, options?.signal),
     devboxControl: (request) => relay("client_devbox_control", { request }),
+    room: (request) => relay("client_room", { request }),
     setupActions: (request, options) => read("client_setup_actions", { request }, options?.signal),
     setupActionRespond: (request) => relay("client_setup_action_respond", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),

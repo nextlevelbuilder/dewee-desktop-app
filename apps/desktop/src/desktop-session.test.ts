@@ -1626,6 +1626,17 @@ describe("desktop chat over the relay", () => {
     expect(host.calls.length).toBe(before);
   });
 
+  it("routes room replies through the signed-in native host and refuses substituted workspace IDs", async () => {
+    const host = fakeHost({ auth_session: ready(), client_room: () => ({ replayed: false }) });
+    const { transport } = await createDesktopSession(host.bridge);
+    const params = { room_id: DOC, body_md: "Hello", client_message_id: "one", reply_to_message_id: DOC };
+    expect(await transport.request("collab.send", params)).toEqual({ replayed: false });
+    await expect(transport.request("collab.send", { ...params, workspace_id: "other" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(host.calls.filter((c) => c.command === "client_room")).toEqual([
+      { command: "client_room", args: { request: { workspaceId: "ws_acme", op: "send", params } } },
+    ]);
+  });
+
   it("lists setup cards, answers one as one host side effect, and hands the answer over as an empty turn", async () => {
     const host = fakeHost({
       auth_session: ready(),

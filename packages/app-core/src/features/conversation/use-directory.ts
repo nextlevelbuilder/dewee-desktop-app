@@ -13,7 +13,7 @@ import type { AgentSummary, SessionSummary } from "./types";
  * names get a localized neutral label at read time, so ids never appear as names and a
  * language switch never leaves stale labels in the cache.
  */
-export function useAgents() {
+export function useAgents(enabled = true) {
   const { transport } = useRuntime();
   const scope = useConversationScope();
   const t = useT(convMessages);
@@ -21,6 +21,7 @@ export function useAgents() {
   const select = useCallback((list: WireAgent[]): AgentSummary[] => list.map((a) => ({ id: a.id, name: a.name ?? fallback })), [fallback]);
   const queryKey = ["conversation", scope, "agents.list"];
   const query = useQuery({
+    enabled,
     queryKey,
     queryFn: async (ctx) => parseAgents(await transport.request("agents.list", undefined, readRequest(ctx))),
     select,

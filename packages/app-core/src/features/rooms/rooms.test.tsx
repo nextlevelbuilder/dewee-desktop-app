@@ -1,0 +1,241 @@
+// @vitest-environment jsdom
+import {
+  createCapabilities,
+  createFixtureTransport,
+  createPreferences,
+  type FixtureHandler,
+  memoryStorage,
+  NoAnswerError,
+  RpcError,
+} from "@dewee/core";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RuntimeProvider } from "../../runtime";
+import Chat from "../../screens/chat";
+import NewRoom from "../../screens/new-room";
+import NativeRoom from "../../screens/room";
+import Thread from "../../screens/thread";
+import { useSession } from "../../shell/session";
+
+const room = {
+  id: "room-1",
+  kind: "room",
+  name: "Launch",
+  role: "owner",
+  version: 1,
+  status: "active",
+  policy_epoch: 1,
+  last_public_seq: 1,
+  last_read_public_seq: 1,
+  new_member_history: "last_20",
+  returning_member_history: "none",
+};
+const users = [
+  { user_id: "me", name: "Minh" },
+  { user_id: "lan", name: "Lan" },
+  { user_id: "an", name: "An" },
+];
+const agents = [
+  { agent_key: "writer", name: "Writer" },
+  { agent_key: "editor", name: "Editor" },
+];
+const message = {
+  id: "m1",
+  room_id: "room-1",
+  body_md: "Ship today?",
+  sender_kind: "human",
+  sender_user_id: "lan",
+  visibility: "public",
+  public_seq: 1,
+  created_at: "2026-12-28T02:00:00Z",
+};
+const page = { messages: [message], policy_epoch: 1, snapshot_cursor: "c1", last_public_seq: 1 };
+const metadata = { room, members: users.map((u) => ({ ...u, role: u.user_id === "me" ? "owner" : "member" })), agents };
+const sync = { events: [], policy_epoch: 1, next_cursor: "c1", has_more: false };
+
+function renderRoom(path: string, handlers: Record<string, FixtureHandler> = {}, platform: "web" | "desktop" = "web") {
+  useSession.getState().setSession({ id: "me", name: "Minh" }, { id: "ws", name: "Studio" });
+  const router = createMemoryRouter(
+    [
+      { path: "/chat", element: <Chat /> },
+      { path: "/inbox", element: <div /> },
+      { path: "/rooms/new", element: <NewRoom /> },
+      { path: "/rooms/:roomId", element: <NativeRoom /> },
+      { path: "/dm/:peerId?", element: <Thread /> },
+    ],
+    { initialEntries: [path] },
+  );
+  const transport = createFixtureTransport({
+    "agents.list": () => agents.map((a) => ({ name: a.name, id: a.agent_key })),
+    "sessions.list": () => [],
+    "collab.directory": () => ({ users, self_user_id: "me" }),
+    "collab.list": () => ({ rooms: [room], self_user_id: "me" }),
+    "collab.get": () => metadata,
+    "collab.messages": () => page,
+    "collab.sync": () => sync,
+    "collab.read": () => ({ ok: true }),
+    ...handlers,
+  });
+  render(
+    <RuntimeProvider
+      runtime={{
+        platform,
+        transport,
+        demo: false,
+        preferences: createPreferences(memoryStorage(), "en"),
+        capabilities: createCapabilities({ chat: "live", rooms: "live", "direct-messages": "live", "room-agents": "live" }),
+        openExternal: () => {},
+      }}
+    >
+      <RouterProvider router={router} />
+    </RuntimeProvider>,
+  );
+  return router;
+}
+afterEach(cleanup);
+const button = (name: string) => screen.getByRole("button", { name });
+const body = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+const type = (value: string) => fireEvent.change(body(), { target: { value } });
+
+describe.each(["web", "desktop"] as const)("native rooms on %s", (platform) => {
+  it("creates a room with two people and two agents by name", async () => {
+    const members: string[] = [];
+    const add: FixtureHandler = (params) => {
+      members.push(Object.values(params as Record<string, string>)[1]!);
+      return { ok: true };
+    };
+    const create = vi.fn((_params: unknown) => ({ room }));
+    renderRoom("/rooms/new", { "collab.create": create, "collab.add_member": add, "collab.add_agent": add }, platform);
+    await screen.findByText("Writer");
+    type("Launch");
+    for (const name of ["Lan", "An", "Writer", "Editor"]) fireEvent.click(screen.getByText(name));
+    fireEvent.click(button("Create a group"));
+    await screen.findByText("Ship today?");
+    expect(create.mock.calls[0]?.[0]).toEqual({ name: "Launch", visibility: "private" });
+    expect(members).toEqual(["lan", "an", "writer", "editor"]);
+  });
+  it("routes agent mentions and replies while sending private text only to chosen people", async () => {
+    const send = vi.fn((args: unknown) => ({ message: { ...message, ...(args as object), id: "m2", sender_user_id: "me" } }));
+    renderRoom("/rooms/room-1", { "collab.send": send }, platform);
+    await screen.findByText("Ship today?");
+    fireEvent.click(button("Reply"));
+    fireEvent.click(button("@Writer"));
+    fireEvent.click(button("@Editor"));
+    type(`${body().value}Review this`);
+    fireEvent.keyDown(body(), { key: "Enter", isComposing: true });
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(button("Send"));
+    await waitFor(() => expect(body().value).toBe(""));
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      room_id: "room-1",
+      body_md: "@writer @editor Review this",
+      reply_to_message_id: "m1",
+      visibility: "public",
+    });
+    fireEvent.click(button("Everyone in the room"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "An" }));
+    type("For you");
+    fireEvent.click(button("Send"));
+    await waitFor(() => expect(body().value).toBe(""));
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ visibility: "addressed_private", recipient_user_ids: ["an"], body_md: "For you" });
+  });
+  it("opens the canonical DM without creating an agent session", async () => {
+    const dm = { ...room, kind: "dm", name: "", dm_peer_user_id: "lan" };
+    const start = vi.fn((_params: unknown) => ({ room: dm }));
+    renderRoom("/dm", { "collab.dm": start, "collab.get": () => ({ ...metadata, room: dm, agents: [] }) }, platform);
+    fireEvent.click(await screen.findByText("Lan"));
+    fireEvent.click(button("Direct message"));
+    await screen.findByText("Ship today?");
+    expect(start.mock.calls[0]?.[0]).toEqual({ user_id: "lan" });
+    expect(screen.queryByRole("button", { name: "Members" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Lan" })).toBeTruthy();
+  });
+});
+
+it("re-reads on a lost acknowledgement before retrying with the original key", async () => {
+  const send = vi.fn((args: unknown) => {
+    if (send.mock.calls.length === 1) throw new NoAnswerError();
+    return { message: { ...message, ...(args as object), sender_user_id: "me" } };
+  });
+  const history = vi.fn(() => page);
+  renderRoom("/rooms/room-1", { "collab.send": send, "collab.messages": history });
+  await screen.findByText("Ship today?");
+  type("May be delivered");
+  fireEvent.click(button("Send"));
+  fireEvent.click(await screen.findByRole("button", { name: "Check and retry" }));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[0]?.[0]).toEqual(send.mock.calls[1]?.[0]);
+});
+it("clears visible messages and composer on loss of membership", async () => {
+  renderRoom("/rooms/room-1", {
+    "collab.sync": () => {
+      throw new RpcError({ code: "NOT_FOUND", message: "hidden" });
+    },
+  });
+  await screen.findByText("Ship today?");
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.queryByText("Ship today?")).toBeNull());
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByText("hidden")).toBeNull();
+});
+it("shows the server's unread count alongside existing chat entry points", async () => {
+  renderRoom("/chat", { "collab.list": () => ({ rooms: [{ ...room, last_public_seq: 5 }], self_user_id: "me" }) });
+  expect(await screen.findByText("4 unread")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "New room" }).getAttribute("href")).toBe("/rooms/new");
+  expect(screen.getByRole("link", { name: "New conversation" }).getAttribute("href")).toBe("/chat/new");
+});
+
+const result = {
+  ...message,
+  sender_kind: "agent",
+  sender_user_id: undefined,
+  sender_agent_key: "writer",
+  visibility: "addressed_private",
+  phase: "completed",
+  task_id: "task-1",
+  body_md: "Draft for your review",
+};
+
+it("accepts a completed private result once and displays its private receipt", async () => {
+  const accept = vi.fn((_args: unknown) => ({ ok: true }));
+  const receipt = { ...result, id: "receipt", phase: "accepted", body_md: "Confirmed." };
+  renderRoom("/rooms/room-1", {
+    "collab.messages": () => ({ ...page, messages: [result, { ...result, id: "progress", task_id: "task-2", visibility: "public" }] }),
+    "collab.accept": accept,
+    "collab.sync": () => ({ ...sync, events: [{ type: "collab.message.created", event_id: "e1", message: receipt }] }),
+  });
+  await screen.findByText("Draft for your review");
+  expect(screen.getByRole("link", { name: "Open task" }).getAttribute("href")).toBe("/tasks/task-1");
+  fireEvent.click(button("Accept result"));
+  await screen.findByText("You accepted this result.");
+  expect(accept).toHaveBeenCalledTimes(1);
+  expect(accept.mock.calls[0]?.[0]).toEqual({ room_id: room.id, task_id: "task-1" });
+  expect(screen.queryByRole("button", { name: "Accept result" })).toBeNull();
+});
+
+it("opens the requester's interaction case with a safe return to the original room", async () => {
+  const router = renderRoom("/rooms/room-1", {
+    "collab.messages": () => ({ ...page, messages: [{ ...result, phase: "needs_approval", approval_id: "case-1" }] }),
+  });
+  const link = await screen.findByRole("link", { name: "Review in Inbox" });
+  expect(link.getAttribute("href")).toBe("/inbox?from=%2Frooms%2Froom-1");
+  fireEvent.click(link);
+  await waitFor(() => expect(router.state.location.state).toMatchObject({ workScope: "ws:me", openCase: "case-1" }));
+});
+
+it.each(["relayCode", "relay_code"])("replaces stale history for an expired %s cursor", async (key) => {
+  let expired = false;
+  renderRoom("/rooms/room-1", {
+    "collab.messages": () => (expired ? { ...page, messages: [{ ...message, id: "later", body_md: "Current history" }] } : page),
+    "collab.sync": () => {
+      expired = true;
+      throw new RpcError({ code: "UNAVAILABLE", message: "", details: { [key]: "cursor_expired" } });
+    },
+  });
+  await screen.findByText("Ship today?");
+  fireEvent(document, new Event("visibilitychange"));
+  await screen.findByText("Current history");
+  expect(screen.queryByText("Ship today?")).toBeNull();
+});

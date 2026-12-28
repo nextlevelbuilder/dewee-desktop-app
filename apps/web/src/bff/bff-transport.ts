@@ -42,6 +42,8 @@ import {
   installedKindOf,
   interactionCaseIdOf,
   interactionResolveOf,
+  isRoomBody,
+  isRoomOperation,
   isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
@@ -329,6 +331,18 @@ export class BffTransport implements Transport {
   async request<T = unknown>(method: ClientMethod, raw?: unknown, options: RequestOptions = {}): Promise<T> {
     const p = params(raw);
     const { signal, fresh } = options;
+    if (method.startsWith("collab.")) {
+      const op = method.slice(7);
+      if (!isRoomOperation(op) || !isRoomBody(op, raw)) throw invalid("Invalid room request.");
+      const read = ["directory", "list", "get", "messages", "sync"].includes(op);
+      return (await this.client.json(
+        "POST",
+        `${await this.workspacePath(fresh)}/rooms/${op}`,
+        raw,
+        read ? signal : undefined,
+        read ? undefined : { once: true },
+      )) as T;
+    }
     switch (method) {
       case "agents.list":
         return mapAgents(await this.client.json("GET", `${await this.workspacePath(fresh)}/agents`, undefined, signal)) as T;

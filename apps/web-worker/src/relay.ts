@@ -19,6 +19,7 @@ import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconne
 import { DEVBOX_ACTION_BODY_MAX, devboxActionBody, isDevboxAction, isDevboxId } from "@dewee/core/devbox-routes";
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
+import { isRoomBody, isRoomOperation } from "@dewee/core/room-routes";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
 import { isSetupActionId, SETUP_RESPOND_BODY_MAX, SETUP_SESSION_KEY_MAX, setupRespondBody } from "@dewee/core/setup-action-routes";
 import {
@@ -584,6 +585,15 @@ export async function resolveOperation(request: Request, path: string, search: U
   const devboxes = await devboxOperation(request, parts, base, search);
   if (devboxes) return devboxes;
   // The setup action cards of one conversation, and answering one of them.
+  if (parts[2] === "rooms") {
+    const op = parts[3] ?? "";
+    if (parts.length !== 4 || !isRoomOperation(op) || search.size) return badRequest();
+    if (method !== "POST") return wrongMethod();
+    const body = await readBody(request, 384 * 1024);
+    if (body instanceof Response) return body;
+    if (!isRoomBody(op, body)) return badRequest();
+    return { name: `collab.${op}`, method: "POST", upstreamPath: `${base}/rooms/${op}`, body, stream: false };
+  }
   const actions = await setupActionOperation(request, parts, base, search);
   if (actions) return actions;
 

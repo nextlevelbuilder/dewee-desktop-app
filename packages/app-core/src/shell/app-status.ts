@@ -135,6 +135,11 @@ const READ_METHODS = new Set<ClientMethod>([
   "sessions.list",
   "sessions.preview",
   "chat.history",
+  "collab.directory",
+  "collab.get",
+  "collab.messages",
+  "collab.list",
+  "collab.sync",
   "chat.session.status",
   "setup.actions.list",
   "tenants.mine",
@@ -187,11 +192,12 @@ const NEVER_AUTO_RETRIED = new Set<ClientMethod>([
 
 /** Whether a failed `method` may be sent again without a person asking. */
 export function isAutoRetried(method: ClientMethod): boolean {
-  return !NEVER_AUTO_RETRIED.has(method);
+  return !(method.startsWith("collab.") && !isReadMethod(method)) && !NEVER_AUTO_RETRIED.has(method);
 }
 
 const AREA_BY_PREFIX: [string, StatusArea][] = [
   ["chat.", "chat"],
+  ["collab.", "chat"],
   ["setup.", "chat"],
   ["agents.", "agents"],
   ["agent.", "agents"],

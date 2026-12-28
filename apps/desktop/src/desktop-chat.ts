@@ -31,6 +31,8 @@ import {
   installedKindOf,
   interactionCaseIdOf,
   interactionResolveOf,
+  isRoomBody,
+  isRoomOperation,
   isSessionKey,
   isSourcesMethod,
   knowledgeDocumentIdOf,
@@ -410,6 +412,11 @@ export function createDesktopChat(
     async request<T>(method: ClientMethod, raw: unknown, options: RequestOptions): Promise<T> {
       const { signal } = options;
       const p = params(raw);
+      if (method.startsWith("collab.")) {
+        const op = method.slice(7);
+        if (!isRoomOperation(op) || !isRoomBody(op, raw)) throw invalid("Invalid room request.");
+        return (await relay.room({ workspaceId: await workspace(signal), op, params: raw })) as T;
+      }
       switch (method) {
         case "agents.list":
           return mapAgents(await relay.agents(await workspace(signal), { signal })) as T;

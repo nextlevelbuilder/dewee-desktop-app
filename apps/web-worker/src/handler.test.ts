@@ -481,6 +481,8 @@ describe("sign-in", () => {
   });
 
   it.each([
+    ["native chat supported", { collab: true, setup_actions: true }, " actions collab"],
+    ["unknown native chat capability", { collab: "true" }, ""],
     ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions"],
     ["the check says so, without workspace search", { setup_actions: true }, " actions"],
     [

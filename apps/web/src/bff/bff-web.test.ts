@@ -1626,6 +1626,18 @@ describe("transport", () => {
     expect(bff.calls.filter((c) => c.headers.get("idempotency-key") !== null)).toEqual([]);
   });
 
+  it("sends native chat to the authenticated workspace and refuses injected senders", async () => {
+    const { bff, parts } = await boot({
+      [`POST ${WS}/rooms/send`]: () => Response.json({ replayed: false }),
+    });
+    const params = { room_id: DOC, body_md: "Hello", client_message_id: "one" };
+    const t = parts.parts.transport;
+    expect(await t.request("collab.send", params)).toEqual({ replayed: false });
+    const calls = bff.calls.length;
+    await expect(t.request("collab.send", { ...params, actor_user_id: "other" })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls).toHaveLength(calls);
+  });
+
   it("reads the DevBoxes and one box's tasks, and refuses a malformed id before a request", async () => {
     const devboxes = { devboxes: [{ id: DOC, name: "build", state: "sleeping", preset: "small" }], truncated: false };
     const { bff, parts } = await boot({

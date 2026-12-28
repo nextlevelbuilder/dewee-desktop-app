@@ -19,6 +19,7 @@ export type FeatureId =
   | "task-stop"
   | "inbox"
   | "rooms"
+  | "room-agents"
   | "direct-messages"
   | "knowledge"
   | "shared-rooms"
@@ -166,6 +167,7 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "task-stop": "demo",
   inbox: "demo",
   rooms: "demo",
+  "room-agents": "demo",
   "direct-messages": "demo",
   knowledge: "demo",
   "shared-rooms": "demo",

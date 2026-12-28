@@ -248,10 +248,45 @@ describe("resolving an id from a read", () => {
     expect(resolveFeature("task-pause", features({ work: "on", "work.task_stop": "unsupported" })).availability).toBe("gated");
   });
 
+  it("turns rooms and direct messages on with collab, and agents only with the agent adapter", () => {
+    for (const id of ["rooms", "direct-messages"] as const) {
+      expect(resolveFeature(id, features({ collab: "on" })), id).toEqual({ availability: "live" });
+      expect(resolveFeature(id, features({ chat: "on" })), id).toEqual({ availability: "gated", reason: "unsupported" });
+      expect(resolveFeature(id, features({ collab: "off" })), id).toEqual({ availability: "gated", reason: "off" });
+      expect(resolveFeature(id, features({ collab: "forbidden" })), id).toEqual({ availability: "gated", reason: "forbidden" });
+      expect(resolveFeature(id, features({ collab: "scope_required" })), id).toEqual({ availability: "gated", reason: "scope-required" });
+      expect(resolveFeature(id, LEGACY_FEATURES).availability, id).toBe("gated");
+    }
+    expect(resolveFeature("room-agents", features({ collab: "on", "collab.agent_adapter": "on" }))).toEqual({ availability: "live" });
+    expect(resolveFeature("room-agents", features({ collab: "on" }))).toEqual({ availability: "gated", reason: "unsupported" });
+    expect(resolveFeature("room-agents", features({ collab: "on", "collab.agent_adapter": "off" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("room-agents", features({ collab: "off", "collab.agent_adapter": "on" }))).toEqual({
+      availability: "gated",
+      reason: "off",
+    });
+    expect(resolveFeature("room-agents", features({ "collab.agent_adapter": "on" }))).toEqual({
+      availability: "gated",
+      reason: "unsupported",
+    });
+    expect(resolveFeature("room-agents", LEGACY_FEATURES).availability).toBe("gated");
+  });
+
   it("keeps every id without a wired client route gated whatever the server reports", () => {
-    const everything = features({ chat: "on", work: "on", usage: "on", knowledge: "on", activity: "on", connectors: "on" });
+    const everything = features({
+      chat: "on",
+      work: "on",
+      usage: "on",
+      knowledge: "on",
+      activity: "on",
+      connectors: "on",
+      collab: "on",
+      "collab.agent_adapter": "on",
+    });
     const unwired = ALL_IDS.filter((id) => !SERVER_ENTRIES[id]);
-    expect(unwired).toContain("rooms");
+    expect(unwired).toContain("shared-rooms");
     for (const id of unwired) expect(resolveFeature(id, everything).availability, id).toBe("gated");
   });
 

@@ -15,6 +15,7 @@ pub mod media;
 pub mod peer;
 pub mod pinning;
 pub mod reads;
+pub mod rooms;
 pub mod search;
 pub mod secret;
 pub mod session;

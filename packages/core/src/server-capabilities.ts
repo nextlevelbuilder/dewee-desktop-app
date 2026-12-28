@@ -33,6 +33,9 @@ const STATES: ReadonlySet<string> = new Set<ServerCapabilityState>(["on", "off",
  */
 export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[]>>> = {
   chat: ["chat"],
+  rooms: ["collab"],
+  "direct-messages": ["collab"],
+  "room-agents": ["collab.agent_adapter"],
   agents: ["chat"],
   sessions: ["chat"],
   // The work group: approvals (what this person asked for; deciders also read the whole
