@@ -9,6 +9,7 @@ export type ScreenId =
   | "inbox"
   | "search"
   | "new-room"
+  | "room"
   | "new-conversation"
   | "agents"
   | "tasks"
@@ -63,6 +64,7 @@ export const ROUTES: ScreenRoute[] = [
   s("inbox", "/inbox", () => import("./screens/inbox"), { feature: "inbox" }),
   s("search", "/search", () => import("./screens/search"), { feature: "search" }),
   s("new-room", "/rooms/new", () => import("./screens/new-room"), { feature: "rooms" }),
+  s("room", "/rooms/:roomId", () => import("./screens/room"), { feature: "rooms" }),
   s("agents", "/agents/:agentId?", () => import("./screens/agents"), { feature: "agents" }),
   s("tasks", "/tasks", () => import("./screens/tasks"), { feature: "tasks" }),
   s("mcp-task", "/tasks/:taskId", () => import("./screens/mcp-task"), { feature: "tasks" }),

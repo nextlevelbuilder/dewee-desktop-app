@@ -8,6 +8,7 @@ import { safeReturnPath } from "../../features/work/return-path";
 const CONVERSATION_ROUTES: readonly { segments: readonly string[]; param: boolean }[] = [
   { segments: ["chat"], param: true },
   { segments: ["dm"], param: true },
+  { segments: ["rooms"], param: true },
   { segments: ["shared"], param: true },
   { segments: ["workbench", "chat"], param: false },
   { segments: ["compact"], param: false },

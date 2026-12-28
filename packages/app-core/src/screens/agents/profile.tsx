@@ -30,10 +30,10 @@ function OutcomeStats({ agentId }: { agentId: string }) {
   );
 }
 
-/** Writes to the agent: its direct thread where the server has them, else a new conversation with it. */
+/** Live direct messages are between people. An agent always opens its dedicated conversation. */
 function MessageLink({ agentId }: { agentId: string }) {
   const t = useT(agentsMessages);
-  const threads = useAvailability("direct-messages") !== "gated";
+  const threads = useAvailability("direct-messages") === "demo";
   const target = threads ? { to: `/dm/${encodeURIComponent(agentId)}` } : newConversationWith(agentId);
   return (
     <Link className="btn" {...target}>

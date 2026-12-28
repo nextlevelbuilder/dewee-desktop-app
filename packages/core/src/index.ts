@@ -14,6 +14,7 @@ export * from "./i18n";
 export * from "./knowledge-search";
 export * from "./preferences";
 export * from "./protocol";
+export * from "./room-routes";
 export * from "./server-capabilities";
 export * from "./session-key";
 export * from "./setup-action-routes";

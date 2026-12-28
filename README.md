@@ -21,6 +21,19 @@ Dewee client is designed to be the everyday collaboration surface for teams: cha
 
 This is a new project, not a fork. Dewee is the authoritative service for identity, authorization, orchestration and shared data. The client does not embed a second agent gateway.
 
+## Group chat on web and desktop
+
+When your workspace supports rooms, open **Chat** and select **New room**.
+Choose people and agents by name, then send a message. Mention one or more
+agents with `@` to ask for help. Ordinary messages stay between people.
+Choose **Members** to change the roster or the history a new member can see.
+For a private conversation with one other person, start a direct message.
+
+Both clients show the same conversations and read positions after reconnecting.
+The group sees progress. The requester opens approvals in Inbox and receives
+the private result in the conversation. If your account signed in before rooms
+became available, sign in again to grant access.
+
 ## Download and install
 
 Desktop installers are attached to each release on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases). Stable releases are tagged `vX.Y.Z`; `-rc.N` tags are public betas and `-beta.N` tags are internal builds. See [release channels](docs/RELEASE-CHANNELS.md) for what each channel ships. Dewee Chat at chat.dewee.sh is the browser client and needs no download, but sign-in there is still switched off in production; whether it is switched on for v0.1.0 is an open decision in [#411](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/411). The web build attached to a release (`dewee-chat-web-*.tar.gz`) is for deployments.

@@ -1,0 +1,103 @@
+.nr-form {
+  padding: clamp(12px, 5vh, 48px) 16px;
+}
+.nr-form form {
+  width: min(100%, 580px);
+  margin: 0 auto;
+  padding: clamp(14px, 3vw, 26px);
+  gap: 16px;
+}
+.nr-main h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.nr-main .grow,
+.nr-compose textarea,
+.nr-options,
+.nr-picker {
+  min-width: 0;
+}
+.nr-options,
+.nr-picker {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  gap: 12px;
+}
+.nr-picker legend,
+.nr-members summary {
+  font-weight: 600;
+  padding: 8px 0;
+}
+.nr-results {
+  overflow: auto;
+  max-height: min(24vh, 220px);
+}
+.nr-picker input[type="checkbox"],
+.nr-picker input[type="radio"] {
+  accent-color: var(--accent);
+}
+.nr-results label {
+  cursor: pointer;
+  min-height: 40px;
+}
+.nr-members,
+.nr-main,
+.nr-picker {
+  overflow-wrap: anywhere;
+}
+.nr-members {
+  padding: 20px;
+  overflow: auto;
+}
+.nr-members summary {
+  cursor: pointer;
+  border-top: 1px solid var(--rule);
+}
+.nr-members .seg {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.nr-truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nr-log {
+  padding: 0;
+  margin: 0;
+  gap: var(--space-message);
+  list-style: none;
+}
+.nr-compose {
+  overflow-y: auto;
+  max-height: 52vh;
+  flex: none;
+}
+.nr-compose .nr-results {
+  max-height: 110px;
+}
+.nr-compose textarea {
+  resize: vertical;
+  min-height: 44px;
+  max-height: 22vh;
+}
+.nr-audience {
+  gap: 4px;
+}
+.nr-compose .card {
+  gap: 8px;
+}
+@media (max-width: 767px) {
+  .nr-form,
+  .nr-members {
+    padding: 12px;
+  }
+  .nr-compose {
+    max-height: 58vh;
+  }
+  .nr-main .btn-sm {
+    min-height: 32px;
+  }
+}

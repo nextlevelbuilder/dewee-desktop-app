@@ -393,7 +393,9 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const devbox = serverKnowsDevboxControlScope(check?.meta) ? DEVBOX_SCOPE_WITH_CONTROL : DEVBOX_SCOPE;
   const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${base} ${devbox}` : base;
   // `actions` (setup cards) is asked for only when the check says the server has them.
-  const scope = serverKnowsActionsScope(check?.meta) ? `${withDevbox} ${SETUP_ACTIONS_SCOPE}` : withDevbox;
+  const withActions = serverKnowsActionsScope(check?.meta) ? `${withDevbox} ${SETUP_ACTIONS_SCOPE}` : withDevbox;
+  const meta = check?.meta as { supports?: { collab?: unknown } } | undefined;
+  const scope = meta?.supports?.collab === true ? `${withActions} collab` : withActions;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });

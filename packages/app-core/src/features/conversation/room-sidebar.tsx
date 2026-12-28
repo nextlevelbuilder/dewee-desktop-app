@@ -6,6 +6,8 @@ import { useReadFailure } from "../../shared/read-failure";
 import { RetryAction } from "../../shared/retry-action";
 import { laneMessages } from "../agents/messages";
 import { panelHref, safeAppId } from "../apps/panel/panel-link";
+import { useRoomIndex } from "../rooms/directory";
+import { collab } from "../rooms/messages";
 import { useReadReason } from "./errors";
 import { AuthorAvatar } from "./message-item";
 import { convMessages, roomMessages } from "./messages";
@@ -193,8 +195,10 @@ export function RoomSidebar({
   const tc = useT(convMessages);
   const { samples } = useConversationSamples();
   const newLink = useNewConversationLink();
-  const newHref = newLink.to;
-  const newLabel = newLink.room ? t("newRoom") : t("newConversation");
+  const index = useRoomIndex();
+  const tr = useT(collab);
+  const newHref = index.live ? "/chat/new" : newLink.to;
+  const newLabel = newLink.room && !index.live ? t("newRoom") : t("newConversation");
   // On its own (narrow windows) the list is a step on the way to a room: a mini-app asked
   // for with `?app=` stays open in the room picked next.
   const [search] = useSearchParams();
@@ -204,16 +208,17 @@ export function RoomSidebar({
     return carriedApp && pathname.startsWith("/chat/") ? panelHref(carriedApp, { pathname, search: query }) : href;
   };
   const people = samples?.DEMO_PEERS.filter((p) => p.kind === "person") ?? [];
-  const { query, input, field, onKeyDown } = useSidebarFilter(entries.length + agents.length + people.length > 0);
+  const { query, input, field, onKeyDown } = useSidebarFilter(entries.length + agents.length + people.length + index.entries.length > 0);
+  const native = index.entries.filter((e) => !query || filterMatches(e.label, query));
   const listed = query ? entries.filter((e) => filterMatches(e.label, query)) : entries;
   const peopleListed = query ? people.filter((p) => filterMatches(p.name, query)) : people;
   const agentsListed = query ? agents.filter((a) => filterMatches(a.name, query)) : agents;
   // Only what is loaded was looked at: say so while the list goes on, or could not be read whole.
   const partly = !!more || status !== "success";
-  const none = query && listed.length === 0 ? t(partly ? "filterNoneLoaded" : "filterNone", { q: query }) : "";
+  const none = query && listed.length === 0 && !native.length ? t(partly ? "filterNoneLoaded" : "filterNone", { q: query }) : "";
   // Said without what was typed, so that typing on does not say it again with every key.
   const noneSaid = none && t(partly ? "filterNoneLoadedSaid" : "filterNoneSaid");
-  const found = listed.length + peopleListed.length + agentsListed.length;
+  const found = listed.length + peopleListed.length + agentsListed.length + native.length;
   const said = query ? [noneSaid, found > 0 && t(found === 1 ? "filterOne" : "filterCount", { n: found })].filter(Boolean).join(" ") : "";
   return (
     <aside className={alone ? "side cv-side cv-alone" : "side cv-side"} aria-label={title} onKeyDown={onKeyDown}>
@@ -221,6 +226,56 @@ export function RoomSidebar({
       <div className="sr" role="status" aria-atomic="true">
         {said}
       </div>
+      {(index.live || index.direct) && (
+        <nav className="col" aria-label={tr("groups")} style={{ gap: 2 }}>
+          <Heading>{tr("groups")}</Heading>
+          {index.live && (
+            <Link className="btn-g btn-sm row" to="/rooms/new">
+              <Icon name="plus" size={14} />
+              {t("newRoom")}
+            </Link>
+          )}
+          {index.direct && (
+            <Link className="btn-g btn-sm row" to="/dm">
+              <Icon name="plus" size={14} />
+              {tr("newDirect")}
+            </Link>
+          )}
+          {index.query.isPending && <Skeleton lines={2} />}
+          {index.query.isError && (
+            <ListFailure
+              generic={tr("listError")}
+              error={index.query.error}
+              onRetry={() => void index.query.refetch()}
+              busy={index.query.isFetching}
+            />
+          )}
+          {native.map((e) => (
+            <NavLink key={e.id} to={e.href} className={({ isActive }) => (isActive ? "list-i on" : "list-i")}>
+              {e.dm ? <Avatar name={e.label} small /> : <span aria-hidden="true">#</span>}
+              <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {e.label}
+              </span>
+              {!!e.unread && (
+                <span className="chip chip-n">
+                  <span aria-hidden="true">{e.unread}</span>
+                  <span className="sr">{t("unread", { n: e.unread })}</span>
+                </span>
+              )}
+            </NavLink>
+          ))}
+          {index.query.hasNextPage && (
+            <button
+              type="button"
+              className="btn-g btn-sm"
+              disabled={index.query.isFetching}
+              onClick={() => void index.query.fetchNextPage()}
+            >
+              {t("showMore")}
+            </button>
+          )}
+        </nav>
+      )}
       <nav ref={listRef} className="col" style={{ gap: 2 }} aria-label={title}>
         <Heading
           action={

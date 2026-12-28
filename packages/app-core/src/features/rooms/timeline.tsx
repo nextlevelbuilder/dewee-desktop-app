@@ -1,0 +1,183 @@
+import { formatDateTime } from "@dewee/core";
+import { Avatar, Button, Chip } from "@dewee/ui";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
+import { useLocale, useT } from "../../runtime";
+import { MarkdownText } from "../conversation/markdown-text";
+import { convMessages } from "../conversation/messages";
+import { useMessageWindow } from "../conversation/use-message-window";
+import type { Feed } from "./feed";
+import { collab } from "./messages";
+import { ResultActions } from "./result-actions";
+import type { Directory, RoomMessage } from "./wire";
+
+const phases = new Map<string, keyof typeof collab.en>([
+  ["running", "running"],
+  ["completed", "completed"],
+  ["accepted", "accepted"],
+  ["failed", "failedRun"],
+  ["cancelled", "cancelled"],
+  ["needs_approval", "needs_approval"],
+] as const);
+
+export function Timeline({
+  feed,
+  directory,
+  label,
+  paging,
+  request,
+  reply,
+  visible,
+}: {
+  feed: Feed;
+  directory: Directory;
+  label: string;
+  paging?: boolean;
+  request: (action: "seen" | "older" | "sync" | "reset") => void;
+  reply?: (m: RoomMessage) => void;
+  visible: boolean;
+}) {
+  const t = useT(collab);
+  const tc = useT(convMessages);
+  const locale = useLocale();
+  const [params, setParams] = useSearchParams();
+  const root = params.get("thread");
+  const timeline = useMemo(
+    () => feed.messages.filter((m) => !root || m.id === root || m.root === root || m.reply === root),
+    [feed.messages, root],
+  );
+  const byId = useMemo(() => new Map(feed.messages.map((m) => [m.id, m])), [feed.messages]);
+  const accepted = useMemo(
+    () => new Set(feed.messages.filter((m) => m.private && m.phase === "accepted").map((m) => m.task)),
+    [feed.messages],
+  );
+  const roots = useMemo(() => new Set(feed.messages.map((m) => m.root ?? m.reply).filter(Boolean)), [feed.messages]);
+  const rows = useMemo(() => timeline.map((m) => ({ key: m.id })), [timeline]);
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd } = useMessageWindow({
+    rows,
+    windowed: rows.length > 200,
+    estimate: () => 110,
+  });
+  const [away, setAway] = useState(false);
+  useEffect(() => {
+    const seen = () => {
+      if (visible && !root && !away && following.current && document.visibilityState !== "hidden" && feed.latest > 0) request("seen");
+    };
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
+  }, [away, following, request, feed.latest, root, visible]);
+  const names = feed.agents.map((a) => a.id);
+  const sender = (m: RoomMessage) =>
+    m.kind === "system"
+      ? t("system")
+      : m.kind === "agent"
+        ? (feed.agents.find((a) => a.id === m.agent)?.name ?? t("agent"))
+        : m.user === directory.self
+          ? tc("you")
+          : (directory.people.get(m.user ?? "") ?? tc("unknownMember"));
+  const body: ReactNode[] = [];
+  const skip = (start: number, end: number) => {
+    if (start < end) body.push(<li key={`gap:${start}`} aria-hidden="true" style={{ height: skipped(start, end), flex: "none" }} />);
+  };
+  let next = 0;
+  for (const i of mounted ?? timeline.keys()) {
+    if (mounted) skip(next, i);
+    next = i + 1;
+    const m = timeline[i]!;
+    const name = sender(m);
+    const parent = m.reply ? byId.get(m.reply) : undefined;
+    const phase = m.phase ? (phases.get(m.phase) ?? "unknownRun") : null;
+    body.push(
+      <li className="msg" data-row={m.id} key={m.id} aria-posinset={i + 1} aria-setsize={timeline.length}>
+        <Avatar kind={m.kind === "agent" ? "agent" : "person"} name={name} />
+        <div className="grow">
+          <div className="who row wrap">
+            <b>{name}</b>
+            {m.kind === "agent" && <span className="tag">{tc("agentTag")}</span>}
+            {m.private && <Chip>{t("private")}</Chip>}
+            {phase && m.private && m.phase !== "accepted" && <Chip tone="neutral">{t(phase)}</Chip>}
+            <time className="muted">{formatDateTime(new Date(m.at), locale)}</time>
+          </div>
+          {m.removed ? (
+            <span className="muted">{t("removed")}</span>
+          ) : (
+            <>
+              {m.reply && (
+                <div className="small muted nr-truncate">
+                  {parent?.removed
+                    ? t("removed")
+                    : parent
+                      ? `${t("responding", { name: sender(parent) })} · ${parent.body}`
+                      : t("missingParent")}
+                </div>
+              )}
+              <MarkdownText
+                text={
+                  phase && !m.private && m.kind === "agent"
+                    ? t(phase === "completed" ? "delivered" : phase)
+                    : m.phase === "accepted"
+                      ? t("accepted")
+                      : m.body
+                }
+                names={names}
+              />
+              <div className="row wrap">
+                {reply && m.canReply && (
+                  <Button small variant="ghost" onClick={() => reply(m)}>
+                    {t("reply")}
+                  </Button>
+                )}
+                {!root && roots.has(m.id) && (
+                  <Button small variant="ghost" onClick={() => setParams({ thread: m.id })}>
+                    {t("anchor")}
+                  </Button>
+                )}
+                {m.private && m.kind === "agent" && (
+                  <ResultActions roomId={feed.room.id} message={m} accepted={accepted.has(m.task)} refresh={request} />
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </li>,
+    );
+  }
+  if (mounted) skip(next, rows.length);
+  return (
+    <div className="cv-list-wrap">
+      {root && (
+        <div className="cv-list-notice">
+          <Button small onClick={() => setParams({})}>
+            {t("allMessages")}
+          </Button>
+        </div>
+      )}
+      <section ref={scroller} className="cv-list" aria-label={label} onScroll={() => setAway(!scrolled())}>
+        {feed.older && (
+          <div className="cv-older">
+            <Button small disabled={paging} onClick={() => request("older")}>
+              {t("earlier")}
+            </Button>
+          </div>
+        )}
+        {!timeline.length && <div className="muted s13">{t(root ? "missingParent" : "emptyRoom")}</div>}
+        <ol ref={list} className="col nr-log">
+          {body}
+        </ol>
+      </section>
+      {away && (
+        <Button
+          small
+          className="cv-jump"
+          onClick={() => {
+            toEnd();
+            setAway(false);
+          }}
+        >
+          {t("latest")}
+        </Button>
+      )}
+    </div>
+  );
+}

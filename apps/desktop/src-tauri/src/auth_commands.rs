@@ -1098,6 +1098,14 @@ pub async fn client_upload(
     session.relay()?.upload(&meta, bytes, progress).await
 }
 
+#[tauri::command]
+pub async fn client_room(
+    session: State<'_, Session>,
+    request: crate::auth::rooms::RoomRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.room(&request).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

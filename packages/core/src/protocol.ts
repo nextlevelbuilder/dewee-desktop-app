@@ -55,6 +55,22 @@ export type Frame = RequestFrame | ResponseFrame | EventFrame;
  * ACL checks are the only enforcement.
  */
 export const CLIENT_METHODS = [
+  "collab.directory",
+  "collab.list",
+  "collab.create",
+  "collab.dm",
+  "collab.get",
+  "collab.add_member",
+  "collab.remove_member",
+  "collab.history",
+  "collab.defaults",
+  "collab.add_agent",
+  "collab.remove_agent",
+  "collab.messages",
+  "collab.send",
+  "collab.sync",
+  "collab.accept",
+  "collab.read",
   "agents.list",
   "agent.identity.get",
   "sessions.list",

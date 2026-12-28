@@ -6,7 +6,8 @@ import { ListFailure } from "../../features/conversation/room-sidebar";
 import { useConversationSamples } from "../../features/conversation/samples";
 import { goBack, SamplesNotice } from "../../features/conversation/ui-helpers";
 import { useAgents } from "../../features/conversation/use-directory";
-import { useRuntime, useT } from "../../runtime";
+import { NativeRoomForm } from "../../features/rooms/new-room";
+import { useAvailability, useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { shellMessages } from "../../shell/messages";
@@ -15,8 +16,13 @@ import { newRoomMessages } from "./messages";
 import { PeoplePicker } from "./people-picker";
 import { type AgentMode, defaultAgent, normalizeRoomName, type RoomNameError, setAgentMode, validateRoomName } from "./room-form";
 
-/** New room (design board 07). Rooms have no client RPC method yet, so creation is demo-only. */
 export default function NewRoomScreen() {
+  const { demo } = useRuntime();
+  const rooms = useAvailability("rooms");
+  return !demo && rooms === "live" ? <NativeRoomForm /> : <PreviewRoom />;
+}
+
+function PreviewRoom() {
   const t = useT(newRoomMessages);
   const ts = useT(shellMessages);
   const { demo } = useRuntime();
