@@ -23,7 +23,7 @@ This is a new project, not a fork. Dewee is the authoritative service for identi
 
 ## Download and install
 
-Desktop installers are attached to each release on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases). Stable releases are tagged `vX.Y.Z`; `-rc.N` tags are public betas and `-beta.N` tags are internal builds. See [release channels](docs/RELEASE-CHANNELS.md) for what each channel ships. Dewee Chat at chat.dewee.sh is the browser client and needs no download, but sign-in there is still switched off in production; whether it is switched on for v0.1.0 is an open decision in [#411](https://github.com/nextlevelbuilder/dewee-desktop-app/issues/411). The web build attached to a release (`dewee-chat-web-*.tar.gz`) is for deployments.
+Desktop installers are attached to each release on the [Releases page](https://github.com/nextlevelbuilder/dewee-desktop-app/releases). Stable releases are tagged `vX.Y.Z`; `-rc.N` tags are public betas and `-beta.N` tags are internal builds. See [release channels](docs/RELEASE-CHANNELS.md) for what each channel ships. [Sign in to Dewee Chat](https://chat.dewee.sh/login) with your Dewee account to use the browser client without a download. The web build attached to a release (`dewee-chat-web-*.tar.gz`) is for deployments.
 
 Computer Use is planned and off by default: it needs a server switch that is on only in staging, plus your consent on the device (see [Computer Use](docs/COMPUTER-USE.md)). The Computer Use notes below say what it will need where it ships.
 

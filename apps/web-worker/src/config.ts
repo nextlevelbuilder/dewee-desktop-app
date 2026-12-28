@@ -1,8 +1,7 @@
 import { appViewOrigin } from "@dewee/core/app-view";
 
 /**
- * Worker configuration. Sign-in ships dark: it is available only when the operator
- * turned it on for this environment AND both secrets are present. Deleting the client
+ * Sign-in requires the environment switch and both secrets. Deleting the client
  * secret is the immediate kill switch (`wrangler secret delete`); the upstream has its
  * own flags as well, and it stays the authority.
  *
