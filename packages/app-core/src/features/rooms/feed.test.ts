@@ -77,6 +77,42 @@ describe("room history and durable sync", () => {
     expect(() => syncPage({ ...events, events: [{ ...event, message: null }] }, "group")).toThrow();
     expect(() => messagesPage({ ...snapshot, messages: [{ ...message, visibility: "cross_room" }] }, "group")).toThrow();
   });
+  it("merges removed messages by ID without retaining agent actions or the original content", async () => {
+    const output = { ...agent, visibility: "addressed_private", task_id: "task", trace_id: "trace", approval_id: "case" };
+    const removed = { ...output, body_md: "" };
+    const transport = createFixtureTransport({
+      "collab.get": () => details,
+      "collab.messages": () => ({ ...snapshot, messages: [output, message] }),
+      "collab.sync": () => ({ ...events, events: [{ ...event, message: removed }] }),
+    });
+    const opened = await readFeed(transport, "group", signal);
+    const updated = await readFeed(transport, "group", signal, opened.feed);
+    const history = messagesPage({ ...snapshot, messages: [removed, message] }, "group");
+    expect(updated.feed.messages).toEqual(history.messages);
+    expect(updated.feed.messages.map((m) => m.body)).toEqual(["Question", ""]);
+    expect(updated.feed.messages[1]).toMatchObject({
+      removed: true,
+      canReply: false,
+      phase: undefined,
+      task: undefined,
+      trace: undefined,
+      approval: undefined,
+    });
+    expect(messagesPage({ ...snapshot, messages: [{ ...message, body_md: "" }] }, "group").messages[0]).toMatchObject({
+      removed: true,
+      canReply: false,
+      seq: 2,
+    });
+  });
+
+  it("rejects missing and invalid bodies without interpreting them as removals", () => {
+    const { body_md: _, ...withoutBody } = message;
+    for (const invalid of [withoutBody, ...[null, false, 0, "  "].map((body_md) => ({ ...message, body_md }))]) {
+      expect(() => messagesPage({ ...snapshot, messages: [invalid] }, "group")).toThrow();
+      expect(() => syncPage({ ...events, events: [{ ...event, message: invalid }] }, "group")).toThrow();
+    }
+  });
+
   it("only exposes approval references on addressed agent output", () => {
     const output = { ...agent, approval_id: "approval" };
     const result = messagesPage(

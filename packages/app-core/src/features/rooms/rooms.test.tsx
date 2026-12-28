@@ -239,3 +239,23 @@ it.each(["relayCode", "relay_code"])("replaces stale history for an expired %s c
   await screen.findByText("Current history");
   expect(screen.queryByText("Ship today?")).toBeNull();
 });
+
+it("replaces deleted messages and their previews without leaving any result or reply actions", async () => {
+  const output = { ...result, id: "private", trace_id: "trace", approval_id: "case", reply_to_message_id: message.id };
+  const messages = [output, message];
+  renderRoom("/rooms/room-1", {
+    "collab.messages": () => ({ ...page, messages }),
+    "collab.sync": () => ({
+      ...sync,
+      events: messages.map((m) => ({ type: "collab.message.created", event_id: m.id, message: { ...m, body_md: "" } })),
+    }),
+  });
+  await screen.findByText("Draft for your review");
+  expect(button("Reply")).toBeTruthy();
+  expect(button("Accept result")).toBeTruthy();
+  fireEvent(document, new Event("visibilitychange"));
+  await waitFor(() => expect(screen.getAllByText("This message was removed.")).toHaveLength(2));
+  expect(screen.queryByText(/Ship today|Draft for your review/)).toBeNull();
+  for (const name of ["Reply", "Open replies", "Accept result"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  for (const name of ["Open task", "Review in Inbox", "View activity"]) expect(screen.queryByRole("link", { name })).toBeNull();
+});

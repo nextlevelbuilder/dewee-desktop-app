@@ -103,23 +103,27 @@ function parseMessage(value: unknown, roomId: string) {
   const visibility = choice(m.visibility, ["public", "addressed_private", "system"] as const);
   const at = Date.parse(text(m.created_at));
   requireField(Number.isFinite(at));
+  // Only the exact empty string marks removal. A malformed body fails the whole page.
+  const removed = m.body_md === "";
+  const body = removed ? "" : withoutFileTokens(text(m.body_md));
   return {
     id: routeId(m.id),
     kind,
     at,
     private: visibility === "addressed_private",
-    canReply: visibility === "public",
+    canReply: !removed && visibility === "public",
     user: optional(m.sender_user_id),
     agent: optional(m.sender_agent_key),
     client: optional(m.client_message_id),
-    body: withoutFileTokens(text(m.body_md)),
+    removed,
+    body,
     seq: visibility === "addressed_private" ? undefined : count(m.public_seq),
     reply: optional(m.reply_to_message_id),
     root: optional(m.thread_root_id),
-    task: m.task_id ? routeId(m.task_id) : undefined,
-    trace: m.trace_id ? routeId(m.trace_id) : undefined,
-    approval: visibility === "addressed_private" && kind === "agent" ? optional(m.approval_id) : undefined,
-    phase: optional(m.phase),
+    task: !removed && m.task_id ? routeId(m.task_id) : undefined,
+    trace: !removed && m.trace_id ? routeId(m.trace_id) : undefined,
+    approval: !removed && visibility === "addressed_private" && kind === "agent" ? optional(m.approval_id) : undefined,
+    phase: removed ? undefined : optional(m.phase),
   };
 }
 export type RoomMessage = ReturnType<typeof parseMessage>;

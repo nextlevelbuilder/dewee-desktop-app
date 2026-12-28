@@ -99,36 +99,46 @@ export function Timeline({
             {phase && m.private && m.phase !== "accepted" && <Chip tone="neutral">{t(phase)}</Chip>}
             <time className="muted">{formatDateTime(new Date(m.at), locale)}</time>
           </div>
-          {m.reply && (
-            <div className="small muted nr-truncate">
-              {parent ? `${t("responding", { name: sender(parent) })} · ${parent.body}` : t("missingParent")}
-            </div>
+          {m.removed ? (
+            <span className="muted">{t("removed")}</span>
+          ) : (
+            <>
+              {m.reply && (
+                <div className="small muted nr-truncate">
+                  {parent?.removed
+                    ? t("removed")
+                    : parent
+                      ? `${t("responding", { name: sender(parent) })} · ${parent.body}`
+                      : t("missingParent")}
+                </div>
+              )}
+              <MarkdownText
+                text={
+                  phase && !m.private && m.kind === "agent"
+                    ? t(phase === "completed" ? "delivered" : phase)
+                    : m.phase === "accepted"
+                      ? t("accepted")
+                      : m.body
+                }
+                names={names}
+              />
+              <div className="row wrap">
+                {reply && m.canReply && (
+                  <Button small variant="ghost" onClick={() => reply(m)}>
+                    {t("reply")}
+                  </Button>
+                )}
+                {!root && roots.has(m.id) && (
+                  <Button small variant="ghost" onClick={() => setParams({ thread: m.id })}>
+                    {t("anchor")}
+                  </Button>
+                )}
+                {m.private && m.kind === "agent" && (
+                  <ResultActions roomId={feed.room.id} message={m} accepted={accepted.has(m.task)} refresh={request} />
+                )}
+              </div>
+            </>
           )}
-          <MarkdownText
-            text={
-              phase && !m.private && m.kind === "agent"
-                ? t(phase === "completed" ? "delivered" : phase)
-                : m.phase === "accepted"
-                  ? t("accepted")
-                  : m.body
-            }
-            names={names}
-          />
-          <div className="row wrap">
-            {reply && m.canReply && (
-              <Button small variant="ghost" onClick={() => reply(m)}>
-                {t("reply")}
-              </Button>
-            )}
-            {!root && roots.has(m.id) && (
-              <Button small variant="ghost" onClick={() => setParams({ thread: m.id })}>
-                {t("anchor")}
-              </Button>
-            )}
-            {m.private && m.kind === "agent" && (
-              <ResultActions roomId={feed.room.id} message={m} accepted={accepted.has(m.task)} refresh={request} />
-            )}
-          </div>
         </div>
       </li>,
     );
