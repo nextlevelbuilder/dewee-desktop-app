@@ -190,6 +190,7 @@ const NEVER_AUTO_RETRIED = new Set<ClientMethod>([
   "devboxes.stop",
   "agents.create",
   "agents.tools.write",
+  "knowledge.documents.create",
   "usage.caps.create",
   "usage.caps.update",
   "usage.caps.delete",

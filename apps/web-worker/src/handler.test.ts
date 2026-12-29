@@ -1367,7 +1367,7 @@ describe("relay allowlist", () => {
     ["GET", "/bff/api/workspaces/ws_1/usage%2Fcaps", 404],
     ["GET", "/bff/api/workspaces/ws_1/usage/", 404],
     // The knowledge group: GET reads only, each query key once and in the upstream's shape.
-    ["POST", "/bff/api/workspaces/ws_1/knowledge/documents", 405],
+    ["DELETE", "/bff/api/workspaces/ws_1/knowledge/documents", 405],
     ["DELETE", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
     ["PUT", `/bff/api/workspaces/ws_1/knowledge/documents/${DOC}`, 405],
     ["POST", "/bff/api/workspaces/ws_1/knowledge/entities", 405],

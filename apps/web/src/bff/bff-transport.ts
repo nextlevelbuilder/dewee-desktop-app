@@ -48,6 +48,7 @@ import {
   isRoomOperation,
   isSessionKey,
   isSourcesMethod,
+  knowledgeCreateOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeDocumentsSearch,
@@ -401,6 +402,12 @@ export class BffTransport implements Transport {
         const id = encodeURIComponent(knowledgeDocumentIdOf(raw));
         const path = `${await this.workspacePath(fresh)}/knowledge/documents/${id}`;
         return mapKnowledgeDocumentDetail(await this.client.json("GET", path, undefined, signal)) as T;
+      }
+      // Adding a document: a side effect under the person's key, never sent again from here.
+      case "knowledge.documents.create": {
+        const { body, idempotencyKey } = knowledgeCreateOf(raw);
+        const path = `${await this.workspacePath()}/knowledge/documents`;
+        return (await this.client.json("POST", path, body, undefined, { idempotencyKey })) as T;
       }
       // The Knowledge search: a read the relay takes as a POST, with the CSRF header of every
       // POST and the caller's signal. The body is checked first, as the relay would refuse it,
