@@ -787,6 +787,21 @@ label.cv-off {
 .cv-msg-thumb-item {
   display: inline-flex;
 }
+/* A file the server kept a copy of: the chip is the control that opens it. */
+.cv-msg-file-open {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+/* A kept image: its chip under its thumbnail. */
+.cv-msg-files .cv-msg-thumb-item {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.cv-msg-thumb-item > .cv-msg-file {
+  width: 120px;
+}
 .cv-msg-thumb {
   display: block;
   width: 120px;
