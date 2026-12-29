@@ -6,8 +6,9 @@
  *
  * Served upstream, both behind the `actions` scope and the workspace's setup actions flag:
  * - `GET actions?session_key=&status=` answers `{actions: [...], truncated?: true}`: the cards of
- *   one conversation. This client always names the conversation, and `status` is `pending` or left
- *   out; the other values and the workspace's own cards (no `session_key`) are never asked for.
+ *   one conversation. This client always names the conversation, and `status` is `pending`,
+ *   `resolved` or left out; the other values and the workspace's own cards (no `session_key`) are
+ *   never asked for.
  * - `POST actions/{action_id}/respond` takes `{response: {...}}` and answers
  *   `{action, replayed, continuation?}`. It takes no `Idempotency-Key`: the same answer sent again
  *   gets the stored outcome, and a different one is a 409.
@@ -22,6 +23,13 @@ const OPTION_ID = /^[a-z0-9][a-z0-9_.:-]{0,63}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this refuses
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const LONE_SURROGATE = /\p{Cs}/u;
+
+/**
+ * The statuses this client asks the list for by themselves, when the newest page may have left
+ * cards out: `pending` for the ones still open, `resolved` for answers the agent has not got.
+ */
+export type SetupListStatus = "pending" | "resolved";
+export const isSetupListStatus = (v: unknown): v is SetupListStatus => v === "pending" || v === "resolved";
 
 /** The sign-in scope both routes need. */
 export const SETUP_ACTIONS_SCOPE = "actions";
