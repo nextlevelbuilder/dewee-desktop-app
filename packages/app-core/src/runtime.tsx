@@ -19,6 +19,7 @@ import type { StoreApi, UseBoundStore } from "zustand";
 import type { AppViewWindowHost } from "./features/apps/panel/view-window";
 import type { ComputerUseHost } from "./features/computer-use/host";
 import type { ManagedServer } from "./features/start/managed-server";
+import type { ServerTrustHost } from "./features/start/server-trust";
 import type { UpdaterHost } from "./features/updates/host";
 import type { PwaHost } from "./shell/pwa";
 
@@ -81,6 +82,11 @@ export interface Runtime {
    * host read it at start. The host enforces it; screens only show it. Unset: no policy.
    */
   managedServer?: ManagedServer;
+  /**
+   * Desktop only: server certificate review and pins, which the native host runs and
+   * confirms in its own windows. Unset: the browser decides which certificates it trusts.
+   */
+  serverTrust?: ServerTrustHost;
   /**
    * Desktop only: Computer Use as the native host runs it (the device opt-in, its state, stop
    * and resume). The host keeps the consent prompt itself. Unset: no Computer Use.

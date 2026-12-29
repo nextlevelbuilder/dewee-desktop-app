@@ -5,7 +5,9 @@ import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
+import { ReviewCertificate } from "../../features/start/review-certificate";
 import { useSignInAdapter } from "../../features/start/sign-in-adapter";
+import { DEWEE_CLOUD_ORIGIN } from "../../features/start/sign-in-flow";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
@@ -103,19 +105,27 @@ export function HandoffCard({
   }
 
   if (signIn.status === "error" && signIn.error && signIn.error !== "invalid-address" && signIn.error !== "not-https") {
+    // A failed account switch is about that account's server, not the one on the form.
+    const failed = signIn.failedAccount ?? { host, origin };
     return (
       <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} role="alert">
         <div className="row">
           <Chip tone={signIn.error === "expired" ? "warn" : "bad"}>{t("errTitle")}</Chip>
         </div>
         <p className="s13" style={{ margin: 0 }}>
-          {errorText(signIn.error, host, signIn.server)}
+          {errorText(signIn.error, failed.host, signIn.server)}
         </p>
         <div className="row">
           <Button variant="primary" onClick={signIn.retry}>
             {t("startAgain")}
           </Button>
         </div>
+        {/* Dewee Cloud is never pinned or reviewed; the host refuses it too. */}
+        {failed.origin &&
+          failed.origin !== DEWEE_CLOUD_ORIGIN &&
+          (signIn.error === "certificate-untrusted" || signIn.error === "certificate-changed") && (
+            <ReviewCertificate key={failed.origin} origin={failed.origin} />
+          )}
       </div>
     );
   }

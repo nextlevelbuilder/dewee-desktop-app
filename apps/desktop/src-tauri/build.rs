@@ -1,5 +1,5 @@
 /// Every app command. Each is denied to a webview unless a file in `capabilities/` grants it.
-const COMMANDS: [&str; 84] = [
+const COMMANDS: [&str; 87] = [
     "open_external",
     "app_view_origin",
     "app_view_open",
@@ -84,6 +84,9 @@ const COMMANDS: [&str; 84] = [
     "update_view",
     "update_check",
     "update_install",
+    "server_trust_list",
+    "server_trust_review",
+    "server_trust_remove",
 ];
 
 fn main() {

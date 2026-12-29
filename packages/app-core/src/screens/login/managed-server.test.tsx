@@ -863,3 +863,62 @@ describe("no policy", () => {
     expect(screen.getByText(loginMessages.en.webPresetExplain)).toBeTruthy();
   });
 });
+
+describe("a certificate the sign-in refused", () => {
+  it.each([
+    ["certificate-untrusted", "en"],
+    ["certificate-changed", "vi"],
+  ] as const)("says why for %s and asks the host to show the certificate", async (reason, locale) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      begin: async () => {
+        throw new SignInFailure(reason);
+      },
+    });
+    const review = vi.fn(async () => "closed" as const);
+    const { runtime } = createTestRuntime({ demo: false, locale });
+    runtime.managedServer = locked();
+    runtime.serverTrust = { review, remove: vi.fn(), list: async () => ({ available: false, off: [], servers: [] }) };
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    fireEvent.click(screen.getByText(loginMessages[locale].continue));
+    await settle();
+    const key = reason === "certificate-untrusted" ? "errCertificateUntrusted" : "errCertificateChanged";
+    expect(screen.getByText(loginMessages[locale][key].replace("{host}", CORP.host))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: loginMessages[locale].reviewCertificate }));
+    await settle();
+    expect(review).toHaveBeenCalledWith(CORP.origin);
+  });
+});
+
+describe("a failed account switch", () => {
+  const corp: SignedInAccount = { ...OTHER, origin: "https://other.example:8443", where: "other.example:8443" };
+
+  it.each([
+    ["the default Dewee Cloud choice", ""],
+    ["another typed address", "typed.example"],
+  ])("names and reviews the account's server with %s", async (_form, typed) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { adapter } = createFakeAdapter({
+      listAccounts: async () => [corp],
+      switchTo: async () => {
+        throw new SignInFailure("certificate-changed");
+      },
+    });
+    const review = vi.fn(async () => "closed" as const);
+    const { runtime } = createTestRuntime({ demo: false });
+    runtime.serverTrust = { review, remove: vi.fn(), list: async () => ({ available: false, off: [], servers: [] }) };
+    renderScreen(runtime, <LoginScreen />, "/login", { adapter });
+    await settle();
+    if (typed) {
+      fireEvent.click(screen.getByRole("button", { name: "Using a self-hosted server?" }));
+      fireEvent.change(screen.getByLabelText("Server address"), { target: { value: typed } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Switch to Minh/ }));
+    await settle();
+    expect(screen.getByText(loginMessages.en.errCertificateChanged.replace("{host}", "other.example:8443"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: loginMessages.en.reviewCertificate }));
+    await settle();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(review).toHaveBeenCalledWith(corp.origin);
+  });
+});

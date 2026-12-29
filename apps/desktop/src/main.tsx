@@ -21,6 +21,7 @@ import { createDesktopFileOpener } from "./desktop-file-opener";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
 import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
+import { createServerTrustHost } from "./server-trust";
 import { createUpdaterHost } from "./updater";
 import { createUnsentReporter, onCloseRequested } from "./window-close";
 
@@ -83,6 +84,8 @@ async function boot(): Promise<void> {
   const appViewWindow = appViewOrigin ? createAppViewWindowHost(hostBridge) : null;
   // The organization's server policy, read by the host at start; a demo build keeps none.
   const managedServer = demo ? null : await loadManagedServer(hostBridge);
+  // Demo builds keep no session, so they review no certificate.
+  const serverTrust = demo ? null : createServerTrustHost(hostBridge, () => preferences.getState().locale);
   const computerUse = await loadComputerUse(session, () => preferences.getState().locale);
   // Demo builds are never released, so they offer no updates.
   const updater = demo ? null : await loadUpdater();
@@ -103,6 +106,7 @@ async function boot(): Promise<void> {
     reportUnsent: createUnsentReporter(hostBridge.invoke),
     ...(appViewOrigin && appViewWindow ? { appViewOrigin, appViewWindow } : {}),
     ...(managedServer ? { managedServer } : {}),
+    ...(serverTrust ? { serverTrust } : {}),
     ...(computerUse ? { computerUse } : {}),
     ...(updater ? { updater } : {}),
     // No `pwa`: the desktop app is installed and updated natively (`updater`), so install

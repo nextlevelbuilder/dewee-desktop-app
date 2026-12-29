@@ -96,7 +96,9 @@ export interface SignedInAccount {
  * `account-limit`: the device already keeps the most accounts it can. `local-check`: the
  * system does not let the app check that the browser's return comes from this computer
  * account, so the app does not start a sign-in it could not protect. `managed-server`: the
- * organization's policy does not allow this server on this device.
+ * organization's policy does not allow this server on this device. `certificate-untrusted`:
+ * the operating system does not trust the server's certificate. `certificate-changed`: it
+ * does, but not through the authority this server is limited to. Nothing was sent either way.
  */
 export type SignInError =
   | "invalid-address"
@@ -110,6 +112,8 @@ export type SignInError =
   | "account-limit"
   | "local-check"
   | "managed-server"
+  | "certificate-changed"
+  | "certificate-untrusted"
   | "failed";
 
 /** Typed failure an adapter throws so the UI can explain it and offer the right next step. */
@@ -137,6 +141,11 @@ export interface SignInState {
   /** Epoch ms when the browser handoff link expires (waiting-browser only). */
   expiresAt: number | null;
   error: SignInError | null;
+  /**
+   * The server of the account a failed switch was for. Null when the failure is about the
+   * server chosen on the form.
+   */
+  failedAccount: { origin: string | null; host: string } | null;
   /** What the person should know while waiting for the browser (waiting-browser only). */
   hint: SignInHint | null;
   /** The last attempt was cancelled by the user; nothing was saved. */
@@ -151,7 +160,7 @@ export type SignInEvent =
   | { type: "waiting"; expiresAt: number }
   | { type: "hint"; hint: SignInHint | null }
   | { type: "done"; account: SignedInAccount }
-  | { type: "fail"; error: SignInError }
+  | { type: "fail"; error: SignInError; account?: SignInState["failedAccount"] }
   | { type: "cancel" }
   | { type: "expire" }
   | { type: "reset" };
@@ -162,6 +171,7 @@ export function initialSignInState(available: boolean): SignInState {
     server: null,
     expiresAt: null,
     error: null,
+    failedAccount: null,
     hint: null,
     cancelled: false,
     account: null,
@@ -172,7 +182,7 @@ export function signInReducer(state: SignInState, event: SignInEvent): SignInSta
   if (state.status === "unavailable") return state;
   switch (event.type) {
     case "check":
-      return { ...state, status: "checking", error: null, cancelled: false };
+      return { ...state, status: "checking", error: null, failedAccount: null, cancelled: false };
     case "found":
       return {
         ...state,
@@ -181,7 +191,7 @@ export function signInReducer(state: SignInState, event: SignInEvent): SignInSta
         error: event.server.compatible ? null : "unsupported-version",
       };
     case "start":
-      return { ...state, status: "starting", error: null, cancelled: false, expiresAt: null, hint: null };
+      return { ...state, status: "starting", error: null, failedAccount: null, cancelled: false, expiresAt: null, hint: null };
     case "waiting":
       return state.status === "starting" ? { ...state, status: "waiting-browser", expiresAt: event.expiresAt } : state;
     case "hint":
@@ -189,7 +199,7 @@ export function signInReducer(state: SignInState, event: SignInEvent): SignInSta
     case "done":
       return { ...state, status: "done", expiresAt: null, hint: null, account: event.account };
     case "fail":
-      return { ...state, status: "error", error: event.error, expiresAt: null, hint: null };
+      return { ...state, status: "error", error: event.error, failedAccount: event.account ?? null, expiresAt: null, hint: null };
     case "cancel":
       return state.status === "starting" || state.status === "waiting-browser" || state.status === "checking"
         ? { ...state, status: state.server?.compatible ? "ready" : "idle", expiresAt: null, hint: null, cancelled: true }

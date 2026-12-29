@@ -33,6 +33,38 @@ const WINDOW_LABELS: ReadonlyMap<string, "windowHour" | "windowDay" | "windowWee
 const shownText = (v: string) => v.replace(/[\p{Cc}\p{Cf}]/gu, "").trim();
 
 /**
+ * Whether the server reports this cap at 100%: it is on and the window's reported use has met a
+ * limit. A comparison only: nothing is subtracted, and what is held for runs in progress does not
+ * count. A limit of 0 has its own wording (`zeroListedCap`).
+ */
+function isReached(c: CapPolicy): boolean {
+  const met = (used: number | undefined, limit: number | undefined) =>
+    used !== undefined && limit !== undefined && limit > 0 && used >= limit;
+  return c.enabled && (met(c.use?.usedCost, c.costLimit) || met(c.use?.usedTokens, c.tokenLimit));
+}
+
+/**
+ * Above the figures, when a listed cap is at 100%: what stops, that people keep chatting and
+ * what lifts it. A cap scoped to an agent, provider, model or run origin stops only the runs it
+ * covers. Says nothing when the server only notifies at the limit, or when the caps were not read
+ * (a member's refusal is answered in the limits card).
+ */
+export function CapReachedNotice() {
+  const t = useT(usageMessages);
+  const q = useQuotaUsage().data;
+  const reached = q?.atLimit === "notify" ? [] : (q?.caps?.filter(isReached) ?? []);
+  if (!reached.length) return null;
+  const everyAgent = reached.some((c) => c.scope.length === 0 && c.origin === undefined);
+  return (
+    <div className="card pad col" role="status" style={{ gap: 4, borderColor: "var(--danger)" }}>
+      <b className="s13">{t(everyAgent ? "pausedAll" : "pausedSome")}</b>
+      <span className="small">{t("pausedChat")}</span>
+      <span className="small muted">{t("pausedLift")}</span>
+    </div>
+  );
+}
+
+/**
  * Every cap the server lists, read-only: its window, what it applies to, its limit and the
  * current window's use as reported. Nothing is added up or derived: used and held for runs in
  * progress are shown apart, with when the window ends as sent, and a cap without a reported
@@ -87,6 +119,7 @@ function CapList({ caps, originLabel }: { caps: CapPolicy[]; originLabel: (origi
               <div className="row wrap s13" style={{ gap: 6 }}>
                 <span className="grow">{label(c)}</span>
                 {!c.enabled && <Chip>{t("capOff")}</Chip>}
+                {isReached(c) && <Chip tone="bad">{t("capRowReached")}</Chip>}
                 <span className="mono">{limit(c)}</span>
               </div>
               <span className="small muted">{use(c)}</span>

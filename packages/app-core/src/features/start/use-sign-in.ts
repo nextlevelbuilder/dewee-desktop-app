@@ -3,6 +3,7 @@ import { useRuntime } from "../../runtime";
 import { startDemo } from "./demo-registry";
 import { type OwnServer, type SignInAdapter, useSignInAdapter } from "./sign-in-adapter";
 import {
+  DEWEE_CLOUD_ORIGIN,
   initialSignInState,
   resolveServer,
   type ServerChoice,
@@ -45,6 +46,14 @@ type Attempt = { kind: "start"; choice: ServerChoice } | { kind: "switch"; id: s
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
 const toError = (e: unknown): SignInError => (e instanceof SignInFailure ? e.reason : "failed");
 
+/** The server `account` is on, as far as the host named it. */
+function switchedServer(account: SignedInAccount | undefined): SignInState["failedAccount"] {
+  if (!account) return null;
+  const origin = account.origin ?? null;
+  if (origin) return { origin, host: new URL(origin).host };
+  return { origin: null, host: account.server === "cloud" ? new URL(DEWEE_CLOUD_ORIGIN).host : account.where };
+}
+
 /**
  * The whole sign-in interaction. Without a provided adapter, a demo runtime uses
  * the simulated one and every other runtime reports `unavailable`, so the screen
@@ -62,6 +71,8 @@ export function useSignIn(): SignInApi {
   const listFailed = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
+  const accountsRef = useRef(accounts);
+  accountsRef.current = accounts;
   const ctrl = useRef<AbortController | null>(null);
   const last = useRef<Attempt | null>(null);
 
@@ -126,12 +137,14 @@ export function useSignIn(): SignInApi {
     (id: string) => {
       if (!available) return;
       last.current = { kind: "switch", id };
+      // A failure is about this account's server, whatever the form holds.
+      const account = switchedServer(accountsRef.current?.find((a) => a.id === id));
       const c = fresh();
       dispatch({ type: "start" });
       adapter()
         .then((a) => (a ? a.switchTo(id, c.signal) : Promise.reject(new SignInFailure("failed"))))
         .then((account) => !c.signal.aborted && dispatch({ type: "done", account }))
-        .catch((e: unknown) => !c.signal.aborted && !isAbort(e) && dispatch({ type: "fail", error: toError(e) }));
+        .catch((e: unknown) => !c.signal.aborted && !isAbort(e) && dispatch({ type: "fail", error: toError(e), account }));
     },
     [available, adapter, fresh],
   );

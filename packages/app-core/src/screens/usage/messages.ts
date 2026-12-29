@@ -85,7 +85,14 @@ export const usageMessages = defineMessages({
     capUseNotReported: "Use in this window isn't reported.",
     capResets: "This window ends {time} UTC.",
     limitsError: "Limits aren't available right now.",
-    limitsAdminOnly: "Only a workspace owner or admin can see spend caps.",
+    limitsAdminOnly:
+      "Only a workspace owner or admin can see spend caps. If a cap pauses agents, people can keep chatting; ask an owner or admin to raise it.",
+    capRowReached: "At 100%",
+    pausedAll: "A spend cap is reached, so agent runs billed through a provider API key are paused.",
+    pausedSome: "A spend cap is reached, so the agent runs it covers are paused if billed through a provider API key.",
+    pausedChat: "People can keep chatting.",
+    pausedLift:
+      "Those runs start again when the cap's window ends, or after a workspace owner or admin raises the cap in the workspace console. Caps can't be changed in this app yet.",
     dataThrough: "Data through {time} UTC.",
     illustrative: "Illustrative numbers in this preview.",
   },
@@ -173,7 +180,14 @@ export const usageMessages = defineMessages({
     capUseNotReported: "Máy chủ chưa báo mức đã dùng trong kỳ này.",
     capResets: "Kỳ này kết thúc lúc {time} UTC.",
     limitsError: "Hiện chưa xem được hạn mức.",
-    limitsAdminOnly: "Chỉ chủ sở hữu hoặc quản trị viên workspace mới xem được hạn mức chi tiêu.",
+    limitsAdminOnly:
+      "Chỉ chủ sở hữu hoặc quản trị viên workspace mới xem được hạn mức chi tiêu. Nếu hạn mức làm agent tạm dừng, mọi người vẫn trò chuyện được; hãy nhờ chủ sở hữu hoặc quản trị viên nâng hạn mức.",
+    capRowReached: "Đạt 100%",
+    pausedAll: "Đã chạm hạn mức chi tiêu nên các lượt chạy agent tính phí qua API key của nhà cung cấp đang tạm dừng.",
+    pausedSome: "Đã chạm hạn mức chi tiêu nên các lượt chạy thuộc hạn mức đó đang tạm dừng nếu tính phí qua API key của nhà cung cấp.",
+    pausedChat: "Mọi người vẫn trò chuyện được.",
+    pausedLift:
+      "Các lượt chạy đó tiếp tục khi kỳ của hạn mức kết thúc, hoặc sau khi chủ sở hữu hay quản trị viên workspace nâng hạn mức trong trang quản trị workspace. Ứng dụng này chưa đổi được hạn mức.",
     dataThrough: "Số liệu tính đến {time} UTC.",
     illustrative: "Số liệu minh hoạ trong bản xem trước này.",
   },

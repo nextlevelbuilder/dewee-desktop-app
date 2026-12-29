@@ -43,6 +43,7 @@ use super::search::{
     WorkspaceSearchRequest,
 };
 use super::secret::{random_token, Pkce, Secret};
+use super::server_trust::ServerTrust;
 use super::setup_actions::server_knows_actions_scope;
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
@@ -235,6 +236,8 @@ pub enum AuthFailure {
     ManagedServer,
     /// The server's chain does not run through the CA pinned for it, so nothing was sent.
     CertificateChanged,
+    /// The operating system does not trust the server's certificate, so nothing was sent.
+    CertificateUntrusted,
     Failed,
 }
 
@@ -708,6 +711,7 @@ impl SessionManager {
     /// removed, here and on disk, so its connections are checked by the operating system
     /// alone. An organization's pins stay until its policy changes.
     fn server_trust_off(&self, issuer: &Issuer) {
+        self.remember_server_trust(issuer, true);
         if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
             return;
         }
@@ -727,6 +731,13 @@ impl SessionManager {
         }
     }
 
+    /// Remember whether `issuer` offers certificate pinning, so none is offered when not.
+    fn remember_server_trust(&self, issuer: &Issuer, off: bool) {
+        if let Err(problem) = self.host.pins.set_server_off(issuer, off) {
+            (self.host.log)(&format!("TLS pins: {problem}"));
+        }
+    }
+
     /// Before the browser opens for a pinned origin, check that the host still reaches it
     /// through its pins. The browser's own connection cannot be pinned; this shows only that
     /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
@@ -737,6 +748,9 @@ impl SessionManager {
         match self.host.api.probe(issuer).await {
             Probe::Available => Ok(()),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable if self.certificate_untrusted(issuer).await => {
+                Err(AuthFailure::CertificateUntrusted)
+            }
             Probe::Unreachable => Err(AuthFailure::Unreachable),
             Probe::CertificateChanged => {
                 (self.host.log)(&format!(
@@ -745,6 +759,61 @@ impl SessionManager {
                 ));
                 Err(AuthFailure::CertificateChanged)
             }
+        }
+    }
+
+    /// What the certificate review and the pin list work with (`auth::server_trust`).
+    pub fn server_trust(&self) -> ServerTrust<'_> {
+        ServerTrust {
+            api: &self.host.api,
+            managed: &self.host.managed,
+            pins: &self.host.pins,
+            pinning: self.host.pinning,
+            log: &self.host.log,
+        }
+    }
+
+    /// The issuer of a self-hosted `origin` this device may use. Dewee Cloud is never
+    /// pinned or reviewed.
+    pub fn trust_issuer(&self, origin: &str) -> Result<Issuer, AuthFailure> {
+        let issuer =
+            (self.host.resolve_issuer)("self-hosted", origin).map_err(|_| AuthFailure::Failed)?;
+        if issuer.is_cloud() {
+            return Err(AuthFailure::Failed);
+        }
+        self.check_server(&issuer)?;
+        Ok(issuer)
+    }
+
+    /// Whether the operating system refuses the certificate `issuer` presents. Sends nothing.
+    async fn certificate_untrusted(&self, issuer: &Issuer) -> bool {
+        self.host
+            .api
+            .observe(issuer)
+            .await
+            .is_some_and(|seen| seen.is_for(issuer) && !seen.trusted)
+    }
+
+    /// Why sign-in stops after the server check got no usable answer, if it must. The browser
+    /// cannot be pinned, and the app never asks the person to click past a browser warning,
+    /// so it opens only once the operating system was seen to accept the certificate.
+    async fn check_browser_trust(
+        &self,
+        issuer: &Issuer,
+        error: &ApiError,
+    ) -> Result<(), AuthFailure> {
+        if *error == ApiError::CertificateChanged {
+            return Err(AuthFailure::CertificateChanged);
+        }
+        // Only a test's loopback server has no certificate to check.
+        if issuer.url("/").scheme() != "https" {
+            return Ok(());
+        }
+        match self.host.api.observe(issuer).await {
+            Some(seen) if seen.is_for(issuer) && seen.trusted => Ok(()),
+            Some(seen) if seen.is_for(issuer) => Err(AuthFailure::CertificateUntrusted),
+            // No certificate of the server's was seen (no answer, or only a proxy's).
+            _ => Err(AuthFailure::Unreachable),
         }
     }
 
@@ -1050,6 +1119,9 @@ impl SessionManager {
                 private_ca: false,
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable if self.certificate_untrusted(&issuer).await => {
+                Err(AuthFailure::CertificateUntrusted)
+            }
             Probe::Unreachable => Err(AuthFailure::Unreachable),
             Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
         }
@@ -1096,7 +1168,13 @@ impl SessionManager {
         // workspace search: a server refuses a sign-in naming a scope it does not know. A check
         // without a usable answer leaves both out, so the sign-in works as before and Devices and
         // search read "sign in again" until a later sign-in on a server that knows them.
-        let meta = self.host.api.meta(&issuer).await.ok().flatten();
+        let meta = match self.host.api.meta(&issuer).await {
+            Ok(meta) => meta,
+            Err(error) => {
+                self.check_browser_trust(&issuer, &error).await?;
+                None
+            }
+        };
         let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
         let mut scope = match (knows_search, workspace_controls) {
             (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,
@@ -1832,6 +1910,8 @@ impl SessionManager {
                     if let Ok(Some(read)) = &answer {
                         if tls_pins::capability_off(read) {
                             self.server_trust_off(&issuer);
+                        } else {
+                            self.remember_server_trust(&issuer, false);
                         }
                     }
                     answer

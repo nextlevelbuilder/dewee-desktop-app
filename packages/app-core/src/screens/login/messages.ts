@@ -16,6 +16,17 @@ export const loginMessages = defineMessages({
     selfHostedOwnOnly:
       "Using a self-hosted Dewee server? This web app signs in only to its own server. Open your server's own web address, or",
     selfHostedOwnOnlyDesktop: "use Dewee Desktop",
+    selfHostedCertificate:
+      "If your browser warns about its certificate, ask your IT admin to install your organization's certificate on this device.",
+    reviewCertificate: "Review certificate",
+    certificateWindowOpen: "Waiting for the certificate window…",
+    certificatePinned: "Saved. Dewee now requires this certificate authority for this server.",
+    certificateWindowAlready: "Another certificate window is already open.",
+    certificateReviewFailed: "Couldn't review the certificate. Nothing changed.",
+    errCertificateUntrusted:
+      "This computer doesn't trust {host}'s certificate, so nothing was sent. Review it, then ask your IT admin to install your organization's certificate authority on this computer.",
+    errCertificateChanged:
+      "{host} no longer uses the certificate authority required for it, so nothing was sent. Review the certificate before going further.",
     address: "Server address",
     addressPlaceholder: "dewee.your-company.com",
     addressHint: "Ask your IT admin, or paste the link from your invite email.",
@@ -143,6 +154,16 @@ export const loginMessages = defineMessages({
     selfHostedOwnOnly:
       "Bạn dùng máy chủ Dewee tự vận hành? Ứng dụng web này chỉ đăng nhập vào máy chủ của chính nó. Hãy mở địa chỉ web của máy chủ đó, hoặc",
     selfHostedOwnOnlyDesktop: "dùng Dewee Desktop",
+    selfHostedCertificate: "Nếu trình duyệt cảnh báo về chứng chỉ, hãy nhờ quản trị viên CNTT cài chứng chỉ của tổ chức lên thiết bị này.",
+    reviewCertificate: "Xem chứng chỉ",
+    certificateWindowOpen: "Đang chờ cửa sổ chứng chỉ…",
+    certificatePinned: "Đã lưu. Từ giờ Dewee yêu cầu tổ chức cấp chứng chỉ này cho máy chủ.",
+    certificateWindowAlready: "Đang có một cửa sổ chứng chỉ khác mở.",
+    certificateReviewFailed: "Không xem được chứng chỉ. Chưa có gì thay đổi.",
+    errCertificateUntrusted:
+      "Máy tính này không tin cậy chứng chỉ của {host} nên chưa có gì được gửi đi. Hãy xem chứng chỉ, rồi nhờ quản trị viên CNTT cài tổ chức cấp chứng chỉ của tổ chức bạn lên máy này.",
+    errCertificateChanged:
+      "{host} không còn dùng tổ chức cấp chứng chỉ được yêu cầu nên chưa có gì được gửi đi. Hãy xem chứng chỉ trước khi tiếp tục.",
     address: "Địa chỉ máy chủ",
     addressPlaceholder: "dewee.congty-cua-ban.vn",
     addressHint: "Hỏi quản trị viên IT, hoặc dán đường dẫn trong email mời.",
