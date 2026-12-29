@@ -743,6 +743,56 @@ describe("changing spend caps", () => {
     expect(request.mock.calls.some(([method]) => method === "usage.caps.update")).toBe(false);
   });
 
+  it("takes money amounts exactly, with no floating point refusals", async () => {
+    for (const [typed, micros] of [
+      ["16384.01", 16_384_010_000],
+      ["16384.03", 16_384_030_000],
+      ["16384.06", 16_384_060_000],
+      [".000001", 1],
+    ] as const) {
+      const { request } = open({ "quota.usage": limits([]), "usage.caps.create": () => ({ policy: {} }) });
+      fireEvent.click(await named(/^Add a cap$/));
+      fireEvent.change(screen.getByLabelText("Cost limit (USD)"), { target: { value: typed } });
+      fireEvent.click(await named(/^Save cap$/));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(request).toHaveBeenCalledWith("usage.caps.create", { policy: { window: "month", enabled: true, max_cost_micros: micros } });
+      cleanup();
+    }
+  });
+
+  it("changes a cap read with a limit of 0 without touching that limit", async () => {
+    const { request } = open({ "quota.usage": limits([{ ...cap, costLimit: 0 }]), "usage.caps.update": () => ({ policy: {} }) });
+    fireEvent.click(await named(/^Edit: Monthly/));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Cap is on" }));
+    fireEvent.click(await named(/^Save cap$/));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(request).toHaveBeenCalledWith("usage.caps.update", { policyId: ID, policy: { enabled: false } });
+  });
+
+  it("offers no change on a cap that follows an agent's budget", async () => {
+    open({ "quota.usage": limits([{ ...cap, source: "agent_budget_monthly_cents" }]) });
+    expect(await screen.findByText(/follows an agent's monthly budget/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^(Edit|Delete): / })).toBeNull();
+  });
+
+  it("never reads capabilities again after a lost create, so the warning stays on screen", async () => {
+    const refresh = vi.fn();
+    renderScreen(<UsageScreen />, {
+      capabilities: { ...DEMO_CAPABILITIES, "spend-caps": "live" },
+      refresh,
+      handlers: {
+        "usage.summary": () => ({ spent: 1, currency: "USD" }),
+        "quota.usage": limits([]),
+        "usage.caps.create": rejectWith("UNAVAILABLE", true),
+      },
+    });
+    fireEvent.click(await named(/^Add a cap$/));
+    fireEvent.change(screen.getByLabelText("Token limit"), { target: { value: "1000" } });
+    fireEvent.click(await named(/^Save cap$/));
+    expect(await screen.findByText(/Couldn't confirm the cap was added/)).toBeTruthy();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("never offers to send an unconfirmed create again", async () => {
     open({ "quota.usage": limits([]), "usage.caps.create": rejectWith("UNAVAILABLE", true) });
     fireEvent.click(await named(/^Add a cap$/));
@@ -757,8 +807,11 @@ describe("changing spend caps", () => {
     fireEvent.click(await named(/^Add a cap$/));
     fireEvent.click(await named(/^Save cap$/));
     expect(screen.getByText(/Enter at least one limit/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Token limit"), { target: { value: "1.5" } });
-    fireEvent.click(await named(/^Save cap$/));
+    for (const value of ["1.5", "0", "-1", "1e3"]) {
+      fireEvent.change(screen.getByLabelText("Token limit"), { target: { value } });
+      fireEvent.click(await named(/^Save cap$/));
+      expect(screen.getByText(/Enter at least one limit/)).toBeTruthy();
+    }
     expect(request.mock.calls.some(([method]) => method === "usage.caps.create")).toBe(false);
   });
 });

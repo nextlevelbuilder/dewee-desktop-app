@@ -568,7 +568,7 @@ export class BffClient {
     if (this.changed) throw accountChangedError();
     if (options.signsOut) this.noteSignOut();
     // Written once, so a request sent again is the same request.
-    const payload = method === "POST" ? JSON.stringify(body ?? {}) : undefined;
+    const payload = method === "POST" || method === "PATCH" ? JSON.stringify(body ?? {}) : undefined;
     const send = () => this.sendCall(method, path, payload, signal, options);
     return this.answer(method === "GET" ? await send() : (await this.sendRepeatable(send, signal, options)).res);
   }

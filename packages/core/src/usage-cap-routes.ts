@@ -9,6 +9,9 @@
  * no idempotency key and no version: a create is never sent twice, and a change is checked against
  * the cap as read just before it.
  *
+ * A limit this client writes is above 0: the server refuses anything else. A cap it reads can
+ * still say 0, which is left as it is.
+ *
  * This client writes a window, the two limits and whether the cap is on. It never changes what an
  * existing cap applies to.
  */
@@ -40,7 +43,7 @@ export function isCapId(v: unknown): v is string {
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const limit = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const limit = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
 /** A create body built again from the known fields, with at least one limit, or null. */
 export function capCreateBody(raw: unknown): CapCreateBody | null {

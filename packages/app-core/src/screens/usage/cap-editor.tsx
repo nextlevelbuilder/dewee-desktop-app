@@ -21,14 +21,20 @@ type Problem =
   | "capUnknown";
 
 const WINDOW_NAMES = { hour: "windowHour", day: "windowDay", week: "windowWeek", month: "windowMonth" } as const;
-const MICROS = 1_000_000;
+/** Decimal places of a money amount: the server counts in millionths. */
+const COST_PLACES = 6;
 
-/** A typed limit: `null` when empty, `undefined` when it is not one the server takes. */
-function limitOf(text: string, scale: number): number | null | undefined {
+/**
+ * A typed limit, read digit by digit so no amount is lost to floating point: `null` when empty,
+ * `undefined` when it is not one the server takes (a number above 0 with at most `places` decimals).
+ */
+function limitOf(text: string, places: number): number | null | undefined {
   if (text.trim() === "") return null;
-  const n = Number(text) * scale;
-  const whole = Math.round(n);
-  return Number.isFinite(n) && n >= 0 && Math.abs(n - whole) < 1e-6 && Number.isSafeInteger(whole) ? whole : undefined;
+  const match = /^(\d*)(?:\.(\d*))?$/.exec(text.trim());
+  const [, whole = "", fraction = ""] = match ?? [];
+  if (!match || whole + fraction === "" || fraction.length > places) return undefined;
+  const n = Number(whole + fraction.padEnd(places, "0"));
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
 function problemOf(error: unknown): Problem {
@@ -52,7 +58,7 @@ async function readCap(transport: Transport, id: string) {
 /** Add, change or delete one cap. The server alone decides who may, and what a cap stops. */
 export function CapDialog({ edit, onClose }: { edit: CapEdit; onClose: () => void }) {
   const t = useT(usageMessages);
-  const { transport, capabilities } = useRuntime();
+  const { transport } = useRuntime();
   const qc = useQueryClient();
   const [cap, setCap] = useState(edit.mode === "create" ? undefined : edit.cap);
   const [window, setWindow] = useState<CapWindow>("month");
@@ -67,9 +73,15 @@ export function CapDialog({ edit, onClose }: { edit: CapEdit; onClose: () => voi
 
   async function send() {
     if (busy) return;
-    const costMicros = limitOf(cost, MICROS);
-    const tokenLimit = limitOf(tokens, 1);
-    if (edit.mode !== "delete" && (costMicros === undefined || tokenLimit === undefined || (costMicros === null && tokenLimit === null)))
+    // A field left as the cap has it is not sent, so it is not checked either: a cap read with a
+    // limit of 0 stays editable.
+    const costKept = cost === (cap?.costLimit?.toString() ?? "");
+    const tokensKept = tokens === (cap?.tokenLimit?.toString() ?? "");
+    const costMicros = costKept ? undefined : limitOf(cost, COST_PLACES);
+    const tokenLimit = tokensKept ? undefined : limitOf(tokens, 0);
+    const bad = (kept: boolean, value: number | null | undefined) => !kept && value === undefined;
+    const empty = (text: string) => text.trim() === "";
+    if (edit.mode !== "delete" && (bad(costKept, costMicros) || bad(tokensKept, tokenLimit) || (empty(cost) && empty(tokens))))
       return setProblem("capInvalid");
     setBusy(true);
     setProblem(undefined);
@@ -105,10 +117,8 @@ export function CapDialog({ edit, onClose }: { edit: CapEdit; onClose: () => voi
         if (edit.mode === "delete") await transport.request("usage.caps.delete", { policyId: cap.id });
         else {
           const policy: CapUpdateBody = {
-            ...(costMicros !== undefined && costMicros !== limitOf(cap.costLimit?.toString() ?? "", MICROS)
-              ? { max_cost_micros: costMicros }
-              : {}),
-            ...(tokenLimit !== undefined && tokenLimit !== (cap.tokenLimit ?? null) ? { max_tokens: tokenLimit } : {}),
+            ...(costMicros !== undefined ? { max_cost_micros: costMicros } : {}),
+            ...(tokenLimit !== undefined ? { max_tokens: tokenLimit } : {}),
             ...(on !== cap.enabled ? { enabled: on } : {}),
           };
           if (Object.keys(policy).length) await transport.request("usage.caps.update", { policyId: cap.id, policy });
@@ -117,9 +127,10 @@ export function CapDialog({ edit, onClose }: { edit: CapEdit; onClose: () => voi
       reread();
       onClose();
     } catch (error) {
+      // The host already rechecks capabilities on a refusal. Reading them again here would, on a
+      // lost connection, replace the screen and lose that a create may already be in.
       setProblem(problemOf(error));
       reread();
-      capabilities.refresh?.();
     } finally {
       setBusy(false);
     }

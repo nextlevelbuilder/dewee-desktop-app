@@ -44,6 +44,7 @@ export function renderScreen(
     wrap = (t) => t,
     capabilities = DEMO_CAPABILITIES,
     reasons,
+    refresh,
     openExternal = () => {},
     locale = "en",
   }: {
@@ -57,6 +58,8 @@ export function renderScreen(
     /** Why a feature of `capabilities` is not live, as a server-read map says; a fixed map says nothing. */
     reasons?: Partial<Record<FeatureId, GateReason>>;
     handlers?: Handlers;
+    /** The map's re-read, where a test watches that a screen leaves it to the host. */
+    refresh?: () => void;
     path?: string;
     route?: string;
     /** Wraps the transport the screen uses, as the app wraps it with `withAppStatus`. */
@@ -77,7 +80,11 @@ export function renderScreen(
     platform: "web",
     demo,
     transport: wrap(transport),
-    capabilities: reasons ? { ...createCapabilities(capabilities), reason: (id) => reasons[id] } : createCapabilities(capabilities),
+    capabilities: {
+      ...createCapabilities(capabilities),
+      ...(reasons ? { reason: (id: FeatureId) => reasons[id] } : {}),
+      ...(refresh ? { refresh } : {}),
+    },
     preferences: createPreferences(memoryStorage(), locale),
     openExternal,
   };

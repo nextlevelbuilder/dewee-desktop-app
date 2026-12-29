@@ -115,6 +115,8 @@ export interface CapPolicy {
   /** The cap's id and last change, as sent; absent from a server that does not name them. */
   id?: string;
   updatedAt?: string;
+  /** Who keeps the cap, as sent (`agent_budget_monthly_cents`); absent for one a person set. */
+  source?: string;
   /** `hour`, `day`, `week`, `month` or a window this client does not know, as sent. */
   window: string;
   enabled: boolean;
@@ -162,6 +164,7 @@ function toCapPolicy(item: unknown): CapPolicy | undefined {
   const cap: CapPolicy = { window: item.window, enabled: item.enabled === true, scope: scope as CapScope[] };
   if (typeof item.id === "string" && item.id !== "") cap.id = item.id;
   if (typeof item.updatedAt === "string") cap.updatedAt = item.updatedAt;
+  if (typeof item.source === "string") cap.source = item.source;
   if (item.origin !== undefined) cap.origin = typeof item.origin === "string" && item.origin.trim() !== "" ? item.origin : null;
   if (costLimit !== undefined) cap.costLimit = costLimit;
   if (tokenLimit !== undefined) cap.tokenLimit = tokenLimit;

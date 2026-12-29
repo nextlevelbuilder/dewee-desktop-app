@@ -923,6 +923,12 @@ describe("usage reads", () => {
     ]);
   });
 
+  it("keeps who keeps a cap, so an agent's budget cap is not offered for change", () => {
+    expect(mapUsageCaps({ policies: [policy({ max_cost_micros: 1_000_000, source: "agent_budget_monthly_cents" })] }).caps).toEqual([
+      { id: "p1", window: "month", enabled: true, scope: [], costLimit: 1, source: "agent_budget_monthly_cents" },
+    ]);
+  });
+
   it("counts a cap whose run origin is null as the workspace cap", () => {
     expect(limitsOf({ policies: [policy({ run_origin: null, max_cost_micros: 30_000_000 })] })).toEqual({
       currency: "USD",

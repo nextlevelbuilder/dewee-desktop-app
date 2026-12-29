@@ -649,6 +649,9 @@ function capList(policies: unknown[], utilization: unknown[]): Record<string, un
     // The cap's own id and last change, for an owner or admin changing it.
     const cap: Record<string, unknown> = { id, window, enabled: p.enabled === true, scope };
     if (str(p.updated_at)) cap.updatedAt = p.updated_at;
+    // Who keeps the cap, when not a person: one that follows an agent's monthly budget is changed
+    // on the agent.
+    if (str(p.source) && p.source !== "manual") cap.source = p.source;
     if (origin !== null) cap.origin = origin === "" ? null : origin;
     if (costMicros !== undefined) cap.costLimit = costMicros / CAP_MICROS;
     if (tokens !== undefined) cap.tokenLimit = tokens;

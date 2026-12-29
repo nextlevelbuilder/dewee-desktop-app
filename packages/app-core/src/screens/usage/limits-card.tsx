@@ -72,6 +72,9 @@ export function CapReachedNotice() {
  * progress are shown apart, with when the window ends as sent, and a cap without a reported
  * window says so.
  */
+/** The server keeps this cap from an agent's monthly budget and refuses a change to it here. */
+const AGENT_BUDGET = "agent_budget_monthly_cents";
+
 function CapList({
   caps,
   originLabel,
@@ -134,7 +137,8 @@ function CapList({
               </div>
               <span className="small muted">{use(c)}</span>
               {explainZero(c) && <span className="small muted">{t("zeroListedCap")}</span>}
-              {onEdit && c.id && (
+              {onEdit && c.id && c.source === AGENT_BUDGET && <span className="small muted">{t("capAgentBudget")}</span>}
+              {onEdit && c.id && c.source !== AGENT_BUDGET && (
                 <div className="row wrap" style={{ gap: 8 }}>
                   {(["edit", "delete"] as const).map((mode) => (
                     <button

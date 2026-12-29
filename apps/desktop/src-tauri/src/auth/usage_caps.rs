@@ -31,7 +31,8 @@ pub(crate) fn server_knows_usage_write_scope(meta: &Value) -> bool {
 fn body_of(raw: &Value, create: bool) -> Option<Value> {
     let mut out = Map::new();
     for (field, value) in raw.as_object()? {
-        let limit = value.as_u64().is_some_and(|n| n <= LIMIT_MAX);
+        // The server takes only a limit above 0.
+        let limit = value.as_u64().is_some_and(|n| n > 0 && n <= LIMIT_MAX);
         let valid = match field.as_str() {
             "window" => create && matches!(value.as_str(), Some("hour" | "day" | "week" | "month")),
             "max_tokens" | "max_cost_micros" => limit || (!create && value.is_null()),
@@ -89,7 +90,7 @@ mod tests {
     #[test]
     fn takes_only_the_fields_of_each_write() {
         for (create, ok) in [
-            (true, json!({ "window": "month", "max_cost_micros": 0 })),
+            (true, json!({ "window": "month", "max_cost_micros": 1 })),
             (
                 true,
                 json!({ "window": "day", "max_tokens": 5, "enabled": false }),
@@ -109,6 +110,8 @@ mod tests {
             (false, json!({})),
             (false, json!({ "window": "day" })),
             (false, json!({ "max_tokens": -1 })),
+            (false, json!({ "max_tokens": 0 })),
+            (true, json!({ "window": "month", "max_cost_micros": 0 })),
         ] {
             assert_eq!(body_of(&bad, create), None, "{bad}");
         }
