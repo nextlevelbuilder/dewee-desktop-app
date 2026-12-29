@@ -586,7 +586,9 @@ describe("Usage screen outside demo builds", () => {
       ["a token limit", { window: "day", enabled: true, scope: [{ kind: "model", name: "m" }], tokenLimit: 5, use: { usedTokens: 6 } }],
     ])("says only the covered runs are paused for a cap on %s", async (_name, scoped) => {
       show(read([scoped]));
-      expect(await screen.findByText("A spend cap is reached, so the agent runs it covers are paused if billed through a provider API key.")).toBeTruthy();
+      expect(
+        await screen.findByText("A spend cap is reached, so the agent runs it covers are paused if billed through a provider API key."),
+      ).toBeTruthy();
       expect(screen.queryByText("A spend cap is reached, so agent runs billed through a provider API key are paused.")).toBeNull();
     });
 
@@ -608,7 +610,9 @@ describe("Usage screen outside demo builds", () => {
 
     it("words the notice in Vietnamese", async () => {
       renderScreen(<UsageScreen />, { locale: "vi", handlers: read([cap]) });
-      expect(await screen.findByText("Đã chạm hạn mức chi tiêu nên các lượt chạy agent tính phí qua API key của nhà cung cấp đang tạm dừng.")).toBeTruthy();
+      expect(
+        await screen.findByText("Đã chạm hạn mức chi tiêu nên các lượt chạy agent tính phí qua API key của nhà cung cấp đang tạm dừng."),
+      ).toBeTruthy();
       expect(screen.getByText("Mọi người vẫn trò chuyện được.")).toBeTruthy();
       cleanup();
       renderScreen(<UsageScreen />, { locale: "vi", handlers: read([{ ...cap, scope: [{ kind: "agent" }] }]) });
