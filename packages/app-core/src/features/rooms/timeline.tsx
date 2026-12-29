@@ -1,12 +1,11 @@
 import { formatDateTime } from "@dewee/core";
 import { Avatar, Button, Chip } from "@dewee/ui";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router";
 import { useLocale, useT } from "../../runtime";
 import { MarkdownText } from "../conversation/markdown-text";
 import { convMessages } from "../conversation/messages";
 import { useMessageWindow } from "../conversation/use-message-window";
-import type { Feed } from "./feed";
+import { type Feed, threadMessages } from "./feed";
 import { collab } from "./messages";
 import { ResultActions } from "./result-actions";
 import { useJump } from "./use-jump";
@@ -29,6 +28,8 @@ export function Timeline({
   request,
   reply,
   quote,
+  openThread,
+  locked = false,
   visible,
   root,
   failed = false,
@@ -41,6 +42,10 @@ export function Timeline({
   reply?: (m: RoomMessage) => void;
   /** Puts words of a message into the composer, answering it. */
   quote?: (m: RoomMessage, words: string) => void;
+  /** Opens a message's thread; `from` is the control used, to give focus back to. */
+  openThread?: (id: string, from: HTMLElement) => void;
+  /** The composer holds an unconfirmed send, so what it answers cannot change. */
+  locked?: boolean;
   visible: boolean;
   /** Shows one thread: the message it starts from and what answers it. */
   root?: string;
@@ -50,11 +55,7 @@ export function Timeline({
   const t = useT(collab);
   const tc = useT(convMessages);
   const locale = useLocale();
-  const [, setParams] = useSearchParams();
-  const timeline = useMemo(
-    () => feed.messages.filter((m) => !root || m.id === root || m.root === root || m.reply === root),
-    [feed.messages, root],
-  );
+  const timeline = useMemo(() => (root ? threadMessages(feed.messages, root) : feed.messages), [feed.messages, root]);
   const byId = useMemo(() => new Map(feed.messages.map((m) => [m.id, m])), [feed.messages]);
   const accepted = useMemo(
     () => new Set(feed.messages.filter((m) => m.private && m.phase === "accepted").map((m) => m.task)),
@@ -79,12 +80,18 @@ export function Timeline({
     reveal,
     arrived: () => setAway(!scrolled()),
   });
+  /** A message as it reads on screen: run statuses are shown in the reader's language. */
+  const shownBody = (m: RoomMessage) => {
+    const phase = m.phase ? (phases.get(m.phase) ?? "unknownRun") : null;
+    if (phase && !m.private && m.kind === "agent") return t(phase === "completed" ? "delivered" : phase);
+    return m.phase === "accepted" ? t("accepted") : m.body;
+  };
   const words = (m: RoomMessage) => {
     const row = [...(list.current?.children ?? [])].find((li) => (li as HTMLElement).dataset.row === m.id);
     const text = row?.querySelector(".md");
     const selection = window.getSelection();
     const chosen = selection && !selection.isCollapsed && text?.contains(selection.anchorNode) && text.contains(selection.focusNode);
-    return (chosen && selection.toString().trim()) || m.body;
+    return (chosen && selection.toString().trim()) || shownBody(m);
   };
   useEffect(() => {
     const seen = () => {
@@ -146,30 +153,27 @@ export function Timeline({
                     {parent ? `${t("responding", { name: sender(parent) })} · ${parent.body}` : t("missingParent")}
                   </button>
                 ))}
-              <MarkdownText
-                text={
-                  phase && !m.private && m.kind === "agent"
-                    ? t(phase === "completed" ? "delivered" : phase)
-                    : m.phase === "accepted"
-                      ? t("accepted")
-                      : m.body
-                }
-                names={names}
-              />
+              <MarkdownText text={shownBody(m)} names={names} />
               <div className="row wrap">
                 {reply && m.canReply && (
-                  <Button small variant="ghost" onClick={() => reply(m)}>
+                  <Button small variant="ghost" disabled={locked} onClick={() => reply(m)}>
                     {t("reply")}
                   </Button>
                 )}
                 {quote && m.canReply && (
                   // The press must not clear the selected words before they are read.
-                  <Button small variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => quote(m, words(m))}>
+                  <Button
+                    small
+                    variant="ghost"
+                    disabled={locked}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => quote(m, words(m))}
+                  >
                     {t("quote")}
                   </Button>
                 )}
-                {!root && (roots.has(m.id) || (m.canReply && !m.reply && !m.root)) && (
-                  <Button small variant="ghost" onClick={() => setParams({ thread: m.id })}>
+                {!root && openThread && (roots.has(m.id) || (m.canReply && !m.reply && !m.root)) && (
+                  <Button small variant="ghost" onClick={(e) => openThread(m.id, e.currentTarget)}>
                     {t(roots.has(m.id) ? "anchor" : "startThread")}
                   </Button>
                 )}
