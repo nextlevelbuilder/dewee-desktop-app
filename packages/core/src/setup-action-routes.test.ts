@@ -104,7 +104,8 @@ describe("setup action routes", () => {
   it("checks the params of both methods", () => {
     expect(setupActionsOf({ sessionKey: KEY, extra: 1 })).toEqual({ sessionKey: KEY });
     expect(setupActionsOf({ sessionKey: KEY, status: "pending" })).toEqual({ sessionKey: KEY, status: "pending" });
-    for (const raw of [undefined, {}, { sessionKey: "" }, { sessionKey: "k".repeat(257) }, { sessionKey: KEY, status: "resolved" }])
+    expect(setupActionsOf({ sessionKey: KEY, status: "resolved" })).toEqual({ sessionKey: KEY, status: "resolved" });
+    for (const raw of [undefined, {}, { sessionKey: "" }, { sessionKey: "k".repeat(257) }, { sessionKey: KEY, status: "failed" }])
       expect(() => setupActionsOf(raw)).toThrow(refused);
     expect(setupRespondOf({ actionId: ID, response: { decision: "cancel" } })).toEqual({ actionId: ID, response: { decision: "cancel" } });
     expect(() => setupRespondOf({ actionId: "../x", response: {} })).toThrow(refused);

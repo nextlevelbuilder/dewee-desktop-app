@@ -312,7 +312,10 @@ export interface ClientRelay {
    * checks both again; the server's JSON is returned unchanged.
    */
   room(request: { workspaceId: string; op: RoomOperation; params: Record<string, unknown> }): Promise<unknown>;
-  setupActions(request: { workspaceId: string; sessionKey: string; status?: "pending" }, options?: ReadOptions): Promise<unknown>;
+  setupActions(
+    request: { workspaceId: string; sessionKey: string; status?: "pending" | "resolved" },
+    options?: ReadOptions,
+  ): Promise<unknown>;
   setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
   /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's

@@ -5328,17 +5328,25 @@ async fn setup_cards_are_listed_for_one_conversation_and_answered_once() {
         .setup_actions(&list("agent:a:app", Some("pending")), None)
         .await
         .unwrap();
+    h.manager
+        .setup_actions(&list("agent:a:app", Some("resolved")), None)
+        .await
+        .unwrap();
     let asked = format!("{base}?session_key=agent%3Aa%3Aapp");
     assert_eq!(
         h.server.with(|s| s.work_reads.clone()),
-        vec![asked.clone(), format!("{asked}&status=pending")]
+        vec![
+            asked.clone(),
+            format!("{asked}&status=pending"),
+            format!("{asked}&status=resolved")
+        ]
     );
     let long = "k".repeat(257);
     for (key, status) in [
         ("", None),
         ("a/b", None),
         (long.as_str(), None),
-        ("k", Some("resolved")),
+        ("k", Some("failed")),
     ] {
         assert!(h
             .manager
