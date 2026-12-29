@@ -572,9 +572,9 @@ describe("Usage screen outside demo builds", () => {
       "quota.usage": () => ({ currency: "USD", monthlyCap: 10, caps, ...extra }),
     });
 
-    it("says agents are paused, people keep chatting and what lifts it", async () => {
+    it("says which runs are paused, never all agents, that people keep chatting and what lifts it", async () => {
       show(read([cap]));
-      expect(await screen.findByText("A spend cap is reached, so agents are paused.")).toBeTruthy();
+      expect(await screen.findByText("A spend cap is reached, so agent runs billed through a provider API key are paused.")).toBeTruthy();
       expect(screen.getByText("People can keep chatting.")).toBeTruthy();
       expect(screen.getByText(/raises the cap in the workspace console/)).toBeTruthy();
       expect(screen.getByText("At 100%")).toBeTruthy();
@@ -586,8 +586,8 @@ describe("Usage screen outside demo builds", () => {
       ["a token limit", { window: "day", enabled: true, scope: [{ kind: "model", name: "m" }], tokenLimit: 5, use: { usedTokens: 6 } }],
     ])("says only the covered runs are paused for a cap on %s", async (_name, scoped) => {
       show(read([scoped]));
-      expect(await screen.findByText("A spend cap is reached, so the agent runs it covers are paused.")).toBeTruthy();
-      expect(screen.queryByText("A spend cap is reached, so agents are paused.")).toBeNull();
+      expect(await screen.findByText("A spend cap is reached, so the agent runs it covers are paused if billed through a provider API key.")).toBeTruthy();
+      expect(screen.queryByText("A spend cap is reached, so agent runs billed through a provider API key are paused.")).toBeNull();
     });
 
     it("says nothing for a cap below its limit, off, only held up to it, without a use report, or that only notifies", async () => {
@@ -608,8 +608,15 @@ describe("Usage screen outside demo builds", () => {
 
     it("words the notice in Vietnamese", async () => {
       renderScreen(<UsageScreen />, { locale: "vi", handlers: read([cap]) });
-      expect(await screen.findByText("Đã chạm hạn mức chi tiêu nên agent đang tạm dừng.")).toBeTruthy();
+      expect(await screen.findByText("Đã chạm hạn mức chi tiêu nên các lượt chạy agent tính phí qua API key của nhà cung cấp đang tạm dừng.")).toBeTruthy();
       expect(screen.getByText("Mọi người vẫn trò chuyện được.")).toBeTruthy();
+      cleanup();
+      renderScreen(<UsageScreen />, { locale: "vi", handlers: read([{ ...cap, scope: [{ kind: "agent" }] }]) });
+      expect(
+        await screen.findByText(
+          "Đã chạm hạn mức chi tiêu nên các lượt chạy thuộc hạn mức đó đang tạm dừng nếu tính phí qua API key của nhà cung cấp.",
+        ),
+      ).toBeTruthy();
     });
   });
 
