@@ -2,14 +2,15 @@ import { Button, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { useSession } from "../../shell/session";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "../conversation/composer-format";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../conversation/drafts";
 import { FormatToolbar } from "../conversation/format-toolbar";
 import { convMessages } from "../conversation/messages";
-import { useConversationScope } from "../conversation/scope";
+import { scopeOf, useConversationScope } from "../conversation/scope";
 import { useSignedOutCheck, useVerifiedKey } from "../conversation/verified-key";
-import { decodeDraft, type Envelope, encodeDraft, type RoomDraft } from "./draft";
+import { decodeDraft, type Envelope, encodeDraft, type Outcome, type RoomDraft, settled } from "./draft";
 import type { Feed } from "./feed";
 import { collab } from "./messages";
 import { Picker } from "./participants";
@@ -64,7 +65,8 @@ export function RoomComposer({
   const { platform } = useRuntime();
   const agentsOn = useAvailability("room-agents") === "live";
   const localKey = `native/${feed.room.id}/${thread ?? ""}`;
-  const draftKey = `${useConversationScope()}|${localKey}`;
+  const scope = useConversationScope();
+  const draftKey = `${scope}|${localKey}`;
   const verified = useVerifiedKey(localKey);
   const signedOut = useSignedOutCheck(verified);
   const [initial] = useState(() => decodeDraft(peekDraft(verified, draftKey)));
@@ -88,6 +90,12 @@ export function RoomComposer({
       // Kept before it leaves: a composer that is gone when the answer comes must not offer
       // these words as unsent.
       hold: (pending: Envelope) => save({ ...current, pending }),
+      // Also with this composer gone, but only for the same account and workspace and the same send.
+      settle: (id: string, outcome: Outcome) => {
+        if (outcome === "unknown" || scopeOf(useSession.getState()) !== scope) return;
+        const draft = decodeDraft(peekDraft(verified, draftKey));
+        if (draft.pending?.client_message_id === id) save(settled(draft, outcome));
+      },
     },
   );
   const input = useRef<HTMLTextAreaElement>(null);
