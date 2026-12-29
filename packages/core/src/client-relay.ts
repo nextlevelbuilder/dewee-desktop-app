@@ -5,6 +5,7 @@
  * the screens the same shapes.
  */
 
+import { type AgentCreateBody, type AgentToolsBody, agentCreateBody, agentToolsBody, isAgentRef } from "./agent-change-routes";
 import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
@@ -27,7 +28,7 @@ import {
   setupResponseOf,
 } from "./setup-action-routes";
 import { ClientError, RpcError } from "./transport";
-import { isWorkUuid } from "./work-routes";
+import { DECISION_KEY, isWorkUuid } from "./work-routes";
 import {
   SEARCH_BODY_MAX,
   SEARCH_QUERY_MAX,
@@ -1227,6 +1228,32 @@ export function deviceRevokeOf(raw: unknown): { deviceId: string; idempotencyKey
 export function deviceGrantRevokeOf(raw: unknown): { grantId: string; idempotencyKey: string } {
   const { id, idempotencyKey } = revokeOf(raw, "grantId", "A device grant is required.");
   return { grantId: id, idempotencyKey };
+}
+
+/**
+ * `agents.create` and `agents.tools.write` params, checked before any request: the workspace path
+ * below `…/workspaces/{id}/`, the body built again from its known fields and the person's key.
+ */
+export function agentChangeOf(
+  method: "agents.create" | "agents.tools.write",
+  raw: unknown,
+): {
+  path: string;
+  body: AgentCreateBody | AgentToolsBody;
+  idempotencyKey: string;
+} {
+  const p = isRec(raw) ? raw : {};
+  const key = p.idempotencyKey;
+  if (typeof key !== "string" || !DECISION_KEY.test(key)) throw invalidRead("A change key is required.");
+  if (method === "agents.create") {
+    const body = agentCreateBody(p.body);
+    if (!body) throw invalidRead("The new agent is not valid.");
+    return { path: "agents", body, idempotencyKey: key };
+  }
+  if (!isAgentRef(p.agentId)) throw invalidRead("An agent is required.");
+  const body = agentToolsBody(p.body);
+  if (!body) throw invalidRead("The change is not valid.");
+  return { path: `agents/${p.agentId}/tools`, body, idempotencyKey: key };
 }
 
 /** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */

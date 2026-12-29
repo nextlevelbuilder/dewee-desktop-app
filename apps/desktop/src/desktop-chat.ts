@@ -9,6 +9,7 @@ import type { SignInSession } from "@dewee/app-core";
 import {
   AGENT_KEY,
   activityQuery,
+  agentChangeOf,
   approvalDecisionOf,
   approvalStatusOf,
   beforeDevboxAction,
@@ -623,6 +624,17 @@ export function createDesktopChat(
         case "setup.actions.respond": {
           const answer = setupRespondOf(raw);
           return (await relay.setupActionRespond({ workspaceId: await sideEffectWorkspace(), ...answer })) as T;
+        }
+        // Creating an agent and changing its tool rules: a side effect sent once under the person's
+        // key, or a preview that changes nothing.
+        case "agents.create": {
+          const { body, idempotencyKey } = agentChangeOf(method, raw);
+          return (await relay.agentChange({ workspaceId: await sideEffectWorkspace(), body, idempotencyKey })) as T;
+        }
+        case "agents.tools.write": {
+          const { path, body, idempotencyKey } = agentChangeOf(method, raw);
+          const agentId = path.split("/")[1];
+          return (await relay.agentChange({ workspaceId: await sideEffectWorkspace(), agentId, body, idempotencyKey })) as T;
         }
         // Interaction cases: the pending questions and approvals an agent asked this person, one
         // read per kind shown (a takeover is answered in the console). Params are checked here

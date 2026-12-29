@@ -409,6 +409,7 @@ impl FakeServer {
             && q.get("code_challenge_method").map(String::as_str) == Some("S256")
             && q.get("code_challenge").is_some_and(|c| c.len() == 43)
             && q.get("scope").is_some_and(|scope| {
+                let scope = scope.strip_suffix(" agents").unwrap_or(scope);
                 let scope = scope.strip_suffix(" actions").unwrap_or(scope);
                 // The actions' scope is known only together with the reads'.
                 let scope = scope
@@ -868,6 +869,19 @@ impl FakeServer {
                 });
                 let refusal = json!({ "error": { "code": "console_required", "message": "m", "details": { "kind": "secret_request", "console_url": "https://console.example/workspaces/ws_acme" } } });
                 respond(stream, 409, &refusal).await
+            }
+            // An agent change: held for a person's approval, as this server answers every write
+            // that is not a preview.
+            ("POST", Some(t)) if t == "agents" || t.starts_with("agents/") => {
+                self.with(|s| {
+                    s.decisions.push((
+                        target.to_string(),
+                        key.map(str::to_string),
+                        body.to_string(),
+                    ));
+                });
+                let approval = json!({ "approval": { "status": "pending", "approval_id": "a-1", "decision_deadline": "2099-01-01T00:00:00Z" } });
+                respond(stream, 202, &approval).await
             }
             // The devices group, shaped as the server answers: the person's own devices, their
             // active grants, and a revoke that needs an `Idempotency-Key` and an empty body.

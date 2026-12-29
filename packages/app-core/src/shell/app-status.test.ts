@@ -124,6 +124,8 @@ describe("method classification", () => {
       "devboxes.wake",
       "devboxes.sleep",
       "devboxes.stop",
+      "agents.create",
+      "agents.tools.write",
     ] as ClientMethod[]) {
       expect(isReadMethod(m)).toBe(false);
     }

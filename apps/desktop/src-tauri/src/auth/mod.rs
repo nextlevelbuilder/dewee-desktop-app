@@ -4,6 +4,7 @@
 //! session-change notifier and the secure store, so the whole flow runs in tests
 //! against a local fake server. `auth_commands` adapts it to typed Tauri commands.
 
+pub mod agent_changes;
 pub mod api;
 pub mod devbox_control;
 pub mod file_tokens;

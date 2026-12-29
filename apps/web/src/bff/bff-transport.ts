@@ -14,6 +14,7 @@ import {
   AGENT_KEY,
   activityQuery,
   activitySearch,
+  agentChangeOf,
   agentFileBaseName,
   approvalDecisionOf,
   approvalStatusOf,
@@ -553,6 +554,14 @@ export class BffTransport implements Transport {
       case "setup.actions.respond": {
         const { actionId, response } = setupRespondOf(raw);
         return (await this.client.json("POST", `${await this.workspacePath()}/actions/${actionId}/respond`, { response })) as T;
+      }
+      // Creating an agent and changing its tool rules: a side effect under the key of the person's
+      // one confirmed press, or a preview that changes nothing. Neither is sent again here.
+      case "agents.create":
+      case "agents.tools.write": {
+        const { path, body, idempotencyKey } = agentChangeOf(method, raw);
+        const url = `${await this.workspacePath()}/${path}`;
+        return (await this.client.json("POST", url, body, undefined, { idempotencyKey })) as T;
       }
       // Interaction cases: the pending questions and approvals an agent asked this person, one
       // read per kind shown (a takeover is answered in the console), and one decision.

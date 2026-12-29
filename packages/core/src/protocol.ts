@@ -139,6 +139,13 @@ export const CLIENT_METHODS = [
   // (see `setupRespondOf`). Handing an answer over to the agent is `chat.send` with `setupActionId`.
   "setup.actions.list",
   "setup.actions.respond",
+  // Creating an agent and changing its tool rules (`POST .../agents`, `POST
+  // .../agents/{agent}/tools`), under this client's own method names. `agents.create` takes `{body,
+  // idempotencyKey}`, `agents.tools.write` `{agentId, body, idempotencyKey}` (see
+  // `agentChangeOf`). Both answer the server's JSON unchanged: the result, or `{approval}` while a
+  // person has not decided. A preview (`validate_only`) changes nothing.
+  "agents.create",
+  "agents.tools.write",
   "run.timeline.get",
   // PROPOSAL (client method names): the interaction cases of the open workspace, the questions
   // and approvals an agent asked a person (`…/interactions`). `interaction.list` takes nothing and

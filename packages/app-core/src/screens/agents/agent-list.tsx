@@ -1,10 +1,15 @@
 import { avatarInitials, Chip, Icon, Skeleton } from "@dewee/ui";
+import { useState } from "react";
 import { Link } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import type { AgentSummary } from "../../features/agents/model";
 import { ActionsOff, OffButton } from "../../features/agents/ui";
+import { SignInAgain } from "../../features/work/parts";
 import { useLocale, useT } from "../../runtime";
+import { adminMessages } from "./admin-messages";
+import { useAgentAdmin } from "./admin-shared";
 import { agentsMessages } from "./messages";
+import { NewAgentDialog } from "./new-agent-dialog";
 
 function StatusLabel({ agent }: { agent: AgentSummary }) {
   const t = useT(agentsMessages);
@@ -51,15 +56,50 @@ export function AgentList({ agents, selectedId, loading }: { agents: AgentSummar
         </ul>
       )}
       <div style={{ margin: "12px 10px 0" }}>
-        <ActionsOff reason={t("newAgentOff")}>
-          {(describedBy) => (
-            <OffButton className="btn btn-sm" describedBy={describedBy}>
-              <Icon name="plus" size={12} />
-              {t("newAgent")}
-            </OffButton>
-          )}
-        </ActionsOff>
+        <NewAgent />
       </div>
     </aside>
+  );
+}
+
+/** Creating an agent: a button for an owner or admin, otherwise why there is none. */
+function NewAgent() {
+  const t = useT(agentsMessages);
+  const ta = useT(adminMessages);
+  const admin = useAgentAdmin();
+  const [open, setOpen] = useState(false);
+  const label = (
+    <>
+      <Icon name="plus" size={12} />
+      {t("newAgent")}
+    </>
+  );
+  if (admin === "live")
+    return (
+      <>
+        <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>
+          {label}
+        </button>
+        <NewAgentDialog open={open} onClose={() => setOpen(false)} />
+      </>
+    );
+  if (admin === "scope")
+    return (
+      <div className="col" style={{ gap: 6 }}>
+        <span className="small muted">{ta("scopeBody")}</span>
+        <div className="row">
+          <SignInAgain />
+        </div>
+      </div>
+    );
+  const reason = admin === "forbidden" ? ta("forbiddenCreate") : admin === "off" ? ta("offCreate") : t("newAgentOff");
+  return (
+    <ActionsOff reason={reason}>
+      {(describedBy) => (
+        <OffButton className="btn btn-sm" describedBy={describedBy}>
+          {label}
+        </OffButton>
+      )}
+    </ActionsOff>
   );
 }

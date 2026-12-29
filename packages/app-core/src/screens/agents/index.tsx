@@ -7,6 +7,8 @@ import { useT } from "../../runtime";
 import { useRetryInPlace } from "../../shared/retry-action";
 import { AgentList } from "./agent-list";
 import { agentsMessages } from "./messages";
+import { PendingChanges } from "./pending-changes";
+import { PermissionsDialog } from "./permissions-dialog";
 import { AgentProfileView } from "./profile";
 
 /**
@@ -44,10 +46,14 @@ export default function AgentsScreen() {
   // A person's Try again keeps the notice (and the focused button) in place while it runs,
   // instead of the loading skeleton replacing it.
   const shown = useRetryInPlace(agents);
+  // Reopened from a waiting request whose agent has changed since it was reviewed.
+  const [reviewing, setReviewing] = useState<{ agentId: string; name: string }>();
   return (
     <div className="ak-screen">
       <AgentList agents={list} selectedId={selected?.id} loading={agents.isPending && !shown.failed} />
       <main className="main ak-page" aria-label={t("title")}>
+        <PendingChanges onReview={(agentId, name) => setReviewing({ agentId, name })} />
+        <PermissionsDialog agentId={reviewing?.agentId} name={reviewing?.name ?? ""} onClose={() => setReviewing(undefined)} />
         {shown.failed ? (
           <LoadError error={shown.error} onRetry={shown.retry} busy={shown.busy} />
         ) : agents.isPending || rechecking ? (

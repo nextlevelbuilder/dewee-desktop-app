@@ -448,7 +448,7 @@ describe("sign-in", () => {
       "served with its actions and setup cards",
       { workspace_search: true, devbox: true, devbox_control: true, setup_actions: true },
       "?controls=1",
-      " devices search workspace_controls devbox devbox_control actions",
+      " devices search workspace_controls devbox devbox_control actions agents",
     ],
     ["served with its actions switched off", { devbox: true, devbox_control: false }, "", " devbox"],
     ["served with an answer about its actions that is not a boolean", { devbox: true, devbox_control: "true" }, "", " devbox"],
@@ -481,18 +481,18 @@ describe("sign-in", () => {
   });
 
   it.each([
-    ["native chat supported", { collab: true, setup_actions: true }, " actions collab"],
+    ["native chat supported", { collab: true, setup_actions: true }, " actions agents collab"],
     ["unknown native chat capability", { collab: "true" }, ""],
-    ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions"],
-    ["the check says so, without workspace search", { setup_actions: true }, " actions"],
+    ["the check says so", { workspace_search: true, setup_actions: true }, " devices search actions agents"],
+    ["the check says so, without workspace search", { setup_actions: true }, " actions agents"],
     [
       "the check says so, with DevBoxes too",
       { workspace_search: true, devbox: true, setup_actions: true },
-      " devices search devbox actions",
+      " devices search devbox actions agents",
     ],
-    ["the check says so for both, without workspace search", { devbox: true, setup_actions: true }, " devbox actions"],
-    ["the check says they are off, with DevBoxes on", { devbox: true, setup_actions: false }, " devbox"],
-    ["the check says they are off", { workspace_search: true, setup_actions: false }, " devices search"],
+    ["the check says so for both, without workspace search", { devbox: true, setup_actions: true }, " devbox actions agents"],
+    ["the check says they are off, with DevBoxes on", { devbox: true, setup_actions: false }, " devbox agents"],
+    ["the check says they are off", { workspace_search: true, setup_actions: false }, " devices search agents"],
     ["the check says something else", { workspace_search: true, setup_actions: "true" }, " devices search"],
     ["an older server", { workspace_search: true }, " devices search"],
   ])("asks for the setup cards' scope only when the check says exactly true: %s", async (_label, supports, added) => {
@@ -3580,6 +3580,38 @@ describe("devices group relay (the person's own devices and the grants on them)"
     // A failure is an unknown outcome: the relay never sends the revoke again.
     expect(sent).toHaveLength(1);
     expect([sent[0]?.method, sent[0]?.headers.get("idempotency-key"), sent[0]?.body]).toEqual(["POST", KEY, {}]);
+  });
+
+  const AGENTS = "/api/client/v1/workspaces/ws_1/agents";
+
+  it.each([
+    ["agents", AGENTS, { name: "Ledger", budget_monthly_cents: 500 }],
+    ["agents/helper/tools", `${AGENTS}/helper/tools`, { deny_add: ["group:web"], expected_version: "v1", approval_id: "case-1" }],
+  ])("relays the agent change %s once under the page's key and passes a pending approval on", async (path, upstream, body) => {
+    const h = createHarness();
+    const pending = { approval: { status: "pending", approval_id: "case-1", decision_deadline: "2099-01-01T00:00:00Z" } };
+    h.upstream.routes.set(`POST ${upstream}`, () => Response.json(pending, { status: 202 }));
+    const c = await signIn(h);
+    const res = await handle(post(c, path, JSON.stringify(body)), h.deps);
+    expect([res.status, await res.json()]).toEqual([202, pending]);
+    expect(h.upstream.callsTo(upstream).map((call) => [call.headers.get("idempotency-key"), call.body])).toEqual([[KEY, body]]);
+  });
+
+  it("refuses an agent change with an unknown field, no key or another path before the upstream is asked", async () => {
+    const h = createHarness();
+    const c = await signIn(h);
+    const before = h.upstream.calls.length;
+    const noKey = post(c, "agents", JSON.stringify({ name: "Ledger" }));
+    noKey.headers.delete("idempotency-key");
+    for (const request of [
+      post(c, "agents", JSON.stringify({ name: "Ledger", provider: "other" })),
+      post(c, "agents/helper/tools", JSON.stringify({ profile: "full" })),
+      post(c, "agents/helper/oversight", JSON.stringify({ action: "clear" })),
+      post(c, "agents?x=1", JSON.stringify({ name: "Ledger" })),
+      noKey,
+    ])
+      expect((await handle(request, h.deps)).status, request.url).toBeGreaterThanOrEqual(400);
+    expect(h.upstream.calls.length).toBe(before);
   });
 
   it("refuses anything outside the four routes before the upstream is asked", async () => {

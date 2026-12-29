@@ -6,6 +6,7 @@
  * Anything not in this table is refused before a token is even loaded.
  */
 
+import { AGENT_CHANGE_BODY_MAX, agentCreateBody, agentToolsBody, isAgentRef } from "@dewee/core/agent-change-routes";
 import { FILE_OPEN_BODY_MAX, isAgentFilePath } from "@dewee/core/chat-file";
 import {
   MAX_MEDIA_BYTES,
@@ -403,7 +404,8 @@ export async function resolveOperation(request: Request, path: string, search: U
 
   // The capability read is advisory: the client shows or explains features from it, and every
   // route re-checks its own scope, permission and flags.
-  if (tail === "agents" || tail === "capabilities") {
+  // A POST of `agents` creates one (`agentChangeOperation`).
+  if ((tail === "agents" && method !== "POST") || tail === "capabilities") {
     if (method !== "GET") return wrongMethod();
     if ([...search.keys()].length) return badRequest();
     return { name: tail, method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
@@ -600,6 +602,8 @@ export async function resolveOperation(request: Request, path: string, search: U
     if (!isRoomBody(op, body)) return badRequest();
     return { name: `collab.${op}`, method: "POST", upstreamPath: `${base}/rooms/${op}`, body, stream: false };
   }
+  const agents = await agentChangeOperation(request, parts, base, search);
+  if (agents) return agents;
   const actions = await setupActionOperation(request, parts, base, search);
   if (actions) return actions;
 
@@ -871,6 +875,42 @@ async function devboxOperation(
     body: { ...body },
     stream: false,
     kind: "devbox-action",
+  };
+}
+
+/**
+ * The agent change routes (`@dewee/core/agent-change-routes`), or undefined when `parts` names
+ * neither: a create (`POST agents`) and a change of tool rules (`POST agents/{agent}/tools`). The
+ * agent is decoded once, checked and encoded again, the body is rebuilt from its known fields and
+ * the person's UUID key is the only header passed on. The session, origin and CSRF checks of every
+ * POST apply, and nothing is sent again on its own.
+ */
+async function agentChangeOperation(
+  request: Request,
+  parts: string[],
+  base: string,
+  search: URLSearchParams,
+): Promise<RelayOperation | Response | undefined> {
+  if (parts[2] !== "agents" || request.method === "GET") return undefined;
+  const create = parts.length === 3;
+  if (!create && !(parts.length === 5 && parts[4] === "tools")) return undefined;
+  if (request.method !== "POST") return wrongMethod();
+  if ([...search.keys()].length) return badRequest();
+  const agent = create ? "" : segment(parts[3], isAgentRef);
+  if (agent === null) return badRequest();
+  const key = request.headers.get("idempotency-key");
+  if (key === null || !DECISION_KEY.test(key)) return badRequest();
+  const raw = await readBody(request, AGENT_CHANGE_BODY_MAX);
+  if (raw instanceof Response) return raw;
+  const body = create ? agentCreateBody(raw) : agentToolsBody(raw);
+  if (!body) return badRequest();
+  return {
+    name: create ? "agents.create" : "agents.tools.write",
+    method: "POST",
+    upstreamPath: create ? `${base}/agents` : `${base}/agents/${encodeURIComponent(agent)}/tools`,
+    body: { ...body },
+    idempotencyKey: key,
+    stream: false,
   };
 }
 

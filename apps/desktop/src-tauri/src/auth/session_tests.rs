@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
+use super::agent_changes::AgentChangeRequest;
 use super::api::{Api, ApiError, Progress, StreamFrame};
 use super::devbox_control::{DevboxAction, DevboxControlRequest};
 use super::fake_server::{
@@ -1689,7 +1690,7 @@ async fn sign_in_asks_for_the_devbox_scope_only_from_a_server_that_says_it_knows
         ),
         (
             json!({ "devbox": true, "devbox_control": true, "setup_actions": true }),
-            format!("{base} devbox devbox_control actions"),
+            format!("{base} devbox devbox_control actions agents"),
         ),
         (
             json!({ "devbox": true, "devbox_control": false }),
@@ -1724,24 +1725,27 @@ async fn sign_in_asks_for_the_setup_cards_scope_only_when_the_check_says_exactly
     for (supports, expected) in [
         (
             json!({ "workspace_search": true, "setup_actions": true }),
-            format!("{base} devices search actions"),
+            format!("{base} devices search actions agents"),
         ),
-        (json!({ "setup_actions": true }), format!("{base} actions")),
+        (
+            json!({ "setup_actions": true }),
+            format!("{base} actions agents"),
+        ),
         (
             json!({ "workspace_search": true, "devbox": true, "setup_actions": true }),
-            format!("{base} devices search devbox actions"),
+            format!("{base} devices search devbox actions agents"),
         ),
         (
             json!({ "devbox": true, "setup_actions": true }),
-            format!("{base} devbox actions"),
+            format!("{base} devbox actions agents"),
         ),
         (
             json!({ "devbox": true, "setup_actions": false }),
-            format!("{base} devbox"),
+            format!("{base} devbox agents"),
         ),
         (
             json!({ "workspace_search": true, "setup_actions": false }),
-            format!("{base} devices search"),
+            format!("{base} devices search agents"),
         ),
         (json!({ "setup_actions": "true" }), base.to_string()),
     ] {
@@ -6503,6 +6507,56 @@ async fn a_store_that_refuses_a_replacement_starts_with_the_earlier_workspace_ag
     let next = h.restart();
     next.manager.restore().await;
     assert_eq!(opened(&next.manager.session()).as_deref(), Some("ws_acme"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_change_is_sent_once_under_its_key_and_a_pending_approval_is_passed_on() {
+    let h = Harness::new(Browser::Approve).await;
+    h.sign_in().await;
+    let key = "00000000-0000-4000-8000-0000000000b1";
+    let change = |agent: Option<&str>, body: serde_json::Value, key: &str| AgentChangeRequest {
+        workspace_id: "ws_acme".into(),
+        agent_id: agent.map(str::to_owned),
+        body,
+        idempotency_key: key.into(),
+    };
+    let answer = h
+        .manager
+        .agent_change(&change(None, json!({ "name": "Support" }), key))
+        .await
+        .unwrap();
+    assert_eq!(answer["approval"]["status"], "pending");
+    h.manager
+        .agent_change(&change(
+            Some("support"),
+            json!({ "deny_add": ["group:web"], "expected_version": "v1" }),
+            key,
+        ))
+        .await
+        .unwrap();
+    for (agent, body, key) in [
+        (None, json!({ "name": "a", "model": "m" }), key),
+        (Some("a/b"), json!({ "validate_only": true }), key),
+        (None, json!({ "name": "a" }), "not-a-uuid"),
+    ] {
+        let error = h
+            .manager
+            .agent_change(&change(agent, body, key))
+            .await
+            .unwrap_err();
+        assert_eq!(error.details, Some(json!({ "relay_code": "not_sent" })));
+    }
+    let sent = h.server.with(|s| s.decisions.clone());
+    let base = "/api/client/v1/workspaces/ws_acme/agents";
+    assert_eq!(
+        sent.iter()
+            .map(|(target, key, _)| (target.as_str(), key.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            (base, Some(key)),
+            (&*format!("{base}/support/tools"), Some(key))
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

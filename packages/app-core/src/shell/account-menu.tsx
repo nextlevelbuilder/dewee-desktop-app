@@ -2,6 +2,8 @@ import type { ThemePref } from "@dewee/core";
 import { Avatar, formatShortcut, Icon, Menu, MenuGroup, MenuItem, MenuNote, MenuSeparator } from "@dewee/ui";
 import { type ReactNode, useCallback } from "react";
 import { type NavigateFunction, useNavigate } from "react-router";
+// Loaded with the shell so that signing out discards waiting agent requests, seen or not.
+import "../features/agents/admin";
 import { useSignOutConfirm } from "../features/conversation/sign-out-confirm";
 import { discardIfSignedOut, signOutAccount } from "../features/conversation/verified-key";
 import { type SignInAdapter, useSignInAdapter } from "../features/start/sign-in-adapter";

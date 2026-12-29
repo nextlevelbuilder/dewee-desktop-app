@@ -95,6 +95,7 @@ export function AgentProfileView({
   partnerOrg?: string;
 }) {
   const t = useT(agentsMessages);
+  const tl = useT(laneMessages);
   const query = useAgentProfile(agentId);
   // Try again keeps its notice and focus in place while it runs, as on the roster.
   const shown = useRetryInPlace(query);
@@ -132,7 +133,7 @@ export function AgentProfileView({
       <div className="tile-band thin" aria-hidden="true" />
       <OutcomeStats agentId={profile.id} />
       <div className="ak-grid-cards">
-        <CapabilitiesCard agentId={profile.id} />
+        <CapabilitiesCard agentId={profile.id} name={name ?? tl("unnamedAgent")} />
         <RoomsCard profile={profile} />
       </div>
     </>

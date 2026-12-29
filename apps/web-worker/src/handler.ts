@@ -9,6 +9,7 @@
  * and its Durable Objects, and no log line ever contains one.
  */
 
+import { AGENTS_SCOPE, serverKnowsAgentsScope } from "@dewee/core/agent-change-routes";
 import { attachmentDisposition, dispositionFileName, MAX_FILE_BYTES, servedFileType } from "@dewee/core/chat-file";
 import { consoleOriginOf, needsConsoleOrigin, reconnectHandoff } from "@dewee/core/connector-reconnect";
 import {
@@ -394,8 +395,10 @@ async function login(request: Request, url: URL, config: BffConfig, deps: Deps):
   const withDevbox = serverKnowsDevboxScope(check?.meta) ? `${base} ${devbox}` : base;
   // `actions` (setup cards) is asked for only when the check says the server has them.
   const withActions = serverKnowsActionsScope(check?.meta) ? `${withDevbox} ${SETUP_ACTIONS_SCOPE}` : withDevbox;
+  // `agents` (creating and changing agents): the server drops it while its switch is off.
+  const withAgents = serverKnowsAgentsScope(check?.meta) ? `${withActions} ${AGENTS_SCOPE}` : withActions;
   const meta = check?.meta as { supports?: { collab?: unknown } } | undefined;
-  const scope = meta?.supports?.collab === true ? `${withActions} collab` : withActions;
+  const scope = meta?.supports?.collab === true ? `${withAgents} collab` : withAgents;
   const target = authorizeUrl(config.signIn.issuer, redirectUriFor(config.appOrigin), state, await pkceChallenge(codeVerifier), scope);
   // The pending sign-in is bound to this browser by an HttpOnly cookie, checked with `state` on return.
   const cookie = serializeCookie(LOGIN_COOKIE, loginId, { maxAge: LOGIN_TTL_MS / 1000, httpOnly: true, sameSite: "Lax" });
