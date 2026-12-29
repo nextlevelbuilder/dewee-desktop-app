@@ -33,7 +33,7 @@ const FILE_REF_MAX: usize = 500;
 pub struct SetupActionsRequest {
     pub workspace_id: String,
     pub session_key: String,
-    /// `pending`, or every card of the conversation when absent.
+    /// `pending`, `resolved`, or the newest cards of the conversation when absent.
     #[serde(default)]
     pub status: Option<String>,
 }
@@ -134,7 +134,9 @@ impl SessionManager {
         let mut query = vec![("session_key", request.session_key.clone())];
         match request.status.as_deref() {
             None => {}
-            Some("pending") => query.push(("status", "pending".to_owned())),
+            Some(status @ ("pending" | "resolved")) => {
+                query.push(("status", status.to_owned()));
+            }
             Some(_) => return Err(ClientError::invalid("invalid card status")),
         }
         let path = workspace_path(&request.workspace_id, "actions")?;
