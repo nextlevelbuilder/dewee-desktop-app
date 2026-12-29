@@ -3,8 +3,7 @@
 One Cloudflare Worker per environment serves the Dewee Chat web/PWA build (`apps/web/dist`) and
 its server-side BFF under `/bff/*`. The BFF is the confidential first-party client
 `dewee-chat-web` of the Dewee first-party client contract (tracked upstream, relay under
-`/api/client/v1`). The contract is merged upstream; sign-in is switched on for staging
-only, where it works once the upstream serves it there.
+`/api/client/v1`). Staging and production each use their own issuer and client secret.
 
 | Environment | Worker | Hostname | Deployed by |
 | --- | --- | --- | --- |
@@ -240,7 +239,7 @@ serving it needs a route for the sandbox hostname, which is a separate, reviewed
 | Name | Kind | Value |
 | --- | --- | --- |
 | `APP_ORIGIN` | var (`wrangler.jsonc`) | This app's exact origin. The redirect URI is `APP_ORIGIN` + `/bff/auth/callback`. |
-| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Exactly `1` offers sign-in. `1` on staging; `0` (dark) in production and for local `wrangler dev`. |
+| `DEWEE_CHAT_SIGN_IN_ENABLED` | var (`wrangler.jsonc`) | Set to `1` on production and staging, `0` for local `wrangler dev`. |
 | `DEWEE_ISSUER` | secret | The Dewee issuer origin of the environment. Not committed. |
 | `DEWEE_CHAT_WEB_CLIENT_SECRET` | secret | The confidential client secret (`dcs_` + 43 characters), issued by the Dewee operator. |
 | `DEWEE_CHAT_APP_VIEW_ORIGIN` | var (`wrangler.jsonc`) | Optional. The exact origin (lowercase, no path) that serves the mini-app view proxy; see [Mini-app view sandbox origin](#mini-app-view-sandbox-origin). Unset in every environment. |
@@ -254,8 +253,9 @@ relay answers 503, and the app explains that sign-in is not available.
 
 ### Turning sign-in on
 
-Staging has it on; production stays off. For an environment, first put both secrets (the release
-workflow does not manage them; each is entered on standard input, never on the command line):
+Use a different client secret in each environment. Register its SHA-256 digest and the exact
+`APP_ORIGIN` + `/bff/auth/callback` redirect with that environment's issuer. The release
+workflow leaves both Worker secrets in place. Enter them on standard input:
 
 ```sh
 cd apps/web-worker
@@ -263,15 +263,12 @@ pnpm exec wrangler secret put DEWEE_ISSUER --env <env>
 pnpm exec wrangler secret put DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>
 ```
 
-Then set `DEWEE_CHAT_SIGN_IN_ENABLED` to `"1"` for that environment in a reviewed pull request,
-which the next release of that environment deploys. The upstream registers the redirect
-`APP_ORIGIN` + `/bff/auth/callback` for this client per environment. `src/wrangler-config.test.ts`
-pins production and local development at `"0"` and accepts `"0"` or `"1"` on staging, so turning
-on another environment also changes that test.
+With the switch on, verify that `/bff/session` reports `available`. Complete sign-in from
+`/login` and reload Chat to check both the code exchange and the browser session.
 
-**Rollback.** Set the staging variable back to `"0"` in a reviewed pull request; the next release
-deploys it. The test accepts either staging value, so this one-line change passes CI without a
-test change.
+**Rollback.** Set the affected environment's switch to `"0"` in a reviewed pull request.
+For production, update the expected switch and sign-in outcome in `src/wrangler-config.test.ts`
+in the same change. Staging accepts either switch value. The next release applies the change.
 
 **Kill switch.** `pnpm exec wrangler secret delete DEWEE_CHAT_WEB_CLIENT_SECRET --env <env>` takes
 effect at once: no new sign-in, refresh or relay call. The upstream flags stay the authority.
@@ -290,8 +287,7 @@ The release workflow (`.github/workflows/release.yml`) deploys:
 
 - **staging, on beta releases,** from the `web` job, before the release is published. The bundle
   attached to a beta release is the labelled demo build, but staging is public, so the job
-  rebuilds without demo data (`VITE_DEWEE_DEMO` empty) and deploys that: until sign-in is turned
-  on there, staging shows the real app explaining that sign-in is not available yet. A failed
+  rebuilds without demo data (`VITE_DEWEE_DEMO` empty) and deploys that build. A failed
   deploy fails the `web` job, so the release stays a draft.
 - **production, on stable releases from `main`,** from the `web-production` job, only after
   `publish` succeeded: the owner approved the release and every artifact (web and desktop)

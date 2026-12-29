@@ -122,10 +122,14 @@ describe("wrangler.jsonc sign-in switch per environment", () => {
     expect(Object.keys(config.env).sort()).toEqual(["production", "staging"]);
   });
 
-  it("keeps production and local development dark even with both secrets set", () => {
-    expect(production.vars.DEWEE_CHAT_SIGN_IN_ENABLED).toBe("0");
+  it("offers production sign-in on the registered Chat origin with both secrets", () => {
+    expect(production.vars.APP_ORIGIN).toBe("https://chat.dewee.sh");
+    expect(production.vars.DEWEE_CHAT_SIGN_IN_ENABLED).toBe("1");
+    expect(signInOf(production.vars, SECRETS)).toEqual({ available: true, issuer: ISSUER, clientSecret: SECRET });
+  });
+
+  it("keeps local development off even with both secrets set", () => {
     expect(local.vars.DEWEE_CHAT_SIGN_IN_ENABLED).toBe("0");
-    expect(signInOf(production.vars, SECRETS)).toEqual({ available: false, reason: "disabled" });
     expect(signInOf(local.vars, SECRETS)).toEqual({ available: false, reason: "disabled" });
   });
 
@@ -138,8 +142,8 @@ describe("wrangler.jsonc sign-in switch per environment", () => {
     );
   });
 
-  it("keeps staging unavailable while a secret is missing or malformed, with the switch on", () => {
-    const on = { ...staging.vars, DEWEE_CHAT_SIGN_IN_ENABLED: "1" };
+  it.each([staging, production])("refuses sign-in on $name with a missing or malformed secret", ({ vars }) => {
+    const on = { ...vars, DEWEE_CHAT_SIGN_IN_ENABLED: "1" };
     const notConfigured = { available: false, reason: "not_configured" };
     expect(signInOf(on, SECRETS)).toEqual({ available: true, issuer: ISSUER, clientSecret: SECRET });
     expect(signInOf(on, {})).toEqual(notConfigured);
