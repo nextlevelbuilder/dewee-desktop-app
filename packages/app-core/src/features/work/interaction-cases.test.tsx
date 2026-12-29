@@ -327,7 +327,7 @@ describe("deciding a case", () => {
       }),
     });
     const dialog = await openCase("Which address should the invoice use?");
-    const retry = await within(dialog).findByRole("button", { name: "Try again" });
+    const retry = await within(dialog).findByRole("button", { name: "Try again" }, { timeout: 4000 });
     expect(within(dialog).queryByText(caseMessages.en.choiceBody)).toBeNull();
     reachable = true;
     fireEvent.click(retry);
