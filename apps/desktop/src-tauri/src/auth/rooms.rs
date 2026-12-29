@@ -39,6 +39,7 @@ fn valid_params(op: &str, params: &Value) -> bool {
         ],
         "accept" => &["room_id", "task_id"],
         "read" => &["room_id", "public_seq"],
+        "update" => &["room_id", "expected_version", "name", "topic", "visibility"],
         _ => return false,
     };
     params.as_object().is_some_and(|obj| {
@@ -85,6 +86,15 @@ mod tests {
             &json!({"room_id":"r", "actor_user_id":"other"})
         ));
         assert!(!valid_params("../agents", &json!({})));
+        assert!(valid_params(
+            "update",
+            &json!({"room_id":"r", "expected_version":3, "topic":""})
+        ));
+        assert!(!valid_params(
+            "update",
+            &json!({"room_id":"r", "expected_version":"3"})
+        ));
+        assert!(!valid_params("update", &json!({"status":"closed"})));
         assert!(!valid_params("read", &json!({"public_seq":-1})));
         assert!(!valid_params("send", &json!({"recipient_user_ids":[{}]})));
     }

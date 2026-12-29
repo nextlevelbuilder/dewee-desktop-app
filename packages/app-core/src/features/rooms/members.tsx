@@ -6,6 +6,7 @@ import { useAvailability, useRuntime, useT } from "../../runtime";
 import { convMessages } from "../conversation/messages";
 import { collab } from "./messages";
 import { emptyInvites, invite, Participants, useCurrentSession } from "./participants";
+import { RoomSettings } from "./settings";
 import { confirmed, createdRoom, type Details, type Directory, type History, histories, type Role, roles } from "./wire";
 
 function HistoryPicker({ label, value, change }: { label: string; value: History; change: (next: History) => void }) {
@@ -35,12 +36,15 @@ export function Members({
   directory,
   close,
   refresh,
+  reload,
   compact,
 }: {
   details: Details;
   directory: Directory;
   close: () => void;
   refresh: (error: boolean) => void;
+  /** Reads the room again while the dialog stays open. */
+  reload: () => void;
   compact: boolean;
 }) {
   const t = useT(collab);
@@ -172,6 +176,7 @@ export function Members({
                 </div>
               ))}
             </div>
+            {manage && <RoomSettings room={room} reload={reload} />}
             {manage && (
               <details>
                 <summary className="s13">{t("add")}</summary>

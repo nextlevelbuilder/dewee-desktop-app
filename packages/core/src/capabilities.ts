@@ -19,6 +19,7 @@ export type FeatureId =
   | "task-stop"
   | "inbox"
   | "rooms"
+  | "room-settings"
   | "room-agents"
   | "direct-messages"
   | "knowledge"
@@ -167,6 +168,8 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   "task-stop": "demo",
   inbox: "demo",
   rooms: "demo",
+  // Renaming a room: live only where the server's contract has it, never from a demo map.
+  "room-settings": "gated",
   "room-agents": "demo",
   "direct-messages": "demo",
   knowledge: "demo",

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  type CapabilityMap,
   createCapabilities,
   createFixtureTransport,
   createPreferences,
@@ -55,7 +56,12 @@ const page = { messages: [message], policy_epoch: 1, snapshot_cursor: "c1", last
 const metadata = { room, members: users.map((u) => ({ ...u, role: u.user_id === "me" ? "owner" : "member" })), agents };
 const sync = { events: [], policy_epoch: 1, next_cursor: "c1", has_more: false };
 
-function renderRoom(path: string, handlers: Record<string, FixtureHandler> = {}, platform: "web" | "desktop" = "web") {
+function renderRoom(
+  path: string,
+  handlers: Record<string, FixtureHandler> = {},
+  platform: "web" | "desktop" = "web",
+  features: CapabilityMap = {},
+) {
   useSession.getState().setSession({ id: "me", name: "Minh" }, { id: "ws", name: "Studio" });
   const router = createMemoryRouter(
     [
@@ -85,7 +91,7 @@ function renderRoom(path: string, handlers: Record<string, FixtureHandler> = {},
         transport,
         demo: false,
         preferences: createPreferences(memoryStorage(), "en"),
-        capabilities: createCapabilities({ chat: "live", rooms: "live", "direct-messages": "live", "room-agents": "live" }),
+        capabilities: createCapabilities({ chat: "live", rooms: "live", "direct-messages": "live", "room-agents": "live", ...features }),
         openExternal: () => {},
       }}
     >
@@ -617,4 +623,48 @@ it("says so, with a way on, when a thread's first message is not there", async (
   const drawer = await drawerOf();
   expect(drawer.getByText(/Can't find that message here/)).toBeTruthy();
   expect(drawer.getByRole("button", { name: "Check again" })).toBeTruthy();
+});
+
+describe.each(["web", "desktop"] as const)("room settings on %s", (platform) => {
+  const settings = { ...room, version: 3, topic: "Old", visibility: "private" };
+  const open = async (handlers: Record<string, FixtureHandler>, live = true) => {
+    renderRoom("/rooms/room-1", { "collab.get": () => ({ ...metadata, room: settings }), ...handlers }, platform, {
+      "room-settings": live ? "live" : "gated",
+    });
+    await screen.findByText("Ship today?");
+    fireEvent.click(button("Members"));
+    fireEvent.click(screen.getByText("Name, topic and visibility"));
+  };
+
+  it("sends only the changed fields with the version read", async () => {
+    const update = vi.fn((_params: unknown) => ({ room: { ...settings, version: 4 } }));
+    await open({ "collab.update": update });
+    fireEvent.change(screen.getByLabelText("Topic"), { target: { value: "" } });
+    fireEvent.click(button("Save changes"));
+    await screen.findByText("Saved.");
+    expect(update.mock.calls[0]?.[0]).toEqual({ room_id: "room-1", expected_version: 3, topic: "" });
+  });
+
+  it("says why a change was refused", async () => {
+    for (const [code, text] of [
+      ["version_conflict", /Someone else changed this room/],
+      ["forbidden", /Only the room's owner or an admin/],
+    ] as const) {
+      await open({
+        "collab.update": () => {
+          throw new RpcError({ code: "UNAVAILABLE", message: "m", details: { relayCode: code } });
+        },
+      });
+      fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "Plan" } });
+      fireEvent.click(button("Save changes"));
+      expect(await screen.findByText(text)).toBeTruthy();
+      cleanup();
+    }
+  });
+
+  it("explains an older server and offers no fields", async () => {
+    await open({}, false);
+    expect(screen.getByText(/can't rename rooms/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+  });
 });
