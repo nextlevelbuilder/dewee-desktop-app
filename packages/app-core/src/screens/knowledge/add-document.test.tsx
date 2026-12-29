@@ -8,7 +8,7 @@ import {
   memoryStorage,
   RpcError,
 } from "@dewee/core";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Gate } from "../../app";
@@ -18,7 +18,28 @@ import { useSession } from "../../shell/session";
 
 const route = ROUTES.find((r) => r.id === "knowledge")!;
 
-function open(features: CapabilityMap, handlers: Record<string, FixtureHandler>) {
+/** A capability map a test can change, as a server read would. */
+function changing(initial: CapabilityMap) {
+  let map = initial;
+  const listeners = new Set<() => void>();
+  const set = (next: CapabilityMap) => {
+    map = next;
+    for (const l of listeners) l();
+  };
+  return {
+    set,
+    get: (id: keyof CapabilityMap) => map[id] ?? "gated",
+    reason: () => "scope-required" as const,
+    subscribe: (l: () => void) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    // A read that cannot reach the server turns every feature off.
+    refresh: vi.fn(() => set({})),
+  };
+}
+
+function open(features: CapabilityMap, handlers: Record<string, FixtureHandler>, capabilities?: ReturnType<typeof changing>) {
   useSession.getState().setSession({ id: "me", name: "Minh" }, { id: "ws", name: "Studio" });
   const router = createMemoryRouter([{ path: "/knowledge/:documentId?", element: <Gate route={route} /> }], {
     initialEntries: ["/knowledge"],
@@ -30,7 +51,7 @@ function open(features: CapabilityMap, handlers: Record<string, FixtureHandler>)
         transport: createFixtureTransport({ "agents.list": () => [{ id: "support", name: "Support" }], ...handlers }),
         demo: false,
         preferences: createPreferences(memoryStorage(), "en"),
-        capabilities: createCapabilities(features),
+        capabilities: capabilities ?? createCapabilities(features),
         openExternal: () => {},
       }}
     >
@@ -38,7 +59,11 @@ function open(features: CapabilityMap, handlers: Record<string, FixtureHandler>)
     </RuntimeProvider>,
   );
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // A scope change drops drafts, so no test reads another's.
+  useSession.getState().setSession({ id: "next", name: "Next" }, { id: "ws", name: "Studio" });
+});
 
 async function fill() {
   fireEvent.click((await screen.findAllByRole("button", { name: "Add document" }))[0]!);
@@ -79,6 +104,49 @@ describe("adding a knowledge document", () => {
     fireEvent.click(screen.getByRole("radio", { name: "Every agent" }));
     submit();
     expect(await screen.findByText(/Only a workspace owner or admin can add for every agent\. Choose/)).toBeTruthy();
+  });
+
+  it("keeps the text and the retry key when the connection is lost", async () => {
+    const capabilities = changing({ knowledge: "live", "knowledge-write": "live" });
+    const create = vi.fn((_params: unknown): unknown => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "m" });
+    });
+    open({}, { "knowledge.documents.create": create }, capabilities);
+    await fill();
+    submit();
+    expect(await screen.findByText(/without changing anything is safe/)).toBeTruthy();
+    expect(capabilities.refresh).not.toHaveBeenCalled();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Refunds");
+  });
+
+  it("keeps the dialog and says why when adding is turned off", async () => {
+    const capabilities = changing({ knowledge: "live", "knowledge-write": "live" });
+    open({}, {}, capabilities);
+    await fill();
+    act(() => capabilities.set({ knowledge: "live" }));
+    expect(screen.getByText("Sign out and sign in again to add documents.")).toBeTruthy();
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Refunds");
+    expect((screen.getAllByRole("button", { name: "Add document" }).at(-1) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("brings the text and its key back after the whole screen was replaced", async () => {
+    const capabilities = changing({ "knowledge-write": "live" });
+    const create = vi.fn((_params: unknown): unknown => {
+      throw new RpcError({ code: "UNAVAILABLE", message: "m" });
+    });
+    open({}, { "knowledge.documents.create": create }, capabilities);
+    await fill();
+    submit();
+    await screen.findByText(/won't be added twice/);
+    act(() => capabilities.set({}));
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    act(() => capabilities.set({ "knowledge-write": "live" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Add document" }))[0]!);
+    await screen.findByRole("option", { name: "Support" });
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Refunds");
+    submit();
+    await screen.findByText(/won't be added twice/);
+    expect(create.mock.calls[1]?.[0]).toEqual(create.mock.calls[0]?.[0]);
   });
 
   it("stays gated without either capability", () => {

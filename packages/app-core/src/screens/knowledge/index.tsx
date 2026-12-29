@@ -70,6 +70,14 @@ function Writes() {
         : reason === "off"
           ? "addSwitchedOff"
           : "writesOff";
+  const refused =
+    reason === "scope-required"
+      ? "addScope"
+      : reason === "forbidden"
+        ? "addDenied"
+        : reason === "off"
+          ? "addSwitchedOff"
+          : "addUnavailable";
   return (
     <div className="row wrap">
       <ActionsOff reason={t(live ? "driveOff" : off)}>
@@ -84,7 +92,7 @@ function Writes() {
           </>
         )}
       </ActionsOff>
-      {live && <AddDocument />}
+      <AddDocument offReason={live ? undefined : refused} />
     </div>
   );
 }
