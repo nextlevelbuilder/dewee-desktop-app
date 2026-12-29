@@ -147,7 +147,7 @@ function useReadBlock(detail: ReturnType<typeof useInteractionCase>): ReadBlock 
   }
 }
 
-/** The case's detail came back in a shape this app cannot read: no decision is offered on it, only another read. */
+/** The case's detail was not read: no decision is offered on it, only another read. */
 function UnreadableCase({ read, onClose }: { read: ReturnType<typeof useRetryInPlace>; onClose: () => void }) {
   const t = useT(caseMessages);
   const failure = useReadFailure(read.error);
@@ -396,6 +396,9 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
           </div>
           {trimmed.length > INTERACTION_RESPONSE_MAX && <span className="small muted">{t("choiceTooLong")}</span>}
         </div>
+      ) : kase.actionKind === CHOICE_CASE_ACTION_KIND && !choice && read.failed ? (
+        // The options were not read at all: say so and read again, rather than that they cannot be shown.
+        <UnreadableCase read={read} onClose={onClose} />
       ) : kase.actionKind === CHOICE_CASE_ACTION_KIND && !choice ? (
         <section role="status" className="card pad col" aria-label={t("choiceTitle")}>
           <b>{t("choiceTitle")}</b>

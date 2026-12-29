@@ -312,6 +312,28 @@ describe("deciding a case", () => {
     expect(within(dialog).queryByRole("button", { name: "Send answer" })).toBeNull();
   });
 
+  it("offers another read, not the conversation, when a choice's options could not be read", async () => {
+    const listed = question({ actionKind: "ui_action.choice" });
+    let reachable = false;
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: LIVE,
+      handlers: handlers({
+        "interaction.list": () => ({ cases: [listed], more: false }),
+        "interaction.get": () => {
+          if (!reachable) throw new RpcError({ code: "UNAVAILABLE", message: "m" });
+          return { case: { ...listed, choice: { title: "Pick a plan", body: "", multi: false, options: [{ id: "a", label: "Alpha" }] } } };
+        },
+      }),
+    });
+    const dialog = await openCase("Which address should the invoice use?");
+    const retry = await within(dialog).findByRole("button", { name: "Try again" });
+    expect(within(dialog).queryByText(caseMessages.en.choiceBody)).toBeNull();
+    reachable = true;
+    fireEvent.click(retry);
+    expect(await within(dialog).findByRole("radio", { name: /Alpha/ })).toBeTruthy();
+  });
+
   it("answers a choice whose options the detail carries with the picked ids", async () => {
     const choice = {
       title: "Pick a plan",
