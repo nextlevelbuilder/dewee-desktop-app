@@ -21,6 +21,19 @@ export interface RoomDraft {
   conflict?: boolean;
 }
 
+/** How a send ended: stored, definitely not accepted, refused as a different payload, or unknown. */
+export type Outcome = "sent" | "refused" | "conflict" | "unknown";
+
+/**
+ * The kept draft once a send has ended, even with its composer gone: a stored message is
+ * dropped, and words the server did not take become editable again with their audience.
+ */
+export function settled(draft: RoomDraft, outcome: Exclude<Outcome, "unknown">): RoomDraft {
+  if (outcome === "sent") return { text: "", restricted: false, recipients: [] };
+  if (outcome === "conflict") return { ...draft, conflict: true };
+  return { ...draft, pending: undefined, conflict: false };
+}
+
 export const encodeDraft = (draft: RoomDraft): string => (draft.text || draft.pending ? JSON.stringify(draft) : "");
 
 /** A draft only this module wrote; anything unreadable counts as none. */
