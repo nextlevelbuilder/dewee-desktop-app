@@ -202,7 +202,11 @@ describe("composer attachments", () => {
   it("leave a paste of text with a picture of itself to the text", () => {
     const { uploads } = setup();
     fireEvent.paste(box(), {
-      clipboardData: { files: [new File(["png"], "image.png", { type: "image/png" })], types: ["text/plain", "Files"] },
+      clipboardData: {
+        files: [new File(["png"], "image.png", { type: "image/png" })],
+        types: ["text/plain", "Files"],
+        getData: () => "A1\tB1",
+      },
     });
     expect(screen.queryByRole("list", { name: "Attached files" })).toBeNull();
     expect(uploads).toHaveLength(0);
