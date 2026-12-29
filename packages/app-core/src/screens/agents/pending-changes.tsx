@@ -74,10 +74,12 @@ function Card({
   const scope = useWorkScope();
   const { standing, past } = useStanding(change);
   const [problem, setProblem] = useState<ChangeProblem>();
+  // A spent approval stays spent until its replacement is accepted, which removes this card.
+  const [spent, setSpent] = useState(false);
+  const [asking, setAsking] = useState(false);
   const { approval } = change;
   const over = !!approval && (approval.denyOnly || standing === "denied" || standing === "lapsed");
   const stale = problem === "changed" && change.kind === "tools";
-  const spent = problem === "approval";
   const deadline = approval?.deadline ? new Date(approval.deadline) : null;
 
   const says = !approval
@@ -101,8 +103,16 @@ function Card({
   const press = async (run: typeof send) => {
     setProblem(undefined);
     const result = await run(change);
-    if (result?.kind === "problem") setProblem(result.problem);
+    if (result?.kind !== "problem") return;
+    setProblem(result.problem);
+    if (result.problem === "approval") setSpent(true);
   };
+  const replace = async () => {
+    setAsking(true);
+    await press(askAgain);
+    setAsking(false);
+  };
+  const busy = sending || asking;
 
   return (
     <li className="card pad col" style={{ gap: 8 }}>
@@ -120,9 +130,9 @@ function Card({
             {sending ? t("sending") : !approval ? t("sendAgain") : standing === "finished" ? t("checkResult") : t(`apply_${change.kind}`)}
           </Button>
         )}
-        {spent && (
-          <Button variant="primary" small disabled={sending} onClick={() => void press(askAgain)}>
-            {sending ? t("sending") : t("askAgain")}
+        {spent && !stale && (
+          <Button variant="primary" small disabled={busy} onClick={() => void replace()}>
+            {busy ? t("sending") : t("askAgain")}
           </Button>
         )}
         {stale && change.kind === "tools" && (
@@ -142,7 +152,7 @@ function Card({
             {t("openInbox")}
           </Link>
         )}
-        <Button small disabled={sending} onClick={() => forget(change.key)}>
+        <Button small disabled={busy} onClick={() => forget(change.key)}>
           {over ? t("dismiss") : t("stopWaiting")}
         </Button>
       </div>

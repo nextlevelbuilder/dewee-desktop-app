@@ -2,13 +2,15 @@ import { Button, Icon } from "@dewee/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAvailability, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { peekDraft } from "../conversation/drafts";
 import { COMPACT_QUERY, useMediaQuery } from "../conversation/ui-helpers";
-import { RoomComposer } from "./composer";
+import { RoomComposer, useRoomDraftKey } from "./composer";
+import { decodeDraft } from "./draft";
 import { type Feed, threadMessages } from "./feed";
 import { collab } from "./messages";
 import { quoteOf } from "./quote";
 import { Timeline } from "./timeline";
-import type { Directory } from "./wire";
+import type { Directory, RoomMessage } from "./wire";
 
 /** How many older pages are read looking for a thread's first message before asking. */
 const MAX_PAGES = 20;
@@ -41,9 +43,19 @@ export function ThreadDrawer({
   close: () => void;
 }) {
   const t = useT(collab);
-  const [reply, setReply] = useState("");
+  // Words kept for this thread come back with what they answer, so they are never out of sight.
+  const { draftKey, verified } = useRoomDraftKey(feed.room.id, root);
+  const [kept] = useState(() => decodeDraft(peekDraft(verified, draftKey)).reply ?? "");
+  const [reply, setReply] = useState(kept);
+  /** The reply put back from a draft; it does not pull focus into the text box. */
+  const restored = useRef(kept);
+  /** This person's last message here, which answers the thread before the feed has it. */
+  const [sent, setSent] = useState<RoomMessage>();
   const [quoted, setQuoted] = useState("");
-  const cancel = useCallback(() => setReply(""), []);
+  const cancel = useCallback(() => {
+    restored.current = "";
+    setReply("");
+  }, []);
   const onQuoted = useCallback(() => setQuoted(""), []);
   const [locked, setLocked] = useState(false);
   const agentsOn = useAvailability("room-agents") === "live";
@@ -54,7 +66,11 @@ export function ThreadDrawer({
   // it answers its first message, or else the first thing a person wrote in it.
   const calls = !!first && first.kind === "agent" && agentsOn && feed.room.kind !== "dm";
   const fallback =
-    first?.canReply && !calls ? first : first && threadMessages(feed.messages, root).find((m) => m.kind === "human" && m.canReply);
+    first?.canReply && !calls
+      ? first
+      : first &&
+        (threadMessages(feed.messages, root).find((m) => m.kind === "human" && m.canReply) ??
+          (sent && !feed.messages.some((m) => m.id === sent.id) ? sent : undefined));
   const parent = chosen ?? fallback;
   const asked = calls && first?.canReply ? (feed.agents.find((a) => a.id === first.agent)?.name ?? t("agent")) : undefined;
 
@@ -117,7 +133,14 @@ export function ThreadDrawer({
         request={request}
         failed={failed}
         visible={visible}
-        reply={send ? (m) => setReply(m.id) : undefined}
+        reply={
+          send
+            ? (m) => {
+                restored.current = "";
+                setReply(m.id);
+              }
+            : undefined
+        }
         quote={
           send && parent
             ? (m, words) => {
@@ -138,7 +161,8 @@ export function ThreadDrawer({
           offline={!online || failed}
           replyId={parent.id}
           reply={parent}
-          focus={chosen?.id}
+          focus={chosen?.id === restored.current ? undefined : chosen?.id}
+          onSent={setSent}
           fixed={fallback?.id}
           restore={(id) => id !== fallback?.id && setReply(id)}
           quoted={quoted}

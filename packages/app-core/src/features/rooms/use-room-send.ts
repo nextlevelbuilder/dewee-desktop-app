@@ -5,7 +5,7 @@ import { sendFailure } from "../conversation/errors";
 import type { Envelope, Outcome } from "./draft";
 import type { Feed } from "./feed";
 import { useCurrentSession } from "./participants";
-import { messagesPage, roomErrorCode, sentMessage } from "./wire";
+import { messagesPage, type RoomMessage, roomErrorCode, sentMessage } from "./wire";
 
 function envelope(room_id: string, body_md: string, recipients: string[], reply?: string): Envelope {
   return {
@@ -29,10 +29,13 @@ export function useRoomSend(
   kept: {
     pending?: Envelope;
     conflict?: boolean;
+    refused?: boolean;
     drop(): void;
     hold(pending: Envelope): void;
     settle(id: string, outcome: Outcome): void;
   },
+  /** Told the stored message before the composer is cleared, which may be before the feed has it. */
+  onSent?: (message: RoomMessage) => void,
 ) {
   const { transport } = useRuntime();
   const [busy, setBusy] = useState(() => !!kept.pending && flights.has(kept.pending.client_message_id));
@@ -40,7 +43,7 @@ export function useRoomSend(
   const [conflict, setConflict] = useState(!!kept.conflict);
   /** The send on its way, which outlives the composer if the person looks elsewhere meanwhile. */
   const inflight = useRef<Envelope | undefined>(undefined);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState(!!kept.refused);
   const [wait, setWait] = useState(0);
   const current = useCurrentSession();
   useEffect(() => {
@@ -107,16 +110,19 @@ export function useRoomSend(
           refresh("reset");
           return;
         }
-        if (page.messages.some((m) => m.kind === "human" && m.client === client_message_id && m.user === self)) {
+        const stored = page.messages.find((m) => m.kind === "human" && m.client === client_message_id && m.user === self);
+        if (stored) {
           outcome = "sent";
+          onSent?.(stored);
           clear();
           refresh();
           return;
         }
       }
-      sentMessage(await roomRequest(transport, "send", params), room_id, client_message_id);
+      const message = sentMessage(await roomRequest(transport, "send", params), room_id, client_message_id);
       outcome = "sent";
       if (current()) {
+        onSent?.(message);
         clear();
         refresh();
       }

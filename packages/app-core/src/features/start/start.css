@@ -86,6 +86,17 @@
 .home-rows > li + li {
   border-top: 1px solid var(--rule);
 }
+/* The link beside a card's title; on touch it takes a full tap target, mostly out of the card's padding. */
+@media (pointer: coarse) {
+  .home-head-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-width: 44px;
+    min-height: 44px;
+    margin-top: -12px;
+  }
+}
 .home-row {
   min-height: 44px;
   padding: 6px 0;

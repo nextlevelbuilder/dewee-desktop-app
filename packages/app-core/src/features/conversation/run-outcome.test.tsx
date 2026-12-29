@@ -347,6 +347,17 @@ describe("an outcome beside what is already here", () => {
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it("says a spend cap stopped the answer, without offering to ask again", async () => {
+    status = IDLE;
+    await open();
+    await act(async () => chat.send("hello"));
+    act(() => emit({ type: "run.failed", runId: "r1", payload: { message: "server words", code: "usage_cap_exceeded" } }));
+    expect(failure()?.textContent).toContain("A spend cap is reached, so Scout couldn't finish this answer.");
+    expect(failure()?.textContent).toContain("People can keep chatting.");
+    expect(document.body.textContent).not.toContain("server words");
+    expect(again()).toBeNull();
+  });
+
   it("does not bring back an outcome that was seen here or put away", async () => {
     status = IDLE;
     await open();

@@ -49,7 +49,15 @@ interface Props {
   fixed?: string;
   /** Told while an unconfirmed send holds the words and what they answer. */
   onLocked?: (locked: boolean) => void;
+  onSent?: (message: RoomMessage) => void;
   refresh: (action?: "sync" | "reset") => void;
+}
+
+/** Where the draft of a room, or of one of its threads, is kept. */
+export function useRoomDraftKey(room: string, thread?: string) {
+  const localKey = `native/${room}/${thread ?? ""}`;
+  const scope = useConversationScope();
+  return { scope, draftKey: `${scope}|${localKey}`, verified: useVerifiedKey(localKey) };
 }
 
 export function RoomComposer({
@@ -67,16 +75,14 @@ export function RoomComposer({
   focus,
   fixed,
   onLocked,
+  onSent,
   refresh,
 }: Props) {
   const t = useT(collab);
   const tc = useT(convMessages);
   const { platform } = useRuntime();
   const agentsOn = useAvailability("room-agents") === "live";
-  const localKey = `native/${feed.room.id}/${thread ?? ""}`;
-  const scope = useConversationScope();
-  const draftKey = `${scope}|${localKey}`;
-  const verified = useVerifiedKey(localKey);
+  const { scope, draftKey, verified } = useRoomDraftKey(feed.room.id, thread);
   const signedOut = useSignedOutCheck(verified);
   const [initial] = useState(() => decodeDraft(peekDraft(verified, draftKey)));
   const [text, setText] = useState(initial.text);
@@ -95,6 +101,7 @@ export function RoomComposer({
     {
       pending: initial.pending,
       conflict: initial.conflict,
+      refused: initial.refused,
       drop: () => save({ text: "", restricted: false, recipients: [] }),
       // Kept before it leaves: a composer that is gone when the answer comes must not offer
       // these words as unsent.
@@ -106,6 +113,7 @@ export function RoomComposer({
         if (draft.pending?.client_message_id === id) save(settled(draft, outcome));
       },
     },
+    onSent,
   );
   const input = useRef<HTMLTextAreaElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, or it would undo a reply the person has since changed
@@ -122,8 +130,8 @@ export function RoomComposer({
   }, [verified, draftKey]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: writes when what is kept changes
   useEffect(() => {
-    save({ ...current, pending: uncertain ?? inflight.current, conflict });
-  }, [text, restricted, recipients, replyId, uncertain, conflict]);
+    save({ ...current, pending: uncertain ?? inflight.current, conflict, refused: failed });
+  }, [text, restricted, recipients, replyId, uncertain, conflict, failed]);
   useEffect(
     () =>
       onDraftsDiscarded((keys) => {

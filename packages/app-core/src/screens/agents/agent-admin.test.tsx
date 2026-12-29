@@ -257,6 +257,29 @@ describe("a waiting request", () => {
     await waitFor(() => expect((Object.values(stored())[0] as { key: string }[]).map((c) => c.key)).toEqual([again?.idempotencyKey]));
   });
 
+  it("keeps the old card from applying while its replacement is being sent, and after it is refused", async () => {
+    let answer: (error: unknown) => void = () => {};
+    let asked = false;
+    const write = tools((body) => {
+      if (body.approval_id) {
+        asked = true;
+        throw refuse("forbidden");
+      }
+      if (!asked) return PENDING;
+      return new Promise((_, reject) => {
+        answer = reject;
+      }) as never;
+    });
+    await waitingChange({ "agents.tools.write": write, "interaction.get": caseIs("approved") });
+    fireEvent.click(await screen.findByRole("button", { name: "Apply the change" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Sending…" }).length).toBeGreaterThan(0));
+    expect(screen.queryByRole("button", { name: "Apply the change" })).toBeNull();
+    await act(async () => answer(refuse("rate_limited")));
+    expect(await screen.findByRole("button", { name: "Ask again" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Apply the change" })).toBeNull();
+  });
+
   it("reads the rules again when asking again meets a moved version", async () => {
     let refused = false;
     const write = vi.fn((raw: unknown) => {
