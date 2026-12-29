@@ -162,6 +162,11 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
                 <div className="small muted">
                   {direct ? t("direct") : t("memberCount", { people: feed.members.length, agents: feed.agents.length })}
                 </div>
+                {!direct && feed.room.topic && (
+                  <div className="small muted nr-truncate" title={feed.room.topic}>
+                    {feed.room.topic}
+                  </div>
+                )}
               </div>
               <FindButton compact={compact} />
               <SelectButton compact={compact} />
@@ -232,6 +237,7 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
                 directory={directory.data}
                 compact={compact}
                 close={() => showDialog(false)}
+                reload={() => request("sync")}
                 refresh={(failed) => {
                   showDialog(false);
                   setNotice(failed ? "failed" : null);

@@ -17,6 +17,7 @@ export const ROOM_FIELDS = {
   sync: ["room_id", "cursor", "limit"],
   accept: ["room_id", "task_id"],
   read: ["room_id", "public_seq"],
+  update: ["room_id", "expected_version", "name", "topic", "visibility"],
 } as const;
 
 export type RoomOperation = keyof typeof ROOM_FIELDS;

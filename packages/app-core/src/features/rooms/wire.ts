@@ -61,6 +61,8 @@ function summary(v: unknown) {
     name: kind === "room" ? text(r.name) : "",
     peer: optional(r.dm_peer_user_id),
     active: r.status === "active",
+    topic: typeof r.topic === "string" ? r.topic : "",
+    visibility: r.visibility === "workspace" ? ("workspace" as const) : ("private" as const),
     role: choice(r.role, roles),
     epoch: count(r.policy_epoch),
     version: count(r.version),

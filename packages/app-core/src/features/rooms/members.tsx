@@ -6,6 +6,7 @@ import { useAvailability, useRuntime, useT } from "../../runtime";
 import { convMessages } from "../conversation/messages";
 import { collab } from "./messages";
 import { emptyInvites, invite, Participants, useCurrentSession } from "./participants";
+import { RoomSettings } from "./settings";
 import { confirmed, createdRoom, type Details, type Directory, type History, histories, type Role, roles } from "./wire";
 
 function HistoryPicker({ label, value, change }: { label: string; value: History; change: (next: History) => void }) {
@@ -35,12 +36,15 @@ export function Members({
   directory,
   close,
   refresh,
+  reload,
   compact,
 }: {
   details: Details;
   directory: Directory;
   close: () => void;
   refresh: (error: boolean) => void;
+  /** Reads the room again while the dialog stays open. */
+  reload: () => void;
   compact: boolean;
 }) {
   const t = useT(collab);
@@ -51,9 +55,11 @@ export function Members({
   const owner = room.role === "owner";
   const manage = room.active && (owner || room.role === "admin");
   const [selected, change] = useState(emptyInvites);
-  const [expectedVersion] = useState(room.version);
-  const [first, setFirst] = useState(room.first);
-  const [returning, setReturning] = useState(room.returning);
+  // Only what was picked here is held; the rest, and the version sent, follow the room as it is now.
+  const [pickedFirst, setFirst] = useState<History>();
+  const [pickedReturning, setReturning] = useState<History>();
+  const first = pickedFirst ?? room.first;
+  const returning = pickedReturning ?? room.returning;
   const [role, setRole] = useState<Role>("member");
   const [target, setTarget] = useState("");
   const [history, setHistory] = useState<History>("none");
@@ -172,6 +178,7 @@ export function Members({
                 </div>
               ))}
             </div>
+            {manage && <RoomSettings room={room} reload={reload} />}
             {manage && (
               <details>
                 <summary className="s13">{t("add")}</summary>
@@ -211,7 +218,7 @@ export function Members({
                             room_id,
                             new_member_history: first,
                             returning_member_history: returning,
-                            expected_version: expectedVersion,
+                            expected_version: room.version,
                           }),
                           "room",
                         ),
