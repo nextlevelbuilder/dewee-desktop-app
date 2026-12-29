@@ -243,6 +243,16 @@ describe("agent files capability", () => {
   });
 });
 
+describe("own attachments capability", () => {
+  it("is the chat group's own_attachments child, unavailable on a server that does not report it", () => {
+    expect(SERVER_ENTRIES["own-attachments"]).toEqual(["chat.own_attachments"]);
+    const read = parseCapabilityRead({ features: { chat: { state: "on", children: { own_attachments: { state: "on" } } } } });
+    expect(resolveFeature("own-attachments", read ?? {}).availability).toBe("live");
+    expect(resolveFeature("own-attachments", { chat: "on" })).toEqual({ availability: "gated", reason: "unsupported" });
+    expect(DEMO_CAPABILITIES["own-attachments"]).toBe("gated");
+  });
+});
+
 describe("the size of a raster image", () => {
   const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
   const webp = (...rest: number[]) => Uint8Array.from([...ascii("RIFF"), 0, 0, 0, 0, ...ascii("WEBP"), ...rest]);
