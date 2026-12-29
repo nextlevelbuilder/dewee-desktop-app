@@ -134,13 +134,17 @@ impl DisplayUpdates {
         self.due = Some((now + self.debounce).min(deadline));
     }
 
-    /// The list to send at `now`, given the latest: `None` while the displays settle, an
-    /// update is in flight or the Gateway's limit is waited out, or when the Gateway
-    /// already holds the latest list.
+    /// The list to send at `now`, given the latest and when it became different: `None`
+    /// while the displays settle, an update is in flight or the Gateway's limit is waited
+    /// out, or when the Gateway already holds the latest list.
+    ///
+    /// The host stores a list before it tells the link about it, so the latest list can be
+    /// newer than the last change seen here. It waits its own debounce too, within the
+    /// same deadline.
     fn take(
         &mut self,
         now: Instant,
-        latest: impl FnOnce() -> Vec<wire::Display>,
+        latest: impl FnOnce() -> (Vec<wire::Display>, Option<Instant>),
     ) -> Option<Vec<wire::Display>> {
         let ready = self.due.is_some_and(|d| now >= d)
             && self.blocked_until.map_or(true, |b| now >= b)
@@ -148,9 +152,16 @@ impl DisplayUpdates {
         if !ready {
             return None;
         }
+        let (list, changed_at) = latest();
+        if let (Some(changed_at), Some(deadline)) = (changed_at, self.deadline) {
+            let settled = (changed_at + self.debounce).min(deadline);
+            if now < settled {
+                self.due = Some(settled);
+                return None;
+            }
+        }
         self.due = None;
         self.deadline = None;
-        let list = latest();
         if list == self.held {
             return None;
         }
@@ -749,7 +760,7 @@ impl Link {
                 pending.insert(*ids, awaited);
             }
             let now = Instant::now();
-            if let Some(list) = updates.take(now, || self.displays.get()) {
+            if let Some(list) = updates.take(now, || self.displays.latest()) {
                 *ids += 1;
                 let Some(params) = wire::raw(&wire::DisplaysRequest {
                     device_id: &self.device_id,
@@ -999,6 +1010,75 @@ mod tests {
         }
         b.reset();
         assert!(b.next() <= Duration::from_millis(1000));
+    }
+
+    const DEBOUNCE: Duration = Duration::from_millis(300);
+
+    fn updates() -> DisplayUpdates {
+        let options = RelayOptions {
+            displays_debounce: DEBOUNCE,
+            ..RelayOptions::default()
+        };
+        DisplayUpdates::new(Vec::new(), &options)
+    }
+
+    fn list(id: &str) -> Vec<wire::Display> {
+        vec![wire::Display {
+            id: id.to_owned(),
+            bounds: crate::relay::wire::Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600,
+            },
+            scale_factor: 1.0,
+            primary: true,
+        }]
+    }
+
+    #[test]
+    fn each_display_change_restarts_the_wait() {
+        let mut updates = updates();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        updates.changed(at(0));
+        updates.changed(at(200));
+        assert_eq!(updates.take(at(499), || (list("a"), Some(at(200)))), None);
+        assert_eq!(
+            updates.take(at(500), || (list("a"), Some(at(200)))),
+            Some(list("a"))
+        );
+    }
+
+    #[test]
+    fn a_list_stored_before_its_change_is_seen_still_settles() {
+        let mut updates = updates();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        updates.changed(at(0));
+        // The host stored a newer list at 150 and has not told the link yet.
+        assert_eq!(updates.take(at(300), || (list("b"), Some(at(150)))), None);
+        assert_eq!(updates.take(at(449), || (list("b"), Some(at(150)))), None);
+        assert_eq!(
+            updates.take(at(450), || (list("b"), Some(at(150)))),
+            Some(list("b"))
+        );
+    }
+
+    #[test]
+    fn displays_that_keep_changing_are_sent_by_four_debounces() {
+        let mut updates = updates();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for ms in (0..1200).step_by(150) {
+            updates.changed(at(ms));
+            assert_eq!(updates.take(at(ms), || (list("c"), Some(at(ms)))), None);
+        }
+        assert_eq!(updates.take(at(1199), || (list("c"), Some(at(1190)))), None);
+        assert_eq!(
+            updates.take(at(1200), || (list("c"), Some(at(1190)))),
+            Some(list("c"))
+        );
     }
 
     #[test]
