@@ -2,9 +2,12 @@ import { formatDateTime } from "@dewee/core";
 import { Avatar, Button, Chip } from "@dewee/ui";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
-import { useLocale, useT } from "../../runtime";
+import { useLocale, useRuntime, useT } from "../../runtime";
+import { useFindInLog } from "../conversation/find-in-conversation";
 import { MarkdownText } from "../conversation/markdown-text";
 import { convMessages } from "../conversation/messages";
+import { PickBox, useMessageSelection } from "../conversation/select-messages";
+import type { ChatMessage } from "../conversation/types";
 import { useMessageWindow } from "../conversation/use-message-window";
 import type { Feed } from "./feed";
 import { collab } from "./messages";
@@ -32,6 +35,7 @@ export function Timeline({
   visible,
   root,
   failed = false,
+  target,
 }: {
   feed: Feed;
   directory: Directory;
@@ -46,6 +50,8 @@ export function Timeline({
   root?: string;
   /** The last read of the room failed. */
   failed?: boolean;
+  /** A message a link asked for. */
+  target?: string;
 }) {
   const t = useT(collab);
   const tc = useT(convMessages);
@@ -62,12 +68,25 @@ export function Timeline({
   );
   const roots = useMemo(() => new Set(feed.messages.map((m) => m.root ?? m.reply).filter(Boolean)), [feed.messages]);
   const rows = useMemo(() => timeline.map((m) => ({ key: m.id })), [timeline]);
-  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal } = useMessageWindow({
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal, reading, goBack } = useMessageWindow({
     rows,
     windowed: rows.length > 200,
     estimate: () => 110,
   });
   const [away, setAway] = useState(false);
+  const { platform } = useRuntime();
+  /** How the last "Copy link" ended. */
+  const [link, setLink] = useState<{ id: string; url: string; copied: boolean }>();
+  const copyLink = async (id: string) => {
+    const url = `${window.location.origin}/${feed.room.kind === "dm" ? "dm" : "rooms"}/${feed.room.id}?message=${encodeURIComponent(id)}`;
+    setLink(undefined);
+    try {
+      await navigator.clipboard.writeText(url);
+      setLink({ id, url, copied: true });
+    } catch {
+      setLink({ id, url, copied: false });
+    }
+  };
   const ids = useMemo(() => timeline.map((m) => m.id), [timeline]);
   const found = useJump({
     ids,
@@ -79,6 +98,10 @@ export function Timeline({
     reveal,
     arrived: () => setAway(!scrolled()),
   });
+  const { jump } = found;
+  useEffect(() => {
+    if (target) jump(target);
+  }, [target, jump]);
   const words = (m: RoomMessage) => {
     const row = [...(list.current?.children ?? [])].find((li) => (li as HTMLElement).dataset.row === m.id);
     const text = row?.querySelector(".md");
@@ -94,7 +117,7 @@ export function Timeline({
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
   }, [away, following, request, feed.latest, root, visible]);
-  const names = feed.agents.map((a) => a.id);
+  const names = useMemo(() => feed.agents.map((a) => a.id), [feed.agents]);
   const sender = (m: RoomMessage) =>
     m.kind === "system"
       ? t("system")
@@ -103,6 +126,49 @@ export function Timeline({
         : m.user === directory.self
           ? tc("you")
           : (directory.people.get(m.user ?? "") ?? tc("unknownMember"));
+  const shownBody = (m: RoomMessage) =>
+    m.phase && !m.private && m.kind === "agent"
+      ? t(m.phase === "completed" ? "delivered" : (phases.get(m.phase) ?? "unknownRun"))
+      : m.phase === "accepted"
+        ? t("accepted")
+        : m.body;
+  // The shared find, selection and copy read messages in the conversation's shape.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: names and words follow these
+  const messages = useMemo<ChatMessage[]>(
+    () =>
+      timeline.map((m) => ({
+        id: m.id,
+        author: { kind: m.kind === "agent" ? "agent" : m.user === directory.self ? "me" : "person", name: sender(m) },
+        text: m.removed ? "" : shownBody(m),
+        at: m.at,
+      })),
+    [timeline, directory, feed.agents, locale],
+  );
+  const find = useFindInLog({
+    messages,
+    names,
+    list,
+    scroller,
+    mounted,
+    reading: () => ({ ...reading(), away }),
+    hasOlder: !!feed.older,
+    reveal: (id, spotIn) => {
+      reveal(id, spotIn);
+      setAway(!scrolled());
+    },
+    goBack: (place) => {
+      goBack(place);
+      setAway(place.away);
+    },
+  });
+  const select = useMessageSelection({
+    messages,
+    // A copied private message says that it was private.
+    nameOf: (m) => (byId.get(m.id)?.private ? `${m.author.name} (${t("private")})` : m.author.name),
+    list,
+    scroller,
+    lastInView: () => reading().rows.at(-1)?.key,
+  });
   const body: ReactNode[] = [];
   const skip = (start: number, end: number) => {
     if (start < end) body.push(<li key={`gap:${start}`} aria-hidden="true" style={{ height: skipped(start, end), flex: "none" }} />);
@@ -113,6 +179,7 @@ export function Timeline({
     next = i + 1;
     const m = timeline[i]!;
     const name = sender(m);
+    const picked = select.picked(messages[i]!);
     const parent = m.reply ? byId.get(m.reply) : undefined;
     const phase = m.phase ? (phases.get(m.phase) ?? "unknownRun") : null;
     body.push(
@@ -121,10 +188,12 @@ export function Timeline({
         data-row={m.id}
         key={m.id}
         tabIndex={-1}
-        aria-current={found.current === m.id || undefined}
+        data-picked={picked || undefined}
+        aria-current={found.current === m.id || find.current === m.id || undefined}
         aria-posinset={i + 1}
         aria-setsize={timeline.length}
       >
+        {picked !== undefined && <PickBox id={m.id} who={name} text={messages[i]!.text} picked={picked} onPick={select.pick} />}
         <Avatar kind={m.kind === "agent" ? "agent" : "person"} name={name} />
         <div className="grow">
           <div className="who row wrap">
@@ -146,16 +215,7 @@ export function Timeline({
                     {parent ? `${t("responding", { name: sender(parent) })} · ${parent.body}` : t("missingParent")}
                   </button>
                 ))}
-              <MarkdownText
-                text={
-                  phase && !m.private && m.kind === "agent"
-                    ? t(phase === "completed" ? "delivered" : phase)
-                    : m.phase === "accepted"
-                      ? t("accepted")
-                      : m.body
-                }
-                names={names}
-              />
+              <MarkdownText text={shownBody(m)} names={names} />
               <div className="row wrap">
                 {reply && m.canReply && (
                   <Button small variant="ghost" onClick={() => reply(m)}>
@@ -173,10 +233,26 @@ export function Timeline({
                     {t(roots.has(m.id) ? "anchor" : "startThread")}
                   </Button>
                 )}
+                {platform === "web" && (
+                  <Button small variant="ghost" onClick={() => void copyLink(m.id)}>
+                    {t("copyLink")}
+                  </Button>
+                )}
                 {m.private && m.kind === "agent" && (
                   <ResultActions roomId={feed.room.id} message={m} accepted={accepted.has(m.task)} refresh={request} />
                 )}
               </div>
+              {link?.id === m.id &&
+                (link.copied ? (
+                  <div className="small muted" role="status">
+                    {t("linkCopied")}
+                  </div>
+                ) : (
+                  <label className="col small" role="alert">
+                    {t("linkRefused")}
+                    <input className="input small" readOnly value={link.url} onFocus={(e) => e.currentTarget.select()} />
+                  </label>
+                ))}
             </>
           )}
         </div>
@@ -185,40 +261,52 @@ export function Timeline({
   }
   if (mounted) skip(next, rows.length);
   return (
-    <div className="cv-list-wrap">
-      {(found.seeking || found.problem) && (
-        <div className="cv-list-notice row wrap small" role="status">
-          {t(found.seeking ? "seeking" : found.problem === "failed" ? "seekFailed" : "seekMissing")}
-          <Button small variant="ghost" onClick={found.seeking ? found.cancel : found.dismiss}>
-            {t(found.seeking ? "cancel" : "close")}
-          </Button>
-        </div>
-      )}
-      <section ref={scroller} className="cv-list" aria-label={label} onScroll={() => setAway(!scrolled())}>
-        {feed.older && (
-          <div className="cv-older">
-            <Button small disabled={paging} onClick={() => request("older")}>
-              {t("earlier")}
+    <>
+      <div className="cv-list-wrap">
+        {(found.seeking || found.problem) && (
+          <div className="cv-list-notice row wrap small" role="status">
+            {t(found.seeking ? "seeking" : found.problem === "failed" ? "seekFailed" : "seekMissing")}
+            <Button small variant="ghost" onClick={found.seeking ? found.cancel : found.dismiss}>
+              {t(found.seeking ? "cancel" : "close")}
             </Button>
           </div>
         )}
-        {!timeline.length && <div className="muted s13">{t(root ? "missingParent" : "emptyRoom")}</div>}
-        <ol ref={list} className="col nr-log">
-          {body}
-        </ol>
-      </section>
-      {away && (
-        <Button
-          small
-          className="cv-jump"
-          onClick={() => {
-            toEnd();
-            setAway(false);
-          }}
+        {find.bar}
+        <section
+          ref={scroller}
+          className="cv-list"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable log must be keyboard-scrollable
+          tabIndex={0}
+          aria-label={label}
+          onScroll={() => setAway(!scrolled())}
+          onKeyDown={select.onKeyDown}
         >
-          {t("latest")}
-        </Button>
-      )}
-    </div>
+          {feed.older && (
+            <div className="cv-older">
+              <Button small disabled={paging} onClick={() => request("older")}>
+                {t("earlier")}
+              </Button>
+            </div>
+          )}
+          {!timeline.length && <div className="muted s13">{t(root ? "missingParent" : "emptyRoom")}</div>}
+          <ol ref={list} className="col nr-log">
+            {body}
+          </ol>
+        </section>
+        {away && (
+          <Button
+            small
+            className="cv-jump"
+            onClick={() => {
+              toEnd();
+              setAway(false);
+            }}
+          >
+            {t("latest")}
+          </Button>
+        )}
+      </div>
+      {select.bar}
+    </>
   );
 }

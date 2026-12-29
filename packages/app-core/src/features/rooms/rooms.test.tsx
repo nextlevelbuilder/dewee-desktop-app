@@ -365,3 +365,46 @@ it("quotes a message without calling its agents again", async () => {
   await waitFor(() => expect(body().value).toBe("> @\u2060writer ship it\n\n"));
   expect(screen.getByText(/Replying to Lan/)).toBeTruthy();
 });
+
+it("finds words in the loaded room messages, forgiving Vietnamese marks", async () => {
+  renderRoom("/rooms/room-1", { "collab.messages": () => ({ ...page, messages: [{ ...message, body_md: "Gửi hôm nay" }] }) });
+  await screen.findByText("Gửi hôm nay");
+  fireEvent.click(button("Find in this conversation"));
+  fireEvent.change(screen.getByRole("textbox", { name: "Find in this conversation" }), { target: { value: "gui hom" } });
+  expect(await screen.findByText("1 of 1")).toBeTruthy();
+});
+
+it("copies the selected messages in order, saying which were private", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const secret = { ...message, id: "m2", body_md: "Just us", visibility: "addressed_private", public_seq: undefined };
+  renderRoom("/rooms/room-1", { "collab.messages": () => ({ ...page, messages: [secret, message] }) });
+  await screen.findByText("Just us");
+  fireEvent.click(button("Select messages to copy"));
+  for (const box of screen.getAllByRole("checkbox", { name: /^Select message from/ })) fireEvent.click(box);
+  fireEvent.click(button("Copy"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  const copied = writeText.mock.calls[0]![0];
+  expect(copied).toMatch(/Ship today\?[\s\S]*Just us/);
+  expect(copied).toContain("Lan (Private)");
+});
+
+it("copies a message link in the browser, and opening it goes to that message", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  renderRoom("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  fireEvent.click(button("Copy link"));
+  await screen.findByText(/Link copied/);
+  expect(writeText.mock.calls[0]![0]).toBe(`${window.location.origin}/rooms/room-1?message=m1`);
+  cleanup();
+  renderRoom("/rooms/room-1?message=m1");
+  const row = (await screen.findByText("Ship today?")).closest("li")!;
+  await waitFor(() => expect(row.getAttribute("aria-current")).toBe("true"));
+});
+
+it("offers no web link to copy in the desktop app", async () => {
+  renderRoom("/rooms/room-1", {}, "desktop");
+  await screen.findByText("Ship today?");
+  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+});
