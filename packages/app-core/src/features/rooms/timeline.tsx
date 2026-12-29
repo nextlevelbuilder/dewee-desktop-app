@@ -9,6 +9,7 @@ import { useMessageWindow } from "../conversation/use-message-window";
 import type { Feed } from "./feed";
 import { collab } from "./messages";
 import { ResultActions } from "./result-actions";
+import { useJump } from "./use-jump";
 import type { Directory, RoomMessage } from "./wire";
 
 const phases = new Map<string, keyof typeof collab.en>([
@@ -27,7 +28,10 @@ export function Timeline({
   paging,
   request,
   reply,
+  quote,
   visible,
+  root,
+  failed = false,
 }: {
   feed: Feed;
   directory: Directory;
@@ -35,13 +39,18 @@ export function Timeline({
   paging?: boolean;
   request: (action: "seen" | "older" | "sync" | "reset") => void;
   reply?: (m: RoomMessage) => void;
+  /** Puts words of a message into the composer, answering it. */
+  quote?: (m: RoomMessage, words: string) => void;
   visible: boolean;
+  /** Shows one thread: the message it starts from and what answers it. */
+  root?: string;
+  /** The last read of the room failed. */
+  failed?: boolean;
 }) {
   const t = useT(collab);
   const tc = useT(convMessages);
   const locale = useLocale();
-  const [params, setParams] = useSearchParams();
-  const root = params.get("thread");
+  const [, setParams] = useSearchParams();
   const timeline = useMemo(
     () => feed.messages.filter((m) => !root || m.id === root || m.root === root || m.reply === root),
     [feed.messages, root],
@@ -53,12 +62,30 @@ export function Timeline({
   );
   const roots = useMemo(() => new Set(feed.messages.map((m) => m.root ?? m.reply).filter(Boolean)), [feed.messages]);
   const rows = useMemo(() => timeline.map((m) => ({ key: m.id })), [timeline]);
-  const { scroller, list, following, mounted, skipped, scrolled, toEnd } = useMessageWindow({
+  const { scroller, list, following, mounted, skipped, scrolled, toEnd, reveal } = useMessageWindow({
     rows,
     windowed: rows.length > 200,
     estimate: () => 110,
   });
   const [away, setAway] = useState(false);
+  const ids = useMemo(() => timeline.map((m) => m.id), [timeline]);
+  const found = useJump({
+    ids,
+    older: feed.older,
+    paging,
+    failed,
+    loadOlder: () => request("older"),
+    list,
+    reveal,
+    arrived: () => setAway(!scrolled()),
+  });
+  const words = (m: RoomMessage) => {
+    const row = [...(list.current?.children ?? [])].find((li) => (li as HTMLElement).dataset.row === m.id);
+    const text = row?.querySelector(".md");
+    const selection = window.getSelection();
+    const chosen = selection && !selection.isCollapsed && text?.contains(selection.anchorNode) && text.contains(selection.focusNode);
+    return (chosen && selection.toString().trim()) || m.body;
+  };
   useEffect(() => {
     const seen = () => {
       if (visible && !root && !away && following.current && document.visibilityState !== "hidden" && feed.latest > 0) request("seen");
@@ -89,7 +116,15 @@ export function Timeline({
     const parent = m.reply ? byId.get(m.reply) : undefined;
     const phase = m.phase ? (phases.get(m.phase) ?? "unknownRun") : null;
     body.push(
-      <li className="msg" data-row={m.id} key={m.id} aria-posinset={i + 1} aria-setsize={timeline.length}>
+      <li
+        className="msg"
+        data-row={m.id}
+        key={m.id}
+        tabIndex={-1}
+        aria-current={found.current === m.id || undefined}
+        aria-posinset={i + 1}
+        aria-setsize={timeline.length}
+      >
         <Avatar kind={m.kind === "agent" ? "agent" : "person"} name={name} />
         <div className="grow">
           <div className="who row wrap">
@@ -103,15 +138,14 @@ export function Timeline({
             <span className="muted">{t("removed")}</span>
           ) : (
             <>
-              {m.reply && (
-                <div className="small muted nr-truncate">
-                  {parent?.removed
-                    ? t("removed")
-                    : parent
-                      ? `${t("responding", { name: sender(parent) })} · ${parent.body}`
-                      : t("missingParent")}
-                </div>
-              )}
+              {m.reply &&
+                (parent?.removed ? (
+                  <div className="small muted nr-truncate">{t("removed")}</div>
+                ) : (
+                  <button type="button" className="nr-parent small muted nr-truncate" onClick={() => found.jump(m.reply!)}>
+                    {parent ? `${t("responding", { name: sender(parent) })} · ${parent.body}` : t("missingParent")}
+                  </button>
+                ))}
               <MarkdownText
                 text={
                   phase && !m.private && m.kind === "agent"
@@ -128,9 +162,15 @@ export function Timeline({
                     {t("reply")}
                   </Button>
                 )}
-                {!root && roots.has(m.id) && (
+                {quote && m.canReply && (
+                  // The press must not clear the selected words before they are read.
+                  <Button small variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={() => quote(m, words(m))}>
+                    {t("quote")}
+                  </Button>
+                )}
+                {!root && (roots.has(m.id) || (m.canReply && !m.reply && !m.root)) && (
                   <Button small variant="ghost" onClick={() => setParams({ thread: m.id })}>
-                    {t("anchor")}
+                    {t(roots.has(m.id) ? "anchor" : "startThread")}
                   </Button>
                 )}
                 {m.private && m.kind === "agent" && (
@@ -146,10 +186,11 @@ export function Timeline({
   if (mounted) skip(next, rows.length);
   return (
     <div className="cv-list-wrap">
-      {root && (
-        <div className="cv-list-notice">
-          <Button small onClick={() => setParams({})}>
-            {t("allMessages")}
+      {(found.seeking || found.problem) && (
+        <div className="cv-list-notice row wrap small" role="status">
+          {t(found.seeking ? "seeking" : found.problem === "failed" ? "seekFailed" : "seekMissing")}
+          <Button small variant="ghost" onClick={found.seeking ? found.cancel : found.dismiss}>
+            {t(found.seeking ? "cancel" : "close")}
           </Button>
         </div>
       )}

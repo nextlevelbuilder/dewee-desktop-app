@@ -8,7 +8,7 @@ import {
   NoAnswerError,
   RpcError,
 } from "@dewee/core";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
@@ -308,4 +308,60 @@ it("formats the room message from the toolbar and the keyboard", async () => {
   expect(body().value).toBe("**now**");
   fireEvent.keyDown(body(), { key: "b", ctrlKey: true });
   expect(body().value).toBe("now");
+});
+
+const answer = {
+  ...message,
+  id: "m2",
+  body_md: "Yes",
+  sender_user_id: "an",
+  reply_to_message_id: "m1",
+  thread_root_id: "m1",
+  public_seq: 2,
+};
+
+it("jumps to a reply's parent, reading older pages until it is there", async () => {
+  const history = vi.fn((args: unknown) =>
+    (args as { cursor?: string }).cursor ? { ...page, messages: [message] } : { ...page, messages: [answer], next_cursor: "older" },
+  );
+  renderRoom("/rooms/room-1", { "collab.messages": history });
+  fireEvent.click(await screen.findByRole("button", { name: "Reply to an earlier message" }));
+  const row = (await screen.findByText("Ship today?", { selector: "p" })).closest("li")!;
+  await waitFor(() => expect(row.getAttribute("aria-current")).toBe("true"));
+  expect(document.activeElement).toBe(row);
+});
+
+it("says so when a reply's parent cannot be had", async () => {
+  renderRoom("/rooms/room-1", { "collab.messages": () => ({ ...page, messages: [answer] }) });
+  fireEvent.click(await screen.findByRole("button", { name: "Reply to an earlier message" }));
+  expect(await screen.findByText(/Can't find that message here/)).toBeTruthy();
+});
+
+it("opens a thread beside the room and answers into it", async () => {
+  const send = vi.fn((args: unknown) => ({ message: { ...message, ...(args as object), id: "m3", sender_user_id: "me" } }));
+  const router = renderRoom("/rooms/room-1", {
+    "collab.messages": () => ({ ...page, messages: [answer, message] }),
+    "collab.send": send,
+  });
+  await screen.findByText("Yes");
+  fireEvent.click(button("Open replies"));
+  const drawer = within(await screen.findByRole("complementary", { name: "Replies" }));
+  // The room stays readable beside its thread.
+  expect(screen.getAllByText("Yes")).toHaveLength(2);
+  const box = drawer.getByRole("textbox") as HTMLTextAreaElement;
+  fireEvent.change(box, { target: { value: "In the thread" } });
+  fireEvent.click(drawer.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(box.value).toBe(""));
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ body_md: "In the thread", reply_to_message_id: "m1" });
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(router.state.location.search).toBe(""));
+  expect(screen.queryByRole("complementary", { name: "Replies" })).toBeNull();
+});
+
+it("quotes a message without calling its agents again", async () => {
+  renderRoom("/rooms/room-1", { "collab.messages": () => ({ ...page, messages: [{ ...message, body_md: "@writer ship it" }] }) });
+  await screen.findByRole("button", { name: "Quote" });
+  fireEvent.click(button("Quote"));
+  await waitFor(() => expect(body().value).toBe("> @\u2060writer ship it\n\n"));
+  expect(screen.getByText(/Replying to Lan/)).toBeTruthy();
 });

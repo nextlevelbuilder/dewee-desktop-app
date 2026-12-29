@@ -39,10 +39,26 @@ interface Props {
   cancel: () => void;
   /** The thread this composer writes in; absent in the room itself. */
   thread?: string;
+  /** Words of a message to add to the text, once. */
+  quoted?: string;
+  onQuoted?: () => void;
   refresh: (action?: "sync" | "reset") => void;
 }
 
-export function RoomComposer({ feed, directory, name, offline, replyId, reply, restore, cancel, thread, refresh }: Props) {
+export function RoomComposer({
+  feed,
+  directory,
+  name,
+  offline,
+  replyId,
+  reply,
+  restore,
+  cancel,
+  thread,
+  quoted,
+  onQuoted,
+  refresh,
+}: Props) {
   const t = useT(collab);
   const tc = useT(convMessages);
   const { platform } = useRuntime();
@@ -117,6 +133,13 @@ export function RoomComposer({ feed, directory, name, offline, replyId, reply, r
   };
   const barId = `nr-format-${thread ?? "room"}`;
   useEffect(() => {
+    if (!quoted) return;
+    // An unconfirmed send keeps its words as they are.
+    if (!input.current?.readOnly) setText((prev) => `${prev.trim() ? `${prev.trimEnd()}\n\n` : ""}${quoted}\n\n`);
+    input.current?.focus();
+    onQuoted?.();
+  }, [quoted, onQuoted]);
+  useEffect(() => {
     if (reply) input.current?.focus();
   }, [reply]);
   const direct = feed.room.kind === "dm";
@@ -155,9 +178,12 @@ export function RoomComposer({ feed, directory, name, offline, replyId, reply, r
                   })} · ${reply.body}`
                 : t("missingParent")}
             </span>
-            <Button small variant="ghost" aria-label={t("cancel")} disabled={locked} onClick={cancel}>
-              <Icon name="close" size={14} />
-            </Button>
+            {/* A thread always answers its first message: there is nothing to cancel there. */}
+            {replyId !== thread && (
+              <Button small variant="ghost" aria-label={t("cancel")} disabled={locked} onClick={cancel}>
+                <Icon name="close" size={14} />
+              </Button>
+            )}
           </div>
         )}
         {!direct && (

@@ -55,6 +55,12 @@ export const collab = defineMessages({
     emptyRoom: "Start the conversation",
     say: "Message {name}",
     reply: "Reply",
+    quote: "Quote",
+    startThread: "Reply in thread",
+    closeThread: "Close replies",
+    seeking: "Looking for the message…",
+    seekFailed: "Couldn't load earlier messages. Try again in a moment.",
+    seekMissing: "Can't find that message here. It may be gone, or too far back: load earlier messages and try again.",
     responding: "Replying to {name}",
     missingParent: "Reply to an earlier message",
     removed: "This message was removed.",
@@ -92,7 +98,6 @@ export const collab = defineMessages({
 
     anchor: "Open replies",
     thread: "Replies",
-    allMessages: "All messages",
   },
   vi: {
     truncated: "Đang hiển thị 1.000 thành viên đầu tiên trong workspace.",
@@ -148,6 +153,12 @@ export const collab = defineMessages({
     emptyRoom: "Bắt đầu cuộc trò chuyện",
     say: "Nhắn cho {name}",
     reply: "Trả lời",
+    quote: "Trích dẫn",
+    startThread: "Trả lời theo luồng",
+    closeThread: "Đóng phần trả lời",
+    seeking: "Đang tìm tin nhắn…",
+    seekFailed: "Chưa tải được tin nhắn cũ hơn. Hãy thử lại sau giây lát.",
+    seekMissing: "Không tìm thấy tin nhắn đó ở đây. Tin có thể không còn, hoặc quá cũ: hãy tải tin cũ hơn rồi thử lại.",
     responding: "Đang trả lời {name}",
     missingParent: "Trả lời một tin nhắn trước đó",
     removed: "Tin nhắn này đã được gỡ.",
@@ -185,6 +196,5 @@ export const collab = defineMessages({
 
     anchor: "Xem trả lời",
     thread: "Trả lời",
-    allMessages: "Tất cả tin nhắn",
   },
 });
