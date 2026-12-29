@@ -11,7 +11,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AgentFileOutcome, type AgentFileRequest, RuntimeProvider } from "../../runtime";
 import { type ChatState, chatReducer, initialChatState, visibleMessages } from "./chat-reducer";
-import { AgentFileOpening } from "./markdown-text";
+import { AgentFileOpening, OwnFileOpening } from "./markdown-text";
 import { MessageItem } from "./message-item";
 import { convMessages } from "./messages";
 import { parseHistory } from "./parse";
@@ -20,7 +20,7 @@ import type { ChatMessage } from "./types";
 
 const SCOPE = { workspaceId: "ws_1", sessionKey: "agent:helper:app:direct:u_1" };
 
-function renderItem(m: ChatMessage, locale: "en" | "vi" = "en") {
+function renderItem(m: ChatMessage, locale: "en" | "vi" = "en", own: typeof SCOPE | null = null) {
   const transport = createFixtureTransport({});
   const request = vi.spyOn(transport, "request");
   const openAgentFile = vi.fn<(r: AgentFileRequest) => Promise<AgentFileOutcome>>(async () => ({ outcome: "opened" }));
@@ -37,7 +37,9 @@ function renderItem(m: ChatMessage, locale: "en" | "vi" = "en") {
   const view = render(
     <RuntimeProvider runtime={runtime}>
       <AgentFileOpening.Provider value={SCOPE}>
-        <MessageItem m={m} names={[]} handlers={{}} />
+        <OwnFileOpening.Provider value={own}>
+          <MessageItem m={m} names={[]} handlers={{}} />
+        </OwnFileOpening.Provider>
       </AgentFileOpening.Provider>
     </RuntimeProvider>,
   );
@@ -247,5 +249,47 @@ describe("chip copy", () => {
     }
     expect(convMessages.en.sharedFile).toBe("File");
     expect(convMessages.vi.sharedFile).toBe("Tệp");
+  });
+});
+
+describe("a person's files the server kept a copy of", () => {
+  afterEach(cleanup);
+  const REF = "/v1/files/~ref/q1W2e3R4t5Y6/attachment";
+  const kept = () => fromHistory([{ filename: "notes.pdf", mime_type: "application/pdf", kind: "document", size: 9, path: REF }]);
+
+  it("opens one by its sealed reference, in the person's own conversation", async () => {
+    const { openAgentFile } = renderItem(kept(), "en", SCOPE);
+    fireEvent.click(within(chips()[0] as HTMLElement).getByRole("button", { name: /notes\.pdf/ }));
+    expect(openAgentFile).toHaveBeenCalledWith({ ...SCOPE, path: REF, label: "notes.pdf" });
+    await screen.findByRole("status");
+  });
+
+  it("says so when the copy is gone", async () => {
+    const { openAgentFile } = renderItem(kept(), "en", SCOPE);
+    openAgentFile.mockRejectedValueOnce({ code: "NOT_FOUND", message: "gone" });
+    fireEvent.click(within(chips()[0] as HTMLElement).getByRole("button"));
+    await screen.findByText("This file is no longer available.");
+  });
+
+  it("shows an image as a thumbnail read from the server, with no note that it is not kept", () => {
+    const m = fromHistory([{ filename: "shot.png", mime_type: "image/png", kind: "image", path: REF }]);
+    const { container } = renderItem(m, "en", SCOPE);
+    expect(container.querySelector(".md-image")).not.toBeNull();
+    expect(
+      within(chips()[0] as HTMLElement)
+        .getByRole("button")
+        .getAttribute("title"),
+    ).toBe("shot.png · Image");
+  });
+
+  it("stays a plain chip while reading them back is not on here", () => {
+    renderItem(kept(), "en", null);
+    expect(within(chips()[0] as HTMLElement).queryByRole("button")).toBeNull();
+  });
+
+  it("keeps no other path a history answer names", () => {
+    for (const path of ["/v1/files/app/u_1/notes.pdf", "https://dewee.sh/v1/files/~ref/a/attachment", "/v1/files/~ref/a/../attachment"]) {
+      expect(fromHistory([{ filename: "notes.pdf", kind: "document", path }]).attachments?.[0]?.path).toBeUndefined();
+    }
   });
 });

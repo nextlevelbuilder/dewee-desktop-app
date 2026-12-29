@@ -67,6 +67,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   // PROPOSAL: opening a file an agent linked in this person's own conversation
   // (`chat.file.open`). The server reports it as the chat group's `files` child.
   "agent-files": ["chat.files"],
+  // Reading back a file the person attached, by the sealed reference history gives it
+  // (`chat.file.open` / `chat.file.image`): the chat group's `own_attachments` child.
+  "own-attachments": ["chat.own_attachments"],
   "tls-server-trust": ["tls_server_trust"],
   "apps-isolated": ["packages.entry"],
   "apps-community": ["packages.catalog"],

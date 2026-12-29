@@ -12,7 +12,7 @@ import { Composer, type ComposerItem } from "./composer";
 import type { DemoPin } from "./demo-store";
 import { useReadReason } from "./errors";
 import { FindProvider } from "./find-in-conversation";
-import { AgentFileOpening, useAgentFileScope } from "./markdown-text";
+import { AgentFileOpening, OwnFileOpening, useAgentFileScope, useOwnFileScope } from "./markdown-text";
 import type { MessageHandlers } from "./message-item";
 import { MessageList, type OlderMessages } from "./message-list";
 import { convMessages, roomMessages } from "./messages";
@@ -207,6 +207,7 @@ export function ConversationView({
   );
   const widgetActions = useMemo(() => ({ openApp: onOpenApp }), [onOpenApp]);
   const fileScope = useAgentFileScope(model.ownSessionKey);
+  const ownFileScope = useOwnFileScope(model.ownSessionKey);
   const offline = model.connection !== "connected";
 
   const listShown = model.historyStatus !== "pending" && (model.historyStatus !== "error" || model.messages.length > 0);
@@ -253,40 +254,42 @@ export function ConversationView({
 
   const view = (
     <AgentFileOpening.Provider value={fileScope}>
-      <WidgetActionsContext.Provider value={widgetActions}>
-        <section className="cv-main" aria-label={label}>
-          {header}
-          {pins}
-          {offline && (
-            <div className="cv-banner" role="status">
-              {t("offline")}
-            </div>
-          )}
-          {content}
-          {footer}
-          {model.stopError && (
-            <div className="small" role="alert" style={{ padding: "0 22px", color: "var(--danger)" }}>
-              {t("stopFailed")}
-            </div>
-          )}
-          {model.localOnly && model.messages.some((m) => m.id.startsWith("l-")) && (
-            <div className="small muted" style={{ padding: "0 22px" }}>
-              {t("localOnly")}
-            </div>
-          )}
-          <Composer
-            draftKey={draftKey}
-            placeholder={placeholder}
-            onSend={(text, media) => model.send(text, undefined, media)}
-            running={isRunActive(model.run)}
-            onStop={model.stop}
-            agents={agents}
-            apps={apps}
-            onOpenApp={onOpenApp}
-            minimal={minimal}
-          />
-        </section>
-      </WidgetActionsContext.Provider>
+      <OwnFileOpening.Provider value={ownFileScope}>
+        <WidgetActionsContext.Provider value={widgetActions}>
+          <section className="cv-main" aria-label={label}>
+            {header}
+            {pins}
+            {offline && (
+              <div className="cv-banner" role="status">
+                {t("offline")}
+              </div>
+            )}
+            {content}
+            {footer}
+            {model.stopError && (
+              <div className="small" role="alert" style={{ padding: "0 22px", color: "var(--danger)" }}>
+                {t("stopFailed")}
+              </div>
+            )}
+            {model.localOnly && model.messages.some((m) => m.id.startsWith("l-")) && (
+              <div className="small muted" style={{ padding: "0 22px" }}>
+                {t("localOnly")}
+              </div>
+            )}
+            <Composer
+              draftKey={draftKey}
+              placeholder={placeholder}
+              onSend={(text, media) => model.send(text, undefined, media)}
+              running={isRunActive(model.run)}
+              onStop={model.stop}
+              agents={agents}
+              apps={apps}
+              onOpenApp={onOpenApp}
+              minimal={minimal}
+            />
+          </section>
+        </WidgetActionsContext.Provider>
+      </OwnFileOpening.Provider>
     </AgentFileOpening.Provider>
   );
   const answering = (
