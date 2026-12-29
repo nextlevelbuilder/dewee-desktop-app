@@ -189,6 +189,27 @@ describe("live Home", () => {
       expect(await c.findByRole("link", { name: /Room a/ })).toBeTruthy();
     });
 
+    it("says it is offline, not that there is no room, once a re-read failed and the next waits for a connection", async () => {
+      let fail = false;
+      const { queryClient } = show({
+        ...rooms([]),
+        "collab.list": () => (fail ? busy() : { rooms: [room("a", 2, 0)], self_user_id: "me" }),
+      });
+      const c = await roomsCard();
+      await c.findByRole("link", { name: /Room a/ });
+      fail = true;
+      await act(() => queryClient().refetchQueries({ queryKey: ["rooms"] }));
+      expect(await c.findByText(/Your rooms couldn't load|Too many/)).toBeTruthy();
+      act(() => onlineManager.setOnline(false));
+      act(() => void queryClient().refetchQueries({ queryKey: ["rooms"] }));
+      expect(await c.findByText("You're offline. This loads when you're connected again.")).toBeTruthy();
+      expect(c.queryByText(/not in a room|No unread|may be out of date/)).toBeNull();
+      expect(c.queryByRole("link", { name: "New room" })).toBeNull();
+      fail = false;
+      act(() => onlineManager.setOnline(true));
+      expect(await c.findByRole("link", { name: /Room a/ })).toBeTruthy();
+    });
+
     it("is not shown, and reads nothing, on a server without rooms", async () => {
       const { seen } = home(served());
       await screen.findByRole("link", { name: /Weekly plan/ });

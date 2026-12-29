@@ -310,9 +310,15 @@ function RoomActivity() {
   const t = useT(homeMessages);
   const index = useRoomIndex();
   const state = useReadState({ ...index.query, queryKey: index.queryKey });
-  // A failed re-read leaves no rooms to show here, so it is told as a failure, never as "out of date".
+  // A failed re-read leaves no rooms to show here, so it is told as a failure, never as "out of date",
+  // and as offline while the next read waits for a connection: never as a list with no room in it.
+  const stale = state.state === "ready" ? state.stale : undefined;
   const read: ReadState =
-    state.state === "ready" && state.stale && state.stale !== "offline" ? { state: "failed", failed: state.stale } : state;
+    stale && stale !== "offline"
+      ? { state: "failed", failed: stale }
+      : state.state === "ready" && !index.query.isSuccess
+        ? { state: "offline" }
+        : state;
   const rooms = index.entries.filter((e) => !e.dm);
   const unread = rooms.filter((r) => r.unread > 0);
   const more = !!index.query.hasNextPage;
