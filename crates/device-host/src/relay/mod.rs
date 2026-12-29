@@ -40,7 +40,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wire::{LaneReport, Lease, WireGrant};
 
 /// How often an attached broker heartbeats: every 20 s, and the Gateway detaches an
@@ -203,21 +203,35 @@ pub(crate) struct Queued {
 /// Wayland portal), only the screens they shared count, and none before they first shared
 /// one; the list is then `[]`.
 #[derive(Debug, Clone, Default)]
-pub struct DisplaySnapshot(Arc<Mutex<Vec<wire::Display>>>);
+pub struct DisplaySnapshot(Arc<Mutex<Latest>>);
+
+/// A display list and when it last became different.
+#[derive(Debug, Default)]
+struct Latest {
+    list: Vec<wire::Display>,
+    changed_at: Option<Instant>,
+}
 
 impl DisplaySnapshot {
     /// Replaces the list with `list`, filtered as [`wire::displays`] does.
     pub fn set(&self, list: &[DisplayInfo]) {
         let displays = wire::displays(list);
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = displays;
+        let mut latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if latest.list != displays {
+            latest.list = displays;
+            latest.changed_at = Some(Instant::now());
+        }
     }
 
     /// The list as last set.
     pub fn get(&self) -> Vec<wire::Display> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.latest().0
+    }
+
+    /// The list as last set, and when it last became different.
+    fn latest(&self) -> (Vec<wire::Display>, Option<Instant>) {
+        let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (latest.list.clone(), latest.changed_at)
     }
 }
 
