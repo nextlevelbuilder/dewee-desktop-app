@@ -8,7 +8,7 @@
  * the person typed about an agent (a name, a description, a budget, tool names), never a secret,
  * under their verified identity only, and signing that account out on purpose discards it.
  */
-import type { AgentCreateBody, AgentToolsBody } from "@dewee/core";
+import type { AgentCreateBody, AgentToolsBody, ConnectionState, Transport } from "@dewee/core";
 import { relayCodeOf } from "@dewee/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
@@ -37,6 +37,10 @@ export type ChangeProblem =
   | "held"
   /** The agent or the request changed since. */
   | "changed"
+  /** This request's approval cannot be used any more; only a new request can be approved. */
+  | "approval"
+  /** A preview failed. Nothing was sent or changed. */
+  | "preview"
   | "forbidden"
   | "scope"
   | "off"
@@ -44,7 +48,7 @@ export type ChangeProblem =
   | "limited"
   | "invalid";
 
-export type ChangeResult = { kind: "done" } | { kind: "pending" } | { kind: "problem"; problem: ChangeProblem };
+export type ChangeResult = { kind: "done"; already?: boolean } | { kind: "pending" } | { kind: "problem"; problem: ChangeProblem };
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -192,6 +196,40 @@ const PROBLEM_OF_CODE: Readonly<Record<string, ChangeProblem>> = {
   rate_limited: "limited",
 };
 
+/** Why a preview failed. It changes nothing, so no outcome is ever in doubt. */
+export function previewProblem(error: unknown, connection: ConnectionState): ChangeProblem {
+  if (classifyEffect(error, connection).held) return "held";
+  return PROBLEM_OF_CODE[relayCodeOf(error) ?? ""] ?? "preview";
+}
+
+const sameNames = (a: string[], b: string[]) => a.length === b.length && a.every((n) => b.includes(n));
+const samePolicy = (a: ToolPolicy, b: ToolPolicy) =>
+  a.profile === b.profile && sameNames(a.allow, b.allow) && sameNames(a.deny, b.deny) && sameNames(a.alsoAllow, b.alsoAllow);
+
+/**
+ * What a conflict on a resend means. The relay answers one code for a call still running, a reused
+ * key and a moved version, and the first send may be the one that moved it. So a change of rules is
+ * read again: `changed` only when the version moved and the change is still to be made, `applied`
+ * when the version moved and the rules already are as asked. A create has no version to read.
+ */
+async function afterConflict(transport: Transport, change: AgentChange): Promise<"unknown" | "changed" | "applied"> {
+  if (change.kind !== "tools") return "unknown";
+  const { expected_version, ...body } = change.body;
+  try {
+    const preview = parseToolPreview(
+      await transport.request("agents.tools.write", {
+        agentId: change.agentId,
+        body: { ...body, validate_only: true },
+        idempotencyKey: globalThis.crypto.randomUUID(),
+      }),
+    );
+    if (!preview || !expected_version || preview.version === expected_version) return "unknown";
+    return samePolicy(preview.current, preview.result) ? "applied" : "changed";
+  } catch {
+    return "unknown";
+  }
+}
+
 /**
  * The person's requests in this workspace and the one way to send them. Null without a verified
  * identity: nothing is then sent, since nothing could be kept for them.
@@ -206,12 +244,18 @@ export function useAgentChanges() {
   const sending = useSyncExternalStore(subscribe, () => [...inFlight].join(" "));
 
   const send = useCallback(
-    async (change: AgentChange): Promise<ChangeResult | undefined> => {
+    async (change: AgentChange, askedBefore = false): Promise<ChangeResult | undefined> => {
       if (!owner || signedOut() || inFlight.has(change.key)) return undefined;
       inFlight.add(change.key);
       const first = !changesOf(owner).some((c) => c.key === change.key);
       // Kept before it leaves, so that a lost answer or a closed app does not lose its key.
       keep(owner, change);
+      const done = (already?: boolean): ChangeResult => {
+        forgetChange(owner, change.key);
+        void queryClient.invalidateQueries({ queryKey: [workspace, "agents.list"] });
+        void queryClient.invalidateQueries({ queryKey: [workspace, "agent.identity.get"] });
+        return { kind: "done", ...(already ? { already } : {}) };
+      };
       try {
         const body = change.approval ? { ...change.body, approval_id: change.approval.id } : change.body;
         const raw = await transport.request(change.kind === "create" ? "agents.create" : "agents.tools.write", {
@@ -226,14 +270,21 @@ export function useAgentChanges() {
           return { kind: "pending" };
         }
         if (!isRec(raw) || raw.ok !== true) return { kind: "problem", problem: "unknown" };
-        forgetChange(owner, change.key);
-        void queryClient.invalidateQueries({ queryKey: [workspace, "agents.list"] });
-        void queryClient.invalidateQueries({ queryKey: [workspace, "agent.identity.get"] });
-        return { kind: "done" };
+        return done();
       } catch (error) {
         const failed = classifyEffect(error, transport.state());
         const code = relayCodeOf(error) ?? "";
-        const problem: ChangeProblem = failed.held ? "held" : (PROBLEM_OF_CODE[code] ?? "unknown");
+        let problem: ChangeProblem = failed.held ? "held" : (PROBLEM_OF_CODE[code] ?? "unknown");
+        // An earlier send of this request may have run or be running: a conflict then does not
+        // say that nothing was applied.
+        if ((askedBefore || !first) && problem === "changed") {
+          const after = await afterConflict(transport, change);
+          if (signedOut()) return undefined;
+          if (after === "applied") return done(true);
+          problem = after;
+        }
+        // The approval belongs to one sign-in and is spent once, so no resend of it can succeed.
+        if (problem === "forbidden" && change.approval) problem = "approval";
         // A first press that was clearly refused, or never left, leaves nothing to keep.
         if (first && problem !== "unknown" && !signedOut()) forgetChange(owner, change.key);
         return { kind: "problem", problem };
@@ -252,6 +303,19 @@ export function useAgentChanges() {
     [owner],
   );
 
+  /** The same request under a new key, for a new approval. The old one goes once the new one is held. */
+  const askAgain = useCallback(
+    async (change: AgentChange) => {
+      const { approval: _, ...rest } = change;
+      const next: AgentChange = { ...rest, key: globalThis.crypto.randomUUID() };
+      const result = await send(next, true);
+      // A clear refusal keeps nothing new, so the old request stays with the reason.
+      if (result && (result.kind !== "problem" || changesOf(owner).some((c) => c.key === next.key))) forget(change.key);
+      return result;
+    },
+    [owner, send, forget],
+  );
+
   const isSending = useCallback((key: string) => sending.split(" ").includes(key), [sending]);
-  return { owner, changes, isSending, send, forget };
+  return { owner, changes, isSending, send, askAgain, forget };
 }

@@ -2,14 +2,20 @@ import type { AgentToolsBody } from "@dewee/core";
 import { Button, Dialog, Skeleton } from "@dewee/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { type ChangeProblem, parseToolPreview, type ToolPreview, useAgentChanges } from "../../features/agents/admin";
+import {
+  type ChangeProblem,
+  parseToolPreview,
+  previewProblem,
+  type ToolPolicy,
+  type ToolPreview,
+  useAgentChanges,
+} from "../../features/agents/admin";
 import { LoadError } from "../../features/agents/ui";
 import { useRuntime, useT } from "../../runtime";
-import { classifyEffect } from "../../shared/effect-failure";
 import { useSession } from "../../shell/session";
 import { adminMessages } from "./admin-messages";
 import { ProblemNote } from "./admin-shared";
-import { capabilityNames, changeFor, emptiesAllowList, type Tier, tierOf } from "./tool-tiers";
+import { blockedBy, capabilityNames, changeFor, emptiesAllowList, type Tier, tierOf } from "./tool-tiers";
 
 const TIERS: readonly Tier[] = ["allowed", "default", "never"];
 
@@ -63,12 +69,25 @@ function Permissions({ agentId, name, onClose }: { agentId: string; name: string
         </div>
       </div>
     );
-  if (current.isError)
+  if (current.isError) {
+    const why = previewProblem(current.error, transport.state());
     return (
-      <div style={{ padding: 20 }}>
-        <LoadError error={current.error} onRetry={() => void current.refetch()} busy={current.isFetching} />
+      <div className="col" style={{ gap: 12, padding: 20 }}>
+        {why === "preview" ? (
+          <LoadError error={current.error} onRetry={() => void current.refetch()} busy={current.isFetching} />
+        ) : (
+          <>
+            <ProblemNote problem={why} />
+            <div className="row">
+              <Button disabled={current.isFetching} onClick={() => void current.refetch()}>
+                {t("tryAgain")}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
     );
+  }
   if (!current.data)
     return (
       <div style={{ padding: 20 }}>
@@ -82,7 +101,13 @@ function Permissions({ agentId, name, onClose }: { agentId: string; name: string
     const group = rows.groups.get(tool);
     return group ? t(group) : tool;
   };
-  const chosen = Object.fromEntries(Object.entries(wanted).filter(([tool, tier]) => tier !== tierOf(policy, tool)));
+  const stateLabel = (of: ToolPolicy, tier: Tier) => t(tier === "default" && of.allow.length ? "state_unlisted" : `state_${tier}`);
+  /** The group still set to Never that blocks `tool`. */
+  const lockedBy = (tool: string) => {
+    const group = blockedBy(policy, tool);
+    return group && (wanted[group] ?? "never") === "never" ? group : undefined;
+  };
+  const chosen = Object.fromEntries(Object.entries(wanted).filter(([tool, tier]) => tier !== tierOf(policy, tool) && !lockedBy(tool)));
   const changed = Object.keys(chosen).length > 0;
   const lastAllowed = emptiesAllowList(policy, chosen);
 
@@ -93,8 +118,7 @@ function Permissions({ agentId, name, onClose }: { agentId: string; name: string
     try {
       setReview({ body, preview: await preview(body) });
     } catch (error) {
-      const failed = classifyEffect(error, transport.state());
-      setProblem(failed.held ? "held" : failed.kind === "denied" ? "forbidden" : failed.kind === "invalid" ? "invalid" : "unknown");
+      setProblem(previewProblem(error, transport.state()));
     } finally {
       setBusy(false);
     }
@@ -104,7 +128,15 @@ function Permissions({ agentId, name, onClose }: { agentId: string; name: string
     const lines = rows.names.flatMap((tool) => {
       const from = tierOf(review.preview.current, tool);
       const to = tierOf(review.preview.result, tool);
-      return from === to ? [] : [t("changeLine", { tool: label(tool), from: t(`state_${from}`), to: t(`state_${to}`) })];
+      return from === to
+        ? []
+        : [
+            t("changeLine", {
+              tool: label(tool),
+              from: stateLabel(review.preview.current, from),
+              to: stateLabel(review.preview.result, to),
+            }),
+          ];
     });
     const confirm = async () => {
       setBusy(true);
@@ -160,24 +192,33 @@ function Permissions({ agentId, name, onClose }: { agentId: string; name: string
     <div className="col" style={{ gap: 12, padding: 20 }}>
       <p>{t("permsIntro")}</p>
       {policy.profile && <p className="small muted">{t("permsProfile", { profile: policy.profile })}</p>}
+      {policy.allow.length > 0 && <p className="small muted">{t("permsAllowList")}</p>}
       {rows.names.map((tool) => {
-        const value = wanted[tool] ?? tierOf(policy, tool);
+        const now = tierOf(policy, tool);
+        const group = lockedBy(tool);
+        const value = group ? "never" : (wanted[tool] ?? now);
+        // "Listed" is only ever a state to keep, never one to choose.
+        const tiers: readonly Tier[] = now === "listed" ? ["allowed", "listed", "default", "never"] : TIERS;
         return (
-          <label key={tool} className="row wrap s13" style={{ gap: 8 }}>
-            <span className="grow">{label(tool)}</span>
-            <select
-              className="input"
-              style={{ width: "auto" }}
-              value={value}
-              onChange={(e) => setWanted({ ...wanted, [tool]: e.target.value as Tier })}
-            >
-              {TIERS.map((tier) => (
-                <option key={tier} value={tier}>
-                  {t(`state_${tier}`)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div key={tool} className="col" style={{ gap: 4 }}>
+            <label className="row wrap s13" style={{ gap: 8 }}>
+              <span className="grow">{label(tool)}</span>
+              <select
+                className="input"
+                style={{ width: "auto" }}
+                value={value}
+                disabled={!!group}
+                onChange={(e) => setWanted({ ...wanted, [tool]: e.target.value as Tier })}
+              >
+                {tiers.map((tier) => (
+                  <option key={tier} value={tier}>
+                    {stateLabel(policy, tier)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {group && <span className="small muted">{t("blockedByGroup", { group: label(group) })}</span>}
+          </div>
         );
       })}
       <span className="small muted">{t("permsAsks")}</span>

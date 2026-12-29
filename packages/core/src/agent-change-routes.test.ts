@@ -31,7 +31,8 @@ describe("agent change bodies", () => {
 
   it("name an agent by key or UUID only", () => {
     expect(isAgentRef("helper")).toBe(true);
-    for (const bad of ["", "../agents", "a/b", 1]) expect(isAgentRef(bad)).toBe(false);
+    expect(isAgentRef("00000000-0000-4000-8000-0000000000B1")).toBe(true);
+    for (const bad of ["", "../agents", "a/b", "Helper", 1]) expect(isAgentRef(bad)).toBe(false);
   });
 
   it("ask for the scope only of a server new enough to know it", () => {

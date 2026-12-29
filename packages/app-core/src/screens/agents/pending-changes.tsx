@@ -17,13 +17,13 @@ import { ProblemNote } from "./admin-shared";
 export const APPROVAL_RECHECK_MS = 15_000;
 
 /** What the approval's case says; `unchecked` when this app cannot read it. */
-type Standing = "waiting" | "approved" | "denied" | "lapsed" | "unchecked";
+type Standing = "waiting" | "approved" | "finished" | "denied" | "lapsed" | "unchecked";
 
 const STANDING: Readonly<Record<string, Standing>> = {
   pending: "waiting",
   approved: "approved",
-  executing: "approved",
-  completed: "approved",
+  executing: "finished",
+  completed: "finished",
   denied: "denied",
   expired: "lapsed",
   cancelled: "lapsed",
@@ -31,7 +31,7 @@ const STANDING: Readonly<Record<string, Standing>> = {
   failed: "lapsed",
 };
 
-function useStanding(change: AgentChange): Standing {
+function useStanding(change: AgentChange): { standing: Standing; past: boolean } {
   const { transport } = useRuntime();
   const workspace = useSession((s) => s.workspace?.id ?? "none");
   const readable = useAvailability("inbox") === "live";
@@ -46,32 +46,38 @@ function useStanding(change: AgentChange): Standing {
   });
   const deadline = change.approval?.deadline ? Date.parse(change.approval.deadline) : Number.NaN;
   const past = useIsPast(Number.isNaN(deadline) ? null : new Date(deadline));
-  const standing = (query.data && STANDING[query.data.state]) || "unchecked";
-  // A decision already made stands; only one still awaited lapses with the deadline.
-  return past && (standing === "waiting" || standing === "unchecked") ? "lapsed" : standing;
+  const read = (query.data && STANDING[query.data.state]) || "unchecked";
+  // A "waiting" kept from before a failed read says nothing about now.
+  const standing = read === "waiting" && query.isError ? "unchecked" : read;
+  // Only a decision known to be still awaited lapses with the deadline. A grant runs from the
+  // decision, so one that cannot be read stays applicable and the server answers.
+  return { standing: past && standing === "waiting" ? "lapsed" : standing, past };
 }
 
 function Card({
   change,
   sending,
   send,
+  askAgain,
   forget,
   onReview,
 }: {
   change: AgentChange;
   sending: boolean;
   send: (change: AgentChange) => Promise<ChangeResult | undefined>;
+  askAgain: (change: AgentChange) => Promise<ChangeResult | undefined>;
   forget: (key: string) => void;
   onReview: (agentId: string, name: string) => void;
 }) {
   const t = useT(adminMessages);
   const locale = useLocale();
   const scope = useWorkScope();
-  const standing = useStanding(change);
+  const { standing, past } = useStanding(change);
   const [problem, setProblem] = useState<ChangeProblem>();
   const { approval } = change;
   const over = !!approval && (approval.denyOnly || standing === "denied" || standing === "lapsed");
   const stale = problem === "changed" && change.kind === "tools";
+  const spent = problem === "approval";
   const deadline = approval?.deadline ? new Date(approval.deadline) : null;
 
   const says = !approval
@@ -84,28 +90,39 @@ function Card({
           ? t("lapsed")
           : standing === "approved"
             ? t("approved")
-            : deadline && !Number.isNaN(deadline.getTime())
-              ? t("waiting", { time: formatDateTime(deadline, locale) })
-              : t("waitingPlain");
+            : standing === "finished"
+              ? t("finished")
+              : standing === "unchecked" && past
+                ? t("uncheckedPast")
+                : deadline && !Number.isNaN(deadline.getTime())
+                  ? t("waiting", { time: formatDateTime(deadline, locale) })
+                  : t("waitingPlain");
 
-  const press = async () => {
+  const press = async (run: typeof send) => {
     setProblem(undefined);
-    const result = await send(change);
+    const result = await run(change);
     if (result?.kind === "problem") setProblem(result.problem);
   };
 
   return (
     <li className="card pad col" style={{ gap: 8 }}>
       <b>{t(`what_${change.kind}`, { name: change.name })}</b>
-      <span className="s13" role="status">
-        {says}
-      </span>
-      {approval && !over && standing === "unchecked" && <span className="small muted">{t("applyUnchecked")}</span>}
+      {!spent && (
+        <span className="s13" role="status">
+          {says}
+        </span>
+      )}
+      {approval && !over && !spent && !past && standing === "unchecked" && <span className="small muted">{t("applyUnchecked")}</span>}
       {problem && <ProblemNote problem={problem} />}
       <div className="row wrap" style={{ gap: 8 }}>
-        {!over && !stale && (!approval || standing === "approved" || standing === "unchecked") && (
-          <Button variant="primary" small disabled={sending} onClick={() => void press()}>
-            {sending ? t("sending") : approval ? t(`apply_${change.kind}`) : t("sendAgain")}
+        {!over && !stale && !spent && (!approval || standing !== "waiting") && (
+          <Button variant="primary" small disabled={sending} onClick={() => void press(send)}>
+            {sending ? t("sending") : !approval ? t("sendAgain") : standing === "finished" ? t("checkResult") : t(`apply_${change.kind}`)}
+          </Button>
+        )}
+        {spent && (
+          <Button variant="primary" small disabled={sending} onClick={() => void press(askAgain)}>
+            {sending ? t("sending") : t("askAgain")}
           </Button>
         )}
         {stale && change.kind === "tools" && (
@@ -137,12 +154,17 @@ function Card({
 /** The person's requests about agents that have not been carried out yet. */
 export function PendingChanges({ onReview }: { onReview: (agentId: string, name: string) => void }) {
   const t = useT(adminMessages);
-  const { changes, isSending, send, forget } = useAgentChanges();
-  const [done, setDone] = useState<AgentChange["kind"]>();
+  const { changes, isSending, send, askAgain, forget } = useAgentChanges();
+  const [done, setDone] = useState<"done_create" | "done_tools" | "alreadyInPlace">();
+  const noting = (run: typeof send) => async (change: AgentChange) => {
+    const result = await run(change);
+    if (result?.kind === "done") setDone(result.already ? "alreadyInPlace" : `done_${change.kind}`);
+    return result;
+  };
   if (!changes.length && !done) return null;
   return (
     <section className="col" style={{ gap: 8 }} aria-label={t("waitingTitle")}>
-      {done && <p role="status">{t(`done_${done}`)}</p>}
+      {done && <p role="status">{t(done)}</p>}
       {changes.length > 0 && (
         <ul className="col" style={{ listStyle: "none", margin: 0, padding: 0, gap: 8 }}>
           {changes.map((c) => (
@@ -150,11 +172,8 @@ export function PendingChanges({ onReview }: { onReview: (agentId: string, name:
               key={c.key}
               change={c}
               sending={isSending(c.key)}
-              send={async (change) => {
-                const result = await send(change);
-                if (result?.kind === "done") setDone(change.kind);
-                return result;
-              }}
+              send={noting(send)}
+              askAgain={noting(askAgain)}
               forget={forget}
               onReview={onReview}
             />

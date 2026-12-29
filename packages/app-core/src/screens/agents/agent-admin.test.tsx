@@ -12,7 +12,7 @@ import { useSession } from "../../shell/session";
 import { AgentList } from "./agent-list";
 import { PendingChanges } from "./pending-changes";
 import { PermissionsDialog } from "./permissions-dialog";
-import { changeFor, emptiesAllowList } from "./tool-tiers";
+import { blockedBy, changeFor, emptiesAllowList, tierOf } from "./tool-tiers";
 
 const ACCOUNT = {
   id: "acc-1",
@@ -175,16 +175,197 @@ describe("changing permissions", () => {
   });
 });
 
+const owner = "kept";
+
+/** Sends the change to deny web, then shows the waiting list over the same handlers. */
+async function waitingChange(handlers: Handlers) {
+  render(dialog, handlers);
+  await askToDenyWeb();
+  await screen.findByRole("status");
+  cleanup();
+  reloadChanges();
+  return render(pendingList, handlers);
+}
+
+describe("a resend the server answers with a conflict", () => {
+  const conflicted = (version: string, result: unknown) =>
+    vi.fn((raw: unknown) => {
+      const { body } = raw as Params;
+      if (body.approval_id) throw refuse("response_conflict");
+      if (!body.validate_only) return PENDING;
+      // The first preview and the review read v1; the recheck after the conflict reads `version`.
+      const asked = !!stored()[Object.keys(stored())[0] ?? owner];
+      return { validateOnly: true, version: asked ? version : "v1", current: POLICY, result: asked ? result : POLICY_WITHOUT_WEB };
+    });
+  const POLICY_WITHOUT_WEB = { ...POLICY, deny: [...POLICY.deny, "group:web"] };
+
+  it.each([
+    ["the version has not moved", "v1", POLICY_WITHOUT_WEB, "Dewee didn't confirm what happened. Sending it again is safe."],
+    ["the rules moved and the change is still to be made", "v2", POLICY_WITHOUT_WEB, /so it was not applied/],
+  ])("says what is known when %s", async (_, version, result, says) => {
+    await waitingChange({ "agents.tools.write": conflicted(version, result), "interaction.get": caseIs("approved") });
+    fireEvent.click(await screen.findByRole("button", { name: "Apply the change" }));
+    await screen.findByText(says);
+    expect(Object.values(stored())[0]).toHaveLength(1);
+  });
+
+  it("reports rules already as asked, and keeps nothing", async () => {
+    await waitingChange({ "agents.tools.write": conflicted("v2", POLICY), "interaction.get": caseIs("approved") });
+    fireEvent.click(await screen.findByRole("button", { name: "Apply the change" }));
+    await screen.findByText("These permissions are already in place.");
+    expect(stored()).toEqual({});
+  });
+
+  it("never calls a create unapplied", async () => {
+    let held = false;
+    const create = vi.fn((raw: unknown) => {
+      const { body } = raw as Params;
+      if (body.validate_only) return { validateOnly: true, params: {} };
+      if (held) throw refuse("response_conflict");
+      held = true;
+      return PENDING;
+    });
+    const handlers: Handlers = { "agents.create": create, "interaction.get": caseIs("approved") };
+    render(<AgentList agents={[]} loading={false} />, handlers);
+    press("New agent");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Ledger" } });
+    press("Review");
+    fireEvent.click(await screen.findByRole("button", { name: "Send for approval" }));
+    await screen.findByText(/Sent. It waits/);
+    cleanup();
+    render(pendingList, handlers);
+    fireEvent.click(await screen.findByRole("button", { name: "Create the agent" }));
+    await screen.findByText("Dewee didn't confirm what happened. Sending it again is safe.");
+    expect(screen.queryByText(/not applied/)).toBeNull();
+  });
+});
+
+describe("a waiting request", () => {
+  it("is asked for again under a new key once its approval is refused", async () => {
+    const write = tools((body) => {
+      if (body.approval_id) throw refuse("forbidden");
+      return PENDING;
+    });
+    const { request } = await waitingChange({ "agents.tools.write": write, "interaction.get": caseIs("approved") });
+    const before = (Object.values(stored())[0] as { key: string }[])[0]?.key;
+    fireEvent.click(await screen.findByRole("button", { name: "Apply the change" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(sends(request, "agents.tools.write")).toHaveLength(2));
+    const again = sends(request, "agents.tools.write")[1];
+    expect(again?.idempotencyKey).not.toBe(before);
+    expect(again?.body).toEqual({ deny_add: ["group:web"], expected_version: "v1" });
+    await waitFor(() => expect((Object.values(stored())[0] as { key: string }[]).map((c) => c.key)).toEqual([again?.idempotencyKey]));
+  });
+
+  it("reads the rules again when asking again meets a moved version", async () => {
+    let refused = false;
+    const write = vi.fn((raw: unknown) => {
+      const { body } = raw as Params;
+      if (body.approval_id) {
+        refused = true;
+        throw refuse("forbidden");
+      }
+      const denied = { ...POLICY, deny: [...POLICY.deny, "group:web"] };
+      if (body.validate_only)
+        return { validateOnly: true, version: refused ? "v2" : "v1", current: refused ? denied : POLICY, result: denied };
+      if (refused) throw refuse("response_conflict");
+      return PENDING;
+    });
+    await waitingChange({ "agents.tools.write": write, "interaction.get": caseIs("approved") });
+    fireEvent.click(await screen.findByRole("button", { name: "Apply the change" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await screen.findByText("These permissions are already in place.");
+    await waitFor(() => expect(stored()).toEqual({}));
+  });
+
+  const pastDeadline = { approval: { ...PENDING.approval, decision_deadline: "2000-01-01T00:00:00Z" } };
+
+  it("stays applicable past the decision deadline when the decision cannot be read", async () => {
+    await waitingChange({
+      "agents.tools.write": tools(() => pastDeadline),
+      "interaction.get": () => {
+        throw new Error("unreadable");
+      },
+    });
+    await screen.findByText(/can't check the decision/);
+    button("Apply the change");
+  });
+
+  it("lapses past the deadline while still undecided", async () => {
+    await waitingChange({ "agents.tools.write": tools(() => pastDeadline), "interaction.get": caseIs("pending") });
+    await screen.findByText(/no longer valid/);
+    expect(screen.queryByRole("button", { name: "Apply the change" })).toBeNull();
+  });
+
+  it.each(["executing", "completed"])("does not say nothing changed once the case is %s", async (state) => {
+    await waitingChange({ "agents.tools.write": tools(() => PENDING), "interaction.get": caseIs(state) });
+    await screen.findByText("This may already be done. Check the result here.");
+    button("Check the result");
+  });
+});
+
+describe("a failed preview", () => {
+  it.each([
+    ["client_unavailable", /switched off/],
+    ["scope_required", /Sign in again/],
+    ["not_found", /no longer available/],
+    ["rate_limited", /Too many requests/],
+    ["upstream_unavailable", /couldn't check this. Nothing was changed/],
+  ])("says why for %s, never that an outcome is in doubt", async (code, says) => {
+    const create = () => {
+      throw refuse(code);
+    };
+    render(<AgentList agents={[]} loading={false} />, { "agents.create": create });
+    press("New agent");
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Ledger" } });
+    press("Review");
+    expect((await screen.findByRole("alert")).textContent).toMatch(says);
+  });
+});
+
+describe("an agent with an allowed list", () => {
+  it("shows what is off the list as not allowed, and a denied group as deciding for its tools", async () => {
+    const policy = { profile: "coding", allow: ["read_file", "exec"], deny: ["group:runtime"], also_allow: [] };
+    const write = () => ({ validateOnly: true, version: "v1", current: policy, result: policy });
+    render(dialog, { "agents.tools.write": write });
+    const chosen = (name: RegExp | string) => (screen.getByRole("combobox", { name }) as HTMLSelectElement).selectedOptions[0]?.textContent;
+    await screen.findByText(/limited to an allowed list/);
+    expect(chosen(/web/i)).toBe("Not on the allowed list");
+    expect(chosen("read_file")).toBe("Listed, if the profile includes it");
+    expect(chosen("exec")).toBe("Never");
+    expect((screen.getByRole("combobox", { name: "exec" }) as HTMLSelectElement).disabled).toBe(true);
+    screen.getByText("Blocked while “Run commands” is set to Never.");
+    expect(screen.queryByText("Profile decides")).toBeNull();
+  });
+});
+
 describe("tool choices", () => {
   const policy = { profile: "", allow: ["group:web"], deny: ["group:fs"], alsoAllow: [] };
 
-  it("lifts a deny through the allow list, and never names a tool in two lists for one change", () => {
-    expect(changeFor(policy, { "group:fs": "allowed" })).toEqual({ allow_add: ["group:fs"] });
+  it("allows past the profile for an allow-list agent, lifting a deny through the list", () => {
+    expect(changeFor(policy, { "group:fs": "allowed" })).toEqual({ allow_add: ["group:fs"], also_allow_add: ["group:fs"] });
+    const limited = { profile: "coding", allow: ["read_file"], deny: [], alsoAllow: [] };
+    expect(changeFor(limited, { "group:messaging": "allowed" })).toEqual({
+      allow_add: ["group:messaging"],
+      also_allow_add: ["group:messaging"],
+    });
     expect(changeFor({ ...policy, allow: [] }, { "group:fs": "allowed" })).toEqual({
       deny_remove: ["group:fs"],
       also_allow_add: ["group:fs"],
     });
     expect(changeFor(policy, { "group:fs": "default" })).toEqual({ deny_remove: ["group:fs"] });
+  });
+
+  it("never calls a tool allowed, or left to the profile, when the lists say otherwise", () => {
+    const limited = { profile: "coding", allow: ["read_file", "exec"], deny: ["group:runtime"], alsoAllow: [] };
+    // On the list, but the profile may leave it out; a denied group wins over a listed name.
+    expect(tierOf(limited, "read_file")).toBe("listed");
+    expect(tierOf(limited, "exec")).toBe("never");
+    expect(blockedBy(limited, "exec")).toBe("group:runtime");
+    expect(tierOf(limited, "group:web")).toBe("default");
+    expect(tierOf({ ...limited, profile: "full" }, "read_file")).toBe("allowed");
+    expect(tierOf({ ...limited, allow: ["group:dewee"], deny: [] }, "group:web")).toBe("listed");
+    expect(tierOf({ ...limited, deny: ["group:dewee"] }, "group:web")).toBe("never");
   });
 
   it("will not empty an allow list, which would let the agent use everything", () => {

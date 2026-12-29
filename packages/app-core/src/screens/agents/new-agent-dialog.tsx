@@ -1,9 +1,8 @@
 import { AGENT_BUDGET_CENTS_MAX, AGENT_DESCRIPTION_MAX, AGENT_EMOJI_MAX, AGENT_NAME_MAX, type AgentCreateBody } from "@dewee/core";
 import { Button, Dialog } from "@dewee/ui";
 import { type FormEvent, useId, useState } from "react";
-import { type ChangeProblem, useAgentChanges } from "../../features/agents/admin";
+import { type ChangeProblem, previewProblem, useAgentChanges } from "../../features/agents/admin";
 import { useRuntime, useT } from "../../runtime";
-import { classifyEffect } from "../../shared/effect-failure";
 import { adminMessages } from "./admin-messages";
 import { ProblemNote } from "./admin-shared";
 
@@ -63,8 +62,7 @@ function NewAgentForm({ onClose }: { onClose: () => void }) {
       const model = typeof raw?.params?.model === "string" ? raw.params.model : "";
       setStep({ at: "review", body, model });
     } catch (error) {
-      const failed = classifyEffect(error, transport.state());
-      setProblem(failed.held ? "held" : failed.kind === "denied" ? "forbidden" : failed.kind === "invalid" ? "invalid" : "unknown");
+      setProblem(previewProblem(error, transport.state()));
       setStep({ at: "form" });
     }
   };

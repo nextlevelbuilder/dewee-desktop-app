@@ -19,7 +19,7 @@
 /** A tool or tool group name, as the upstream checks it. */
 export const AGENT_TOOL_NAME = /^[A-Za-z0-9_.:*-]{1,128}$/;
 /** An agent as the list names it: its key, or its UUID. */
-const AGENT_REF = /^(?:[a-z0-9][a-z0-9_-]{0,63}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+const AGENT_REF = /^(?:[a-z0-9][a-z0-9_-]{0,63}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are exactly what this refuses
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const LONE_SURROGATE = /\p{Cs}/u;
