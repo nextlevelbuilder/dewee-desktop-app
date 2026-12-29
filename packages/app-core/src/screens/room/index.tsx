@@ -107,7 +107,11 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   }
   const name = titleOf(feed.room, directory.data);
   const send = feed.room.active && ["owner", "admin", "member"].includes(feed.room.role);
-  const parent = feed.messages.find((m) => m.id === (reply || params.get("thread")) && m.canReply);
+  const target = reply || params.get("thread") || undefined;
+  const found = feed.messages.find((m) => m.id === target);
+  const parent = found?.canReply ? found : undefined;
+  // A kept reply may answer a message that is not loaded yet; one that cannot be answered is dropped.
+  const replyId = found && !found.canReply ? undefined : target;
   const canPost = send && (!params.has("thread") || !!parent);
   return (
     <main className="cv-main nr-main">
@@ -152,12 +156,15 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
       />
       {canPost ? (
         <RoomComposer
-          key={feed.room.epoch}
+          key={`${feed.room.epoch}:${params.get("thread") ?? ""}`}
           feed={feed}
           directory={directory.data}
           name={name}
           offline={!online || !!error}
+          replyId={replyId}
           reply={parent}
+          restore={setReply}
+          thread={params.get("thread") ?? undefined}
           cancel={cancel}
           refresh={request}
         />

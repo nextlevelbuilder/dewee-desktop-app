@@ -1,40 +1,121 @@
-import { Button, Icon } from "@dewee/ui";
+import { Button, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
-import { useAvailability, useT } from "../../runtime";
+import { useAvailability, useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
-import { writeDraft } from "../conversation/drafts";
-import { LeaveGuard } from "../conversation/leave-guard";
+import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
+import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "../conversation/composer-format";
+import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../conversation/drafts";
+import { FormatToolbar } from "../conversation/format-toolbar";
+import { convMessages } from "../conversation/messages";
 import { useConversationScope } from "../conversation/scope";
+import { useSignedOutCheck, useVerifiedKey } from "../conversation/verified-key";
+import { decodeDraft, type Envelope, encodeDraft, type RoomDraft } from "./draft";
 import type { Feed } from "./feed";
 import { collab } from "./messages";
 import { Picker } from "./participants";
 import { useRoomSend } from "./use-room-send";
 import type { Directory, RoomMessage } from "./wire";
 
+const REFUSED_COPY = {
+  noText: "formatNoText",
+  code: "formatInCode",
+  cutBlock: "formatCutBlock",
+  listBlock: "formatListBlock",
+  linkSpan: "formatLinkSpan",
+  linkBrackets: "formatLinkBrackets",
+  marks: "formatMarks",
+} as const satisfies Record<Refusal, keyof (typeof convMessages)["en"]>;
+
 interface Props {
   feed: Feed;
   directory: Directory;
   name: string;
   offline: boolean;
+  /** The message being answered: its id, and itself when it is loaded. */
+  replyId?: string;
   reply?: RoomMessage;
+  /** Puts a kept draft's reply target back. */
+  restore: (id: string) => void;
   cancel: () => void;
+  /** The thread this composer writes in; absent in the room itself. */
+  thread?: string;
   refresh: (action?: "sync" | "reset") => void;
 }
 
-export function RoomComposer({ feed, directory, name, offline, reply, cancel, refresh }: Props) {
+export function RoomComposer({ feed, directory, name, offline, replyId, reply, restore, cancel, thread, refresh }: Props) {
   const t = useT(collab);
+  const tc = useT(convMessages);
+  const { platform } = useRuntime();
   const agentsOn = useAvailability("room-agents") === "live";
-  const [text, setText] = useState("");
-  const [recipients, pick] = useState<string[]>([]);
-  const [restricted, restrict] = useState(false);
-  const { busy, conflict, uncertain, failed, wait, clear, submit, setFailed } = useRoomSend(feed, directory.self, setText, cancel, refresh);
+  const localKey = `native/${feed.room.id}/${thread ?? ""}`;
+  const draftKey = `${useConversationScope()}|${localKey}`;
+  const verified = useVerifiedKey(localKey);
+  const signedOut = useSignedOutCheck(verified);
+  const [initial] = useState(() => decodeDraft(peekDraft(verified, draftKey)));
+  const [text, setText] = useState(initial.text);
+  const [recipients, pick] = useState(initial.recipients);
+  const [restricted, restrict] = useState(initial.restricted);
+  const save = (draft: RoomDraft) => {
+    if (!signedOut()) writeDraft(verified, draftKey, encodeDraft(draft));
+  };
+  const current: RoomDraft = { text, restricted, recipients, reply: replyId };
+  const { busy, conflict, uncertain, inflight, failed, wait, clear, submit, setFailed } = useRoomSend(
+    feed,
+    directory.self,
+    setText,
+    cancel,
+    refresh,
+    {
+      pending: initial.pending,
+      conflict: initial.conflict,
+      drop: () => save({ text: "", restricted: false, recipients: [] }),
+      // Kept before it leaves: a composer that is gone when the answer comes must not offer
+      // these words as unsent.
+      hold: (pending: Envelope) => save({ ...current, pending }),
+    },
+  );
   const input = useRef<HTMLTextAreaElement>(null);
-  const draft = [useConversationScope(), "native", feed.room.id].join("/");
   useEffect(() => {
-    // Register with the shared window-close warning, but never restore text without its intended audience.
-    writeDraft(null, draft, text);
-    return () => writeDraft(null, draft, "");
-  }, [draft, text]);
+    if (initial.reply) restore(initial.reply);
+  }, [initial, restore]);
+  // Text typed before the identity was verified, or kept under it, comes to this composer.
+  useEffect(() => {
+    const d = decodeDraft(adoptDraft(verified, draftKey));
+    if (!d.text) return;
+    setText(d.text);
+    pick(d.recipients);
+    restrict(d.restricted);
+  }, [verified, draftKey]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: writes when what is kept changes
+  useEffect(() => {
+    save({ ...current, pending: uncertain ?? inflight.current, conflict });
+  }, [text, restricted, recipients, replyId, uncertain, conflict]);
+  useEffect(
+    () =>
+      onDraftsDiscarded((keys) => {
+        if (verified && keys.includes(verified)) setText("");
+      }),
+    [verified],
+  );
+  const [formatting, setFormatting] = useState(false);
+  const [refused, setRefused] = useState<{ why: Refusal; text: string } | null>(null);
+  const composing = useRef(false);
+  /** A format asked for in the middle of a word the input method is building: it goes after it. */
+  const afterWord = useRef<Format | null>(null);
+  const format = (kind: Format) => {
+    const el = input.current;
+    if (!el || el.readOnly) return;
+    if (composing.current) {
+      afterWord.current = kind;
+      el.blur();
+      return;
+    }
+    const edit = formatEdit(el.value, el.selectionStart, el.selectionEnd, kind);
+    if (edit) applyEdit(el, edit);
+    else el.focus();
+    setRefused(edit ? null : { why: refusalOf(el.value, el.selectionStart, el.selectionEnd, kind), text: el.value });
+  };
+  const barId = `nr-format-${thread ?? "room"}`;
   useEffect(() => {
     if (reply) input.current?.focus();
   }, [reply]);
@@ -48,7 +129,7 @@ export function RoomComposer({ feed, directory, name, offline, reply, cancel, re
   const ready = !offline && !conflict && !busy && !wait && !!text.trim() && audienceValid;
   function send() {
     if (!ready) return;
-    void submit(text, restricted ? recipients : [], reply?.id).finally(() => input.current?.focus());
+    void submit(text, restricted ? recipients : [], replyId).finally(() => input.current?.focus());
   }
   const locked = busy || !!uncertain;
   const names = recipients
@@ -64,15 +145,15 @@ export function RoomComposer({ feed, directory, name, offline, reply, cancel, re
         void send();
       }}
     >
-      <LeaveGuard count={text ? 1 : 0} onDiscard={clear} />
       <div className="card pad col">
-        {reply && (
+        {replyId && (
           <div className="row small">
             <span className="nr-truncate grow">
-              {t("responding", {
-                name: directory.people.get(reply.user ?? "") ?? feed.agents.find((a) => a.id === reply.agent)?.name ?? t("system"),
-              })}{" "}
-              · {reply.body}
+              {reply
+                ? `${t("responding", {
+                    name: directory.people.get(reply.user ?? "") ?? feed.agents.find((a) => a.id === reply.agent)?.name ?? t("system"),
+                  })} · ${reply.body}`
+                : t("missingParent")}
             </span>
             <Button small variant="ghost" aria-label={t("cancel")} disabled={locked} onClick={cancel}>
               <Icon name="close" size={14} />
@@ -131,18 +212,64 @@ export function RoomComposer({ feed, directory, name, offline, reply, cancel, re
             onChange={(e) => {
               setText(e.target.value);
               setFailed(false);
+              setRefused(null);
+            }}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+              const kind = afterWord.current;
+              afterWord.current = null;
+              // Once the browser has put the finished word in the field.
+              if (kind) setTimeout(() => format(kind));
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !isComposingKey(e.nativeEvent)) {
+              if (isComposingKey(e.nativeEvent)) return;
+              if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 if (!uncertain) void send();
+                return;
+              }
+              for (const [kind, binding] of Object.entries(COMPOSER_SHORTCUTS)) {
+                if (!bindingMatches(e.nativeEvent, binding, platform)) continue;
+                e.preventDefault();
+                // A held key formats once, not on and off again.
+                if (!e.repeat) format(kind as keyof typeof COMPOSER_SHORTCUTS);
+                return;
               }
             }}
           />
+          <button
+            type="button"
+            className="chip chip-n cv-format-toggle"
+            aria-label={`Aa, ${tc("formatBar")}`}
+            title={tc("formatBar")}
+            aria-expanded={formatting}
+            aria-controls={formatting ? barId : undefined}
+            disabled={locked}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setFormatting(!formatting)}
+          >
+            Aa
+          </button>
           <button type="submit" className="btn-p" disabled={!ready}>
             {t(busy ? "sending" : uncertain ? "retry" : "send")}
           </button>
         </div>
+        {/* Always present, so a screen reader hears the words arrive. */}
+        <div role="status" className="small muted cv-format-note">
+          {refused?.text === text ? tc(REFUSED_COPY[refused.why]) : ""}
+        </div>
+        {formatting && !locked && <FormatToolbar id={barId} area={input} onFormat={format} />}
+        <span className="small muted cv-hint">
+          <span aria-hidden="true">
+            {tc("enterToSend", { key: formatShortcut("Enter") })} · {tc("shiftEnter", { key: formatShortcut("Shift+Enter") })}
+          </span>
+          <span className="sr">
+            {tc("enterToSend", { key: spokenShortcut("Enter") })}. {tc("shiftEnter", { key: spokenShortcut("Shift+Enter") })}
+          </span>
+        </span>
         {failed && (
           <div className="small" role="alert">
             {t("messageError")}

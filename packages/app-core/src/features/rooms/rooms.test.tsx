@@ -93,7 +93,11 @@ function renderRoom(path: string, handlers: Record<string, FixtureHandler> = {},
   );
   return router;
 }
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // Drafts outlive a screen; a scope change drops them, so no test reads another's.
+  useSession.getState().setSession({ id: "next", name: "Next" }, { id: "ws", name: "Studio" });
+});
 const button = (name: string) => screen.getByRole("button", { name });
 const body = () => screen.getByRole("textbox") as HTMLTextAreaElement;
 const type = (value: string) => fireEvent.change(body(), { target: { value } });
@@ -258,4 +262,50 @@ it("replaces deleted messages and their previews without leaving any result or r
   expect(screen.queryByText(/Ship today|Draft for your review/)).toBeNull();
   for (const name of ["Reply", "Open replies", "Accept result"]) expect(screen.queryByRole("button", { name })).toBeNull();
   for (const name of ["Open task", "Review in Inbox", "View activity"]) expect(screen.queryByRole("link", { name })).toBeNull();
+});
+
+it("keeps a draft with its audience and reply while the person looks elsewhere", async () => {
+  const router = renderRoom("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  fireEvent.click(button("Reply"));
+  fireEvent.click(button("Everyone in the room"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "An" }));
+  type("Only for An");
+  await router.navigate("/chat");
+  await router.navigate("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  await waitFor(() => expect(body().value).toBe("Only for An"));
+  expect(button("Private").getAttribute("aria-expanded")).toBe("true");
+  expect((screen.getByRole("checkbox", { name: "An" }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByText(/Replying to Lan/)).toBeTruthy();
+});
+
+it("offers a checked retry, not a second send, after leaving an unconfirmed message", async () => {
+  const send = vi.fn((_args: unknown) => {
+    throw new NoAnswerError();
+  });
+  const router = renderRoom("/rooms/room-1", { "collab.send": send });
+  await screen.findByText("Ship today?");
+  type("Once only");
+  fireEvent.click(button("Send"));
+  await screen.findByRole("button", { name: "Check and retry" });
+  await router.navigate("/chat");
+  await router.navigate("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  expect(body().readOnly).toBe(true);
+  fireEvent.click(button("Check and retry"));
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1]?.[0]).toEqual(send.mock.calls[0]?.[0]);
+});
+
+it("formats the room message from the toolbar and the keyboard", async () => {
+  renderRoom("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  type("now");
+  body().setSelectionRange(0, 3);
+  fireEvent.click(button("Aa, Text formatting"));
+  fireEvent.click(button("Bold"));
+  expect(body().value).toBe("**now**");
+  fireEvent.keyDown(body(), { key: "b", ctrlKey: true });
+  expect(body().value).toBe("now");
 });

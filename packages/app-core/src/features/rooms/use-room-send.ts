@@ -1,12 +1,13 @@
 import { roomRequest } from "@dewee/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRuntime } from "../../runtime";
 import { sendFailure } from "../conversation/errors";
+import type { Envelope } from "./draft";
 import type { Feed } from "./feed";
 import { useCurrentSession } from "./participants";
 import { messagesPage, roomErrorCode, sentMessage } from "./wire";
 
-function envelope(room_id: string, body_md: string, recipients: string[], reply?: string) {
+function envelope(room_id: string, body_md: string, recipients: string[], reply?: string): Envelope {
   return {
     room_id,
     body_md,
@@ -22,11 +23,14 @@ export function useRoomSend(
   setText: (text: string) => void,
   cancel: () => void,
   refresh: (action?: "sync" | "reset") => void,
+  kept: { pending?: Envelope; conflict?: boolean; drop(): void; hold(pending: Envelope): void },
 ) {
   const { transport } = useRuntime();
   const [busy, setBusy] = useState(false);
-  const [uncertain, setUncertain] = useState<ReturnType<typeof envelope>>();
-  const [conflict, setConflict] = useState(false);
+  const [uncertain, setUncertain] = useState<Envelope | undefined>(kept.pending);
+  const [conflict, setConflict] = useState(!!kept.conflict);
+  /** The send on its way, which outlives the composer if the person looks elsewhere meanwhile. */
+  const inflight = useRef<Envelope | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [wait, setWait] = useState(0);
   const current = useCurrentSession();
@@ -41,22 +45,24 @@ export function useRoomSend(
     setFailed(false);
     setUncertain(undefined);
     cancel();
+    kept.drop();
   };
   const arrived =
     !conflict && uncertain && feed.messages.some((m) => m.kind === "human" && m.client === uncertain.client_message_id && m.user === self);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clears once, when the message is first seen in the feed
   useEffect(() => {
     if (arrived) {
-      setText("");
-      setUncertain(undefined);
-      cancel();
+      clear();
     }
-  }, [arrived, cancel, setText]);
+  }, [arrived]);
 
   async function submit(text: string, recipients: string[], reply?: string) {
     if (!current() || busy || wait || conflict) return;
     // Freeze the whole payload, including the audience and reply target. Navigating into a thread must not retarget a retry.
     const params = uncertain ?? envelope(feed.room.id, text, recipients, reply);
     const { room_id, client_message_id } = params;
+    inflight.current = params;
+    kept.hold(params);
     setBusy(true);
     setFailed(false);
     try {
@@ -95,8 +101,9 @@ export function useRoomSend(
       if (["denied", "not-found", "not-member", "signed-out"].includes(result.refused ?? "")) refresh("reset");
       else refresh();
     } finally {
+      inflight.current = undefined;
       setBusy(false);
     }
   }
-  return { busy, conflict, uncertain, failed, wait, clear, submit, setFailed };
+  return { busy, conflict, uncertain, inflight, failed, wait, clear, submit, setFailed };
 }
