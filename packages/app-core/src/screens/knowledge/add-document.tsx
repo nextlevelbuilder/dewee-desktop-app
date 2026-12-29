@@ -9,7 +9,16 @@ import { useAgents } from "../../features/conversation/use-directory";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { knowledgeMessages } from "./messages";
 
-type Failure = "addSharedDenied" | "addDenied" | "addNoAgent" | "addUnavailable" | "addScope" | "addInvalid" | "addLimited" | "addUnknown";
+type Failure =
+  | "addSharedDenied"
+  | "addDenied"
+  | "addNoAgent"
+  | "addUnavailable"
+  | "addScope"
+  | "addSwitchedOff"
+  | "addInvalid"
+  | "addLimited"
+  | "addUnknown";
 
 /**
  * Why a document was not confirmed as added. Anything that is not the server's clear refusal is
