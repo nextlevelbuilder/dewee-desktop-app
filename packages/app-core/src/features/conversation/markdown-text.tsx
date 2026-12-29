@@ -463,6 +463,22 @@ export function useAgentFileScope(ownSessionKey: string | undefined): AgentFileS
   );
 }
 
+/**
+ * Set by the conversation view only for the person's own agent conversation while the server
+ * offers reading back what they attached (`own-attachments`); null leaves their files as chips.
+ */
+export const OwnFileOpening = createContext<AgentFileScope | null>(null);
+
+/** Where the person's own attachments are read back from, as `useAgentFileScope` for agent files. */
+export function useOwnFileScope(ownSessionKey: string | undefined): AgentFileScope | null {
+  const workspaceId = useSession((s) => s.workspace?.id);
+  const live = useAvailability("own-attachments") === "live";
+  return useMemo(
+    () => (live && workspaceId && ownSessionKey ? { workspaceId, sessionKey: ownSessionKey } : null),
+    [live, workspaceId, ownSessionKey],
+  );
+}
+
 /** Opens an agent's file link by its path; present only in an agent's text with opening on. */
 interface FileLinks {
   open(path: string, label: string): void;
@@ -984,12 +1000,22 @@ const FILE_COPY = {
  */
 function useAgentFiles(fromAgent: boolean | undefined, server: string | null): { links: FileLinks | null; status: ReactNode } {
   const scope = useContext(AgentFileOpening);
+  const on = useAgentFilesOn(fromAgent);
+  const { open, busy, status } = useFileOpen(scope, on);
+  const links = useMemo(() => (on ? { open, busy, server } : null), [on, open, busy, server]);
+  return { links, status };
+}
+
+/**
+ * Opening files of one conversation (`scope`) by their path, and the status line that says how
+ * the last open went; no line while `on` is false.
+ */
+export function useFileOpen(scope: AgentFileScope | null, on: boolean) {
   const { openAgentFile } = useRuntime();
   const t = useT(markdownMessages);
   const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [status, setStatus] = useState<FileStatus | null>(null);
   const pending = useRef(new Set<string>());
-  const on = useAgentFilesOn(fromAgent);
   const open = useCallback(
     (path: string, label: string) => {
       if (!scope || !openAgentFile || pending.current.has(path)) return;
@@ -1017,10 +1043,10 @@ function useAgentFiles(fromAgent: boolean | undefined, server: string | null): {
     },
     [scope, openAgentFile],
   );
-  const links = useMemo(() => (on ? { open, busy, server } : null), [on, open, busy, server]);
-  if (!on) return { links: null, status: null };
+  if (!on) return { open, busy, status: null };
   return {
-    links,
+    open,
+    busy,
     status: (
       // Always there while opening is on, so a screen reader hears each change.
       <div className="md-file-status small muted" role="status">
