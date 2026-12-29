@@ -375,6 +375,8 @@ const REASONS: ReadonlySet<string> = new Set<SignInError>([
   "account-limit",
   "local-check",
   "managed-server",
+  "certificate-changed",
+  "certificate-untrusted",
   "failed",
 ]);
 const NOTICES: ReadonlySet<string> = new Set<SignedOutNotice>([

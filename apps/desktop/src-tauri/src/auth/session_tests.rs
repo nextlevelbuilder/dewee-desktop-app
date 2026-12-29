@@ -4404,6 +4404,12 @@ async fn a_capability_read_with_tls_server_trust_off_removes_the_persons_pins_on
         .unwrap()
         .iter()
         .any(|line| line.contains("turned tls_server_trust off")));
+    // Remembered for the review and the list, until a read says otherwise.
+    let off = || h.manager.server_trust().list().unwrap().off;
+    assert_eq!(off(), vec![h.origin()]);
+    h.server.with(|s| s.tls_server_trust = Some("on"));
+    h.manager.capabilities("ws_acme", None).await.unwrap();
+    assert!(off().is_empty());
 
     // An organization's pins stay: the server cannot lower the device's policy.
     let managed = h.restart_managed(Browser::Ignore, pinned_by_organization(&h.origin()));
@@ -4576,6 +4582,37 @@ async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() 
         h.opened.lock().unwrap().is_empty(),
         "the browser did not open"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_the_system_does_not_trust_is_refused_before_the_browser() {
+    let world = World::new();
+    let server = world.untrusted_server();
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api: world.api(),
+            issuer: Issuer::parse(&server.origin()).unwrap(),
+            pinning: false,
+        },
+    )
+    .await;
+    assert_eq!(
+        h.manager.discover("", "self-hosted").await.unwrap_err(),
+        AuthFailure::CertificateUntrusted
+    );
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateUntrusted);
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
+    assert!(server.requests().is_empty(), "nothing reached it");
 }
 
 /// Two accounts signed in: Lan stored, Minh active.
@@ -6466,4 +6503,60 @@ async fn a_store_that_refuses_a_replacement_starts_with_the_earlier_workspace_ag
     let next = h.restart();
     next.manager.restore().await;
     assert_eq!(opened(&next.manager.session()).as_deref(), Some("ws_acme"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_shows_no_certificate_never_opens_the_browser() {
+    let world = World::new();
+    let (_refusing, port) = refusing_port();
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api: world.api(),
+            issuer: Issuer::parse(&format!("https://localhost:{port}")).unwrap(),
+            pinning: false,
+        },
+    )
+    .await;
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::Unreachable);
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pinned_server_the_system_now_refuses_is_named_untrusted_at_its_preflight() {
+    let world = World::new();
+    let server = world.untrusted_server();
+    let api = world.api();
+    let issuer = Issuer::parse(&server.origin()).unwrap();
+    api.set_pins(&issuer, &[world.pin()]);
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api,
+            issuer,
+            pinning: true,
+        },
+    )
+    .await;
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateUntrusted);
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
+    assert!(server.requests().is_empty(), "nothing reached it");
 }

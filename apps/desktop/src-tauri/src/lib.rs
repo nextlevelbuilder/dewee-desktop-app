@@ -16,6 +16,7 @@ mod auth_commands;
 mod browser;
 mod computer_use;
 mod end_session;
+mod server_trust_commands;
 mod updater;
 
 use app_menu::{QUIT_MENU_ID, SETTINGS_MENU_ID};
@@ -342,6 +343,9 @@ pub fn run() {
             updater::update_view,
             updater::update_check,
             updater::update_install,
+            server_trust_commands::server_trust_list,
+            server_trust_commands::server_trust_review,
+            server_trust_commands::server_trust_remove,
         ])
         .on_menu_event(|app, event| on_menu_event(app, event.id().as_ref()));
     #[cfg(target_os = "macos")]

@@ -6,6 +6,7 @@ import { SessionsSection, SignOutSection, UpdateSection } from "./account-sectio
 import { AppearanceSection } from "./appearance-section";
 import { DeviceSection } from "./device-section";
 import { settingsMessages } from "./messages";
+import { ServerTrustSection } from "./server-trust-section";
 import { SettingsSideNav, SettingsTabs } from "./settings-nav";
 
 /** Settings · account and appearance (design board 29). */
@@ -23,6 +24,7 @@ export default function SettingsScreen({ version = BUILD_VERSION }: { version?: 
           <DeviceSection />
           <ComputerUseSection />
           <SessionsSection version={shownVersion} />
+          <ServerTrustSection />
           <UpdateSection version={shownVersion} />
           <SignOutSection />
         </div>

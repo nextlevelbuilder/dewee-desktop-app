@@ -73,6 +73,10 @@ export function useErrorText() {
         return t("errAccountLimit");
       case "local-check":
         return t("errLocalCheck");
+      case "certificate-untrusted":
+        return t("errCertificateUntrusted", { host: host ?? "" });
+      case "certificate-changed":
+        return t("errCertificateChanged", { host: host ?? "" });
       case "managed-server":
         if (allowed) return t("errManagedServer", { host: allowed.host });
         // Without the host's answer, say only that the server is not allowed.

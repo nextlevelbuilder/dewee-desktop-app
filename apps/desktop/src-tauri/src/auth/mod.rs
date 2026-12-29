@@ -18,6 +18,7 @@ pub mod reads;
 pub mod rooms;
 pub mod search;
 pub mod secret;
+pub mod server_trust;
 pub mod session;
 pub mod setup_actions;
 pub mod sources;

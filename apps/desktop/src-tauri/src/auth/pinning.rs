@@ -13,7 +13,7 @@
 //! pinned CA's own `notBefore` and `notAfter` are checked here against the same `now`.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use x509_cert::der::{Decode, Encode};
 use x509_cert::Certificate;
 
+use super::issuer::Issuer;
 use super::managed::CertificatePin;
 
 /// Why a pinned origin's chain was refused, though the base verifier accepted it.
@@ -73,6 +74,151 @@ fn valid_at(cert: &[u8], now: UnixTime) -> bool {
     not_before <= now && now <= not_after
 }
 
+/// The certificates a server sent, and what they must be valid for.
+pub struct Chain<'a> {
+    pub end_entity: &'a CertificateDer<'a>,
+    pub intermediates: &'a [CertificateDer<'a>],
+    pub server_name: &'a ServerName<'a>,
+    pub now: UnixTime,
+}
+
+impl Chain<'_> {
+    /// Whether webpki builds a path from the leaf to `anchor` for this server name at this
+    /// time, and how many certificates sit between them.
+    fn depth_to(
+        &self,
+        anchor: &CertificateDer<'_>,
+        algorithms: WebPkiSupportedAlgorithms,
+    ) -> Option<usize> {
+        let leaf = webpki::EndEntityCert::try_from(self.end_entity).ok()?;
+        leaf.verify_is_valid_for_subject_name(self.server_name)
+            .ok()?;
+        let anchor = [webpki::anchor_from_trusted_cert(anchor).ok()?];
+        let depth = leaf
+            .verify_for_usage(
+                algorithms.all,
+                &anchor,
+                self.intermediates,
+                self.now,
+                webpki::KeyUsage::server_auth(),
+                None,
+                None,
+            )
+            .ok()?
+            .intermediate_certificates()
+            .count();
+        Some(depth)
+    }
+
+    /// The CA to offer for pinning: the highest certificate the server sent that is on a
+    /// valid path from the leaf, is valid now and is not the leaf's own key.
+    pub fn topmost_ca(&self, algorithms: WebPkiSupportedAlgorithms) -> Option<&CertificateDer<'_>> {
+        let leaf = pin_of(self.end_entity);
+        self.intermediates
+            .iter()
+            .filter(|c| pin_of(c) != leaf && valid_at(c, self.now))
+            .filter_map(|c| self.depth_to(c, algorithms).map(|depth| (depth, c)))
+            .max_by_key(|(depth, _)| *depth)
+            .map(|(_, c)| c)
+    }
+}
+
+/// What one handshake showed. Nothing was sent over it.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    pub end_entity: CertificateDer<'static>,
+    pub intermediates: Vec<CertificateDer<'static>>,
+    pub server_name: ServerName<'static>,
+    pub now: UnixTime,
+    /// Whether the base verifier (the operating system's) accepted the chain.
+    pub trusted: bool,
+}
+
+impl Observation {
+    /// Whether the handshake was with `issuer`'s own name. Through an `https://` proxy the
+    /// first handshake is the proxy's, so what was recorded is not the server's certificate.
+    pub fn is_for(&self, issuer: &Issuer) -> bool {
+        let url = issuer.url("/");
+        let host = url.host_str().unwrap_or_default();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        self.server_name.to_str().eq_ignore_ascii_case(host)
+    }
+
+    pub fn chain(&self) -> Chain<'_> {
+        Chain {
+            end_entity: &self.end_entity,
+            intermediates: &self.intermediates,
+            server_name: &self.server_name,
+            now: self.now,
+        }
+    }
+}
+
+/// Records what a server presents and what the base verifier says about it, then refuses
+/// the handshake **always**, so no request byte can ever leave on the connection.
+#[derive(Debug)]
+pub struct RecordingVerifier {
+    base: Arc<dyn ServerCertVerifier>,
+    seen: Arc<Mutex<Option<Observation>>>,
+}
+
+impl RecordingVerifier {
+    pub fn new(base: Arc<dyn ServerCertVerifier>, seen: Arc<Mutex<Option<Observation>>>) -> Self {
+        Self { base, seen }
+    }
+}
+
+impl ServerCertVerifier for RecordingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let trusted = self
+            .base
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .is_ok();
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner) = Some(Observation {
+            end_entity: end_entity.clone().into_owned(),
+            intermediates: intermediates
+                .iter()
+                .map(|c| c.clone().into_owned())
+                .collect(),
+            server_name: server_name.to_owned(),
+            now,
+            trusted,
+        });
+        Err(rustls::Error::General(
+            "certificate recorded; the handshake ends here".into(),
+        ))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.base.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        self.base.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.base.supported_verify_schemes()
+    }
+}
+
 /// The base verifier's decision, narrowed to chains that run through a pinned CA.
 #[derive(Debug)]
 pub struct PinnedVerifier {
@@ -103,30 +249,18 @@ impl PinnedVerifier {
         server_name: &ServerName<'_>,
         now: UnixTime,
     ) -> Result<(), PinRefusal> {
-        let leaf =
-            webpki::EndEntityCert::try_from(end_entity).map_err(|_| PinRefusal::NotOnPath)?;
         let mut refusal = PinRefusal::NoPinnedCa;
         for candidate in intermediates {
             if !pin_of(candidate).is_some_and(|pin| self.pins.contains(&pin)) {
                 continue;
             }
-            let Ok(anchor) = webpki::anchor_from_trusted_cert(candidate) else {
-                refusal = PinRefusal::NotOnPath;
-                continue;
+            let chain = Chain {
+                end_entity,
+                intermediates,
+                server_name,
+                now,
             };
-            let on_path = leaf
-                .verify_for_usage(
-                    self.algorithms.all,
-                    &[anchor],
-                    intermediates,
-                    now,
-                    webpki::KeyUsage::server_auth(),
-                    None,
-                    None,
-                )
-                .is_ok()
-                && leaf.verify_is_valid_for_subject_name(server_name).is_ok();
-            if !on_path {
+            if chain.depth_to(candidate, self.algorithms).is_none() {
                 refusal = PinRefusal::NotOnPath;
                 continue;
             }
