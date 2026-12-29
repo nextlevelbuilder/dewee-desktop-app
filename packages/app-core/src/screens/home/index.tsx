@@ -62,6 +62,7 @@ export default function HomeScreen() {
   const live = {
     work: useAvailability("approvals") === "live",
     chat: useAvailability("chat") === "live",
+    rooms: useAvailability("rooms") === "live",
     usage: useAvailability("usage") === "live",
   };
   const work = useHomeWork(!demo && live.work);
@@ -70,7 +71,7 @@ export default function HomeScreen() {
   const workReason = useGateReason("approvals");
   const usageReason = useGateReason("usage");
   const notice = workNotice(workReason);
-  const anyLive = live.work || live.chat || live.usage;
+  const anyLive = live.work || live.chat || live.rooms || live.usage;
 
   // The sign-in adapter is the authority on the session: signed out means sign in first.
   if (session.status === "signed-out") return <Navigate to="/login" replace />;

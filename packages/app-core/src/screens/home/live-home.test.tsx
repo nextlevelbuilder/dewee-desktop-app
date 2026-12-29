@@ -120,6 +120,89 @@ describe("live Home", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("Nothing needs you right now.");
   });
 
+  describe("rooms card", () => {
+    const room = (id: string, latest: number, read: number, over = {}) => ({
+      id,
+      kind: "room",
+      name: `Room ${id}`,
+      role: "member",
+      version: 1,
+      status: "active",
+      policy_epoch: 1,
+      last_public_seq: latest,
+      last_read_public_seq: read,
+      new_member_history: "last_20",
+      returning_member_history: "none",
+      ...over,
+    });
+    const rooms = (list: object[], over = {}): Handlers => ({
+      ...served(),
+      "collab.directory": () => ({ users: [], self_user_id: "me" }),
+      "collab.list": () => ({ rooms: list, self_user_id: "me", ...over }),
+    });
+    const show = (handlers: Handlers, locale: Locale = "en") => home(handlers, { collab: "on" }, locale);
+    const roomsCard = async (name = "Rooms with activity") => within(await card(name));
+
+    it("lists rooms with unread messages, each opening its room", async () => {
+      show(rooms([room("a", 5, 2), room("b", 1, 1), room("d", 9, 0, { kind: "dm", name: "", dm_peer_user_id: "lan" })]));
+      const c = await roomsCard();
+      const link = await c.findByRole("link", { name: /Room a/ });
+      expect(link.getAttribute("href")).toBe("/rooms/a");
+      expect(link.textContent).toContain("3 unread");
+      expect(c.queryByText("Room b")).toBeNull();
+      expect(c.getAllByRole("listitem")).toHaveLength(1);
+    });
+
+    it("tells no unread apart from no room at all", async () => {
+      show(rooms([room("b", 1, 1)]));
+      expect(await (await roomsCard()).findByText("No unread messages in your rooms.")).toBeTruthy();
+      cleanup();
+      show(rooms([]));
+      const c = await roomsCard();
+      expect(await c.findByText("You're not in a room yet.")).toBeTruthy();
+      expect(c.getByRole("link", { name: "New room" }).getAttribute("href")).toBe("/rooms/new");
+    });
+
+    it("claims nothing about unread messages while the list has more pages", async () => {
+      show(rooms([room("b", 1, 1)], { next_cursor: "n" }));
+      const c = await roomsCard();
+      expect(await c.findByText(/some rooms may be missing/)).toBeTruthy();
+      expect(c.queryByText(/No unread|not in a room/)).toBeNull();
+    });
+
+    it("explains a refusal without rooms or a retry", async () => {
+      show({ ...rooms([]), "collab.list": denied });
+      const c = await roomsCard();
+      expect(await c.findByText("You don't have access to this")).toBeTruthy();
+      expect(c.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(c.queryByText(/not in a room/)).toBeNull();
+    });
+
+    it("offers Try again after a failed read and fills in", async () => {
+      let fail = true;
+      show({ ...rooms([]), "collab.list": () => (fail ? broken() : { rooms: [room("a", 2, 0)], self_user_id: "me" }) });
+      const c = await roomsCard();
+      const retry = await c.findByRole("button", { name: "Try again" }, { timeout: 4000 });
+      expect(c.getByText("Your rooms couldn't load.")).toBeTruthy();
+      fail = false;
+      fireEvent.click(retry);
+      expect(await c.findByRole("link", { name: /Room a/ })).toBeTruthy();
+    });
+
+    it("is not shown, and reads nothing, on a server without rooms", async () => {
+      const { seen } = home(served());
+      await screen.findByRole("link", { name: /Weekly plan/ });
+      expect(screen.queryByRole("region", { name: "Rooms with activity" })).toBeNull();
+      expect(seen.filter((m) => m.startsWith("collab."))).toEqual([]);
+    });
+
+    it("is worded in Vietnamese", async () => {
+      show(rooms([room("a", 2, 0)]), "vi");
+      const c = await roomsCard("Phòng có hoạt động");
+      expect(await c.findByText("2 chưa đọc")).toBeTruthy();
+    });
+  });
+
   it("reads and shows nothing for a section the server does not offer", async () => {
     const { seen } = home(served(), { work: "off", usage: "off" });
     await screen.findByRole("link", { name: /Weekly plan/ });
