@@ -38,6 +38,7 @@ export type FeatureId =
   | "search"
   | "attachments"
   | "agent-files"
+  | "own-attachments"
   | "tls-server-trust"
   | "apps-isolated"
   | "apps-community"
@@ -188,6 +189,7 @@ export const DEMO_CAPABILITIES: CapabilityMap = {
   attachments: "gated",
   // Opening an agent's file links from chat: a proposed server route, so never shown in a demo.
   "agent-files": "gated",
+  "own-attachments": "gated",
   "tls-server-trust": "dark",
   "apps-isolated": "dark",
   "apps-community": "dark",
