@@ -280,6 +280,36 @@ describe("a waiting request", () => {
     expect(screen.queryByRole("button", { name: "Apply the change" })).toBeNull();
   });
 
+  it("stays spent, and is not asked for twice, after leaving the screen or restarting", async () => {
+    let asked = false;
+    const write = tools((body) => {
+      if (body.approval_id) {
+        asked = true;
+        throw refuse("forbidden");
+      }
+      if (!asked) return PENDING;
+      return new Promise(() => {}) as never;
+    });
+    const handlers = { "agents.tools.write": write, "interaction.get": caseIs("approved") };
+    await waitingChange(handlers);
+    fireEvent.click(await screen.findByRole("button", { name: "Apply the change" }));
+    await screen.findByRole("button", { name: "Ask again" });
+    const remount = () => {
+      cleanup();
+      reloadChanges();
+      return render(pendingList, handlers);
+    };
+    remount();
+    expect(screen.queryByRole("button", { name: "Apply the change" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+    // Away and back while the new request is still on its way.
+    cleanup();
+    render(pendingList, handlers);
+    expect(screen.queryByRole("button", { name: "Apply the change" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+    for (const sending of screen.getAllByRole("button", { name: "Sending…" })) expect((sending as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("reads the rules again when asking again meets a moved version", async () => {
     let refused = false;
     const write = vi.fn((raw: unknown) => {

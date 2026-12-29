@@ -94,7 +94,7 @@
     justify-content: flex-end;
     min-width: 44px;
     min-height: 44px;
-    margin-top: -12px;
+    margin-block: -12px;
   }
 }
 .home-row {

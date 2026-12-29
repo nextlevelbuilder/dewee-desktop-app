@@ -27,6 +27,10 @@ export type AgentChange = AgentWrite & {
   name: string;
   /** Absent while whether the server has the request is not known. */
   approval?: { id: string; deadline: string; denyOnly?: boolean };
+  /** Its approval was refused: only a new request can be approved. */
+  spent?: boolean;
+  /** The key of the new request last sent in its place. */
+  replacement?: string;
 };
 
 /** Why a request was not carried out. */
@@ -285,6 +289,8 @@ export function useAgentChanges() {
         }
         // The approval belongs to one sign-in and is spent once, so no resend of it can succeed.
         if (problem === "forbidden" && change.approval) problem = "approval";
+        // Kept with the request, so that it does not look usable again after a remount or a restart.
+        if (problem === "approval" && !signedOut()) keep(owner, { ...change, spent: true });
         // A first press that was clearly refused, or never left, leaves nothing to keep.
         if (first && problem !== "unknown" && !signedOut()) forgetChange(owner, change.key);
         return { kind: "problem", problem };
@@ -306,14 +312,17 @@ export function useAgentChanges() {
   /** The same request under a new key, for a new approval. The old one goes once the new one is held. */
   const askAgain = useCallback(
     async (change: AgentChange) => {
-      const { approval: _, ...rest } = change;
-      const next: AgentChange = { ...rest, key: globalThis.crypto.randomUUID() };
+      if (!owner || signedOut()) return undefined;
+      const { approval: _, spent: __, replacement, ...rest } = change;
+      // A replacement still kept is sent again under its own key, never doubled.
+      const next: AgentChange = changesOf(owner).find((c) => c.key === replacement) ?? { ...rest, key: globalThis.crypto.randomUUID() };
+      keep(owner, { ...change, spent: true, replacement: next.key });
       const result = await send(next, true);
       // A clear refusal keeps nothing new, so the old request stays with the reason.
       if (result && (result.kind !== "problem" || changesOf(owner).some((c) => c.key === next.key))) forget(change.key);
       return result;
     },
-    [owner, send, forget],
+    [owner, signedOut, send, forget],
   );
 
   const isSending = useCallback((key: string) => sending.split(" ").includes(key), [sending]);

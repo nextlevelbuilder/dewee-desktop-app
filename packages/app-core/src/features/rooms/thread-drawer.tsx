@@ -49,8 +49,11 @@ export function ThreadDrawer({
   const [reply, setReply] = useState(kept);
   /** The reply put back from a draft; it does not pull focus into the text box. */
   const restored = useRef(kept);
-  /** This person's last message here, which answers the thread before the feed has it. */
+  /** This person's last public message here, which answers the thread before the feed has it. */
   const [sent, setSent] = useState<RoomMessage>();
+  /** This person has sent here privately. Nothing answers a private message. */
+  const [whispered, setWhispered] = useState(false);
+  const onSent = useCallback((message: RoomMessage) => (message.canReply ? setSent(message) : setWhispered(true)), []);
   const [quoted, setQuoted] = useState("");
   const cancel = useCallback(() => {
     restored.current = "";
@@ -71,7 +74,10 @@ export function ThreadDrawer({
       : first &&
         (threadMessages(feed.messages, root).find((m) => m.kind === "human" && m.canReply) ??
           (sent && !feed.messages.some((m) => m.id === sent.id) ? sent : undefined));
-  const parent = chosen ?? fallback;
+  // A private send where nothing else can be answered: the composer stays on the first message,
+  // which does not call its agent while the words are private. Making them public asks first.
+  const held = !chosen && !fallback && calls && whispered && first?.canReply ? first : undefined;
+  const parent = chosen ?? fallback ?? held;
   const asked = calls && first?.canReply ? (feed.agents.find((a) => a.id === first.agent)?.name ?? t("agent")) : undefined;
 
   // The first message may be older than what is loaded.
@@ -162,8 +168,9 @@ export function ThreadDrawer({
           replyId={parent.id}
           reply={parent}
           focus={chosen?.id === restored.current ? undefined : chosen?.id}
-          onSent={setSent}
-          fixed={fallback?.id}
+          onSent={onSent}
+          consent={held && asked ? { name: asked, give: () => setReply(held.id) } : undefined}
+          fixed={fallback?.id ?? held?.id}
           restore={(id) => id !== fallback?.id && setReply(id)}
           quoted={quoted}
           onQuoted={onQuoted}

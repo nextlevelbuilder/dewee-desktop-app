@@ -17,8 +17,10 @@ function envelope(room_id: string, body_md: string, recipients: string[], reply?
   };
 }
 
+type Ending = { outcome: Outcome; message?: RoomMessage };
+
 /** Sends on their way, by message key, so a composer opened meanwhile hears how they end. */
-const flights = new Map<string, Promise<Outcome>>();
+const flights = new Map<string, Promise<Ending>>();
 
 export function useRoomSend(
   feed: Feed,
@@ -60,10 +62,13 @@ export function useRoomSend(
     kept.drop();
   };
   const arrived =
-    !conflict && uncertain && feed.messages.some((m) => m.kind === "human" && m.client === uncertain.client_message_id && m.user === self);
+    !conflict && uncertain
+      ? feed.messages.find((m) => m.kind === "human" && m.client === uncertain.client_message_id && m.user === self)
+      : undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: clears once, when the message is first seen in the feed
   useEffect(() => {
     if (arrived) {
+      onSent?.(arrived);
       clear();
     }
   }, [arrived]);
@@ -72,10 +77,11 @@ export function useRoomSend(
   useEffect(() => {
     const flight = kept.pending && flights.get(kept.pending.client_message_id);
     if (!flight) return;
-    void flight.then((outcome) => {
+    void flight.then(({ outcome, message }) => {
       if (!current()) return;
       setBusy(false);
       if (outcome === "sent") {
+        if (message) onSent?.(message);
         clear();
         refresh();
       } else if (outcome === "refused") {
@@ -95,10 +101,11 @@ export function useRoomSend(
     setBusy(true);
     setFailed(false);
     let outcome: Outcome = "unknown";
-    let done: (outcome: Outcome) => void = () => {};
+    let stored: RoomMessage | undefined;
+    let done: (ending: Ending) => void = () => {};
     flights.set(
       client_message_id,
-      new Promise<Outcome>((resolve) => {
+      new Promise<Ending>((resolve) => {
         done = resolve;
       }),
     );
@@ -110,7 +117,7 @@ export function useRoomSend(
           refresh("reset");
           return;
         }
-        const stored = page.messages.find((m) => m.kind === "human" && m.client === client_message_id && m.user === self);
+        stored = page.messages.find((m) => m.kind === "human" && m.client === client_message_id && m.user === self);
         if (stored) {
           outcome = "sent";
           onSent?.(stored);
@@ -119,10 +126,10 @@ export function useRoomSend(
           return;
         }
       }
-      const message = sentMessage(await roomRequest(transport, "send", params), room_id, client_message_id);
+      stored = sentMessage(await roomRequest(transport, "send", params), room_id, client_message_id);
       outcome = "sent";
       if (current()) {
-        onSent?.(message);
+        onSent?.(stored);
         clear();
         refresh();
       }
@@ -148,7 +155,7 @@ export function useRoomSend(
     } finally {
       kept.settle(client_message_id, outcome);
       flights.delete(client_message_id);
-      done(outcome);
+      done({ outcome, message: stored });
       inflight.current = undefined;
       setBusy(false);
     }
