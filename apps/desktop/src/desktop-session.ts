@@ -314,7 +314,10 @@ export interface ClientRelay {
    * checks both again; the server's JSON is returned unchanged.
    */
   room(request: { workspaceId: string; op: RoomOperation; params: Record<string, unknown> }): Promise<unknown>;
-  setupActions(request: { workspaceId: string; sessionKey: string; status?: "pending" }, options?: ReadOptions): Promise<unknown>;
+  setupActions(
+    request: { workspaceId: string; sessionKey: string; status?: "pending" | "resolved" },
+    options?: ReadOptions,
+  ): Promise<unknown>;
   setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
   /**
    * Creates an agent (no `agentId`) or changes one's tool rules: a side effect under the person's

@@ -22,7 +22,13 @@ import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dew
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isRoomBody, isRoomOperation } from "@dewee/core/room-routes";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
-import { isSetupActionId, SETUP_RESPOND_BODY_MAX, SETUP_SESSION_KEY_MAX, setupRespondBody } from "@dewee/core/setup-action-routes";
+import {
+  isSetupActionId,
+  isSetupListStatus,
+  SETUP_RESPOND_BODY_MAX,
+  SETUP_SESSION_KEY_MAX,
+  setupRespondBody,
+} from "@dewee/core/setup-action-routes";
 import {
   APPROVAL_QUERY,
   approvalDecisionBody,
@@ -911,7 +917,7 @@ async function agentChangeOperation(
 /**
  * The setup action cards' two routes (`@dewee/core/setup-action-routes`), or undefined when
  * `parts` names neither. The list always names one conversation (`session_key`, under the one
- * session key rule) and at most `status=pending`; its query is built again. An answer is a side
+ * session key rule) and at most `status=pending` or `resolved`; its query is built again. An answer is a side
  * effect: the id is decoded once, checked as a UUID and encoded again, and the body is rebuilt as
  * `{response}` from the fields an answer can have, so a secret has no field to travel in and is
  * refused here. The upstream takes no key for it: the same answer again gets the stored outcome.
@@ -932,7 +938,7 @@ async function setupActionOperation(
     const status = search.get("status");
     if (new Set(keys).size !== keys.length || keys.some((k) => k !== "session_key" && k !== "status")) return badRequest();
     if (!isSessionKey(session) || session.length > SETUP_SESSION_KEY_MAX) return badRequest();
-    if (status !== null && status !== "pending") return badRequest();
+    if (status !== null && !isSetupListStatus(status)) return badRequest();
     const query = new URLSearchParams({ session_key: session, ...(status ? { status } : {}) });
     return { name: "setup.actions", method: "GET", upstreamPath: `${base}/actions?${query}`, stream: false };
   }

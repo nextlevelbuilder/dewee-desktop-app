@@ -19,7 +19,14 @@ import {
   knowledgeSearchBodySize,
 } from "./knowledge-search";
 import { isSessionKey, sessionKeySegment } from "./session-key";
-import { isSetupActionId, SETUP_SESSION_KEY_MAX, type SetupResponse, setupResponseOf } from "./setup-action-routes";
+import {
+  isSetupActionId,
+  isSetupListStatus,
+  SETUP_SESSION_KEY_MAX,
+  type SetupListStatus,
+  type SetupResponse,
+  setupResponseOf,
+} from "./setup-action-routes";
 import { ClientError, RpcError } from "./transport";
 import { DECISION_KEY, isWorkUuid } from "./work-routes";
 import {
@@ -1250,10 +1257,10 @@ export function agentChangeOf(
 }
 
 /** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */
-export function setupActionsOf(raw: unknown): { sessionKey: string; status?: "pending" } {
+export function setupActionsOf(raw: unknown): { sessionKey: string; status?: SetupListStatus } {
   const p = isRec(raw) ? raw : {};
   if (!isSessionKey(p.sessionKey) || p.sessionKey.length > SETUP_SESSION_KEY_MAX) throw invalidRead("A conversation is required.");
-  if (p.status !== undefined && p.status !== "pending") throw invalidRead("Unknown card status.");
+  if (p.status !== undefined && !isSetupListStatus(p.status)) throw invalidRead("Unknown card status.");
   return { sessionKey: p.sessionKey, ...(p.status ? { status: p.status } : {}) };
 }
 

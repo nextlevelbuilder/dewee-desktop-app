@@ -1810,9 +1810,9 @@ fn display_changes_are_reported_once_they_settle_with_the_latest_list() {
     std::thread::sleep(DEBOUNCE / 4);
     let last = vec![screen("1", 1920)];
     live.set(last.clone());
-    let settled = Instant::now();
+    // How long the list settled first is checked on `DisplayUpdates`, with given instants:
+    // on a slow machine the wall clock here says as much about the machine as the rule.
     let sent = peer.expect("computer.device.displays");
-    assert!(settled.elapsed() >= DEBOUNCE, "{:?}", settled.elapsed());
     assert_eq!(sent["params"], update(&last));
     peer.ok(&sent, json!({}));
     peer.quiet(DEBOUNCE * 3);

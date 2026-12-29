@@ -3715,6 +3715,7 @@ describe("setup action relay (the cards of one conversation, and answering one)"
     for (const [path, query] of [
       [`actions?${Q}`, { session_key: KEY }],
       [`actions?status=pending&${Q}`, { session_key: KEY, status: "pending" }],
+      [`actions?status=resolved&${Q}`, { session_key: KEY, status: "resolved" }],
     ] as const) {
       const res = await handle(get(c, path), h.deps);
       expect([res.status, await res.json()]).toEqual([200, { actions: [] }]);
@@ -3756,7 +3757,7 @@ describe("setup action relay (the cards of one conversation, and answering one)"
       ["actions?session_key=", 400],
       [`actions?session_key=${"k".repeat(257)}`, 400],
       [`actions?${Q}&${Q}`, 400],
-      [`actions?${Q}&status=resolved`, 400],
+      [`actions?${Q}&status=failed`, 400],
       [`actions?${Q}&limit=5`, 400],
       [`actions/${ID}`, 404],
       [`actions/${ID}/respond`, 405],
