@@ -625,6 +625,16 @@ it("says so, with a way on, when a thread's first message is not there", async (
   expect(drawer.getByRole("button", { name: "Check again" })).toBeTruthy();
 });
 
+/** A sync that says the room itself changed, once, so the reader reads it again. */
+const changedOnce = (moved: () => boolean) => {
+  let told = false;
+  return () => {
+    if (told || !moved()) return sync;
+    told = true;
+    return { ...sync, events: [{ event_id: "u1", type: "collab.room.updated" }] };
+  };
+};
+
 describe.each(["web", "desktop"] as const)("room settings on %s", (platform) => {
   const settings = { ...room, version: 3, topic: "Old", visibility: "private" };
   const open = async (handlers: Record<string, FixtureHandler>, live = true) => {
@@ -660,6 +670,47 @@ describe.each(["web", "desktop"] as const)("room settings on %s", (platform) => 
       expect(await screen.findByText(text)).toBeTruthy();
       cleanup();
     }
+  });
+
+  it("saves history defaults with the version the rename left behind", async () => {
+    let now = settings;
+    const defaults = vi.fn((_params: unknown) => ({ room: { ...now, version: 5 } }));
+    await open({
+      "collab.sync": changedOnce(() => now.version > 3),
+      "collab.get": () => ({ ...metadata, room: now }),
+      "collab.update": () => {
+        now = { ...settings, name: "Plan", version: 4 };
+        return { room: now };
+      },
+      "collab.defaults": defaults,
+    });
+    fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "Plan" } });
+    fireEvent.click(button("Save changes"));
+    await screen.findAllByText("Plan");
+    fireEvent.click(screen.getByText("History for future joins"));
+    const picker = within(screen.getByRole("group", { name: "New members" }));
+    fireEvent.click(picker.getByRole("radio", { name: "All messages" }));
+    fireEvent.click(button("Apply"));
+    await waitFor(() => expect(defaults).toHaveBeenCalled());
+    expect(defaults.mock.calls[0]?.[0]).toMatchObject({ expected_version: 4, new_member_history: "all" });
+  });
+
+  it("keeps what was typed when the room changes underneath", async () => {
+    let now = settings;
+    await open({
+      "collab.sync": changedOnce(() => now.version > 3),
+      "collab.get": () => ({ ...metadata, room: now }),
+      "collab.history": () => ({ ok: true }),
+      "collab.update": () => {
+        now = { ...settings, name: "Theirs", version: 4 };
+        throw new RpcError({ code: "UNAVAILABLE", message: "m", details: { relayCode: "version_conflict" } });
+      },
+    });
+    fireEvent.change(screen.getByLabelText("Group name"), { target: { value: "Mine" } });
+    fireEvent.click(button("Save changes"));
+    await screen.findAllByText("Theirs");
+    expect((screen.getByLabelText("Group name") as HTMLInputElement).value).toBe("Mine");
+    expect(screen.getAllByText(/Someone else changed this room/)).toHaveLength(1);
   });
 
   it("explains an older server and offers no fields", async () => {

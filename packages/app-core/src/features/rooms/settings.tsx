@@ -28,8 +28,7 @@ export function RoomSettings({ room, reload }: { room: Room; reload: () => void 
       <summary className="s13">{t("settings")}</summary>
       {live ? (
         <div className="col">
-          {/* A newer version of the room starts the fields again from what it says now. */}
-          <Fields key={room.version} room={room} reload={reload} done={setOutcome} />
+          <Fields room={room} reload={reload} done={setOutcome} refused={outcome === "settingsStale"} />
           {outcome && (
             <div className="small" role={outcome === "saved" ? "status" : "alert"}>
               {t(outcome)}
@@ -43,14 +42,51 @@ export function RoomSettings({ room, reload }: { room: Room; reload: () => void 
   );
 }
 
-function Fields({ room, reload, done }: { room: Room; reload: () => void; done: (outcome: Outcome | undefined) => void }) {
+type Draft = Pick<Room, "name" | "topic" | "visibility">;
+type Edits = { [K in keyof Draft]?: { value: Draft[K]; was: Draft[K] } };
+const fields = ["name", "topic", "visibility"] as const;
+
+/** The typed fields the room does not say already. */
+function unmet(edits: Edits, room: Room): Edits {
+  const left = { ...edits };
+  for (const field of fields) if (left[field]?.value.trim() === room[field].trim()) delete left[field];
+  return left;
+}
+
+function Fields({
+  room,
+  reload,
+  done,
+  refused,
+}: {
+  room: Room;
+  reload: () => void;
+  done: (outcome: Outcome | undefined) => void;
+  /** The refusal already says the room changed. */
+  refused: boolean;
+}) {
   const t = useT(collab);
   const { transport } = useRuntime();
   const current = useCurrentSession();
-  const [name, setName] = useState(room.name);
-  const [topic, setTopic] = useState(room.topic);
-  const [visibility, setVisibility] = useState(room.visibility);
+  // Only typed fields are held, each with the value it was typed over. Untouched ones follow the room.
+  const [edits, setEdits] = useState<Edits>({});
+  const [seen, setSeen] = useState(room.version);
   const [busy, setBusy] = useState(false);
+  if (seen !== room.version) {
+    setSeen(room.version);
+    setEdits((previous) => unmet(previous, room));
+  }
+  const edit = <K extends keyof Draft>(field: K, value: Draft[K]) =>
+    setEdits((previous) => {
+      const next = { ...previous, [field]: { value, was: previous[field]?.was ?? room[field] } };
+      // Typed back to what the room says, the field follows the room again.
+      if (value === room[field]) delete next[field];
+      return next;
+    });
+  const name = edits.name?.value ?? room.name;
+  const topic = edits.topic?.value ?? room.topic;
+  const visibility = edits.visibility?.value ?? room.visibility;
+  const movedUnderneath = fields.some((field) => edits[field] && edits[field].was !== room[field]);
   const changes = {
     ...(name.trim() && name.trim() !== room.name ? { name: name.trim() } : {}),
     ...(topic !== room.topic ? { topic } : {}),
@@ -82,11 +118,11 @@ function Fields({ room, reload, done }: { room: Room; reload: () => void; done: 
     >
       <label className="field">
         {t("title")}
-        <input className="input" autoComplete="off" value={name} maxLength={160} required onChange={(e) => setName(e.target.value)} />
+        <input className="input" autoComplete="off" value={name} maxLength={160} required onChange={(e) => edit("name", e.target.value)} />
       </label>
       <label className="field">
         {t("topic")}
-        <textarea className="input" rows={3} value={topic} maxLength={4096} onChange={(e) => setTopic(e.target.value)} />
+        <textarea className="input" rows={3} value={topic} maxLength={4096} onChange={(e) => edit("topic", e.target.value)} />
       </label>
       <div className="col">
         <b className="small">{t("visibility")}</b>
@@ -94,7 +130,7 @@ function Fields({ room, reload, done }: { room: Room; reload: () => void; done: 
           kind="radio"
           label={t("visibility")}
           value={visibility}
-          onChange={setVisibility}
+          onChange={(value) => edit("visibility", value)}
           options={[
             { value: "private", label: t("visibilityPrivate") },
             { value: "workspace", label: t("visibilityWorkspace") },
@@ -102,6 +138,11 @@ function Fields({ room, reload, done }: { room: Room; reload: () => void; done: 
         />
         <div className="small muted">{t("visibilityHint")}</div>
       </div>
+      {movedUnderneath && !refused && (
+        <div className="small" role="alert">
+          {t("settingsStale")}
+        </div>
+      )}
       <Button type="submit" variant="primary" disabled={busy || !name.trim() || !Object.keys(changes).length}>
         {t(busy ? "busy" : "save")}
       </Button>
