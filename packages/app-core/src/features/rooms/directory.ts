@@ -63,5 +63,5 @@ export function useRoomIndex() {
     href: `/${room.kind === "dm" ? "dm" : "rooms"}/${room.id}`,
     unread: Math.max(0, room.latest - room.read),
   }));
-  return { entries, query, live, direct };
+  return { entries, query, queryKey, live, direct };
 }

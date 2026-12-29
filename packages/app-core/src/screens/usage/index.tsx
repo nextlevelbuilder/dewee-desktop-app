@@ -8,7 +8,7 @@ import { capStatus, monthName, type QuotaLimits, type UsageSummary } from "../..
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
 import { refetchPressed } from "../../shared/read-retry";
-import { LimitsCard } from "./limits-card";
+import { CapReachedNotice, LimitsCard } from "./limits-card";
 import { usageMessages } from "./messages";
 import { SettingsNav } from "./settings-nav";
 import { SpendChart } from "./spend-chart";
@@ -227,6 +227,7 @@ export default function UsageScreen() {
           <PeriodPicker period={period} onChange={setPeriod} />
         </div>
         <div className="tile-band thin" aria-hidden="true" />
+        <CapReachedNotice />
         <PeriodBody period={settled} summary={summary} />
         {demo && <div className="small muted">{t("illustrative")}</div>}
       </main>
