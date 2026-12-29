@@ -64,17 +64,23 @@ const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object
 /** How many cards the server's list holds at most, the newest ones; it does not always say it left some out. */
 const LIST_PAGE = 50;
 
-/** Every card of the conversation; when the server may have left some out, open ones are asked for by themselves. */
+/**
+ * The newest cards of the conversation. When the server may have left some out, two kinds that must
+ * not be lost are asked for by themselves: the open ones, and the answered ones whose answer the
+ * agent has not got (only those are taken from the answered list, which may be long).
+ */
 async function readCards(transport: Transport, sessionKey: string, signal: AbortSignal): Promise<ListedCard[]> {
-  const read = async (status?: "pending") =>
+  const read = async (status?: "pending" | "resolved") =>
     parseSetupList(
       await transport.request("setup.actions.list", { sessionKey, ...(status ? { status } : {}) }, { signal, background: true }),
       sessionKey,
     );
   const newest = await read();
   if (!newest.truncated && newest.size < LIST_PAGE) return newest.cards;
-  const cards = new Map((await read("pending")).cards.map((c) => [c.card.id, c]));
-  for (const c of newest.cards) if (!cards.has(c.card.id)) cards.set(c.card.id, c);
+  const [open, answered] = await Promise.all([read("pending"), read("resolved")]);
+  const cards = new Map(open.cards.map((c) => [c.card.id, c]));
+  const owed = answered.cards.filter((c) => c.card.supported && c.card.owed);
+  for (const c of [...newest.cards, ...owed]) if (!cards.has(c.card.id)) cards.set(c.card.id, c);
   return [...cards.values()];
 }
 
