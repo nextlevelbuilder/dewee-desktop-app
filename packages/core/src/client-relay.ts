@@ -6,7 +6,7 @@
  */
 
 import { type AgentCreateBody, type AgentToolsBody, agentCreateBody, agentToolsBody, isAgentRef } from "./agent-change-routes";
-import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, withoutFileTokens } from "./chat-file";
+import { agentFileBaseName, deliveredFilePath, type FileOpenParams, isAgentFilePath, sentFilePath, withoutFileTokens } from "./chat-file";
 import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
 import { DEVBOX_NOT_SENT, type DevboxAction, type DevboxActionBody, devboxActionBody, isDevboxId } from "./devbox-routes";
@@ -147,8 +147,9 @@ export function mapHistory(raw: unknown, start?: number): { messages: Record<str
     messages: rows.flatMap((m, i) => {
       if (!isRec(m) || m.injected === true) return [];
       // Only an agent's own turn delivered its files, so only its files keep a path to open them by.
-      // A person's turn lists what it carried in `attachments` (display data only); that list
-      // replaces any `media_refs` it also has, so one file never shows twice.
+      // A person's turn lists what it carried in `attachments` (display data, plus a sealed
+      // reference for a copy the server kept); that list replaces any `media_refs` it also has,
+      // so one file never shows twice.
       const sent = m.role === "user" ? historyAttachments(sentFiles(m.attachments)) : [];
       const attachments = sent.length ? sent : historyAttachments(m.media_refs, m.role === "assistant");
       // A tool's result is shown only for the files it made (a screenshot, say), as the agent's.
@@ -189,8 +190,9 @@ export const MAX_TURN_FILES = 20;
  * (`{kind, mime_type, path}`), a stream's final `media` (`{path, content_type, size}`, or the
  * structured `{path, filename, mime_type, kind}`), or this app's own `HistoryAttachment`s. Its
  * token never stays: `path` is kept only when `delivered` (an agent's own turn) and it names a
- * file this client opens; any other file keeps its kind and name, and its size when given (a
- * person's history `attachments`: `{filename, mime_type, kind, size}`). A file with a path and
+ * file this client opens. A file a person sent keeps only the sealed reference the server reads
+ * it back by (`sentFilePath`). Any other file keeps its kind and name, and its size when given (a
+ * person's history `attachments`: `{filename, mime_type, kind, size, path?}`). A file with a path and
  * no type is a document, and so is a file a person sent whose kind this app does not know.
  */
 export function historyAttachments(raw: unknown, delivered = false): HistoryAttachment[] {
@@ -199,13 +201,15 @@ export function historyAttachments(raw: unknown, delivered = false): HistoryAtta
     if (!isRec(r)) return [];
     const mimeType = (str(r.mime_type) ?? str(r.mimeType) ?? str(r.content_type))?.slice(0, 127);
     const given = str(r.path);
-    const path = delivered ? deliveredFilePath(given) : undefined;
+    const path = delivered ? deliveredFilePath(given) : sentFilePath(given);
     const major = mimeType?.split("/")[0] ?? "";
     const kind = str(r.kind) ?? (ATTACHMENT_KINDS.has(major) ? major : mimeType || path ? "document" : undefined);
     if (!kind || !ATTACHMENT_KINDS.has(kind)) return [];
     const named = str(r.filename) ?? str(r.name);
     const last = (given ?? "").split(/[?#]/)[0]?.split("/").pop() ?? "";
-    const name = named ? (delivered ? mediaFileName(named) : shownFileName(named)) : path ? agentFileBaseName(path) : last.slice(0, 255);
+    // A person's file is never named after its sealed reference.
+    const unnamed = !path ? last.slice(0, 255) : delivered ? agentFileBaseName(path) : "";
+    const name = named ? (delivered ? mediaFileName(named) : shownFileName(named)) : unnamed;
     const size = !delivered && typeof r.size === "number" && Number.isSafeInteger(r.size) && r.size >= 0 ? r.size : undefined;
     return [
       {
@@ -220,8 +224,8 @@ export function historyAttachments(raw: unknown, delivered = false): HistoryAtta
 }
 
 /**
- * A person's history `attachments` (`{filename, mime_type, kind, size}`) as `historyAttachments`
- * reads them: display data only, so any `path` is dropped (the name never comes from one), and
+ * A person's history `attachments` (`{filename, mime_type, kind, size, path?}`) as
+ * `historyAttachments` reads them: a `path` other than a sealed reference is dropped, and
  * a missing kind or one this app does not know is read from the type, or shows as a document,
  * so every listed file shows.
  */
@@ -229,7 +233,9 @@ function sentFiles(raw: unknown): unknown[] {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, MAX_TURN_FILES).flatMap((r) => {
     if (!isRec(r)) return [];
-    const { path: _path, ...rest } = r;
+    const { path, ...others } = r;
+    const ref = sentFilePath(path);
+    const rest = ref ? { ...others, path: ref } : others;
     const kind = str(r.kind);
     if (kind && ATTACHMENT_KINDS.has(kind)) return [rest];
     const major = (str(r.mime_type) ?? "").split("/")[0] ?? "";

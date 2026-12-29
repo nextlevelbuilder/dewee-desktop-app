@@ -61,6 +61,18 @@ export function isAgentFilePath(path: unknown): path is string {
   return plainPath(decoded, UNSAFE_DECODED) && decoded.split("/").length === path.split("/").length;
 }
 
+/** The sealed reference history gives a person's own attachment the server kept a copy of. */
+const SENT_FILE_PATH = /^\/v1\/files\/~ref\/[^/]+\/attachment$/;
+
+/**
+ * The reference a file the person attached may be read back by (a history turn's
+ * `attachments[].path`), or undefined for anything else. It opens over the same route as an
+ * agent's file, under the same path rule.
+ */
+export function sentFilePath(path: unknown): string | undefined {
+  return isAgentFilePath(path) && SENT_FILE_PATH.test(path) ? path : undefined;
+}
+
 /**
  * A server file URL as the server finds one to sign (its own pattern, which runs on past a
  * closing ` or ** and puts the token after it, whatever host comes before the path).
@@ -341,6 +353,7 @@ export function fileOpenFailure(error: unknown): FileOpenFailure {
     case "request_too_large":
       return "too-large";
     case "not_found":
+    case "unsupported":
     case "client_unavailable":
     case "client_api_unavailable":
       return "off";
