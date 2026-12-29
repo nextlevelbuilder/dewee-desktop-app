@@ -9,6 +9,7 @@ export interface NavItem {
   icon: IconName;
   label: NavLabel;
   feature?: FeatureId;
+  orFeature?: FeatureId;
 }
 
 export interface NavEntry extends NavItem {
@@ -24,7 +25,11 @@ export function featureFor(to: string, routes: readonly Pick<ScreenRoute, "path"
   return route?.feature;
 }
 
-const withFeature = (item: Omit<NavItem, "feature">): NavItem => ({ ...item, feature: featureFor(item.to) });
+const withFeature = (item: Omit<NavItem, "feature">): NavItem => {
+  const feature = featureFor(item.to);
+  const orFeature = ROUTES.find((r) => r.feature === feature && r.orFeature)?.orFeature;
+  return { ...item, feature, ...(orFeature ? { orFeature } : {}) };
+};
 
 /** Rail, in design order. Settings sits apart at the bottom and is always available. */
 export const RAIL_ITEMS: NavItem[] = RAIL.map(withFeature);
@@ -55,7 +60,8 @@ export function navEntries(
 ): NavEntry[] {
   const out: NavEntry[] = [];
   for (const item of items) {
-    const state = item.feature ? availability(item.feature) : "live";
+    let state = item.feature ? availability(item.feature) : "live";
+    if (state === "gated" && item.orFeature && availability(item.orFeature) === "live") state = "live";
     const signInAgain = state === "gated" && item.feature !== undefined && reason(item.feature) === "scope-required";
     if (state === "gated" && !signInAgain) continue;
     out.push({ ...item, off: state === "dark", signInAgain });

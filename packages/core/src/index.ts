@@ -12,6 +12,7 @@ export * from "./devbox-routes";
 export * from "./device-routes";
 export * from "./fixture-transport";
 export * from "./i18n";
+export * from "./knowledge-add";
 export * from "./knowledge-search";
 export * from "./preferences";
 export * from "./protocol";

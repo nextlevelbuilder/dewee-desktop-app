@@ -19,6 +19,7 @@ import {
 import { RECONNECT_BODY_MAX, RECONNECT_KEY } from "@dewee/core/connector-reconnect";
 import { DEVBOX_ACTION_BODY_MAX, devboxActionBody, isDevboxAction, isDevboxId } from "@dewee/core/devbox-routes";
 import { DEVICE_REVOKE_BODY_MAX, isDeviceRevokeKey, isDeviceRouteId } from "@dewee/core/device-routes";
+import { KNOWLEDGE_ADD_BODY_MAX, knowledgeAddBody } from "@dewee/core/knowledge-add";
 import { KNOWLEDGE_SEARCH_BODY_MAX, knowledgeSearchBody } from "@dewee/core/knowledge-search";
 import { isRoomBody, isRoomOperation } from "@dewee/core/room-routes";
 import { isSessionKey, sessionKeySegment } from "@dewee/core/session-key";
@@ -446,7 +447,27 @@ export async function resolveOperation(request: Request, path: string, search: U
     return { name: tail.replace("/", "."), method: "GET", upstreamPath: `${base}/${tail}`, stream: false };
   }
 
-  // The knowledge group: reads only. Every one re-checks its scope, permission, the document
+  // Adding one text document: a side effect under the person's key, its body built again from
+  // exactly the four fields.
+  if (tail === "knowledge/documents" && method === "POST") {
+    if ([...search.keys()].length) return badRequest();
+    const key = request.headers.get("idempotency-key");
+    if (key === null || !DECISION_KEY.test(key)) return badRequest();
+    const raw = await readBody(request, KNOWLEDGE_ADD_BODY_MAX);
+    if (raw instanceof Response) return raw;
+    const body = knowledgeAddBody(raw);
+    if (!body) return badRequest();
+    return {
+      name: "knowledge.document.create",
+      method: "POST",
+      upstreamPath: `${base}/knowledge/documents`,
+      body: { ...body },
+      idempotencyKey: key,
+      stream: false,
+    };
+  }
+
+  // The knowledge group's reads. Every one re-checks its scope, permission, the document
   // read rule and the flag upstream.
   if (tail === "knowledge/documents" || tail === "knowledge/entities") {
     if (method !== "GET") return wrongMethod();

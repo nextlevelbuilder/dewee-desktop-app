@@ -11,6 +11,7 @@ import { mediaFileName, shownFileName } from "./chat-media";
 import { RECONNECT_KEY } from "./connector-reconnect";
 import { DEVBOX_NOT_SENT, type DevboxAction, type DevboxActionBody, devboxActionBody, isDevboxId } from "./devbox-routes";
 import { isDeviceRevokeKey, isDeviceRouteId } from "./device-routes";
+import { type KnowledgeAddBody, knowledgeAddBody } from "./knowledge-add";
 import {
   KNOWLEDGE_SEARCH_BODY_MAX,
   KNOWLEDGE_SEARCH_QUERY_MAX,
@@ -1260,6 +1261,16 @@ export function agentChangeOf(
   const body = agentToolsBody(p.body);
   if (!body) throw invalidRead("The change is not valid.");
   return { path: `agents/${p.agentId}/tools`, body, idempotencyKey: key };
+}
+
+/** `knowledge.documents.create` params, checked before any request: the body and the person's key. */
+export function knowledgeCreateOf(raw: unknown): { body: KnowledgeAddBody; idempotencyKey: string } {
+  const p = isRec(raw) ? raw : {};
+  const key = p.idempotencyKey;
+  if (typeof key !== "string" || !DECISION_KEY.test(key)) throw invalidRead("A change key is required.");
+  const body = knowledgeAddBody({ agent_id: p.agentId, title: p.title, content: p.content, scope: p.scope });
+  if (!body) throw invalidRead("The document is not valid.");
+  return { body, idempotencyKey: key };
 }
 
 /** `setup.actions.list` params (`{sessionKey, status?}`), checked before any request. */

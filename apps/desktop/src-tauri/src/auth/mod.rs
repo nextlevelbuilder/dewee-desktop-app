@@ -10,6 +10,7 @@ pub mod devbox_control;
 pub mod file_tokens;
 pub mod files;
 pub mod issuer;
+pub mod knowledge_add;
 pub mod loopback;
 pub mod managed;
 pub mod media;

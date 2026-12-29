@@ -324,6 +324,7 @@ pub fn run() {
             auth_commands::client_setup_actions,
             auth_commands::client_setup_action_respond,
             auth_commands::client_agent_change,
+            auth_commands::client_knowledge_create,
             auth_commands::client_trace,
             auth_commands::client_cancel,
             auth_commands::client_abort,

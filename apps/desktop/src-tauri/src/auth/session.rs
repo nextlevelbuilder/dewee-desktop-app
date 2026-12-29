@@ -33,6 +33,7 @@ use super::api::{
 use super::devbox_control::server_knows_devbox_control_scope;
 use super::files;
 use super::issuer::{valid_agent_key, valid_segment, Issuer};
+use super::knowledge_add::server_knows_knowledge_write_scope;
 use super::loopback::{CallbackError, Loopback, PageLocale, WaitHint};
 use super::managed::{ManagedConfig, PolicyView};
 use super::media::{check_file, check_media, MediaRef, UploadMeta};
@@ -1198,6 +1199,13 @@ impl SessionManager {
         // `agents` (creating and changing agents): the server drops it while its switch is off.
         if meta.as_ref().is_some_and(server_knows_agents_scope) {
             scope.push_str(" agents");
+        }
+        // `knowledge_write` (adding a document) has its own word in the check.
+        if meta
+            .as_ref()
+            .is_some_and(server_knows_knowledge_write_scope)
+        {
+            scope.push_str(" knowledge_write");
         }
         if meta
             .as_ref()

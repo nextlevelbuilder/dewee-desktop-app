@@ -177,6 +177,10 @@ export const CLIENT_METHODS = [
   // the client relay as a POST read. Takes `{query, limit?}` (see `knowledgeSearchOf`) and
   // answers `{results: [{document, score?}]}`.
   "knowledge.documents.search",
+  // PROPOSAL (client method name): add one text document (`POST …/knowledge/documents`). Takes
+  // `{agentId, title, content, scope, idempotencyKey}` (see `knowledgeCreateOf`) and answers the
+  // server's `{document}`. A host sends `idempotencyKey` as the `Idempotency-Key` header.
+  "knowledge.documents.create",
   // PROPOSAL (client method name, after the upstream operation of the same name): the workspace
   // search of the open workspace across knowledge, the person's own tasks, team tasks and agents,
   // served by the client relay as a POST read. Takes `{q, scopes?, limit?, cursor?}` (see
