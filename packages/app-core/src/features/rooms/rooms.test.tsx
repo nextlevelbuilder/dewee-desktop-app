@@ -17,6 +17,7 @@ import NewRoom from "../../screens/new-room";
 import NativeRoom from "../../screens/room";
 import Thread from "../../screens/thread";
 import { useSession } from "../../shell/session";
+import { draftCount } from "../conversation/drafts";
 
 const room = {
   id: "room-1",
@@ -298,6 +299,88 @@ it("offers a checked retry, not a second send, after leaving an unconfirmed mess
   expect(send.mock.calls[1]?.[0]).toEqual(send.mock.calls[0]?.[0]);
 });
 
+/** A send that answers only when the test says so. */
+function heldSend() {
+  let answer: (value: unknown) => void = () => {};
+  let refuse: (error: unknown) => void = () => {};
+  let args: object = {};
+  const send = vi.fn((params: unknown) => {
+    args = params as object;
+    return new Promise((resolve, reject) => {
+      answer = resolve;
+      refuse = reject;
+    });
+  });
+  return {
+    send,
+    accept: () => answer({ message: { ...message, ...args, id: "m2", sender_user_id: "me" } }),
+    forbid: (code = "PERMISSION_DENIED") => refuse(new RpcError({ code, message: "no" })),
+  };
+}
+const elsewhereAndBack = async (router: ReturnType<typeof renderRoom>) => {
+  await router.navigate("/chat");
+  await router.navigate("/rooms/room-1");
+  await screen.findByText("Ship today?");
+};
+
+it.each(["before", "after"])("keeps refused words editable when the refusal arrives %s coming back", async (when) => {
+  const held = heldSend();
+  const router = renderRoom("/rooms/room-1", { "collab.send": held.send });
+  await screen.findByText("Ship today?");
+  fireEvent.click(button("Everyone in the room"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "An" }));
+  type("Only for An");
+  fireEvent.click(button("Send"));
+  await waitFor(() => expect(held.send).toHaveBeenCalled());
+  await router.navigate("/chat");
+  if (when === "before") held.forbid();
+  await router.navigate("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  if (when === "after") {
+    expect(body().readOnly).toBe(true);
+    held.forbid();
+  }
+  await waitFor(() => expect(body().readOnly).toBe(false));
+  expect(body().value).toBe("Only for An");
+  expect(button("Private").getAttribute("aria-expanded")).toBe("true");
+  expect(screen.queryByRole("button", { name: "Check and retry" })).toBeNull();
+});
+
+it.each(["before", "after"])("forgets a message stored %s coming back", async (when) => {
+  const held = heldSend();
+  const router = renderRoom("/rooms/room-1", { "collab.send": held.send });
+  await screen.findByText("Ship today?");
+  type("Delivered");
+  fireEvent.click(button("Send"));
+  await waitFor(() => expect(held.send).toHaveBeenCalled());
+  await router.navigate("/chat");
+  expect(draftCount()).toBe(1);
+  if (when === "before") {
+    held.accept();
+    await waitFor(() => expect(draftCount()).toBe(0));
+  }
+  await router.navigate("/rooms/room-1");
+  await screen.findByText("Ship today?");
+  if (when === "after") held.accept();
+  await waitFor(() => expect(draftCount()).toBe(0));
+  await waitFor(() => expect(body().value).toBe(""));
+});
+
+it("does not keep refused words as unconfirmed when the person leaves after seeing the refusal", async () => {
+  const held = heldSend();
+  const router = renderRoom("/rooms/room-1", { "collab.send": held.send });
+  await screen.findByText("Ship today?");
+  type("Try later");
+  fireEvent.click(button("Send"));
+  await waitFor(() => expect(held.send).toHaveBeenCalled());
+  // A refusal that leaves the composer in place; a denial reloads the room.
+  held.forbid("INVALID_REQUEST");
+  await screen.findByRole("alert");
+  await elsewhereAndBack(router);
+  expect(body().readOnly).toBe(false);
+  expect(body().value).toBe("Try later");
+});
+
 it("formats the room message from the toolbar and the keyboard", async () => {
   renderRoom("/rooms/room-1");
   await screen.findByText("Ship today?");
@@ -389,6 +472,18 @@ it("copies the selected messages in order, saying which were private", async () 
   expect(copied).toContain("Lan (Private)");
 });
 
+it("says in a copy that a selected message was removed", async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  renderRoom("/rooms/room-1", { "collab.messages": () => ({ ...page, messages: [{ ...message, body_md: "" }] }) });
+  await screen.findByText("This message was removed.");
+  fireEvent.click(button("Select messages to copy"));
+  fireEvent.click(screen.getByRole("checkbox", { name: /^Select message from/ }));
+  fireEvent.click(button("Copy"));
+  await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+  expect(writeText.mock.calls[0]![0]).toContain("This message was removed.");
+});
+
 it("copies a message link in the browser, and opening it goes to that message", async () => {
   const writeText = vi.fn(async (_text: string) => {});
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -407,4 +502,119 @@ it("offers no web link to copy in the desktop app", async () => {
   renderRoom("/rooms/room-1", {}, "desktop");
   await screen.findByText("Ship today?");
   expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+});
+
+const status = {
+  ...message,
+  id: "a1",
+  sender_kind: "agent",
+  sender_user_id: "",
+  sender_agent_key: "writer",
+  body_md: "Raw server sentence",
+  phase: "completed",
+  reply_to_message_id: "m1",
+  public_seq: 2,
+};
+const human = (id: string, body_md: string, more: object = {}) => ({ ...message, id, body_md, ...more });
+/** Messages as the wire lists them: newest first. */
+const room_with = (...messages: object[]) => ({ "collab.messages": () => ({ ...page, messages: [...messages].reverse() }) });
+const echo = () => vi.fn((args: unknown) => ({ message: { ...message, ...(args as object), id: "sent", sender_user_id: "me" } }));
+const drawerOf = async () => within(await screen.findByRole("complementary", { name: "Replies" }));
+const post = (drawer: Awaited<ReturnType<typeof drawerOf>>, value: string) => {
+  fireEvent.change(drawer.getByRole("textbox", { name: "Reply in this thread" }), { target: { value } });
+  fireEvent.click(drawer.getByRole("button", { name: "Send" }));
+};
+
+it("does not call the agent for talk in a thread that starts at its message", async () => {
+  const send = echo();
+  const reply = human("m2", "Thanks", { reply_to_message_id: "a1", thread_root_id: "a1" });
+  renderRoom("/rooms/room-1?thread=a1", { ...room_with(message, status, reply), "collab.send": send });
+  const drawer = await drawerOf();
+  post(drawer, "lunch anyone?");
+  await waitFor(() => expect(send).toHaveBeenCalled());
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ reply_to_message_id: "m2" });
+  expect(drawer.queryByText(/asks Writer to answer/)).toBeNull();
+});
+
+it("asks before answering an agent when nobody has written in its thread", async () => {
+  const send = echo();
+  renderRoom("/rooms/room-1?thread=a1", { ...room_with(message, status), "collab.send": send });
+  const drawer = await drawerOf();
+  expect(drawer.queryByRole("textbox")).toBeNull();
+  fireEvent.click(drawer.getByRole("button", { name: "Reply and ask Writer" }));
+  expect(drawer.getByText("Replying asks Writer to answer.")).toBeTruthy();
+  fireEvent.click(drawer.getByRole("button", { name: "Cancel" }));
+  expect(drawer.queryByRole("textbox")).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("quotes an agent's words as shown, without answering its message", async () => {
+  const send = echo();
+  renderRoom("/rooms/room-1", { ...room_with(status), "collab.send": send });
+  fireEvent.click(await screen.findByRole("button", { name: "Quote" }));
+  await waitFor(() => expect(body().value).toBe("> Sent the result privately to the requester.\n\n"));
+  fireEvent.click(button("Send"));
+  await waitFor(() => expect(send).toHaveBeenCalled());
+  expect(send.mock.calls[0]?.[0]).not.toHaveProperty("reply_to_message_id");
+});
+
+it("keeps a reply to an agent's message in the thread it was written in", async () => {
+  const answered = human("m3", "Good point", { reply_to_message_id: "a1", thread_root_id: "a1" });
+  renderRoom("/rooms/room-1?thread=m1", room_with(message, status, answered));
+  const drawer = await drawerOf();
+  expect(drawer.getByText("Good point", { selector: "p" })).toBeTruthy();
+});
+
+it("gives focus back to the control that opened the thread", async () => {
+  renderRoom("/rooms/room-1", room_with(message, human("m2", "Yes", { reply_to_message_id: "m1", thread_root_id: "m1" })));
+  const open = await screen.findByRole("button", { name: "Open replies" });
+  fireEvent.click(open);
+  const drawer = await drawerOf();
+  expect(document.activeElement).toBe(drawer.getByRole("textbox"));
+  fireEvent.click(drawer.getByRole("button", { name: "Close replies" }));
+  await waitFor(() => expect(document.activeElement).toBe(open));
+});
+
+it("covers the room at overlay widths and leaves the keyboard closed on a phone", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }));
+  try {
+    renderRoom("/rooms/room-1?thread=m1");
+    const drawer = await drawerOf();
+    expect(document.querySelector("main")!.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(drawer.getByRole("button", { name: "Close replies" }));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("pauses Reply and Quote while a send is unconfirmed, and says so", async () => {
+  renderRoom("/rooms/room-1", {
+    "collab.send": () => {
+      throw new NoAnswerError();
+    },
+  });
+  await screen.findByText("Ship today?");
+  type("Once only");
+  fireEvent.click(button("Send"));
+  await screen.findByText(/Reply and Quote are paused/);
+  expect((button("Reply") as HTMLButtonElement).disabled).toBe(true);
+  expect((button("Quote") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("reads back to a thread's first message when opened by its address", async () => {
+  const later = human("m2", "Yes", { reply_to_message_id: "m1", thread_root_id: "m1" });
+  renderRoom("/rooms/room-1?thread=m1", {
+    "collab.messages": (args: unknown) =>
+      (args as { cursor?: string }).cursor ? page : { ...page, messages: [later], next_cursor: "older" },
+  });
+  const drawer = await drawerOf();
+  await waitFor(() => expect(drawer.getByRole("textbox", { name: "Reply in this thread" })).toBeTruthy());
+  expect(drawer.getByText("Ship today?", { selector: "p" })).toBeTruthy();
+});
+
+it("says so, with a way on, when a thread's first message is not there", async () => {
+  renderRoom("/rooms/room-1?thread=gone");
+  const drawer = await drawerOf();
+  expect(drawer.getByText(/Can't find that message here/)).toBeTruthy();
+  expect(drawer.getByRole("button", { name: "Check again" })).toBeTruthy();
 });

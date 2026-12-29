@@ -2,14 +2,15 @@ import { Button, formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { useEffect, useRef, useState } from "react";
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { isComposingKey } from "../../shared/composing-key";
+import { useSession } from "../../shell/session";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "../conversation/composer-format";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../conversation/drafts";
 import { FormatToolbar } from "../conversation/format-toolbar";
 import { convMessages } from "../conversation/messages";
-import { useConversationScope } from "../conversation/scope";
+import { scopeOf, useConversationScope } from "../conversation/scope";
 import { useSignedOutCheck, useVerifiedKey } from "../conversation/verified-key";
-import { decodeDraft, type Envelope, encodeDraft, type RoomDraft } from "./draft";
+import { decodeDraft, type Envelope, encodeDraft, type Outcome, type RoomDraft, settled } from "./draft";
 import type { Feed } from "./feed";
 import { collab } from "./messages";
 import { Picker } from "./participants";
@@ -42,6 +43,12 @@ interface Props {
   /** Words of a message to add to the text, once. */
   quoted?: string;
   onQuoted?: () => void;
+  /** A reply the person just chose; the text box takes focus for it. */
+  focus?: string;
+  /** The reply target a thread has by itself, which cannot be cancelled. */
+  fixed?: string;
+  /** Told while an unconfirmed send holds the words and what they answer. */
+  onLocked?: (locked: boolean) => void;
   refresh: (action?: "sync" | "reset") => void;
 }
 
@@ -57,6 +64,9 @@ export function RoomComposer({
   thread,
   quoted,
   onQuoted,
+  focus,
+  fixed,
+  onLocked,
   refresh,
 }: Props) {
   const t = useT(collab);
@@ -64,7 +74,8 @@ export function RoomComposer({
   const { platform } = useRuntime();
   const agentsOn = useAvailability("room-agents") === "live";
   const localKey = `native/${feed.room.id}/${thread ?? ""}`;
-  const draftKey = `${useConversationScope()}|${localKey}`;
+  const scope = useConversationScope();
+  const draftKey = `${scope}|${localKey}`;
   const verified = useVerifiedKey(localKey);
   const signedOut = useSignedOutCheck(verified);
   const [initial] = useState(() => decodeDraft(peekDraft(verified, draftKey)));
@@ -88,12 +99,19 @@ export function RoomComposer({
       // Kept before it leaves: a composer that is gone when the answer comes must not offer
       // these words as unsent.
       hold: (pending: Envelope) => save({ ...current, pending }),
+      // Also with this composer gone, but only for the same account and workspace and the same send.
+      settle: (id: string, outcome: Outcome) => {
+        if (outcome === "unknown" || scopeOf(useSession.getState()) !== scope) return;
+        const draft = decodeDraft(peekDraft(verified, draftKey));
+        if (draft.pending?.client_message_id === id) save(settled(draft, outcome));
+      },
     },
   );
   const input = useRef<HTMLTextAreaElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, or it would undo a reply the person has since changed
   useEffect(() => {
     if (initial.reply) restore(initial.reply);
-  }, [initial, restore]);
+  }, [initial]);
   // Text typed before the identity was verified, or kept under it, comes to this composer.
   useEffect(() => {
     const d = decodeDraft(adoptDraft(verified, draftKey));
@@ -140,8 +158,8 @@ export function RoomComposer({
     onQuoted?.();
   }, [quoted, onQuoted]);
   useEffect(() => {
-    if (reply) input.current?.focus();
-  }, [reply]);
+    if (focus) input.current?.focus();
+  }, [focus]);
   const direct = feed.room.kind === "dm";
   const options = feed.members.flatMap((m) => {
     const label = directory.people.get(m.id);
@@ -155,11 +173,20 @@ export function RoomComposer({
     void submit(text, restricted ? recipients : [], replyId).finally(() => input.current?.focus());
   }
   const locked = busy || !!uncertain;
+  useEffect(() => {
+    onLocked?.(locked);
+    return () => onLocked?.(false);
+  }, [locked, onLocked]);
+  // The Gateway calls an agent for any public reply to its message, with or without an "@".
+  const asks = !direct && !restricted && agentsOn && reply?.id === replyId && reply?.kind === "agent" ? reply : undefined;
+  const asked = asks && (feed.agents.find((a) => a.id === asks.agent)?.name ?? t("agent"));
   const names = recipients
     .map((id) => directory.people.get(id))
     .filter(Boolean)
     .join(", ");
-  const hint = restricted ? (names ? t("privateTo", { names }) : t("only")) : t("say", { name });
+  const audience = restricted ? (names ? t("privateTo", { names }) : t("only")) : undefined;
+  // The room's box and a thread's can be on screen together: each says which it is.
+  const hint = thread ? [t("sayThread"), audience].filter(Boolean).join(" · ") : (audience ?? t("say", { name }));
   return (
     <form
       className="cv-composer nr-compose"
@@ -178,14 +205,14 @@ export function RoomComposer({
                   })} · ${reply.body}`
                 : t("missingParent")}
             </span>
-            {/* A thread always answers its first message: there is nothing to cancel there. */}
-            {replyId !== thread && (
+            {replyId !== fixed && (
               <Button small variant="ghost" aria-label={t("cancel")} disabled={locked} onClick={cancel}>
                 <Icon name="close" size={14} />
               </Button>
             )}
           </div>
         )}
+        {asked && <div className="small">{t("asksAgent", { name: asked })}</div>}
         {!direct && (
           <div className="row wrap nr-audience">
             <Button
@@ -224,7 +251,7 @@ export function RoomComposer({
             <span className="small muted">{t("privateHint")}</span>
           </fieldset>
         )}
-        {restricted && names && <b className="small">{hint}</b>}
+        {restricted && names && <b className="small">{audience}</b>}
         <div className="row cv-write">
           <textarea
             className="input grow"
@@ -303,7 +330,7 @@ export function RoomComposer({
         )}
         {uncertain && !busy && (
           <div role="alert" className="row wrap small">
-            {t(conflict ? "conflict" : "checking")}
+            {t(conflict ? "conflict" : "checking")} {t("replyPaused")}
             <Button small onClick={clear}>
               {t("dismiss")}
             </Button>

@@ -2040,23 +2040,56 @@ describe("the conversation's cards", () => {
     await waitFor(() => expect(screen.queryByText(CARD.title)).toBeNull());
   });
 
+  it("keep the hand-over of an answered card that newer cards pushed out of the list", async () => {
+    const other = card({ id: "00000000-0000-4000-8000-0000000000b2", title: "Newer question", status: "resolved" });
+    const delivered = card({ id: "00000000-0000-4000-8000-0000000000b3", title: "Delivered question", status: "resolved" });
+    const s = await open({
+      list: (p) => {
+        const { status } = p as Card;
+        if (status === "resolved") return { actions: [delivered, { ...DONE, continuation_owed: true }] };
+        return status === "pending" ? { actions: [] } : { actions: [other], truncated: true };
+      },
+    });
+    expect(await screen.findByRole("button", { name: "Tell the agent" })).toBeTruthy();
+    // The answered list is long: only what is still owed is taken from it.
+    expect(screen.queryByRole("region", { name: "Delivered question" })).toBeNull();
+    expect(s.list.mock.calls.map(([p]) => p)).toEqual([
+      { sessionKey: KEY },
+      { sessionKey: KEY, status: "pending" },
+      { sessionKey: KEY, status: "resolved" },
+    ]);
+  });
+
   it("ask for the open ones by themselves when the list is cut", async () => {
     const other = card({ id: "00000000-0000-4000-8000-0000000000b2", title: "Older question" });
     const s = await open({
-      list: (p) => ((p as Card).status === "pending" ? { actions: [other] } : { actions: [DONE], truncated: true }),
+      list: (p) => {
+        const { status } = p as Card;
+        if (status === "resolved") return { actions: [DONE] };
+        return status === "pending" ? { actions: [other] } : { actions: [DONE], truncated: true };
+      },
     });
     expect(await screen.findByRole("region", { name: "Older question" })).toBeTruthy();
     expect(screen.getByText("Answer: Friendly")).toBeTruthy();
-    expect(s.list.mock.calls.map(([p]) => p)).toEqual([{ sessionKey: KEY }, { sessionKey: KEY, status: "pending" }]);
+    expect(s.list.mock.calls.map(([p]) => p)).toEqual([
+      { sessionKey: KEY },
+      { sessionKey: KEY, status: "pending" },
+      { sessionKey: KEY, status: "resolved" },
+    ]);
   });
 
   it("ask for the open ones by themselves when a full page comes back, whether or not it is marked cut", async () => {
     const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
     const page = Array.from({ length: 50 }, (_, n) => card({ id: id(n), status: "resolved", title: `Done ${n}` }));
     const older = card({ id: id(99), title: "Older question" });
-    const s = await open({ list: (p) => ({ actions: (p as Card).status === "pending" ? [older] : page }) });
+    const s = await open({
+      list: (p) => {
+        const { status } = p as Card;
+        return { actions: status === "pending" ? [older] : status ? [] : page };
+      },
+    });
     expect(await screen.findByRole("region", { name: "Older question" })).toBeTruthy();
-    expect(s.list).toHaveBeenCalledTimes(2);
+    expect(s.list).toHaveBeenCalledTimes(3);
   });
 });
 

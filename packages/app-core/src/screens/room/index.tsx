@@ -19,6 +19,9 @@ import { useRoomFeed } from "../../features/rooms/use-room-feed";
 import { useAvailability, useConnectionState, useRuntime, useT } from "../../runtime";
 import "../../features/rooms/rooms.css";
 
+/** At these widths a thread lies over the room. */
+const OVERLAY_QUERY = "(max-width: 1023px)";
+
 function Conversations() {
   const t = useT(roomMessages);
   const agents = useAgents();
@@ -78,17 +81,30 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const cancel = useCallback(() => setReply(""), []);
   const [quoted, setQuoted] = useState("");
   const onQuoted = useCallback(() => setQuoted(""), []);
-  /** What had focus when the thread opened, to give it back. */
+  const [locked, setLocked] = useState(false);
+  /** The control that opened the thread, to give focus back to it. */
   const opener = useRef<HTMLElement | null>(null);
+  const shown = useRef(thread);
+  const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (thread) opener.current ??= document.activeElement as HTMLElement | null;
-    else {
-      if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
-      opener.current = null;
-    }
+    const was = shown.current;
+    shown.current = thread;
+    if (thread || !was) return;
+    // A thread opened by its address has no opener: go to the message it started from.
+    const row = [...(main.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((li) => li.dataset.row === was);
+    (opener.current?.isConnected ? opener.current : row)?.focus({ preventScroll: true });
+    opener.current = null;
   }, [thread]);
+  const openThread = useCallback(
+    (id: string, from: HTMLElement) => {
+      opener.current = from;
+      setParams({ thread: id });
+    },
+    [setParams],
+  );
   const closeThread = useCallback(() => setParams({}), [setParams]);
   const online = useConnectionState() === "connected" && !offline;
+  const overlaid = useMediaQuery(OVERLAY_QUERY);
   const back = (
     <Link className="btn-g" to="/chat" aria-label={t("back")}>
       <Icon name="back" size={18} />
@@ -130,12 +146,12 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   // A kept reply may answer a message that is not loaded yet; one that cannot be answered is dropped.
   const replyId = found && !found.canReply ? undefined : reply || undefined;
   // Under a drawer that covers it, the room is neither usable nor being read.
-  const covered = compact && !!thread;
+  const covered = overlaid && !!thread;
   return (
     <>
       <FindProvider available={feed.messages.length > 0}>
         <SelectProvider conversation={`native/${id}`} available={feed.messages.length > 0}>
-          <main className="cv-main nr-main" inert={covered}>
+          <main ref={main} className="cv-main nr-main" inert={covered}>
             <header className="row cv-head">
               {compact && back}
               <Avatar name={name} />
@@ -175,13 +191,16 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
               paging={paging}
               request={request}
               failed={error != null}
+              openThread={openThread}
+              locked={locked}
               target={params.get("message") ?? undefined}
               visible={!dialog && online && !covered}
               reply={send ? (m) => setReply(m.id) : undefined}
               quote={
                 send
                   ? (m, words) => {
-                      setReply(m.id);
+                      // Quoting must not call an agent, which answering its message would.
+                      if (m.kind !== "agent") setReply(m.id);
                       setQuoted(quoteOf(words));
                     }
                   : undefined
@@ -196,7 +215,9 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
                 offline={!online || !!error}
                 replyId={replyId}
                 reply={parent}
+                focus={parent?.id}
                 restore={setReply}
+                onLocked={setLocked}
                 quoted={quoted}
                 onQuoted={onQuoted}
                 cancel={cancel}

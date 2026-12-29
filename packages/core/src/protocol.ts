@@ -135,7 +135,7 @@ export const CLIENT_METHODS = [
   "devboxes.stop",
   // The setup cards of one conversation and answering one (`GET .../actions`, `POST
   // .../actions/{id}/respond`): served routes under this client's own method names. The list takes
-  // `{sessionKey, status?: "pending"}` (see `setupActionsOf`), the answer `{actionId, response}`
+  // `{sessionKey, status?: "pending" | "resolved"}` (see `setupActionsOf`), the answer `{actionId, response}`
   // (see `setupRespondOf`). Handing an answer over to the agent is `chat.send` with `setupActionId`.
   "setup.actions.list",
   "setup.actions.respond",
