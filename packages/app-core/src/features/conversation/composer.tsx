@@ -1,4 +1,4 @@
-import type { MediaRef } from "@dewee/core";
+import { MAX_MEDIA_FILES, type MediaRef } from "@dewee/core";
 import { formatShortcut, Icon, spokenShortcut } from "@dewee/ui";
 import { type DragEvent, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useAvailability, useLocale, useRuntime, useT } from "../../runtime";
@@ -8,6 +8,8 @@ import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registr
 import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "./composer-format";
+import { asTyped, isSnippet, lineCount, pasteLinkEdit, snippetName } from "./composer-paste";
+import { pasteMessages } from "./composer-paste-messages";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
 import { FormatToolbar } from "./format-toolbar";
@@ -214,6 +216,8 @@ function announcements(
  * Where the server offers attachments (`attachments` live), files are added with Attach,
  * by pasting or by dropping them on the composer, and upload at once. A message with files
  * goes only once every file is uploaded and it has words: the server takes no file alone.
+ * A long paste stays in the field and is offered as a text file instead. An address pasted
+ * over selected words links them. Mod+Shift+V pastes plainly, with neither.
  *
  * Format commands (`composer-format.ts`) come from their shortcuts, or from a toolbar that
  * stays closed until asked for, so a narrow composer keeps its room for text.
@@ -336,6 +340,7 @@ export function Composer({
     files.rememberSent(previewOwner);
     onSend(text, files.ready.length ? files.ready : undefined);
     setText("");
+    setSnippet(null);
     files.clear();
   };
   // Off, the composer takes no drop: the window's guard refuses it (`guardFileDrops`).
@@ -375,6 +380,28 @@ export function Composer({
     if (edit) applyEdit(el, edit);
     else el.focus();
     setRefused(edit ? null : { why: refusalOf(el.value, el.selectionStart, el.selectionEnd, kind), text: el.value });
+  };
+  const p = useT(pasteMessages);
+  /** The last long paste, offered as a file for as long as the field holds it. */
+  const [snippet, setSnippet] = useState<{ text: string; at: number; key: string } | null>(null);
+  const offered = attachOn && snippet?.key === scopedKey && text.includes(snippet.text) ? snippet : null;
+  /** Set by Mod+Shift+V for the paste it makes. */
+  const plainPaste = useRef(false);
+  const attachSnippet = () => {
+    const el = area.current;
+    if (!el || !offered) return;
+    // Where it was pasted, or wherever typing before it has moved it to.
+    const from = el.value.startsWith(offered.text, offered.at) ? offered.at : el.value.indexOf(offered.text);
+    if (from < 0) return;
+    const name = snippetName(files.items.map((f) => f.name));
+    files.add([new File([offered.text], name, { type: "text/plain" })]);
+    setSnippet(null);
+    // One edit, so undo brings the text back.
+    applyEdit(el, { from, to: from + offered.text.length, text: "", start: from, end: from });
+  };
+  const keepText = () => {
+    setSnippet(null);
+    area.current?.focus();
   };
   const closeMenu = () => {
     setMenu(null);
@@ -440,14 +467,34 @@ export function Composer({
                 if (kind) setTimeout(() => format(kind));
               }}
               onPaste={(e) => {
+                const plain = plainPaste.current;
+                plainPaste.current = false;
                 const pasted = [...e.clipboardData.files];
                 // Text with a picture of itself (a spreadsheet or document copy) pastes as text.
-                if (!attachOn || !pasted.length || [...e.clipboardData.types].includes("text/plain")) return;
-                e.preventDefault();
-                files.add(pasted);
+                if (attachOn && pasted.length && ![...e.clipboardData.types].includes("text/plain")) {
+                  e.preventDefault();
+                  files.add(pasted);
+                  return;
+                }
+                if (plain || composing.current || ![...e.clipboardData.types].includes("text/plain")) return;
+                const words = e.clipboardData.getData("text/plain");
+                const el = e.currentTarget;
+                const link = pasteLinkEdit(el.value, el.selectionStart, el.selectionEnd, words);
+                if (link) {
+                  e.preventDefault();
+                  applyEdit(el, link);
+                  return;
+                }
+                // It goes into the field as usual: nothing is lost if the offer is ignored.
+                if (attachOn && files.items.length < MAX_MEDIA_FILES && isSnippet(words))
+                  setSnippet({ text: asTyped(words), at: el.selectionStart, key: scopedKey });
+              }}
+              onKeyUp={() => {
+                plainPaste.current = false;
               }}
               onKeyDown={(e) => {
                 if (isComposingKey(e.nativeEvent)) return;
+                plainPaste.current = e.shiftKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v";
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   submit();
@@ -482,6 +529,20 @@ export function Composer({
         <div role="status" className="small muted cv-format-note">
           {refused?.text === text ? t(REFUSED_COPY[refused.why]) : ""}
         </div>
+        {/* Always present, so a screen reader hears the offer arrive. */}
+        <div role="status" className="small muted cv-format-note">
+          {offered ? (lineCount(offered.text) > 1 ? p("longPaste", { lines: lineCount(offered.text) }) : p("longPasteOneLine")) : ""}
+        </div>
+        {offered && (
+          <div className="row wrap" style={{ gap: 6 }}>
+            <button type="button" className="btn btn-sm" onClick={attachSnippet}>
+              {p("attachSnippet")}
+            </button>
+            <button type="button" className="btn-g btn-sm" onClick={keepText}>
+              {p("keepText")}
+            </button>
+          </div>
+        )}
         {formatting && <FormatToolbar id={barId} area={area} onFormat={format} />}
         {menu === "agent" && (
           <Menu
