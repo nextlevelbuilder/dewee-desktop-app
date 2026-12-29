@@ -6,6 +6,7 @@ import { useUsageSummary } from "../../features/agents/hooks";
 import { formatMoney } from "../../features/agents/model";
 import { monthName } from "../../features/agents/usage-model";
 import { useSessions } from "../../features/conversation/use-directory";
+import { useRoomIndex } from "../../features/rooms/directory";
 import { nativeCard, splitInboxTasks } from "../../features/work/board";
 import { useActionableApprovals } from "../../features/work/clock";
 import { formatWhen } from "../../features/work/format";
@@ -300,6 +301,67 @@ function RecentConversations() {
   );
 }
 
+/**
+ * The person's team rooms with messages they have not read, from the same list the chat sidebar
+ * reads. The list is read a page at a time: while more pages exist, the card never says that no
+ * room has unread messages.
+ */
+function RoomActivity() {
+  const t = useT(homeMessages);
+  const index = useRoomIndex();
+  const state = useReadState({ ...index.query, queryKey: index.queryKey });
+  // A failed re-read leaves no rooms to show here, so it is told as a failure, never as "out of date",
+  // and as offline while the next read waits for a connection: never as a list with no room in it.
+  const stale = state.state === "ready" ? state.stale : undefined;
+  const read: ReadState =
+    stale && stale !== "offline"
+      ? { state: "failed", failed: stale }
+      : state.state === "ready" && !index.query.isSuccess
+        ? { state: "offline" }
+        : state;
+  const rooms = index.entries.filter((e) => !e.dm);
+  const unread = rooms.filter((r) => r.unread > 0);
+  const more = !!index.query.hasNextPage;
+  const hidden = unread.length - ROWS;
+  return (
+    <HomeCard
+      title={t("rooms")}
+      link={{ to: "/chat", label: t("allRooms") }}
+      load={{ status: read.state === "pending" ? "pending" : "success" }}
+    >
+      {read.state === "ready" && (
+        <>
+          {unread.length > 0 && (
+            <Rows>
+              {unread.slice(0, ROWS).map((r) => (
+                <Row key={r.id} to={r.href}>
+                  <span aria-hidden="true">#</span>
+                  <span className="grow home-text">{r.label}</span>
+                  <Chip tone="neutral">{t("unread", { n: r.unread })}</Chip>
+                </Row>
+              ))}
+            </Rows>
+          )}
+          {hidden > 0 && (
+            <Link to="/chat" className="small">
+              {t("moreRooms", { n: hidden })}
+            </Link>
+          )}
+          {unread.length === 0 &&
+            !more &&
+            (rooms.length === 0 ? (
+              <CardEmpty text={t("noRooms")} action={{ to: "/rooms/new", label: t("newRoom") }} />
+            ) : (
+              <CardEmpty text={t("roomsRead")} />
+            ))}
+          {more && <p className="small muted home-line">{t("roomsCapped")}</p>}
+        </>
+      )}
+      <ReadNotices reads={[{ read, failedText: t("roomsFailed") }]} />
+    </HomeCard>
+  );
+}
+
 function SpendThisMonth() {
   const t = useT(homeMessages);
   const locale = useLocale();
@@ -330,6 +392,7 @@ function SpendThisMonth() {
 export interface HomeSections {
   work: boolean;
   chat: boolean;
+  rooms: boolean;
   usage: boolean;
 }
 
@@ -344,6 +407,7 @@ export function LiveHome({ sections, work }: { sections: HomeSections; work: Hom
       {sections.work && <NeedsYou work={work} />}
       {sections.work && <RunningWork work={work} />}
       {sections.chat && <RecentConversations />}
+      {sections.rooms && <RoomActivity />}
       {sections.usage && <SpendThisMonth />}
     </div>
   );

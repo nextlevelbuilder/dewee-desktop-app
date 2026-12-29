@@ -439,7 +439,7 @@ describe("Usage screen outside demo builds", () => {
 
   it("tells a member whose caps read is refused that only an owner or admin sees them, without a retry", async () => {
     show({ "usage.summary": () => ({ spent: 10, currency: "USD" }), "quota.usage": rejectWith("PERMISSION_DENIED") });
-    expect(await screen.findByText("Only a workspace owner or admin can see spend caps.")).toBeTruthy();
+    expect(await screen.findByText(/^Only a workspace owner or admin can see spend caps\. .*people can keep chatting/)).toBeTruthy();
     expect(screen.queryByText("Limits aren't available right now.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     // The rest of the page still shows the member's usage.
@@ -561,6 +561,66 @@ describe("Usage screen outside demo builds", () => {
       expect(document.body.textContent).toContain("Kỳ này kết thúc lúc");
       expect(screen.getByText("Theo ngày · một agent · lượt chạy theo lịch")).toBeTruthy();
       expect(screen.getByText("Đang tắt")).toBeTruthy();
+    });
+  });
+
+  describe("a cap at 100%", () => {
+    const summary = () => ({ spent: 9, currency: "USD" });
+    const cap = { window: "month", enabled: true, scope: [] as object[], costLimit: 10, use: { usedCost: 10 } };
+    const read = (caps: object[], extra: object = {}) => ({
+      "usage.summary": summary,
+      "quota.usage": () => ({ currency: "USD", monthlyCap: 10, caps, ...extra }),
+    });
+
+    it("says which runs are paused, never all agents, that people keep chatting and what lifts it", async () => {
+      show(read([cap]));
+      expect(await screen.findByText("A spend cap is reached, so agent runs billed through a provider API key are paused.")).toBeTruthy();
+      expect(screen.getByText("People can keep chatting.")).toBeTruthy();
+      expect(screen.getByText(/raises the cap in the workspace console/)).toBeTruthy();
+      expect(screen.getByText("At 100%")).toBeTruthy();
+    });
+
+    it.each([
+      ["one agent", { ...cap, scope: [{ kind: "agent" }] }],
+      ["one run origin", { ...cap, origin: "cron" }],
+      ["a token limit", { window: "day", enabled: true, scope: [{ kind: "model", name: "m" }], tokenLimit: 5, use: { usedTokens: 6 } }],
+    ])("says only the covered runs are paused for a cap on %s", async (_name, scoped) => {
+      show(read([scoped]));
+      expect(
+        await screen.findByText("A spend cap is reached, so the agent runs it covers are paused if billed through a provider API key."),
+      ).toBeTruthy();
+      expect(screen.queryByText("A spend cap is reached, so agent runs billed through a provider API key are paused.")).toBeNull();
+    });
+
+    it("says nothing for a cap below its limit, off, only held up to it, without a use report, or that only notifies", async () => {
+      const below = [
+        { ...cap, use: { usedCost: 9.99, heldCost: 5 } },
+        { ...cap, enabled: false },
+        { window: "day", enabled: true, scope: [], costLimit: 1 },
+      ];
+      show(read(below));
+      await screen.findByText("Every spend cap, this window");
+      expect(screen.queryByText("People can keep chatting.")).toBeNull();
+      expect(screen.queryByText("At 100%")).toBeNull();
+      cleanup();
+      show(read([cap], { atLimit: "notify" }));
+      await screen.findByText("Every spend cap, this window");
+      expect(screen.queryByText("People can keep chatting.")).toBeNull();
+    });
+
+    it("words the notice in Vietnamese", async () => {
+      renderScreen(<UsageScreen />, { locale: "vi", handlers: read([cap]) });
+      expect(
+        await screen.findByText("Đã chạm hạn mức chi tiêu nên các lượt chạy agent tính phí qua API key của nhà cung cấp đang tạm dừng."),
+      ).toBeTruthy();
+      expect(screen.getByText("Mọi người vẫn trò chuyện được.")).toBeTruthy();
+      cleanup();
+      renderScreen(<UsageScreen />, { locale: "vi", handlers: read([{ ...cap, scope: [{ kind: "agent" }] }]) });
+      expect(
+        await screen.findByText(
+          "Đã chạm hạn mức chi tiêu nên các lượt chạy thuộc hạn mức đó đang tạm dừng nếu tính phí qua API key của nhà cung cấp.",
+        ),
+      ).toBeTruthy();
     });
   });
 
