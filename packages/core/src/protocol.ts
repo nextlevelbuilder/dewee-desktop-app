@@ -71,6 +71,7 @@ export const CLIENT_METHODS = [
   "collab.sync",
   "collab.accept",
   "collab.read",
+  "collab.update",
   "agents.list",
   "agent.identity.get",
   "sessions.list",

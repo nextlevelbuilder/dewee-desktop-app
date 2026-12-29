@@ -34,6 +34,9 @@ const STATES: ReadonlySet<string> = new Set<ServerCapabilityState>(["on", "off",
 export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[]>>> = {
   chat: ["chat"],
   rooms: ["collab"],
+  // Renaming a room and changing its topic or visibility: no entry of its own, so the read's
+  // contract version says the server serves it (`room_update`, filed by `parseCapabilityRead`).
+  "room-settings": ["collab", "room_update"],
   "direct-messages": ["collab"],
   "room-agents": ["collab.agent_adapter"],
   agents: ["chat"],
@@ -141,6 +144,9 @@ function childEntries(group: string, entry: Record<string, unknown>): [string, S
   return Object.entries(entry.children).flatMap(([child, value]) => (isRec(value) ? [[`${group}.${child}`, stateOf(value)]] : []));
 }
 
+/** The first client contract version whose rooms take `update`. */
+const ROOM_UPDATE_CONTRACT = "2026-12-29";
+
 /**
  * The entries of a capability read, or null when the answer is not one. An entry whose state
  * this client does not know counts as `unsupported` (shown as not available, never as on); an entry that is not an object is skipped, as is
@@ -159,6 +165,10 @@ export function parseCapabilityRead(raw: unknown): ServerFeatures | null {
   // `features.computer_use`, which the server does not send. Missing stays unreported (gated).
   if (isRec(raw.computer_use)) out.computer_use = stateOf(raw.computer_use);
   else delete out.computer_use;
+  // Operations a server added without an entry of their own are known by its contract version.
+  delete out.room_update;
+  const version = typeof raw.contract_version === "string" ? raw.contract_version : "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(version) && version >= ROOM_UPDATE_CONTRACT) out.room_update = "on";
   return out;
 }
 

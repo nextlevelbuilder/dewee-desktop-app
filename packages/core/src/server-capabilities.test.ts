@@ -132,6 +132,18 @@ const withGroups = (entries: readonly string[]) => [
   ...new Set(entries.flatMap((e) => (e.includes(".") ? [e.split(".")[0] ?? e, e] : [e]))),
 ];
 
+describe("operations known by the contract version", () => {
+  const read = (contract_version?: unknown) => parseCapabilityRead({ contract_version, features: { collab: { state: "on" } } })!;
+
+  it("takes room updates from a new enough server only", () => {
+    expect(resolveFeature("room-settings", read("2026-12-29"))).toEqual({ availability: "live" });
+    expect(resolveFeature("room-settings", read("2027-01-04"))).toEqual({ availability: "live" });
+    for (const version of ["2026-12-28", undefined, "newest", 20261229]) {
+      expect(resolveFeature("room-settings", read(version))).toEqual({ availability: "gated", reason: "unsupported" });
+    }
+  });
+});
+
 describe("the kept design features", () => {
   it("each have an id, and each id maps to the server entries the plan names", () => {
     expect([...KEPT_FEATURE_IDS].sort()).toEqual(Object.keys(KEPT_ENTRIES).sort());
