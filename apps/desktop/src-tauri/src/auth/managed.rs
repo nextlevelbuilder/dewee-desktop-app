@@ -319,14 +319,19 @@ pub(crate) fn certificate_pins(raw: &str) -> Result<Vec<CertificatePin>, String>
         if entry.is_empty() {
             return Err("an empty pin (each of 1 to 3 pins is separated by ;)".into());
         }
-        if entry.starts_with("sha256//") {
-            return Err("starts with sha256// (curl's form); a pin here is sha256/ with one slash and the hash of a CA's key".into());
-        }
+        // A base64 hash may itself start with `/`, so a well-formed pin is decoded first and
+        // curl's form is only reported for a value that is not one.
         let hash = entry
             .strip_prefix("sha256/")
             .and_then(|b64| STANDARD.decode(b64).ok())
-            .and_then(|hash| <[u8; 32]>::try_from(hash).ok())
-            .ok_or("each pin must be sha256/ and the base64 of a 32-byte hash")?;
+            .and_then(|hash| <[u8; 32]>::try_from(hash).ok());
+        let Some(hash) = hash else {
+            return Err(if entry.starts_with("sha256//") {
+                "starts with sha256// (curl's form); a pin here is sha256/ with one slash and the hash of a CA's key".into()
+            } else {
+                "each pin must be sha256/ and the base64 of a 32-byte hash".into()
+            });
+        };
         let pin = CertificatePin(hash);
         if pins.contains(&pin) {
             return Err("names the same pin twice".into());
@@ -1200,6 +1205,9 @@ mod tests {
             .map(|policy| policy.unwrap().certificate_pins)
         };
         assert_eq!(read(PIN), Ok(vec![CertificatePin([0; 32])]));
+        // A hash whose base64 starts with `/` reads as a pin, not as curl's form.
+        let slash = format!("sha256/{}", STANDARD.encode([0xff; 32]));
+        assert_eq!(read(&slash), Ok(vec![CertificatePin([0xff; 32])]));
         assert_eq!(
             read(&format!(" {PIN} ; {NEXT_PIN} ")),
             Ok(vec![CertificatePin([0; 32]), CertificatePin([1; 32])])
