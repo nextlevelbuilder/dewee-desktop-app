@@ -17,6 +17,7 @@
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,11 +72,39 @@ struct FilePin {
 pub struct PinStore {
     /// `None` when the app data folder is unknown: there are no pins, and none can be removed.
     path: Option<PathBuf>,
+    /// One change to the file at a time.
+    writing: Mutex<()>,
 }
 
 impl PinStore {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path }
+        Self {
+            path,
+            writing: Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Store the person's pin for an origin that has none. An origin keeps the pin it has
+    /// until the person removes it, so nothing can widen a set behind them.
+    pub fn add(&self, origin: &Issuer, pin: StoredPin) -> Result<(), String> {
+        let _writing = self.lock();
+        let mut origins = self.load()?;
+        if origins.iter().any(|entry| entry.origin == *origin) {
+            return Err(format!("{} is already pinned", origin.as_str()));
+        }
+        if origins.len() >= MAX_ORIGINS {
+            return Err(format!("{MAX_ORIGINS} servers are pinned already"));
+        }
+        origins.push(StoredOrigin {
+            origin: origin.clone(),
+            pins: vec![pin],
+        });
+        self.save(&origins)
+            .map_err(|e| format!("{FILE_NAME} could not be written: {e}"))
     }
 
     /// The person's pins. No file means none; a file that cannot be read or is not valid
@@ -96,6 +125,7 @@ impl PinStore {
 
     /// Remove every pin the person set for `origin`. Returns whether it had any.
     pub fn remove(&self, origin: &Issuer) -> Result<bool, String> {
+        let _writing = self.lock();
         let mut origins = self.load()?;
         let before = origins.len();
         origins.retain(|entry| entry.origin != *origin);
@@ -226,7 +256,7 @@ fn pin_list(pins: &[CertificatePin]) -> String {
 
 /// The organization's pinned origin (as `Issuer::as_str` writes it) and pins, when its
 /// policy sets any.
-fn organization_pins(managed: &ManagedConfig) -> Option<(&str, &[CertificatePin])> {
+pub fn organization_pins(managed: &ManagedConfig) -> Option<(&str, &[CertificatePin])> {
     match managed {
         ManagedConfig::Set {
             policy:
@@ -244,6 +274,16 @@ fn organization_pins(managed: &ManagedConfig) -> Option<(&str, &[CertificatePin]
 /// Whether the organization's pins cover `origin`: the capability's `off` never lifts them.
 pub fn organization_pins_origin(managed: &ManagedConfig, origin: &Issuer) -> bool {
     organization_pins(managed).is_some_and(|(pinned, _)| pinned == origin.as_str())
+}
+
+/// Whether the organization's policy lets the person set a pin. A policy that cannot be
+/// used does not.
+pub fn person_allowed(managed: &ManagedConfig) -> bool {
+    match managed {
+        ManagedConfig::Absent => true,
+        ManagedConfig::Set { policy, .. } => policy.allow_user_certificate_trust,
+        ManagedConfig::Invalid { .. } => false,
+    }
 }
 
 /// The pins to apply. The build decides first; an administrator's pins for the managed
@@ -289,11 +329,7 @@ pub fn plan(
     if stored.is_empty() {
         return plan;
     }
-    let person_allowed = match managed {
-        ManagedConfig::Absent => true,
-        ManagedConfig::Set { policy, .. } => policy.allow_user_certificate_trust,
-        ManagedConfig::Invalid { .. } => false,
-    };
+    let person_allowed = person_allowed(managed);
     if !build_allows {
         plan.log.push(
             "TLS pins: the person's pins are not applied: this version is built without certificate pinning".into(),

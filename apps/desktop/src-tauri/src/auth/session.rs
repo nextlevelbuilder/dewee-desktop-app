@@ -42,6 +42,7 @@ use super::search::{
     WorkspaceSearchRequest,
 };
 use super::secret::{random_token, Pkce, Secret};
+use super::server_trust::ServerTrust;
 use super::setup_actions::server_knows_actions_scope;
 use super::store::{AccountIndex, AccountRecord, Accounts, StoreError, WorkspaceRef};
 use super::tls_pins::{self, PinStore};
@@ -234,6 +235,8 @@ pub enum AuthFailure {
     ManagedServer,
     /// The server's chain does not run through the CA pinned for it, so nothing was sent.
     CertificateChanged,
+    /// The operating system does not trust the server's certificate, so nothing was sent.
+    CertificateUntrusted,
     Failed,
 }
 
@@ -747,6 +750,38 @@ impl SessionManager {
         }
     }
 
+    /// What the certificate review and the pin list work with (`auth::server_trust`).
+    pub fn server_trust(&self) -> ServerTrust<'_> {
+        ServerTrust {
+            api: &self.host.api,
+            managed: &self.host.managed,
+            pins: &self.host.pins,
+            pinning: self.host.pinning,
+            log: &self.host.log,
+        }
+    }
+
+    /// The issuer of a self-hosted `origin` this device may use. Dewee Cloud is never
+    /// pinned or reviewed.
+    pub fn trust_issuer(&self, origin: &str) -> Result<Issuer, AuthFailure> {
+        let issuer =
+            (self.host.resolve_issuer)("self-hosted", origin).map_err(|_| AuthFailure::Failed)?;
+        if issuer.is_cloud() {
+            return Err(AuthFailure::Failed);
+        }
+        self.check_server(&issuer)?;
+        Ok(issuer)
+    }
+
+    /// Whether the operating system refuses the certificate `issuer` presents. Sends nothing.
+    async fn certificate_untrusted(&self, issuer: &Issuer) -> bool {
+        self.host
+            .api
+            .observe(issuer)
+            .await
+            .is_some_and(|seen| !seen.trusted)
+    }
+
     #[cfg(test)]
     pub fn api(&self) -> &Api {
         &self.host.api
@@ -1049,6 +1084,9 @@ impl SessionManager {
                 private_ca: false,
             }),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable if self.certificate_untrusted(&issuer).await => {
+                Err(AuthFailure::CertificateUntrusted)
+            }
             Probe::Unreachable => Err(AuthFailure::Unreachable),
             Probe::CertificateChanged => Err(AuthFailure::CertificateChanged),
         }
@@ -1095,7 +1133,15 @@ impl SessionManager {
         // workspace search: a server refuses a sign-in naming a scope it does not know. A check
         // without a usable answer leaves both out, so the sign-in works as before and Devices and
         // search read "sign in again" until a later sign-in on a server that knows them.
-        let meta = self.host.api.meta(&issuer).await.ok().flatten();
+        let meta = match self.host.api.meta(&issuer).await {
+            Ok(meta) => meta,
+            // The browser cannot be pinned, and the app never asks the person to click past a
+            // browser warning: a certificate the operating system refuses stops sign-in here.
+            Err(_) if self.certificate_untrusted(&issuer).await => {
+                return Err(AuthFailure::CertificateUntrusted)
+            }
+            Err(_) => None,
+        };
         let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
         let mut scope = match (knows_search, workspace_controls) {
             (true, true) => SIGN_IN_SCOPE_WITH_WORKSPACE_CONTROLS,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use rustls::client::danger::ServerCertVerifier;
 use rustls::client::WebPkiServerVerifier;
+use rustls::pki_types::CertificateDer;
 use rustls::{HandshakeKind, RootCertStore};
 use serde_json::{json, Value};
 
@@ -60,6 +61,27 @@ impl World {
     pub(super) fn interceptor(&self) -> TlsServer {
         let (leaf, key) = self.interceptor.leaf("localhost");
         TlsServer::start(vec![leaf, self.interceptor.cert.clone()], key)
+    }
+
+    /// The company's CA, which `server` sends, and its root, which it does not.
+    pub(super) fn ca_certificates(&self) -> [CertificateDer<'static>; 2] {
+        [self.ca.cert.clone(), self.root.cert.clone()]
+    }
+
+    /// A server with a certificate from the company's CA that sends the leaf alone, or the
+    /// given certificates after it.
+    pub(super) fn server_sending(&self, above: Vec<CertificateDer<'static>>) -> TlsServer {
+        let (leaf, key) = self.ca.leaf("localhost");
+        let mut chain = vec![leaf];
+        chain.extend(above);
+        TlsServer::start(chain, key)
+    }
+
+    /// A server whose private CA the operating system does not trust.
+    pub(super) fn untrusted_server(&self) -> TlsServer {
+        let ca = Ca::root("Unknown Private CA");
+        let (leaf, key) = ca.leaf("localhost");
+        TlsServer::start(vec![leaf, ca.cert.clone()], key)
     }
 
     pub(super) fn pin(&self) -> CertificatePin {

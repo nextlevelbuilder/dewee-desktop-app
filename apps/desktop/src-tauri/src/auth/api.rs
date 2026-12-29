@@ -3,20 +3,21 @@
 //! redirected POST would resend a code or refresh token to another location.
 
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
 
 use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::WebPkiSupportedAlgorithms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::issuer::Issuer;
 use super::managed::CertificatePin;
 use super::media::UploadMeta;
-use super::pinning::{pin_refusal, PinnedVerifier};
+use super::pinning::{pin_refusal, Observation, PinnedVerifier, RecordingVerifier};
 use super::secret::Secret;
 
 pub const CLIENT_ID: &str = "dewee-desktop";
@@ -325,6 +326,30 @@ impl Api {
             None => pinned.remove(origin.as_str()),
             Some(clients) => pinned.insert(origin.as_str().to_string(), clients),
         };
+    }
+
+    /// The verifier that stands for the operating system's decision.
+    pub fn base_verifier(&self) -> Result<Arc<dyn ServerCertVerifier>, String> {
+        self.tls.base_verifier()
+    }
+
+    /// The signature algorithms paths are checked with.
+    pub fn algorithms(&self) -> WebPkiSupportedAlgorithms {
+        self.tls.provider.signature_verification_algorithms
+    }
+
+    /// What `issuer` presents, and whether the operating system trusts it. One handshake
+    /// with a verifier that records and then always refuses, so nothing is sent to the
+    /// server. `None`: no certificate was received.
+    pub async fn observe(&self, issuer: &Issuer) -> Option<Observation> {
+        let seen = Arc::new(Mutex::new(None));
+        let recorder = RecordingVerifier::new(self.tls.base_verifier().ok()?, seen.clone());
+        let config = self.tls.config(Arc::new(recorder)).ok()?;
+        let http = build_client(Kind::Http, Some(config)).ok()?;
+        // Always fails: the recorder refuses every handshake.
+        let _ = http.get(issuer.url("/api/client/v1/me")).send().await;
+        let observed = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+        observed
     }
 
     /// Whether `issuer` has pins.

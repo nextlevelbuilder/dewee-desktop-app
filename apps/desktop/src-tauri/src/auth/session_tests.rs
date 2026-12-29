@@ -4578,6 +4578,37 @@ async fn a_pinned_server_unreachable_at_its_preflight_never_opens_the_browser() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_the_system_does_not_trust_is_refused_before_the_browser() {
+    let world = World::new();
+    let server = world.untrusted_server();
+    let h = Harness::elsewhere(
+        Browser::Approve,
+        ManagedConfig::Absent,
+        Elsewhere {
+            api: world.api(),
+            issuer: Issuer::parse(&server.origin()).unwrap(),
+            pinning: false,
+        },
+    )
+    .await;
+    assert_eq!(
+        h.manager.discover("", "self-hosted").await.unwrap_err(),
+        AuthFailure::CertificateUntrusted
+    );
+    let failed = h
+        .manager
+        .begin("", "self-hosted", PageLocale::En, false, |_| {}, |_| {})
+        .await
+        .unwrap_err();
+    assert_eq!(failed, AuthFailure::CertificateUntrusted);
+    assert!(
+        h.opened.lock().unwrap().is_empty(),
+        "the browser did not open"
+    );
+    assert!(server.requests().is_empty(), "nothing reached it");
+}
+
 /// Two accounts signed in: Lan stored, Minh active.
 async fn lan_stored_minh_active(h: &Harness) -> (AccountView, AccountView) {
     let lan = h.sign_in().await;
