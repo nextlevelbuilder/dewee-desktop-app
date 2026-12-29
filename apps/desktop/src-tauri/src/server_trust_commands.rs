@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::auth::issuer::Issuer;
 use crate::auth::loopback::PageLocale;
 use crate::auth::server_trust::{remove_window, review_window, Review, TrustList, Window};
 use crate::auth::session::{AuthError, AuthFailure, SessionManager};
@@ -129,9 +130,7 @@ pub async fn server_trust_remove(
     let manager = manager(&session)?;
     // Removing only returns to the system's trust, so a server the policy no longer allows
     // can still have its pin removed.
-    let issuer = crate::auth::issuer::Issuer::parse(&origin)
-        .or_else(|_| manager.trust_issuer(&origin).map_err(|_| ()))
-        .map_err(|_| AuthError::from(AuthFailure::Failed))?;
+    let issuer = Issuer::parse(&origin).map_err(|_| AuthError::from(AuthFailure::Failed))?;
     let Some(_open) = OpenWindow::claim() else {
         return Ok(Outcome::AlreadyOpen);
     };

@@ -96,7 +96,9 @@ export interface SignedInAccount {
  * `account-limit`: the device already keeps the most accounts it can. `local-check`: the
  * system does not let the app check that the browser's return comes from this computer
  * account, so the app does not start a sign-in it could not protect. `managed-server`: the
- * organization's policy does not allow this server on this device.
+ * organization's policy does not allow this server on this device. `certificate-untrusted`:
+ * the operating system does not trust the server's certificate. `certificate-changed`: it
+ * does, but not through the authority this server is limited to. Nothing was sent either way.
  */
 export type SignInError =
   | "invalid-address"
@@ -110,6 +112,8 @@ export type SignInError =
   | "account-limit"
   | "local-check"
   | "managed-server"
+  | "certificate-changed"
+  | "certificate-untrusted"
   | "failed";
 
 /** Typed failure an adapter throws so the UI can explain it and offer the right next step. */

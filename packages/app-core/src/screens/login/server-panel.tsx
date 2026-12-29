@@ -1,8 +1,11 @@
 import { Button, Chip, Icon } from "@dewee/ui";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef } from "react";
 import { DESKTOP_RELEASES_URL } from "../../features/start/build-info";
 import type { ManagedServerPreset } from "../../features/start/managed-server";
 import { OFF_STYLE } from "../../features/start/off-control";
+import { ReviewCertificate } from "../../features/start/review-certificate";
+import { SERVER_TRUST_QUERY } from "../../features/start/server-trust";
 import { DEWEE_CLOUD_ORIGIN, type ServerChoice } from "../../features/start/sign-in-flow";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
@@ -38,7 +41,14 @@ export function ServerPanel({
   noticeBodyId: string;
 }) {
   const t = useT(loginMessages);
-  const { platform, openExternal } = useRuntime();
+  const { platform, openExternal, serverTrust } = useRuntime();
+  // Offered only where the person may limit a server to its certificate authority.
+  const trust = useQuery({
+    queryKey: SERVER_TRUST_QUERY,
+    queryFn: () => serverTrust?.list() ?? null,
+    enabled: !!serverTrust,
+    retry: false,
+  }).data;
   const errorText = useErrorText();
   const hintId = useId();
   const errorId = useId();
@@ -188,6 +198,7 @@ export function ServerPanel({
                   : t("foundSupported")}
             </span>
           </div>
+          {trust?.available && server.kind === "self-hosted" && <ReviewCertificate origin={server.origin} />}
           {server.signInMethod && (
             <div className="row">
               <Chip tone="neutral">{t("signInChip")}</Chip>
@@ -276,19 +287,24 @@ export function ServerPanel({
             </div>
           ) : (
             !ownSelfHosted && (
-              <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
-                {t("selfHostedOwnOnly")}{" "}
-                <a
-                  href={DESKTOP_RELEASES_URL}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    openExternal(DESKTOP_RELEASES_URL);
-                  }}
-                >
-                  {t("selfHostedOwnOnlyDesktop")}
-                </a>
-                .
-              </p>
+              <>
+                <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
+                  {t("selfHostedOwnOnly")}{" "}
+                  <a
+                    href={DESKTOP_RELEASES_URL}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openExternal(DESKTOP_RELEASES_URL);
+                    }}
+                  >
+                    {t("selfHostedOwnOnlyDesktop")}
+                  </a>
+                  .
+                </p>
+                <p className="small muted" style={{ margin: 0, maxWidth: "46ch" }}>
+                  {t("selfHostedCertificate")}
+                </p>
+              </>
             )
           )}
         </>

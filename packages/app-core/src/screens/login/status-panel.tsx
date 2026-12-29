@@ -5,7 +5,9 @@ import { lockedServer } from "../../features/start/managed-server";
 import { startMessages } from "../../features/start/messages";
 import { OffButton } from "../../features/start/off-control";
 import { SampleBadge } from "../../features/start/page-header";
+import { ReviewCertificate } from "../../features/start/review-certificate";
 import { useSignInAdapter } from "../../features/start/sign-in-adapter";
+import { DEWEE_CLOUD_ORIGIN } from "../../features/start/sign-in-flow";
 import type { SignInApi } from "../../features/start/use-sign-in";
 import { useRuntime, useT } from "../../runtime";
 import { loginMessages } from "./messages";
@@ -116,6 +118,10 @@ export function HandoffCard({
             {t("startAgain")}
           </Button>
         </div>
+        {/* Dewee Cloud is never pinned or reviewed; the host refuses it too. */}
+        {origin &&
+          origin !== DEWEE_CLOUD_ORIGIN &&
+          (signIn.error === "certificate-untrusted" || signIn.error === "certificate-changed") && <ReviewCertificate origin={origin} />}
       </div>
     );
   }
