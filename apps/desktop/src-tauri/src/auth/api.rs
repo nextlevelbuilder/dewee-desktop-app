@@ -13,6 +13,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::watch;
 
 use super::issuer::Issuer;
 use super::managed::CertificatePin;
@@ -178,6 +179,23 @@ pub struct Api {
     tls: Tls,
     /// Clients of each pinned origin, by origin as `Issuer::as_str` writes it.
     pinned: Arc<RwLock<HashMap<String, PinnedClients>>>,
+    /// Told when an origin is pinned, so that its long transfers on the clients it had
+    /// before stop. Locked only while `pinned` is.
+    repinned: Arc<Mutex<HashMap<String, watch::Sender<()>>>>,
+}
+
+/// `work` on the clients an origin had when `repinned` was taken, dropped (which closes its
+/// connection) if the origin is pinned meanwhile. Its outcome is then unknown, as for a lost
+/// connection.
+async fn unless_repinned<T>(
+    mut repinned: watch::Receiver<()>,
+    work: impl std::future::Future<Output = Result<T, ApiError>>,
+) -> Result<T, ApiError> {
+    tokio::select! {
+        biased;
+        _ = repinned.changed() => Err(ApiError::Network),
+        answer = work => answer,
+    }
 }
 
 /// The only place a `reqwest` client is built, so no client can skip an origin's pin:
@@ -307,6 +325,7 @@ impl Api {
             default: tls.default_clients()?,
             tls,
             pinned: Arc::new(RwLock::new(HashMap::new())),
+            repinned: Arc::default(),
         })
     }
 
@@ -323,9 +342,37 @@ impl Api {
     fn set_clients(&self, origin: &Issuer, clients: Option<PinnedClients>) {
         let mut pinned = self.pinned.write().unwrap_or_else(PoisonError::into_inner);
         match clients {
-            None => pinned.remove(origin.as_str()),
-            Some(clients) => pinned.insert(origin.as_str().to_string(), clients),
+            None => {
+                pinned.remove(origin.as_str());
+            }
+            Some(clients) => {
+                pinned.insert(origin.as_str().to_string(), clients);
+                if let Some(repinned) = self
+                    .repinned
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(origin.as_str())
+                {
+                    repinned.send_replace(());
+                }
+            }
         };
+    }
+
+    /// The clients for `issuer`, and what tells when it is pinned after they were taken.
+    fn clients_until_repinned(
+        &self,
+        issuer: &Issuer,
+    ) -> Result<(Clients, watch::Receiver<()>), ApiError> {
+        let pinned = self.pinned.read().unwrap_or_else(PoisonError::into_inner);
+        let repinned = self
+            .repinned
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(issuer.as_str().to_string())
+            .or_insert_with(|| watch::channel(()).0)
+            .subscribe();
+        Ok((Self::choose(&self.default, &pinned, issuer)?, repinned))
     }
 
     /// The verifier that stands for the operating system's decision.
@@ -362,13 +409,17 @@ impl Api {
 
     /// The clients for `issuer`: its pinned pair, or the default pair if it has no pins.
     fn clients(&self, issuer: &Issuer) -> Result<Clients, ApiError> {
-        match self
-            .pinned
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(issuer.as_str())
-        {
-            None => Ok(self.default.clone()),
+        let pinned = self.pinned.read().unwrap_or_else(PoisonError::into_inner);
+        Self::choose(&self.default, &pinned, issuer)
+    }
+
+    fn choose(
+        default: &Clients,
+        pinned: &HashMap<String, PinnedClients>,
+        issuer: &Issuer,
+    ) -> Result<Clients, ApiError> {
+        match pinned.get(issuer.as_str()) {
+            None => Ok(default.clone()),
             Some(Some(clients)) => Ok(clients.clone()),
             // Pinned, but its clients could not be built: refused, never unpinned.
             Some(None) => Err(ApiError::Network),
@@ -652,16 +703,19 @@ impl Api {
         .file_name(file.file_name.clone())
         .mime_str(&file.mime_type)
         .map_err(|_| ApiError::Network)?;
-        let resp = self
-            .clients(issuer)?
-            .upload_http
-            .post(issuer.url(path))
-            .bearer_auth(token.expose())
-            .multipart(reqwest::multipart::Form::new().part("file", part))
-            .send()
-            .await
-            .map_err(send_error)?;
-        json_answer(resp).await
+        let (clients, repinned) = self.clients_until_repinned(issuer)?;
+        unless_repinned(repinned, async {
+            let resp = clients
+                .upload_http
+                .post(issuer.url(path))
+                .bearer_auth(token.expose())
+                .multipart(reqwest::multipart::Form::new().part("file", part))
+                .send()
+                .await
+                .map_err(send_error)?;
+            json_answer(resp).await
+        })
+        .await
     }
 
     /// Post `body` and read the file the server answers: only a 200 is a file. A redirect is
@@ -677,48 +731,52 @@ impl Api {
         token: &Secret,
         max: usize,
     ) -> Result<Download, ApiError> {
-        let mut resp = self
-            .clients(issuer)?
-            .upload_http
-            .post(issuer.url(path))
-            .bearer_auth(token.expose())
-            .header(reqwest::header::ACCEPT, "*/*")
-            .json(body)
-            .send()
-            .await
-            .map_err(send_error)?;
-        let status = resp.status();
-        if status.is_redirection() || (status.is_success() && status != reqwest::StatusCode::OK) {
-            return Err(ApiError::Unreadable);
-        }
-        if !status.is_success() {
-            return Err(read_error(resp).await);
-        }
-        if resp.content_length().is_some_and(|len| len > max as u64) {
-            return Err(too_large());
-        }
-        let header = |name: reqwest::header::HeaderName| {
-            resp.headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-        };
-        let content_type = header(reqwest::header::CONTENT_TYPE);
-        let disposition = header(reqwest::header::CONTENT_DISPOSITION);
-        let mut bytes = Vec::new();
-        // A body that breaks off is a lost connection, worth trying again, not an answer of
-        // the wrong kind.
-        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
-            if bytes.len() + chunk.len() > max {
+        let (clients, repinned) = self.clients_until_repinned(issuer)?;
+        unless_repinned(repinned, async {
+            let mut resp = clients
+                .upload_http
+                .post(issuer.url(path))
+                .bearer_auth(token.expose())
+                .header(reqwest::header::ACCEPT, "*/*")
+                .json(body)
+                .send()
+                .await
+                .map_err(send_error)?;
+            let status = resp.status();
+            if status.is_redirection() || (status.is_success() && status != reqwest::StatusCode::OK)
+            {
+                return Err(ApiError::Unreadable);
+            }
+            if !status.is_success() {
+                return Err(read_error(resp).await);
+            }
+            if resp.content_length().is_some_and(|len| len > max as u64) {
                 return Err(too_large());
             }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(Download {
-            bytes,
-            content_type,
-            disposition,
+            let header = |name: reqwest::header::HeaderName| {
+                resp.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+            };
+            let content_type = header(reqwest::header::CONTENT_TYPE);
+            let disposition = header(reqwest::header::CONTENT_DISPOSITION);
+            let mut bytes = Vec::new();
+            // A body that breaks off is a lost connection, worth trying again, not an answer of
+            // the wrong kind.
+            while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Network)? {
+                if bytes.len() + chunk.len() > max {
+                    return Err(too_large());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(Download {
+                bytes,
+                content_type,
+                disposition,
+            })
         })
+        .await
     }
 
     /// Send a chat turn and forward each event while `keep_going` holds. An error
@@ -733,29 +791,32 @@ impl Api {
         keep_going: &(dyn Fn() -> bool + Send + Sync),
         on_frame: &mut (dyn FnMut(StreamFrame) + Send),
     ) -> Result<StreamEnd, ApiError> {
-        let mut resp = self
-            .clients(issuer)?
-            .stream_http
-            .post(issuer.url(path))
-            .bearer_auth(token.expose())
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .json(body)
-            .send()
-            .await
-            .map_err(send_error)?;
-        if !resp.status().is_success() {
-            return Err(read_error(resp).await);
-        }
-        let mut parser = SseParser::default();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
-            if !keep_going() {
-                return Ok(StreamEnd::Stopped);
+        let (clients, repinned) = self.clients_until_repinned(issuer)?;
+        unless_repinned(repinned, async {
+            let mut resp = clients
+                .stream_http
+                .post(issuer.url(path))
+                .bearer_auth(token.expose())
+                .header(reqwest::header::ACCEPT, "text/event-stream")
+                .json(body)
+                .send()
+                .await
+                .map_err(send_error)?;
+            if !resp.status().is_success() {
+                return Err(read_error(resp).await);
             }
-            for frame in parser.push(&chunk)? {
-                on_frame(frame);
+            let mut parser = SseParser::default();
+            while let Some(chunk) = resp.chunk().await.map_err(|_| ApiError::Unreadable)? {
+                if !keep_going() {
+                    return Ok(StreamEnd::Stopped);
+                }
+                for frame in parser.push(&chunk)? {
+                    on_frame(frame);
+                }
             }
-        }
-        Ok(StreamEnd::Finished)
+            Ok(StreamEnd::Finished)
+        })
+        .await
     }
 }
 

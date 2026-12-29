@@ -105,13 +105,15 @@ export function HandoffCard({
   }
 
   if (signIn.status === "error" && signIn.error && signIn.error !== "invalid-address" && signIn.error !== "not-https") {
+    // A failed account switch is about that account's server, not the one on the form.
+    const failed = signIn.failedAccount ?? { host, origin };
     return (
       <div className="card float pad col drum-corner" style={{ gap: 12, padding: 22 }} role="alert">
         <div className="row">
           <Chip tone={signIn.error === "expired" ? "warn" : "bad"}>{t("errTitle")}</Chip>
         </div>
         <p className="s13" style={{ margin: 0 }}>
-          {errorText(signIn.error, host, signIn.server)}
+          {errorText(signIn.error, failed.host, signIn.server)}
         </p>
         <div className="row">
           <Button variant="primary" onClick={signIn.retry}>
@@ -119,9 +121,11 @@ export function HandoffCard({
           </Button>
         </div>
         {/* Dewee Cloud is never pinned or reviewed; the host refuses it too. */}
-        {origin &&
-          origin !== DEWEE_CLOUD_ORIGIN &&
-          (signIn.error === "certificate-untrusted" || signIn.error === "certificate-changed") && <ReviewCertificate origin={origin} />}
+        {failed.origin &&
+          failed.origin !== DEWEE_CLOUD_ORIGIN &&
+          (signIn.error === "certificate-untrusted" || signIn.error === "certificate-changed") && (
+            <ReviewCertificate key={failed.origin} origin={failed.origin} />
+          )}
       </div>
     );
   }

@@ -20,6 +20,8 @@ export interface TrustList {
   /** Whether the person may pin a server with this version and this policy. */
   available: boolean;
   servers: readonly TrustedServer[];
+  /** Origins that have certificate pinning turned off, so the person cannot pin them. */
+  off: readonly string[];
 }
 
 export type TrustOutcome = "closed" | "pinned" | "removed" | "already-open";
@@ -53,8 +55,9 @@ function trustedServer(value: unknown): TrustedServer | null {
 /** The host's list, or null when the answer is not one: never read as "nothing is pinned". */
 export function parseTrustList(value: unknown): TrustList | null {
   if (typeof value !== "object" || value === null) return null;
-  const { available, servers } = value as Record<string, unknown>;
+  const { available, servers, off } = value as Record<string, unknown>;
   if (typeof available !== "boolean" || !Array.isArray(servers)) return null;
+  if (!Array.isArray(off) || !off.every((o): o is string => typeof o === "string")) return null;
   const parsed = servers.map(trustedServer);
-  return parsed.every((s): s is TrustedServer => s !== null) ? { available, servers: parsed } : null;
+  return parsed.every((s): s is TrustedServer => s !== null) ? { available, servers: parsed, off } : null;
 }

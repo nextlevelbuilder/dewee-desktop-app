@@ -7,7 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 use crate::auth::issuer::Issuer;
 use crate::auth::loopback::PageLocale;
@@ -49,16 +51,34 @@ fn manager(session: &Session) -> Result<std::sync::Arc<SessionManager>, AuthErro
         .ok_or_else(|| AuthError::from(AuthFailure::NotOffered))
 }
 
+/// The buttons of `window`, first to last; the first is the default. A guarded window puts
+/// `dismiss` there, and ends with `cancel`: with two buttons, closing the window reports the
+/// second one (`tauri-plugin-dialog`), which would then be the confirmation.
+fn buttons(window: &Window) -> MessageDialogButtons {
+    match (&window.confirm, &window.cancel) {
+        (Some(confirm), Some(cancel)) => MessageDialogButtons::YesNoCancelCustom(
+            window.dismiss.clone(),
+            confirm.clone(),
+            cancel.clone(),
+        ),
+        (Some(confirm), None) => {
+            MessageDialogButtons::OkCancelCustom(confirm.clone(), window.dismiss.clone())
+        }
+        (None, _) => MessageDialogButtons::OkCustom(window.dismiss.clone()),
+    }
+}
+
+/// Whether the person pressed the button labelled `confirm`.
+fn confirmed(confirm: Option<&str>, result: &MessageDialogResult) -> bool {
+    matches!(result, MessageDialogResult::Custom(label) if Some(label.as_str()) == confirm)
+}
+
 /// Show `window` and wait, off the main thread. True only for its confirm button: closing
 /// the window or pressing Escape is never a confirmation.
 async fn ask(app: &AppHandle, window: Window) -> bool {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let confirms = window.confirm.is_some();
-        let buttons = match window.confirm {
-            Some(confirm) => MessageDialogButtons::OkCancelCustom(confirm, window.dismiss),
-            None => MessageDialogButtons::OkCustom(window.dismiss),
-        };
+        let buttons = buttons(&window);
         let mut dialog = app
             .dialog()
             .message(window.body)
@@ -68,7 +88,10 @@ async fn ask(app: &AppHandle, window: Window) -> bool {
         if let Some(main) = app.get_webview_window(crate::MAIN_WINDOW) {
             dialog = dialog.parent(&main);
         }
-        dialog.blocking_show() && confirms
+        confirmed(
+            window.confirm.as_deref(),
+            &dialog.blocking_show_with_result(),
+        )
     })
     .await
     .unwrap_or(false)
@@ -155,5 +178,25 @@ mod tests {
         assert!(OpenWindow::claim().is_none());
         drop(first);
         assert!(OpenWindow::claim().is_some());
+    }
+
+    #[test]
+    fn removing_is_never_the_default_button_nor_what_closing_the_window_does() {
+        let window = remove_window("https://a.example", PageLocale::En);
+        let MessageDialogButtons::YesNoCancelCustom(first, second, third) = buttons(&window) else {
+            panic!("expected three buttons");
+        };
+        assert_eq!(
+            (first.as_str(), second.as_str(), third.as_str()),
+            ("Keep", "Remove", "Cancel")
+        );
+        let pressed = |label: &str| MessageDialogResult::Custom(label.to_string());
+        let confirm = window.confirm.as_deref();
+        assert!(confirmed(confirm, &pressed("Remove")));
+        // Return presses the first button; closing and Escape report the third, or `Cancel`.
+        assert!(!confirmed(confirm, &pressed("Keep")));
+        assert!(!confirmed(confirm, &pressed("Cancel")));
+        assert!(!confirmed(confirm, &MessageDialogResult::Cancel));
+        assert!(!confirmed(None, &pressed("Remove")));
     }
 }

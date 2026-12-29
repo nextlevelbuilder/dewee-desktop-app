@@ -39,6 +39,8 @@ pub struct CertificateFacts {
 pub enum Review {
     /// The operating system refuses the certificate.
     Untrusted {
+        /// The server's own certificate.
+        server: Option<CertificateFacts>,
         /// The certificates the server sent above its own.
         sent: Vec<CertificateFacts>,
         /// Who issued the highest certificate sent, when that issuer was not sent.
@@ -52,6 +54,8 @@ pub enum Review {
     NotInThisVersion,
     /// Trusted; the organization does not let the person pin.
     ByPolicy,
+    /// Trusted; the server has `tls_server_trust` off, so nothing is offered.
+    ServerOff,
     /// Pinned, and the chain runs through the pin.
     Pinned {
         source: PinSource,
@@ -65,6 +69,8 @@ pub enum Review {
     },
     /// No certificate was received.
     Unreachable,
+    /// The certificate received was a proxy's, not the server's.
+    Proxy,
 }
 
 /// One server in Settings. No key hash leaves the host this way.
@@ -87,6 +93,8 @@ pub struct TrustList {
     /// Whether the person may pin a server with this version and this policy.
     pub available: bool,
     pub servers: Vec<TrustedServer>,
+    /// Origins that have `tls_server_trust` off, so the person cannot pin them.
+    pub off: Vec<String>,
 }
 
 pub struct ServerTrust<'a> {
@@ -98,18 +106,44 @@ pub struct ServerTrust<'a> {
     pub log: &'a Logger,
 }
 
-/// Text from a certificate, safe to show and log: no control, line or direction-override
-/// characters, and at most `MAX_FIELD` characters.
+/// Characters that show as nothing, or change how the text around them is laid out: the
+/// format, filler and other default-ignorable ones.
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00ad}' | '\u{034f}' | '\u{0600}'..='\u{0605}' | '\u{061c}' | '\u{06dd}'
+            | '\u{070f}' | '\u{0890}'..='\u{0891}' | '\u{08e2}' | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Text from a certificate, safe to show and log: no control, format or filler characters,
+/// every run of spaces or line breaks one space, and at most `MAX_FIELD` characters.
 pub fn clean(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c,
-                    '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}' | '\u{feff}')
-        })
-        .take(MAX_FIELD)
-        .collect()
+    let mut out = String::new();
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            space = !out.is_empty();
+        } else if !invisible(c) {
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            out.push(c);
+        }
+    }
+    out.chars().take(MAX_FIELD).collect()
+}
+
+/// A certificate's name inside a window, between quotes it cannot close, so it never reads
+/// as a line of the window's own.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace(['"', '\u{201c}', '\u{201d}'], "'"))
 }
 
 fn facts(der: &[u8]) -> Option<CertificateFacts> {
@@ -165,13 +199,22 @@ impl ServerTrust<'_> {
 
     /// Look at what `origin` presents now. Nothing is sent to the server.
     pub async fn review(&self, origin: &Issuer) -> Review {
-        let Some(seen) = self.api.observe(origin).await else {
-            return Review::Unreachable;
-        };
+        match self.api.observe(origin).await {
+            Some(seen) => self.judge(origin, &seen),
+            None => Review::Unreachable,
+        }
+    }
+
+    /// What `seen`, recorded on a connection for `origin`, comes to.
+    fn judge(&self, origin: &Issuer, seen: &Observation) -> Review {
+        if !seen.is_for(origin) {
+            return Review::Proxy;
+        }
         if !seen.trusted {
             return Review::Untrusted {
-                sent: sent_above_leaf(&seen),
-                missing_issuer: missing_issuer(&seen),
+                server: facts(&seen.end_entity),
+                sent: sent_above_leaf(seen),
+                missing_issuer: missing_issuer(seen),
             };
         }
         // Only a pin the connections apply can mismatch.
@@ -199,7 +242,7 @@ impl ServerTrust<'_> {
                     Review::Mismatch {
                         source,
                         pinned: pins,
-                        sent: sent_above_leaf(&seen),
+                        sent: sent_above_leaf(seen),
                     }
                 }
             };
@@ -209,6 +252,9 @@ impl ServerTrust<'_> {
         }
         if !tls_pins::person_allowed(self.managed) {
             return Review::ByPolicy;
+        }
+        if self.pins.is_server_off(origin) {
+            return Review::ServerOff;
         }
         match seen
             .chain()
@@ -228,6 +274,9 @@ impl ServerTrust<'_> {
         }
         if tls_pins::organization_pins_origin(self.managed, origin) {
             return Err("the organization pins this server".into());
+        }
+        if self.pins.is_server_off(origin) {
+            return Err("the server has tls_server_trust off".into());
         }
         self.pins.add(
             origin,
@@ -296,6 +345,7 @@ impl ServerTrust<'_> {
         Ok(TrustList {
             available: self.pinning && person_allowed,
             servers,
+            off: self.pins.servers_off(),
         })
     }
 }
@@ -308,6 +358,9 @@ pub struct Window {
     pub body: String,
     pub confirm: Option<String>,
     pub dismiss: String,
+    /// Set when `confirm` must not be the default button: `dismiss` is then first, and this
+    /// is the label of a third button that closing the window or Escape stands for.
+    pub cancel: Option<String>,
 }
 
 fn pick(locale: PageLocale, en: &str, vi: &str) -> String {
@@ -320,13 +373,38 @@ fn pick(locale: PageLocale, en: &str, vi: &str) -> String {
 
 fn certificate_text(locale: PageLocale, c: &CertificateFacts) -> String {
     match locale {
+        // The key comes first: nothing the server wrote stands above it.
         PageLocale::En => format!(
-            "Name: {}\nKey: {}\nValid: {} to {}",
-            c.subject, c.pin, c.not_before, c.not_after
+            "Key: {}\nName: {}\nValid: {} to {}",
+            c.pin,
+            quoted(&c.subject),
+            c.not_before,
+            c.not_after
         ),
         PageLocale::Vi => format!(
-            "Tên: {}\nKhóa: {}\nHiệu lực: {} đến {}",
-            c.subject, c.pin, c.not_before, c.not_after
+            "Khóa: {}\nTên: {}\nHiệu lực: {} đến {}",
+            c.pin,
+            quoted(&c.subject),
+            c.not_before,
+            c.not_after
+        ),
+    }
+}
+
+/// The server's own certificate: its name and when it is valid.
+fn server_certificate_text(locale: PageLocale, c: &CertificateFacts) -> String {
+    match locale {
+        PageLocale::En => format!(
+            "The server's certificate:\nName: {}\nValid: {} to {}",
+            quoted(&c.subject),
+            c.not_before,
+            c.not_after
+        ),
+        PageLocale::Vi => format!(
+            "Chứng chỉ của máy chủ:\nTên: {}\nHiệu lực: {} đến {}",
+            quoted(&c.subject),
+            c.not_before,
+            c.not_after
         ),
     }
 }
@@ -353,6 +431,7 @@ fn notice(locale: PageLocale, title: String, body: String) -> Window {
         body,
         confirm: None,
         dismiss: pick(locale, "Close", "Đóng"),
+        cancel: None,
     }
 }
 
@@ -361,6 +440,7 @@ pub fn review_window(review: &Review, origin: &str, locale: PageLocale) -> Windo
     let l = locale;
     match review {
         Review::Untrusted {
+            server,
             sent,
             missing_issuer,
         } => {
@@ -369,6 +449,10 @@ pub fn review_window(review: &Review, origin: &str, locale: PageLocale) -> Windo
                 &format!("This computer does not trust the certificate of {origin}. Nothing was sent to the server."),
                 &format!("Máy tính này không tin cậy chứng chỉ của {origin}. Chưa có gì được gửi tới máy chủ."),
             );
+            if let Some(server) = server {
+                body.push_str("\n\n");
+                body.push_str(&server_certificate_text(l, server));
+            }
             if !sent.is_empty() {
                 body.push_str("\n\n");
                 body.push_str(&pick(
@@ -380,6 +464,7 @@ pub fn review_window(review: &Review, origin: &str, locale: PageLocale) -> Windo
                 body.push_str(&certificates_text(l, sent));
             }
             if let Some(issuer) = missing_issuer {
+                let issuer = quoted(issuer);
                 body.push_str("\n\n");
                 body.push_str(&pick(
                     l,
@@ -421,6 +506,7 @@ pub fn review_window(review: &Review, origin: &str, locale: PageLocale) -> Windo
             ),
             confirm: Some(pick(l, "Trust only this", "Chỉ tin cậy cái này")),
             dismiss: pick(l, "Cancel", "Hủy"),
+            cancel: None,
         },
         Review::NotPinnable => notice(
             l,
@@ -501,6 +587,24 @@ pub fn review_window(review: &Review, origin: &str, locale: PageLocale) -> Windo
                 },
             ),
         ),
+        Review::ServerOff => notice(
+            l,
+            pick(l, "Turned off for this server", "Máy chủ này đã tắt tính năng"),
+            pick(
+                l,
+                &format!("This computer trusts the certificate of {origin}. The server has certificate pinning turned off, so Dewee can't limit it to one certificate authority. A workspace owner or admin can turn it on."),
+                &format!("Máy tính này tin cậy chứng chỉ của {origin}. Máy chủ đã tắt tính năng ghim chứng chỉ nên Dewee không thể giới hạn vào một tổ chức cấp chứng chỉ. Chủ sở hữu hoặc quản trị viên không gian làm việc có thể bật lại."),
+            ),
+        ),
+        Review::Proxy => notice(
+            l,
+            pick(l, "A proxy answered", "Proxy đã trả lời"),
+            pick(
+                l,
+                &format!("A proxy on this network answered instead of {origin}, so Dewee couldn't read the server's certificate. Nothing was sent. Ask your IT admin to let this server bypass the proxy."),
+                &format!("Một proxy trên mạng này đã trả lời thay cho {origin} nên Dewee không đọc được chứng chỉ của máy chủ. Chưa có gì được gửi. Hãy nhờ quản trị viên CNTT cho máy chủ này đi thẳng, không qua proxy."),
+            ),
+        ),
         Review::Unreachable => notice(
             l,
             pick(l, "Couldn't read the certificate", "Không đọc được chứng chỉ"),
@@ -528,6 +632,7 @@ pub fn remove_window(origin: &str, locale: PageLocale) -> Window {
         ),
         confirm: Some(pick(locale, "Remove", "Gỡ")),
         dismiss: pick(locale, "Keep", "Giữ lại"),
+        cancel: Some(pick(locale, "Cancel", "Hủy")),
     }
 }
 

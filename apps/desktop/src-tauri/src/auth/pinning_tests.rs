@@ -257,3 +257,44 @@ async fn a_pin_set_accepts_any_of_its_cas() {
     api.set_pins(&origin, &[next]);
     assert_eq!(api.probe(&origin).await, Probe::CertificateChanged);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pinning_an_origin_ends_the_streams_it_already_had_open() {
+    let world = World::new();
+    let server = world.server();
+    let other = world.server();
+    let api = world.api();
+    let origin = issuer(&server);
+    let open = |origin: Issuer| {
+        let api = api.clone();
+        let (seen, first) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let mut seen = Some(seen);
+            api.stream(
+                &origin,
+                "/api/client/v1/open/stream",
+                &json!({}),
+                &Secret::new("t".into()),
+                &|| true,
+                &mut |_| {
+                    let _ = seen.take().map(|seen| seen.send(()));
+                },
+            )
+            .await
+        });
+        (task, first)
+    };
+    let (pinned, first) = open(origin.clone());
+    first.await.unwrap();
+    let (untouched, first) = open(issuer(&other));
+    first.await.unwrap();
+
+    api.set_pins(&origin, &[world.pin()]);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), pinned)
+        .await
+        .expect("the stream ended")
+        .unwrap();
+    assert_eq!(ended, Err(ApiError::Network));
+    assert!(!untouched.is_finished(), "another origin's stream stays");
+    untouched.abort();
+}

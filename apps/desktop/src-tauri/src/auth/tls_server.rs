@@ -107,6 +107,17 @@ fn serve(stream: std::net::TcpStream, config: Arc<ServerConfig>, seen: Arc<Mutex
             }
             seen.requests.push(request.clone());
         }
+        if request.starts_with("POST /api/client/v1/open/stream ") {
+            // One event, then silence: the answer never ends.
+            let out = reader.get_mut();
+            let _ = out.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n12\r\nevent: a\ndata: 1\n\n\r\n",
+            );
+            let _ = out.flush();
+            let mut rest = [0; 1];
+            let _ = reader.read(&mut rest);
+            return;
+        }
         let answer = answer(&request);
         let out = reader.get_mut();
         if out.write_all(answer.as_bytes()).is_err() || out.flush().is_err() {

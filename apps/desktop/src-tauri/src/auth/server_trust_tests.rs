@@ -73,6 +73,7 @@ async fn an_untrusted_server_is_disclosed_and_receives_nothing() {
     let setup = Setup::new(&world);
     let review = setup.trust().review(&issuer(&server)).await;
     let Review::Untrusted {
+        server: leaf,
         sent,
         missing_issuer,
     } = &review
@@ -85,6 +86,11 @@ async fn an_untrusted_server_is_disclosed_and_receives_nothing() {
     assert!(server.requests().is_empty());
     let window = review_window(&review, &server.origin(), PageLocale::En);
     assert!(window.body.contains(&sent[0].pin.to_string()));
+    let leaf = leaf.as_ref().expect("the server's own certificate");
+    assert!(window.body.contains(&format!(
+        "The server's certificate:\nName: \"{}\"\nValid: {} to {}",
+        leaf.subject, leaf.not_before, leaf.not_after
+    )));
     assert_eq!(window.confirm, None, "there is nothing to click through");
 }
 
@@ -281,7 +287,7 @@ fn certificate_text_is_cleaned_before_it_is_shown() {
         "x".repeat(400)
     );
     let shown = clean(&hostile);
-    assert!(shown.starts_with("CN=Bankxxx"));
+    assert!(shown.starts_with("CN=Bank xxx"));
     assert_eq!(shown.chars().count(), MAX_FIELD);
 }
 
@@ -308,4 +314,80 @@ fn only_an_offer_and_a_removal_have_a_button_that_changes_anything() {
     let vi = remove_window("https://a.example", PageLocale::Vi);
     assert_eq!(en.dismiss, "Keep");
     assert_ne!(en.body, vi.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_the_feature_off_is_neither_offered_nor_pinned_until_it_says_on() {
+    let world = World::new();
+    let server = world.server();
+    let origin = issuer(&server);
+    let path = test_path();
+    let mut setup = Setup::new(&world);
+    setup.pins = PinStore::new(Some(path.clone()));
+    let ca = offered(&setup, &origin).await;
+    setup.pins.set_server_off(&origin, true).unwrap();
+
+    assert_eq!(setup.trust().review(&origin).await, Review::ServerOff);
+    assert!(setup.trust().pin(&origin, &ca, 1).is_err());
+    assert!(!setup.api.is_pinned(&origin));
+    assert_eq!(setup.trust().list().unwrap().off, vec![origin.as_str()]);
+    let window = review_window(&Review::ServerOff, origin.as_str(), PageLocale::Vi);
+    assert_eq!(window.confirm, None);
+    assert!(window.body.contains("đã tắt"));
+
+    // Remembered by the next run, and kept when another server's pin is written.
+    let other = Issuer::parse("https://chat.corp.example").unwrap();
+    let mut next = Setup::new(&world);
+    next.pins = PinStore::new(Some(path));
+    next.trust().pin(&other, &ca, 2).unwrap();
+    next.trust().remove(&other).unwrap();
+    assert_eq!(next.trust().review(&origin).await, Review::ServerOff);
+
+    next.pins.set_server_off(&origin, false).unwrap();
+    assert!(matches!(
+        next.trust().review(&origin).await,
+        Review::Offer { .. }
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxys_certificate_is_never_described_or_offered_as_the_servers() {
+    let world = World::new();
+    let server = world.server();
+    let origin = issuer(&server);
+    let setup = Setup::new(&world);
+    let mut seen = setup.api.observe(&origin).await.unwrap();
+    assert!(seen.is_for(&origin));
+    // What an `https://` proxy's handshake records: the proxy's name, not the server's.
+    seen.server_name = rustls::pki_types::ServerName::try_from("proxy.corp.example").unwrap();
+    let review = setup.trust().judge(&origin, &seen);
+    assert_eq!(review, Review::Proxy);
+    let window = review_window(&review, origin.as_str(), PageLocale::En);
+    assert!(window.body.contains("proxy"));
+    assert_eq!(window.confirm, None);
+}
+
+#[test]
+fn a_certificate_name_cannot_imitate_the_windows_lines() {
+    let padding = "\u{3000}\u{3164}\u{115f}\u{ad}\u{e0020}    \t".repeat(20);
+    assert_eq!(clean(&format!("CN=Corp{padding}Key: x")), "CN=Corp Key: x");
+
+    let mut hostile = CertificateFacts {
+        subject: String::new(),
+        issuer: String::new(),
+        pin: CertificatePin([3; 32]),
+        not_before: "a".into(),
+        not_after: "b".into(),
+    };
+    hostile.subject = clean(&format!("CN=x\" {padding}\nKey: sha256/fake"));
+    let window = review_window(
+        &Review::Offer {
+            ca: hostile.clone(),
+        },
+        "https://a.example",
+        PageLocale::En,
+    );
+    let key = window.body.find(&hostile.pin.to_string()).unwrap();
+    assert!(key < window.body.find("Name:").unwrap());
+    assert!(window.body.contains("Name: \"CN=x' Key: sha256/fake\"\n"));
 }

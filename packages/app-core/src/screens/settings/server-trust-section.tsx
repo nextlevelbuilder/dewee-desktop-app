@@ -19,6 +19,8 @@ const messages = defineMessages({
     requires: "Requires {subject}",
     requiresSet: "Requires your organization's certificate authority",
     notApplied: "Not applied right now",
+    serverOff:
+      "This server has certificate pinning turned off, so it can't be limited to one authority. A workspace owner or admin can turn it on.",
     remove: "Remove",
     removeFor: "Remove the certificate requirement for {host}",
     removeFailed: "Couldn't remove it. The requirement is still in place.",
@@ -35,6 +37,8 @@ const messages = defineMessages({
     requires: "Yêu cầu {subject}",
     requiresSet: "Yêu cầu tổ chức cấp chứng chỉ của tổ chức bạn",
     notApplied: "Hiện chưa được áp dụng",
+    serverOff:
+      "Máy chủ này đã tắt tính năng ghim chứng chỉ nên không thể giới hạn vào một tổ chức cấp. Chủ sở hữu hoặc quản trị viên không gian làm việc có thể bật lại.",
     remove: "Gỡ",
     removeFor: "Gỡ yêu cầu chứng chỉ cho {host}",
     removeFailed: "Không gỡ được. Yêu cầu vẫn còn hiệu lực.",
@@ -57,7 +61,9 @@ function ServerTrustCard({ host }: { host: ServerTrustHost }) {
   const account = session.status === "signed-in" ? session.account : null;
   const current = account?.server === "self-hosted" ? account.origin : undefined;
   // The signed-in server: pin it, or see why its pinned authority no longer matches.
-  const reviewable = current && (list.data?.available || list.data?.servers.some((s) => s.origin === current)) ? current : null;
+  const listed = list.data?.servers.some((s) => s.origin === current);
+  const off = current !== undefined && !listed && list.data?.off.includes(current) === true;
+  const reviewable = current && !off && (list.data?.available || listed) ? current : null;
   return (
     <section className="card pad col" style={{ gap: 10 }} aria-labelledby="settings-server-trust">
       <b id="settings-server-trust">{t("title")}</b>
@@ -75,6 +81,7 @@ function ServerTrustCard({ host }: { host: ServerTrustHost }) {
       ) : (
         list.data.servers.map((server) => <Row key={`${server.source}:${server.origin}`} server={server} host={host} />)
       )}
+      {off && list.data?.available && <div className="s13 sub">{t("serverOff")}</div>}
       {reviewable && <ReviewCertificate origin={reviewable} />}
     </section>
   );

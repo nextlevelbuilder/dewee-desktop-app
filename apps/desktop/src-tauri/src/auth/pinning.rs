@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use x509_cert::der::{Decode, Encode};
 use x509_cert::Certificate;
 
+use super::issuer::Issuer;
 use super::managed::CertificatePin;
 
 /// Why a pinned origin's chain was refused, though the base verifier accepted it.
@@ -134,6 +135,15 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// Whether the handshake was with `issuer`'s own name. Through an `https://` proxy the
+    /// first handshake is the proxy's, so what was recorded is not the server's certificate.
+    pub fn is_for(&self, issuer: &Issuer) -> bool {
+        let url = issuer.url("/");
+        let host = url.host_str().unwrap_or_default();
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        self.server_name.to_str().eq_ignore_ascii_case(host)
+    }
+
     pub fn chain(&self) -> Chain<'_> {
         Chain {
             end_entity: &self.end_entity,

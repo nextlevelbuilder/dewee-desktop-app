@@ -710,6 +710,7 @@ impl SessionManager {
     /// removed, here and on disk, so its connections are checked by the operating system
     /// alone. An organization's pins stay until its policy changes.
     fn server_trust_off(&self, issuer: &Issuer) {
+        self.remember_server_trust(issuer, true);
         if tls_pins::organization_pins_origin(&self.host.managed, issuer) {
             return;
         }
@@ -729,6 +730,13 @@ impl SessionManager {
         }
     }
 
+    /// Remember whether `issuer` offers certificate pinning, so none is offered when not.
+    fn remember_server_trust(&self, issuer: &Issuer, off: bool) {
+        if let Err(problem) = self.host.pins.set_server_off(issuer, off) {
+            (self.host.log)(&format!("TLS pins: {problem}"));
+        }
+    }
+
     /// Before the browser opens for a pinned origin, check that the host still reaches it
     /// through its pins. The browser's own connection cannot be pinned; this shows only that
     /// the host saw a pinned CA a moment earlier, and stops sign-in when it did not.
@@ -739,6 +747,9 @@ impl SessionManager {
         match self.host.api.probe(issuer).await {
             Probe::Available => Ok(()),
             Probe::NotOffered => Err(AuthFailure::NotOffered),
+            Probe::Unreachable if self.certificate_untrusted(issuer).await => {
+                Err(AuthFailure::CertificateUntrusted)
+            }
             Probe::Unreachable => Err(AuthFailure::Unreachable),
             Probe::CertificateChanged => {
                 (self.host.log)(&format!(
@@ -779,7 +790,30 @@ impl SessionManager {
             .api
             .observe(issuer)
             .await
-            .is_some_and(|seen| !seen.trusted)
+            .is_some_and(|seen| seen.is_for(issuer) && !seen.trusted)
+    }
+
+    /// Why sign-in stops after the server check got no usable answer, if it must. The browser
+    /// cannot be pinned, and the app never asks the person to click past a browser warning,
+    /// so it opens only once the operating system was seen to accept the certificate.
+    async fn check_browser_trust(
+        &self,
+        issuer: &Issuer,
+        error: &ApiError,
+    ) -> Result<(), AuthFailure> {
+        if *error == ApiError::CertificateChanged {
+            return Err(AuthFailure::CertificateChanged);
+        }
+        // Only a test's loopback server has no certificate to check.
+        if issuer.url("/").scheme() != "https" {
+            return Ok(());
+        }
+        match self.host.api.observe(issuer).await {
+            Some(seen) if seen.is_for(issuer) && seen.trusted => Ok(()),
+            Some(seen) if seen.is_for(issuer) => Err(AuthFailure::CertificateUntrusted),
+            // No certificate of the server's was seen (no answer, or only a proxy's).
+            _ => Err(AuthFailure::Unreachable),
+        }
     }
 
     #[cfg(test)]
@@ -1135,12 +1169,10 @@ impl SessionManager {
         // search read "sign in again" until a later sign-in on a server that knows them.
         let meta = match self.host.api.meta(&issuer).await {
             Ok(meta) => meta,
-            // The browser cannot be pinned, and the app never asks the person to click past a
-            // browser warning: a certificate the operating system refuses stops sign-in here.
-            Err(_) if self.certificate_untrusted(&issuer).await => {
-                return Err(AuthFailure::CertificateUntrusted)
+            Err(error) => {
+                self.check_browser_trust(&issuer, &error).await?;
+                None
             }
-            Err(_) => None,
         };
         let knows_search = meta.as_ref().is_some_and(server_knows_search_scope);
         let mut scope = match (knows_search, workspace_controls) {
@@ -1873,6 +1905,8 @@ impl SessionManager {
                     if let Ok(Some(read)) = &answer {
                         if tls_pins::capability_off(read) {
                             self.server_trust_off(&issuer);
+                        } else {
+                            self.remember_server_trust(&issuer, false);
                         }
                     }
                     answer

@@ -14,6 +14,7 @@
 //! - The build decides first: without the `tls-pinning` feature no pin is applied, and a
 //!   managed pin is reported as not enforced by this version.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -53,6 +54,9 @@ pub struct StoredOrigin {
 #[derive(Default, Serialize, Deserialize)]
 struct File {
     origins: Vec<FileOrigin>,
+    /// Servers whose capability read last said `tls_server_trust = off`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    off: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -74,6 +78,9 @@ pub struct PinStore {
     path: Option<PathBuf>,
     /// One change to the file at a time.
     writing: Mutex<()>,
+    /// What this run's capability reads said about each server being off; it stands even
+    /// when the file could not be written.
+    read_off: Mutex<HashMap<String, bool>>,
 }
 
 impl PinStore {
@@ -81,7 +88,49 @@ impl PinStore {
         Self {
             path,
             writing: Mutex::new(()),
+            read_off: Mutex::default(),
         }
+    }
+
+    /// Whether `origin` last said it has `tls_server_trust` off: no pin is offered or set
+    /// for it until it says otherwise. An organization's pins are not affected.
+    pub fn is_server_off(&self, origin: &Issuer) -> bool {
+        self.servers_off().iter().any(|off| off == origin.as_str())
+    }
+
+    /// Every origin that last said it has `tls_server_trust` off.
+    pub fn servers_off(&self) -> Vec<String> {
+        let mut off = self.read_file().map(|file| file.off).unwrap_or_default();
+        let read = self.read_off.lock().unwrap_or_else(PoisonError::into_inner);
+        off.retain(|origin| !read.contains_key(origin));
+        off.extend(
+            read.iter()
+                .filter(|(_, is_off)| **is_off)
+                .map(|(origin, _)| origin.clone()),
+        );
+        off.sort();
+        off
+    }
+
+    /// Remember what `origin`'s capability read said.
+    pub fn set_server_off(&self, origin: &Issuer, is_off: bool) -> Result<(), String> {
+        self.read_off
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(origin.as_str().to_string(), is_off);
+        let _writing = self.lock();
+        let mut file = self.read_file()?;
+        if file.off.iter().any(|off| off == origin.as_str()) == is_off {
+            return Ok(());
+        }
+        file.off.retain(|off| off != origin.as_str());
+        if is_off {
+            file.off.push(origin.as_str().to_string());
+            let excess = file.off.len().saturating_sub(MAX_ORIGINS);
+            file.off.drain(..excess);
+        }
+        self.write_file(&file)
+            .map_err(|e| format!("{FILE_NAME} could not be written: {e}"))
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -110,17 +159,21 @@ impl PinStore {
     /// The person's pins. No file means none; a file that cannot be read or is not valid
     /// is an error, and the caller applies none of it.
     pub fn load(&self) -> Result<Vec<StoredOrigin>, String> {
+        parse(self.read_file()?)
+            .map_err(|problem| format!("{FILE_NAME} is not a valid pin list: {problem}"))
+    }
+
+    fn read_file(&self) -> Result<File, String> {
         let Some(path) = &self.path else {
-            return Ok(Vec::new());
+            return Ok(File::default());
         };
         let raw = match fs::read(path) {
             Ok(raw) => raw,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(File::default()),
             Err(e) => return Err(format!("{FILE_NAME} could not be read: {e}")),
         };
-        let file: File = serde_json::from_slice(&raw)
-            .map_err(|e| format!("{FILE_NAME} is not a valid pin list: {e}"))?;
-        parse(file).map_err(|problem| format!("{FILE_NAME} is not a valid pin list: {problem}"))
+        serde_json::from_slice(&raw)
+            .map_err(|e| format!("{FILE_NAME} is not a valid pin list: {e}"))
     }
 
     /// Remove every pin the person set for `origin`. Returns whether it had any.
@@ -137,19 +190,11 @@ impl PinStore {
         Ok(true)
     }
 
-    /// Write `origins`, through a temporary file renamed into place; none removes the file.
+    /// Write `origins`, keeping what else the file holds.
     fn save(&self, origins: &[StoredOrigin]) -> io::Result<()> {
-        let path = self
-            .path
-            .as_ref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no app data directory"))?;
-        if origins.is_empty() {
-            return match fs::remove_file(path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-        }
-        let file = File {
+        let off = self.read_file().map(|file| file.off).unwrap_or_default();
+        self.write_file(&File {
+            off,
             origins: origins
                 .iter()
                 .map(|entry| FileOrigin {
@@ -165,8 +210,22 @@ impl PinStore {
                         .collect(),
                 })
                 .collect(),
-        };
-        let raw = serde_json::to_vec_pretty(&file)
+        })
+    }
+
+    /// Write `file`, through a temporary file renamed into place; an empty one is removed.
+    fn write_file(&self, file: &File) -> io::Result<()> {
+        let path = self
+            .path
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no app data directory"))?;
+        if file.origins.is_empty() && file.off.is_empty() {
+            return match fs::remove_file(path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let raw = serde_json::to_vec_pretty(file)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
