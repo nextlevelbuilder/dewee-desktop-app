@@ -516,6 +516,76 @@ describe("an answer whose stream was cut", () => {
       expect(failure()).not.toBeNull();
     });
 
+    it.each([
+      ["the reply was stored late", "late"],
+      ["the first read after the cut failed", "failed"],
+    ])("takes the failure back on a later read when %s", async (_why, how) => {
+      status = IDLE;
+      let fail = false;
+      const { connection } = await open({ handlers: { "chat.history": () => (fail ? down() : history()) } });
+      await act(async () => chat.send("hello"));
+      await advance(0);
+      const stored = [turn(3, "user", "hello"), turn(4, "assistant", "whole")];
+      if (how === "failed") {
+        rows = [...rows, ...stored];
+        fail = true;
+      }
+      await act(async () => emit(cut("r1")));
+      // Past every retry of that read.
+      await advance(60_000);
+      expect(failure()).not.toBeNull();
+      if (how === "late") rows = [...rows, ...stored];
+      fail = false;
+      connection("offline");
+      connection("connected");
+      await advance(0);
+      expect(screen.getByText("whole")).toBeTruthy();
+      expect(failure()).toBeNull();
+      expect(sent).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the failure when a later read holds the reply to another question", async () => {
+      status = IDLE;
+      const { connection } = await open();
+      await act(async () => chat.send("hello"));
+      await act(async () => emit(cut("r1")));
+      await advance(0);
+      rows = [...rows, turn(3, "user", "from my phone"), turn(4, "assistant", "whole")];
+      connection("offline");
+      connection("connected");
+      await advance(0);
+      expect(screen.getByText("whole")).toBeTruthy();
+      expect(failure()).not.toBeNull();
+    });
+
+    it("shows no failure when the stream was cut before the question's place was read", async () => {
+      status = IDLE;
+      let slow = false;
+      const waiting: (() => void)[] = [];
+      await open({
+        handlers: {
+          "chat.history": () => {
+            const now = history();
+            if (!slow) return now;
+            slow = false;
+            return new Promise((resolve) => waiting.push(() => resolve(now)));
+          },
+        },
+      });
+      // The read made as the run is first seen is still out when the stream is cut.
+      slow = true;
+      await act(async () => chat.send("hello"));
+      rows = [...rows, turn(3, "user", "hello"), turn(4, "assistant", "whole")];
+      await act(async () => emit(cut("r1")));
+      await advance(0);
+      await act(async () => {
+        for (const release of waiting) release();
+      });
+      await advance(0);
+      expect(screen.getByText("whole")).toBeTruthy();
+      expect(failure()).toBeNull();
+    });
+
     it("keeps the failure when the server names another run", async () => {
       await begin();
       status = ended("completed", "r9");

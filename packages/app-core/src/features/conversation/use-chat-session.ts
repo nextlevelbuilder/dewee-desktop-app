@@ -532,6 +532,8 @@ export function useChatSession(target: ChatTarget | null) {
     if (stateRef.current.owner && stateRef.current.keep) followRun(stateRef.current.owner, undefined);
   }, [followedBy]);
   const inFlightId = isRunActive(state.run) ? state.run?.runId : undefined;
+  /** The read that places a run's turn, while it is out. */
+  const placing = useRef<{ runId: string; done: Promise<void> } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a turn is placed once, as the run is first seen
   useEffect(() => {
     if (!state.owner || !inFlightId) return;
@@ -548,8 +550,21 @@ export function useChatSession(target: ChatTarget | null) {
       if (mine) run.by = placedBy && placedBy !== mine.id ? "other" : "message";
       else if (askedSeveral() || (placedBy && placedBy === asked.current.last?.id && askedOther(inFlightId))) run.by = "other";
     }
+    const placed = state.run;
+    /** The stream of this run was cut and it is off the screen as running: its turn still has to be placed. */
+    const cutOff = () => {
+      const { owner: shownBy, run: shown } = stateRef.current;
+      return shownBy === from && !!shown?.cut && shown.runId === inFlightId && !isRunActive(shown);
+    };
     const follow = (messages?: ChatMessage[]) => {
       if (signedOutSince(verified, signOuts)) return;
+      if (messages && cutOff()) {
+        // Placed by the run as it was while running. What the server said about it meanwhile stands:
+        // a run already forgotten is not remembered again.
+        if (placed) run.after = rowBeforeRun(messages, placed, run.by === "card");
+        if (keep && followedRun(from)?.runId === run.runId) followRun(from, run);
+        return;
+      }
       const now = stateRef.current.run;
       if (messages && now) run.after = rowBeforeRun(messages, now, run.by === "card");
       following.current = { owner: from, run };
@@ -564,16 +579,18 @@ export function useChatSession(target: ChatTarget | null) {
     // Nobody asked for this read, so one refused is not tried again and raises no app-wide banner.
     const conversation = { scope, agentId, sessionKey, meId: me?.id, ownSession, since };
     const read = readHistory(transport, conversation, { fresh: true, background: true });
-    void read.then(
+    const done = read.then(
       ({ messages }) => {
         if (!over) follow(messages);
       },
       // Where the turn begins stays unknown, and little is claimed about it.
       () => {},
     );
-    // The run ended, or its conversation or page was left. What only moves it to another owner reads again.
+    placing.current = { runId: inFlightId, done };
+    // The run ended, or its conversation or page was left. What only moves it to another owner reads
+    // again. A cut stream is no end, so the read still places the turn.
     return () => {
-      over = true;
+      over = !cutOff();
     };
   }, [state.owner, state.keep, state.historyRead, inFlightId, followedBy]);
 
@@ -627,19 +644,34 @@ export function useChatSession(target: ChatTarget | null) {
     [readAfresh, followedBy, forgetFollowed],
   );
 
+  /** A run whose failure was left by a cut stream, to be taken back once any history read holds its reply. */
+  const unanswered = useRef<{ followed: FollowedRun; words: string | undefined } | null>(null);
+  const takeBack = useCallback((messages: ChatMessage[]) => {
+    const left = unanswered.current;
+    const { owner: shownBy, run } = stateRef.current;
+    // Only this run's own failure goes, in its own conversation: not another run, nor one going on again.
+    if (!left || shownBy !== ownerNow.current || !run?.cut || isRunActive(run) || run.runId !== left.followed.runId) return;
+    if (!questionAnswered(messages, left.followed, left.words)) return;
+    unanswered.current = null;
+    dispatch({ type: "settled", runId: left.followed.runId, outcome: "completed", ask: null });
+  }, []);
+  // The reply may be stored late, or the read made after the cut may fail: every later read counts.
+  useEffect(() => {
+    if (history.data) takeBack(history.data.messages);
+  }, [history.data, takeBack]);
+
   /**
    * The server no longer runs `cut`, whose stream was cut here, and does not say how it ended: it is
-   * shown as failed until history, read afresh, surely holds the reply to its question.
+   * shown as failed until history, read afresh or later, surely holds the reply to its question.
    */
   const clearAnswered = useCallback(
     async (cut: RunState, followed: FollowedRun) => {
-      const words = askedBy(cut)?.text;
-      const messages = await readAfresh();
-      // Only this run's own failure goes: not another run, nor one going on again.
-      if (messages && questionAnswered(messages, followed, words))
-        dispatch({ type: "settled", runId: followed.runId, outcome: "completed", ask: null });
+      unanswered.current = { followed, words: askedBy(cut)?.text };
+      const placed = placing.current?.runId === followed.runId ? placing.current.done : undefined;
+      const [messages] = await Promise.all([readAfresh(), placed]);
+      if (messages) takeBack(messages);
     },
-    [readAfresh, askedBy],
+    [readAfresh, askedBy, takeBack],
   );
 
   const checkRun = useCallback(
