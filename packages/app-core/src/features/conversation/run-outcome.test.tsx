@@ -1001,6 +1001,39 @@ describe("the place of a turn read late", () => {
     expect(failure()).toBeNull();
   });
 
+  it.each(["a newer question was sent", "its failure was put away"])(
+    "is not remembered over what is there once its stream was cut and %s",
+    async (what) => {
+      status = IDLE;
+      let slow = false;
+      const waiting: (() => void)[] = [];
+      await open({
+        handlers: {
+          "chat.history": () => {
+            const now = history();
+            if (!slow) return now;
+            slow = false;
+            return new Promise((resolve) => waiting.push(() => resolve(now)));
+          },
+        },
+      });
+      slow = true;
+      await act(async () => chat.send("q1"));
+      await advance(0);
+      await act(async () => emit(cut("r1")));
+      await advance(0);
+      if (what === "a newer question was sent") await act(async () => chat.send("q2"));
+      else fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      await advance(0);
+      const now = followedRun(OWNER);
+      expect(now?.runId).toBe(what === "a newer question was sent" ? "r2" : undefined);
+      expect(waiting).toHaveLength(1);
+      await act(async () => waiting[0]?.());
+      await advance(0);
+      expect(followedRun(OWNER)).toEqual(now);
+    },
+  );
+
   it.each(["more of the answer", "another key of its account"])("is still learnt when %s arrives meanwhile", async (what) => {
     const { answer, rename } = await waitingForPlace();
     if (what === "more of the answer") act(() => emit({ type: "chunk", runId: "r1", payload: { content: "half" } }));

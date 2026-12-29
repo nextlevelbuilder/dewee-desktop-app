@@ -556,9 +556,12 @@ export function useChatSession(target: ChatTarget | null) {
       const { owner: shownBy, run: shown } = stateRef.current;
       return shownBy === from && !!shown?.cut && shown.runId === inFlightId && !isRunActive(shown);
     };
+    /** Its stream was cut: the read, however late, places this run's turn and is not one to follow. */
+    let wasCut = false;
     const follow = (messages?: ChatMessage[]) => {
       if (signedOutSince(verified, signOuts)) return;
-      if (messages && cutOff()) {
+      // Cut just now, before the cleanup below could note it, or noted by it: the screen may have moved on since.
+      if (messages && (wasCut || cutOff())) {
         // Placed by the run as it was while running. What the server said about it meanwhile stands:
         // a run already forgotten is not remembered again.
         if (placed) run.after = rowBeforeRun(messages, placed, run.by === "card");
@@ -590,7 +593,8 @@ export function useChatSession(target: ChatTarget | null) {
     // The run ended, or its conversation or page was left. What only moves it to another owner reads
     // again. A cut stream is no end, so the read still places the turn.
     return () => {
-      over = !cutOff();
+      wasCut = cutOff();
+      over = !wasCut;
     };
   }, [state.owner, state.keep, state.historyRead, inFlightId, followedBy]);
 
