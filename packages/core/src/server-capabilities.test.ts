@@ -118,7 +118,7 @@ const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "work-metrics": ["usage.work_metrics"],
   "knowledge-write": ["knowledge.write"],
   "knowledge-drive": ["connectors.google_drive"],
-  "agent-admin": ["agents.write"],
+  "agent-admin": ["agents"],
   "audit-export": ["activity.export"],
   "approval-policy": ["policy.agent_approvals"],
   search: ["search"],

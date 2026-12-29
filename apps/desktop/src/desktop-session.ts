@@ -14,6 +14,8 @@ import {
   WorkspaceSwitchRefused,
 } from "@dewee/app-core";
 import {
+  type AgentCreateBody,
+  type AgentToolsBody,
   appViewOrigin,
   ClientError,
   type ClientMethod,
@@ -314,6 +316,16 @@ export interface ClientRelay {
   room(request: { workspaceId: string; op: RoomOperation; params: Record<string, unknown> }): Promise<unknown>;
   setupActions(request: { workspaceId: string; sessionKey: string; status?: "pending" }, options?: ReadOptions): Promise<unknown>;
   setupActionRespond(request: { workspaceId: string; actionId: string; response: SetupResponse }): Promise<unknown>;
+  /**
+   * Creates an agent (no `agentId`) or changes one's tool rules: a side effect under the person's
+   * key, sent once, or a preview. The host rebuilds the body from its known fields.
+   */
+  agentChange(request: {
+    workspaceId: string;
+    agentId?: string;
+    body: AgentCreateBody | AgentToolsBody;
+    idempotencyKey: string;
+  }): Promise<unknown>;
   /**
    * The trace behind an activity row (`traceId` a UUID, sent as one path segment): the server's
    * redacted span summary, its JSON unchanged.
@@ -808,6 +820,7 @@ export async function createDesktopSession(bridge: HostBridge, locale: () => Loc
     room: (request) => relay("client_room", { request }),
     setupActions: (request, options) => read("client_setup_actions", { request }, options?.signal),
     setupActionRespond: (request) => relay("client_setup_action_respond", { request }),
+    agentChange: (request) => relay("client_agent_change", { request }),
     trace: (request, options) => read("client_trace", { request }, options?.signal),
     stream: streamed,
     upload: uploaded,

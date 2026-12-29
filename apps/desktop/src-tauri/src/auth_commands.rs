@@ -12,6 +12,7 @@ use tauri::ipc::{Channel, InvokeBody, JavaScriptChannelId};
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::auth::agent_changes::AgentChangeRequest;
 use crate::auth::api::{Api, Progress, StreamFrame};
 use crate::auth::devbox_control::DevboxControlRequest;
 use crate::auth::files;
@@ -891,6 +892,16 @@ pub async fn client_setup_actions(
         .relay()?
         .setup_actions(&request, request_id.as_deref())
         .await
+}
+
+/// Create an agent or change one's tool rules: a side effect (or a preview), so it takes no
+/// `request_id` and cannot be cancelled once sent.
+#[tauri::command]
+pub async fn client_agent_change(
+    session: State<'_, Session>,
+    request: AgentChangeRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.agent_change(&request).await
 }
 
 /// Answer one setup card: a side effect, so it takes no `request_id` and cannot be cancelled once

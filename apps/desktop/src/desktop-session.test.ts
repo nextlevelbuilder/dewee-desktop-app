@@ -1637,6 +1637,24 @@ describe("desktop chat over the relay", () => {
     ]);
   });
 
+  it("sends an agent change to the host once, with its key, and only from known fields", async () => {
+    const key = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const pending = { approval: { approval_id: DOC } };
+    const host = fakeHost({ auth_session: ready(), client_agent_change: () => pending });
+    const { transport } = await createDesktopSession(host.bridge);
+    expect(await transport.request("agents.create", { body: { name: "Ledger" }, idempotencyKey: key })).toEqual(pending);
+    await transport.request("agents.tools.write", { agentId: "helper", body: { validate_only: true }, idempotencyKey: key });
+    const sent = () => host.calls.filter((c) => c.command === "client_agent_change").map((c) => c.args);
+    expect(sent()).toEqual([
+      { request: { workspaceId: "ws_acme", body: { name: "Ledger" }, idempotencyKey: key } },
+      { request: { workspaceId: "ws_acme", agentId: "helper", body: { validate_only: true }, idempotencyKey: key } },
+    ]);
+    await expect(
+      transport.request("agents.create", { body: { name: "Ledger", provider: "x" }, idempotencyKey: key }),
+    ).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(sent()).toHaveLength(2);
+  });
+
   it("lists setup cards, answers one as one host side effect, and hands the answer over as an empty turn", async () => {
     const host = fakeHost({
       auth_session: ready(),

@@ -89,7 +89,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "work-metrics": ["usage.work_metrics"],
   "knowledge-write": ["knowledge.write"],
   "knowledge-drive": ["connectors.google_drive"],
-  "agent-admin": ["agents.write"],
+  // Creating agents and changing their tool rules: the server's one `agents` entry, `on` only for an
+  // owner or admin whose sign-in has the scope.
+  "agent-admin": ["agents"],
   "audit-export": ["activity.export"],
   "approval-policy": ["policy.agent_approvals"],
   search: ["search"],

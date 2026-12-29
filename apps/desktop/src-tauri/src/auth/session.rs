@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
+use super::agent_changes::server_knows_agents_scope;
 use super::api::{
     Api, ApiError, Download, Probe, Progress, StreamEnd, StreamFrame, CLIENT_ID, CONSOLE_REQUIRED,
     SOURCE_NOT_CONNECTED, TEAM_REVIEW_CLOSED,
@@ -1115,6 +1116,10 @@ impl SessionManager {
         // `actions` (setup cards) is asked for only when the check says the server has them.
         if meta.as_ref().is_some_and(server_knows_actions_scope) {
             scope.push_str(" actions");
+        }
+        // `agents` (creating and changing agents): the server drops it while its switch is off.
+        if meta.as_ref().is_some_and(server_knows_agents_scope) {
+            scope.push_str(" agents");
         }
         if meta
             .as_ref()
@@ -2689,6 +2694,25 @@ impl SessionManager {
     /// A step (a side effect) at `path` (already built from validated parts) with `body`.
     pub(crate) async fn relay_step(&self, path: String, body: Value) -> Result<Value, ClientError> {
         self.post(path, body, Call::SideEffect).await
+    }
+
+    /// One side effect under the person's `Idempotency-Key`, at `path` (already built from
+    /// validated parts). Only a 401 sends it again, as the same account and under the same key.
+    pub(crate) async fn relay_keyed(
+        &self,
+        path: String,
+        body: Value,
+        key: &str,
+    ) -> Result<Value, ClientError> {
+        let api = &self.host.api;
+        self.call(Call::SideEffect, |issuer, token| {
+            let (path, body) = (path.clone(), body.clone());
+            async move {
+                api.post_json_keyed(&issuer, &path, &body, &token, key)
+                    .await
+            }
+        })
+        .await
     }
 
     /// The person's own Google disconnect at `path` (already built from validated parts): a

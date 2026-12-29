@@ -1,3 +1,4 @@
+export * from "./agent-change-routes";
 export * from "./app-view";
 export * from "./capabilities";
 export * from "./chat-file";

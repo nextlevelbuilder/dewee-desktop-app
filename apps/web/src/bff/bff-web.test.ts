@@ -1763,6 +1763,33 @@ describe("transport", () => {
     expect(bff.calls.length).toBe(before);
   });
 
+  it("sends an agent change once under its key, to the two routes it may use", async () => {
+    const key = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const pending = { approval: { status: "pending", approval_id: DOC, decision_deadline: "2099-01-01T00:00:00Z" } };
+    const { parts, bff } = await boot({
+      [`POST ${WS}/agents`]: () => Response.json(pending, { status: 202 }),
+      [`POST ${WS}/agents/helper/tools`]: () => new Response("down", { status: 503 }),
+    });
+    const t = parts.parts.transport;
+    expect(await t.request("agents.create", { body: { name: "Ledger" }, idempotencyKey: key })).toEqual(pending);
+    await expect(
+      t.request("agents.tools.write", { agentId: "helper", body: { deny_add: ["group:web"] }, idempotencyKey: key }),
+    ).rejects.toBeTruthy();
+    const sent = bff.calls.filter((c) => c.path.startsWith(`${WS}/agents`) && c.method === "POST");
+    expect(sent.map((c) => [c.path, c.body, c.headers.get("x-dewee-csrf"), c.headers.get("idempotency-key")])).toEqual([
+      [`${WS}/agents`, { name: "Ledger" }, CSRF, key],
+      [`${WS}/agents/helper/tools`, { deny_add: ["group:web"] }, CSRF, key],
+    ]);
+    const before = bff.calls.length;
+    for (const [method, params] of [
+      ["agents.create", { body: { name: "Ledger" } }],
+      ["agents.create", { body: { name: "Ledger", provider: "x" }, idempotencyKey: key }],
+      ["agents.tools.write", { agentId: "../x", body: {}, idempotencyKey: key }],
+    ] as const)
+      await expect(t.request(method, params), JSON.stringify(params)).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+    expect(bff.calls.length).toBe(before);
+  });
+
   it("lists the setup cards of a conversation, answers one once, and hands the answer over as an empty turn", async () => {
     const KEY = "agent:helper:app:direct:usr-1-0001";
     let answer: () => Response = () => Response.json({ action: { id: DOC }, replayed: false });

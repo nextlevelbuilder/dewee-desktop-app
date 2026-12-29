@@ -1,5 +1,5 @@
 import { Chip, Skeleton, Tag } from "@dewee/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import type { PermissionTier } from "../../features/agents/demo-samples";
 import { useWorkspaceSkills } from "../../features/agents/hooks";
@@ -7,9 +7,13 @@ import { laneMessages } from "../../features/agents/messages";
 import { type AgentProfile, formatMoney } from "../../features/agents/model";
 import { useDemoSamples } from "../../features/agents/samples";
 import { ActionsOff, OffButton } from "../../features/agents/ui";
+import { SignInAgain } from "../../features/work/parts";
 import { useLocale, useT } from "../../runtime";
 import { useReadFailure } from "../../shared/read-failure";
+import { adminMessages } from "./admin-messages";
+import { useAgentAdmin } from "./admin-shared";
 import { agentsMessages } from "./messages";
+import { PermissionsDialog } from "./permissions-dialog";
 
 const tierTone = { allowed: "ok", asks: "warn", never: "bad" } as const;
 
@@ -56,7 +60,7 @@ function WorkspaceSkills() {
 }
 
 /** Permission tiers are sample-only until the server reports them. */
-export function CapabilitiesCard({ agentId }: { agentId: string }) {
+export function CapabilitiesCard({ agentId, name }: { agentId: string; name: string }) {
   const t = useT(agentsMessages);
   const locale = useLocale();
   const { samples } = useDemoSamples();
@@ -78,14 +82,45 @@ export function CapabilitiesCard({ agentId }: { agentId: string }) {
         <span className="small muted">{t("tiersUnavailable")}</span>
       )}
       <WorkspaceSkills />
-      <ActionsOff reason={t("changePermissionsOff")}>
-        {(describedBy) => (
-          <OffButton className="btn btn-sm" describedBy={describedBy}>
-            {t("changePermissions")}
-          </OffButton>
-        )}
-      </ActionsOff>
+      <ChangePermissions agentId={agentId} name={name} />
     </section>
+  );
+}
+
+/** Changing the tool rules: a button for an owner or admin, otherwise why there is none. */
+function ChangePermissions({ agentId, name }: { agentId: string; name: string }) {
+  const t = useT(agentsMessages);
+  const ta = useT(adminMessages);
+  const admin = useAgentAdmin();
+  const [open, setOpen] = useState(false);
+  if (admin === "live")
+    return (
+      <div className="row">
+        <button type="button" className="btn btn-sm" onClick={() => setOpen(true)}>
+          {t("changePermissions")}
+        </button>
+        {/* The rules are read when asked for: each read is recorded by the server. */}
+        <PermissionsDialog agentId={open ? agentId : undefined} name={name} onClose={() => setOpen(false)} />
+      </div>
+    );
+  if (admin === "scope")
+    return (
+      <div className="col" style={{ gap: 6 }}>
+        <span className="small muted">{ta("scopeBody")}</span>
+        <div className="row">
+          <SignInAgain />
+        </div>
+      </div>
+    );
+  const reason = admin === "forbidden" ? ta("forbiddenPerms") : admin === "off" ? ta("offPerms") : t("changePermissionsOff");
+  return (
+    <ActionsOff reason={reason}>
+      {(describedBy) => (
+        <OffButton className="btn btn-sm" describedBy={describedBy}>
+          {t("changePermissions")}
+        </OffButton>
+      )}
+    </ActionsOff>
   );
 }
 
