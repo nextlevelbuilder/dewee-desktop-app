@@ -118,6 +118,12 @@ export function parseTimeline(payload: unknown): TimelineItem[] {
     .filter((t): t is TimelineItem => t !== null);
 }
 
+/** The run's trace, when the server named one this person may open; empty otherwise. */
+export function parseTimelineTraceId(payload: unknown): string {
+  const id = rec(payload)?.traceId;
+  return typeof id === "string" ? id : "";
+}
+
 /** Whether the run has steps past the ones read: the hosts' `more`, from the server's `has_more`. */
 export function parseTimelineMore(payload: unknown): boolean {
   return rec(payload)?.more === true;

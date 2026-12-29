@@ -307,9 +307,43 @@ describe("deciding a case", () => {
       handlers: handlers({ "interaction.list": () => ({ cases: [choice()], more: false }), "interaction.get": () => ({ case: choice() }) }),
     });
     const dialog = await openCase("Which address should the invoice use?");
-    expect(within(dialog).getByText(caseMessages.en.choiceTitle)).toBeTruthy();
+    expect(await within(dialog).findByText(caseMessages.en.choiceTitle)).toBeTruthy();
     expect(within(dialog).queryByLabelText("Your answer")).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Send answer" })).toBeNull();
+  });
+
+  it("answers a choice whose options the detail carries with the picked ids", async () => {
+    const choice = {
+      title: "Pick a plan",
+      body: "Which one?",
+      multi: true,
+      options: [
+        { id: "pro", label: "Pro", description: "Paid" },
+        { id: "free", label: "Free", description: "" },
+      ],
+    };
+    const listed = question({ actionKind: "ui_action.choice" });
+    const sent: Record<string, unknown>[] = [];
+    renderScreen(InboxScreen, {
+      path: "/inbox",
+      capabilities: LIVE,
+      handlers: handlers({
+        "interaction.list": () => ({ cases: [listed], more: false }),
+        "interaction.get": () => ({ case: { ...listed, choice } }),
+        "interaction.resolve": (p: unknown) => {
+          sent.push(p as Record<string, unknown>);
+          return { resolved: true, case: { ...listed, state: "responded", response: "pro,free" } };
+        },
+      }),
+    });
+    const dialog = await openCase("Which address should the invoice use?");
+    fireEvent.click(await within(dialog).findByRole("checkbox", { name: /Free/ }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Pro/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: caseMessages.en.sendAnswer }));
+    expect(within(dialog).getByText("Pro, Free")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: caseMessages.en.confirmAnswerBtn }));
+    expect(await within(dialog).findByText("Your answer: Pro, Free")).toBeTruthy();
+    expect(sent[0]).toMatchObject({ decision: "respond", response: "pro,free", expectedActionHash: "ah-1" });
   });
 
   it("offers a review of the changed case, whose new hash a new decision sends under a new key", async () => {

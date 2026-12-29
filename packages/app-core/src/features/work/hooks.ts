@@ -20,7 +20,15 @@ import {
   parseNativeTaskList,
   parseNativeTaskOne,
 } from "./parse";
-import { parseTeamList, parseTeamTask, parseTeamTaskList, parseTeamTaskOne, parseTimeline, parseTimelineMore } from "./parse-team";
+import {
+  parseTeamList,
+  parseTeamTask,
+  parseTeamTaskList,
+  parseTeamTaskOne,
+  parseTimeline,
+  parseTimelineMore,
+  parseTimelineTraceId,
+} from "./parse-team";
 import { type ReviewOutcome, reviewOutcome } from "./review-outcome";
 
 /**
@@ -674,7 +682,7 @@ export function useRunTimeline(runId: string | undefined, enabled: boolean) {
     enabled: enabled && signedIn && !!runId,
     queryFn: async (ctx) => {
       const raw = await transport.request("run.timeline.get", { runId, limit: RUN_TIMELINE_LIMIT }, readRequest(ctx));
-      return { items: parseTimeline(raw), more: parseTimelineMore(raw) };
+      return { items: parseTimeline(raw), more: parseTimelineMore(raw), traceId: parseTimelineTraceId(raw) };
     },
   });
   return { ...query, queryKey };

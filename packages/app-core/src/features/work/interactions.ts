@@ -40,6 +40,23 @@ export interface InteractionCase {
   response: string;
   /** The trace of the run that asked, as a bare UUID; empty when the server named none. */
   traceId: string;
+  /** The options of a private choice; only the detail read carries them, and only to the person asked. */
+  choice: CaseChoice | null;
+}
+
+export interface CaseChoice {
+  title: string;
+  body: string;
+  multi: boolean;
+  options: { id: string; label: string; description: string }[];
+}
+
+function parseChoice(v: unknown): CaseChoice | null {
+  if (!isRec(v) || !Array.isArray(v.options)) return null;
+  const options = v.options.flatMap((o) =>
+    isRec(o) && typeof o.id === "string" && o.id !== "" ? [{ id: o.id, label: str(o.label), description: str(o.description) }] : [],
+  );
+  return options.length ? { title: str(v.title), body: str(v.body), multi: v.multi === true, options } : null;
 }
 
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -72,6 +89,7 @@ export function parseCase(raw: unknown): InteractionCase | null {
     createdAt: date(raw.createdAt),
     response: str(raw.response),
     traceId: str(raw.traceId),
+    choice: parseChoice(raw.choice),
   };
 }
 

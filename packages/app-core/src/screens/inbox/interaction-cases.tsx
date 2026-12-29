@@ -178,6 +178,7 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
   const [step, setStep] = useState<Step>("review");
   const [answer, setAnswer] = useState("");
   const answerId = useId();
+  const choiceHintId = useId();
   const answerHintId = useId();
   const approveHintId = useId();
   const resolve = useResolveCase();
@@ -197,6 +198,19 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
   const agent = shown.agentName || t("agentUnnamed");
   const sending = useRef(false);
 
+  // Only the detail read carries a choice's options; they are answered as their ids.
+  const choice = kase.actionKind === CHOICE_CASE_ACTION_KIND ? (now?.choice ?? null) : null;
+  const picked = choice ? choice.options.filter((o) => answer.split(",").includes(o.id)) : [];
+  const pick = (id: string, on: boolean) => {
+    if (!choice) return;
+    const ids = choice.options.map((o) => o.id).filter((o) => (o === id ? on : choice.multi && picked.some((p) => p.id === o)));
+    setAnswer(ids.join(","));
+  };
+  /** What an answer says, in the options' own words where they are known. */
+  const said = (response: string) => {
+    const labels = response.split(",").map((id) => choice?.options.find((o) => o.id === id)?.label);
+    return labels.every(Boolean) && labels.length > 0 ? labels.join(", ") : response;
+  };
   const trimmed = answer.trim();
   // The link leaves this dialog, where a typed answer lives, so it is offered only while there is
   // no answer to lose and no decision on its way, and the case itself can be read.
@@ -291,6 +305,7 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
           decision={settled.variables}
           detail={detail}
           blocked={blocked}
+          said={said}
           onClose={onClose}
           onReviewAgain={reviewAgain}
         />
@@ -333,7 +348,55 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
             <Button onClick={onClose}>{t("close")}</Button>
           </div>
         </section>
-      ) : kase.actionKind === CHOICE_CASE_ACTION_KIND ? (
+      ) : kase.actionKind === CHOICE_CASE_ACTION_KIND && detail.isPending && !detail.isError ? (
+        <div role="status" aria-label={t("choiceLoading")}>
+          <Skeleton lines={3} />
+        </div>
+      ) : choice && step === "review" ? (
+        <div className="col" style={{ gap: 8 }}>
+          <fieldset className="col" style={{ gap: 8, border: 0, margin: 0, padding: 0 }} aria-describedby={choiceHintId}>
+            <legend className="s13">
+              <b>{choice.title || shown.actionSummary}</b>
+            </legend>
+            {choice.body && (
+              <p className="s13 sub" style={{ margin: 0, whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                {choice.body}
+              </p>
+            )}
+            <span id={choiceHintId} className="small muted">
+              {t(choice.multi ? "choicePickMany" : "choicePickOne")}
+            </span>
+            {choice.options.map((o) => (
+              <label key={o.id} className="row card pad s13" style={{ gap: 10, alignItems: "flex-start" }}>
+                <input
+                  type={choice.multi ? "checkbox" : "radio"}
+                  name={answerId}
+                  value={o.id}
+                  checked={picked.some((p) => p.id === o.id)}
+                  onChange={(e) => pick(o.id, e.target.checked)}
+                />
+                <span className="col" style={{ gap: 2, minWidth: 0, overflowWrap: "anywhere" }}>
+                  <span>{o.label}</span>
+                  {o.description && <span className="small muted">{o.description}</span>}
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="row wrap">
+            <Button onClick={onClose}>{t("cancel")}</Button>
+            <span className="grow" />
+            <GuardedButton
+              variant="primary"
+              blocked={picked.length === 0 || trimmed.length > INTERACTION_RESPONSE_MAX}
+              describedBy={choiceHintId}
+              onClick={() => setStep("respond")}
+            >
+              {t("sendAnswer")}
+            </GuardedButton>
+          </div>
+          {trimmed.length > INTERACTION_RESPONSE_MAX && <span className="small muted">{t("choiceTooLong")}</span>}
+        </div>
+      ) : kase.actionKind === CHOICE_CASE_ACTION_KIND && !choice ? (
         <section role="status" className="card pad col" aria-label={t("choiceTitle")}>
           <b>{t("choiceTitle")}</b>
           <p className="s13 sub" style={{ margin: 0 }}>
@@ -393,6 +456,7 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
         <Confirm
           step={step}
           agent={agent}
+          chosen={choice && step === "respond" ? said(trimmed) : ""}
           onBack={() => setStep("review")}
           onConfirm={() =>
             send(
@@ -410,11 +474,14 @@ function CaseFlow({ opened, onClose }: { opened: InteractionCase; onClose: () =>
 function Confirm({
   step,
   agent,
+  chosen,
   onBack,
   onConfirm,
 }: {
   step: Exclude<Step, "review">;
   agent: string;
+  /** The picked options of a choice, in their own words. */
+  chosen: string;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -431,6 +498,11 @@ function Confirm({
       <p className="s13 sub" style={{ margin: 0 }}>
         {t(body, { agent })}
       </p>
+      {chosen && (
+        <p className="s13" style={{ margin: 0, overflowWrap: "anywhere" }}>
+          {chosen}
+        </p>
+      )}
       <div className="row wrap">
         <Button onClick={onBack}>{t("back")}</Button>
         <Button variant={step === "deny" ? "danger" : "primary"} onClick={onConfirm}>
@@ -447,6 +519,7 @@ function CaseOutcomeView({
   decision,
   detail,
   blocked,
+  said,
   onClose,
   onReviewAgain,
 }: {
@@ -454,6 +527,7 @@ function CaseOutcomeView({
   decision: CaseDecision;
   detail: ReturnType<typeof useInteractionCase>;
   blocked: ReadBlock | null;
+  said: (response: string) => string;
   onClose: () => void;
   onReviewAgain: (from?: InteractionCase | null) => void;
 }) {
@@ -478,7 +552,7 @@ function CaseOutcomeView({
         "ok",
         t(`done.${decision.decision}`),
         close,
-        decision.decision === "respond" ? `${t("yourAnswer")}: ${decision.response}` : undefined,
+        decision.decision === "respond" ? `${t("yourAnswer")}: ${said(decision.response ?? "")}` : undefined,
       );
     case "conflict": {
       const changed = outcome.reason === "changed";

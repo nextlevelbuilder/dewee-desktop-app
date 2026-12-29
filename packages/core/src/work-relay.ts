@@ -417,8 +417,11 @@ export function closedReviewTask(err: unknown, teamId: string): Record<string, u
  * A run's steps; the relay sends no previews, content or metadata. `more` is the server's
  * `has_more`: the run has steps past this page.
  */
-export function mapRunTimeline(raw: unknown): { items: Record<string, unknown>[]; more: boolean } {
+export function mapRunTimeline(raw: unknown): { items: Record<string, unknown>[]; more: boolean; traceId?: string } {
+  // Named only when this sign-in may read that trace (the server's own rule); it grants nothing.
+  const trace = isRec(raw) && typeof raw.trace_id === "string" && TRACE_ID.test(raw.trace_id) ? raw.trace_id.toLowerCase() : "";
   return {
+    ...(trace ? { traceId: trace } : {}),
     more: isRec(raw) && raw.has_more === true,
     items: list(raw, "items").flatMap((i) =>
       isRec(i) && typeof i.id === "string" && i.id !== ""
@@ -447,8 +450,9 @@ export const EXEC_CASE_ACTION_KIND = "exec.command";
 
 /**
  * The action kind of a question with set options (`ui_action.choice`). The server takes only its
- * option ids as an answer and the client relay does not carry the options, so a typed answer
- * would always be refused: the screens show the question and send the person to where it was asked.
+ * option ids as an answer (joined by commas where several may be picked). The case detail carries
+ * the options to the person asked; without them (an older server, or anyone else) the screens show
+ * the question and send the person to where it was asked.
  */
 export const CHOICE_CASE_ACTION_KIND = "ui_action.choice";
 
@@ -528,6 +532,23 @@ function mapFacts(v: unknown): { label: string; value: string; withheld: boolean
   return [...kept, { label: MORE_FACTS_LABEL, value: `${facts.length - kept.length} facts`, withheld: true }];
 }
 
+const CHOICE_OPTIONS_MAX = 100;
+
+/**
+ * The options of a private choice, or null. All of them or none: an option this client cannot
+ * show or send (no id, or a comma, which separates answers) would hide a real answer.
+ */
+function mapChoice(v: unknown): Record<string, unknown> | null {
+  if (!isRec(v) || !Array.isArray(v.options) || v.options.length === 0 || v.options.length > CHOICE_OPTIONS_MAX) return null;
+  const options = v.options.flatMap((o) =>
+    isRec(o) && typeof o.id === "string" && o.id !== "" && o.id === o.id.trim() && !o.id.includes(",") && o.id.length <= CASE_ID_MAX
+      ? [{ id: o.id, label: bounded(o.label, CASE_TEXT_MAX) || o.id, description: bounded(o.description, INTERACTION_RESPONSE_MAX) }]
+      : [],
+  );
+  if (options.length !== v.options.length) return null;
+  return { title: bounded(v.title, CASE_TEXT_MAX), body: bounded(v.body, INTERACTION_RESPONSE_MAX), multi: v.multi === true, options };
+}
+
 /**
  * One case as the screens read it, rebuilt from named fields of the relay's snake_case, times in
  * epoch milliseconds, or null when it is not one this client shows: a kind other than
@@ -540,7 +561,9 @@ export function mapInteractionCase(raw: unknown): Record<string, unknown> | null
   const kind = str(raw.kind);
   if (!INTERACTION_KINDS.includes(kind)) return null;
   const state = str(raw.state);
+  const choice = mapChoice(raw.choice);
   return {
+    ...(choice ? { choice } : {}),
     id: raw.id.toLowerCase(),
     code: bounded(raw.code, 16),
     kind,

@@ -539,6 +539,7 @@ export const runStepsMessages = defineMessages({
     uncheckedBody: "Dewee didn't answer. Check your connection, then try again.",
     tryAgain: "Try again",
     idRun: "Run",
+    openTrace: "Open the full trace",
   },
   vi: {
     viewSteps: "Xem các bước",
@@ -564,6 +565,7 @@ export const runStepsMessages = defineMessages({
     uncheckedBody: "Dewee không phản hồi. Hãy kiểm tra kết nối rồi thử lại.",
     tryAgain: "Thử lại",
     idRun: "Lượt chạy",
+    openTrace: "Mở toàn bộ nhật ký hoạt động",
   },
 });
 

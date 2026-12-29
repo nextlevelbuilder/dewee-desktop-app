@@ -772,3 +772,21 @@ describe("task stop and team task review", () => {
     expect(closedReviewTask(new Error("x"), TEAM_ID)).toBeNull();
   });
 });
+
+describe("what a newer server adds to a case and a run", () => {
+  const raw = { id: "3c9a1f2e-5b6d-4e7f-8a9b-0c1d2e3f4a5b", kind: "consultation", action_kind: "ui_action.choice" };
+  const option = { id: "pro", label: "Pro", description: "" };
+
+  it("passes a choice on whole or not at all", () => {
+    const choice = { title: "Plan", body: "", multi: false, options: [option] };
+    expect(mapInteractionOne({ case: { ...raw, choice } }).case?.choice).toEqual(choice);
+    for (const options of [[], [option, { id: "a,b", label: "x" }], [option, { label: "x" }]]) {
+      expect(mapInteractionOne({ case: { ...raw, choice: { ...choice, options } } }).case).not.toHaveProperty("choice");
+    }
+  });
+
+  it("names a run's trace only when the server sent a bare UUID", () => {
+    expect(mapRunTimeline({ items: [], trace_id: raw.id }).traceId).toBe(raw.id);
+    for (const trace_id of [undefined, "", "../x", 1]) expect(mapRunTimeline({ items: [], trace_id })).not.toHaveProperty("traceId");
+  });
+});
