@@ -101,3 +101,26 @@
     min-height: 32px;
   }
 }
+.nr-thread {
+  border-left: 1px solid var(--rule);
+  background: var(--surface);
+}
+.nr-thread h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.nr-parent {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.nr-parent:hover {
+  text-decoration: underline;
+}
