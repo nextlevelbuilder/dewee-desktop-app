@@ -384,7 +384,9 @@ export function Composer({
   const p = useT(pasteMessages);
   /** The last long paste, offered as a file for as long as the field holds it. */
   const [snippet, setSnippet] = useState<{ text: string; at: number; key: string } | null>(null);
-  const offered = attachOn && snippet?.key === scopedKey && text.includes(snippet.text) ? snippet : null;
+  // None while the message holds every file it can: taking the text out would then lose it.
+  const offered =
+    attachOn && files.items.length < MAX_MEDIA_FILES && snippet?.key === scopedKey && text.includes(snippet.text) ? snippet : null;
   /** Set by Mod+Shift+V for the paste it makes. */
   const plainPaste = useRef(false);
   const attachSnippet = () => {

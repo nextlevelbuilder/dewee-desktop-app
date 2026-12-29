@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { MAX_MEDIA_FILES } from "@dewee/core";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSession } from "../../shell/session";
@@ -75,6 +76,21 @@ describe("a long paste", () => {
     expect(attach()).toBeNull();
     const { file, fileName } = (upload.mock.calls[0] ?? [])[0] as { file: File; fileName: string };
     expect([fileName, file.type, await file.text()]).toEqual(["snippet.txt", "text/plain", long]);
+  });
+
+  it("keeps the pasted text, and offers no file, once the message holds all the files it can", () => {
+    show();
+    paste(long, long);
+    const files = Array.from({ length: MAX_MEDIA_FILES }, (_, i) => new File(["x"], `f${i}.txt`, { type: "text/plain" }));
+    fireEvent.paste(box(), { clipboardData: { files, types: ["Files"], getData: () => "" } });
+    expect(screen.getByText(`f${MAX_MEDIA_FILES - 1}.txt`)).toBeTruthy();
+    expect(attach()).toBeNull();
+    expect(box().value).toBe(long);
+    // Room made again, the offer is back.
+    fireEvent.click(screen.getByRole("button", { name: /^(Remove|Stop uploading) f0\.txt/ }));
+    fireEvent.click(attach() as HTMLElement);
+    expect(box().value).toBe("");
+    expect(screen.getByText("snippet.txt")).toBeTruthy();
   });
 
   it("stays as text when kept, and says so in Vietnamese too", () => {
