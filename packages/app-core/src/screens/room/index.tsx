@@ -1,9 +1,11 @@
 import { Avatar, Button, Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
+import { FindButton, FindProvider } from "../../features/conversation/find-in-conversation";
 import { roomMessages } from "../../features/conversation/messages";
 import { ListFailure, RoomSidebar } from "../../features/conversation/room-sidebar";
 import { useConversationScope } from "../../features/conversation/scope";
+import { SelectButton, SelectProvider } from "../../features/conversation/select-messages";
 import { COMPACT_QUERY, useMediaQuery } from "../../features/conversation/ui-helpers";
 import { useAgents, useSessions } from "../../features/conversation/use-directory";
 import { RoomComposer } from "../../features/rooms/composer";
@@ -147,92 +149,99 @@ function OpenRoom({ id, direct, compact }: { id: string; direct: boolean; compac
   const covered = overlaid && !!thread;
   return (
     <>
-      <main ref={main} className="cv-main nr-main" inert={covered}>
-        <header className="row cv-head">
-          {compact && back}
-          <Avatar name={name} />
-          <div className="grow">
-            <h1 className="nr-truncate" title={name}>
-              {name}
-            </h1>
-            <div className="small muted">
-              {direct ? t("direct") : t("memberCount", { people: feed.members.length, agents: feed.agents.length })}
-            </div>
-          </div>
-          {!direct && (
-            <Button small onClick={() => showDialog(true)}>
-              {t("members")}
-            </Button>
-          )}
-        </header>
-        {notice && (
-          <div className="cv-list-notice row small" role="alert">
-            {t(notice)}
-            <Button variant="ghost" small aria-label={t("close")} onClick={() => setNotice(null)}>
-              <Icon name="close" size={14} />
-            </Button>
-          </div>
-        )}
-        {(!online || error != null) && (
-          <div className="cv-list-notice small" role="status">
-            {t(!online ? "offline" : "stale")}
-          </div>
-        )}
-        <Timeline
-          feed={feed}
-          directory={directory.data}
-          label={name}
-          paging={paging}
-          request={request}
-          failed={error != null}
-          openThread={openThread}
-          locked={locked}
-          visible={!dialog && online && !covered}
-          reply={send ? (m) => setReply(m.id) : undefined}
-          quote={
-            send
-              ? (m, words) => {
-                  // Quoting must not call an agent, which answering its message would.
-                  if (m.kind !== "agent") setReply(m.id);
-                  setQuoted(quoteOf(words));
-                }
-              : undefined
-          }
-        />
-        {send ? (
-          <RoomComposer
-            key={feed.room.epoch}
-            feed={feed}
-            directory={directory.data}
-            name={name}
-            offline={!online || !!error}
-            replyId={replyId}
-            reply={parent}
-            focus={parent?.id}
-            restore={setReply}
-            onLocked={setLocked}
-            quoted={quoted}
-            onQuoted={onQuoted}
-            cancel={cancel}
-            refresh={request}
-          />
-        ) : (
-          <div className="cv-composer small muted">{t("readOnly")}</div>
-        )}
-        {dialog && !direct && (
-          <Members
-            details={feed}
-            directory={directory.data}
-            compact={compact}
-            close={() => showDialog(false)}
-            refresh={(failed) => {
-              showDialog(false);
-              setNotice(failed ? "failed" : null);
-              request("reset");
-            }}
-          />
-        )}
-      </main>
+      <FindProvider available={feed.messages.length > 0}>
+        <SelectProvider conversation={`native/${id}`} available={feed.messages.length > 0}>
+          <main ref={main} className="cv-main nr-main" inert={covered}>
+            <header className="row cv-head">
+              {compact && back}
+              <Avatar name={name} />
+              <div className="grow">
+                <h1 className="nr-truncate" title={name}>
+                  {name}
+                </h1>
+                <div className="small muted">
+                  {direct ? t("direct") : t("memberCount", { people: feed.members.length, agents: feed.agents.length })}
+                </div>
+              </div>
+              <FindButton compact={compact} />
+              <SelectButton compact={compact} />
+              {!direct && (
+                <Button small onClick={() => showDialog(true)}>
+                  {t("members")}
+                </Button>
+              )}
+            </header>
+            {notice && (
+              <div className="cv-list-notice row small" role="alert">
+                {t(notice)}
+                <Button variant="ghost" small aria-label={t("close")} onClick={() => setNotice(null)}>
+                  <Icon name="close" size={14} />
+                </Button>
+              </div>
+            )}
+            {(!online || error != null) && (
+              <div className="cv-list-notice small" role="status">
+                {t(!online ? "offline" : "stale")}
+              </div>
+            )}
+            <Timeline
+              feed={feed}
+              directory={directory.data}
+              label={name}
+              paging={paging}
+              request={request}
+              failed={error != null}
+              openThread={openThread}
+              locked={locked}
+              target={params.get("message") ?? undefined}
+              visible={!dialog && online && !covered}
+              reply={send ? (m) => setReply(m.id) : undefined}
+              quote={
+                send
+                  ? (m, words) => {
+                      // Quoting must not call an agent, which answering its message would.
+                      if (m.kind !== "agent") setReply(m.id);
+                      setQuoted(quoteOf(words));
+                    }
+                  : undefined
+              }
+            />
+            {send ? (
+              <RoomComposer
+                key={feed.room.epoch}
+                feed={feed}
+                directory={directory.data}
+                name={name}
+                offline={!online || !!error}
+                replyId={replyId}
+                reply={parent}
+                focus={parent?.id}
+                restore={setReply}
+                onLocked={setLocked}
+                quoted={quoted}
+                onQuoted={onQuoted}
+                cancel={cancel}
+                refresh={request}
+              />
+            ) : (
+              <div className="cv-composer small muted">{t("readOnly")}</div>
+            )}
+            {dialog && !direct && (
+              <Members
+                details={feed}
+                directory={directory.data}
+                compact={compact}
+                close={() => showDialog(false)}
+                refresh={(failed) => {
+                  showDialog(false);
+                  setNotice(failed ? "failed" : null);
+                  request("reset");
+                }}
+              />
+            )}
+          </main>
+        </SelectProvider>
+      </FindProvider>
       {thread && (
         <ThreadDrawer
           key={thread}
