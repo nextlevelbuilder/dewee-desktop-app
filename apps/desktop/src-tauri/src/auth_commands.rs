@@ -38,6 +38,7 @@ use crate::auth::sources::SourcesRequest;
 use crate::auth::store::{Accounts, KeyringStore};
 use crate::auth::tls_pins::{self, PinStore};
 use crate::auth::tombstones::{self, Tombstones};
+use crate::auth::usage_caps::UsageCapRequest;
 use crate::browser;
 
 /// The event the WebView follows for session changes, including ones the host starts.
@@ -892,6 +893,16 @@ pub async fn client_setup_actions(
         .relay()?
         .setup_actions(&request, request_id.as_deref())
         .await
+}
+
+/// Create, change or delete one spend cap: a side effect, so it takes no `request_id` and cannot be
+/// cancelled once sent.
+#[tauri::command]
+pub async fn client_usage_cap_write(
+    session: State<'_, Session>,
+    request: UsageCapRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.usage_cap_write(&request).await
 }
 
 /// Create an agent or change one's tool rules: a side effect (or a preview), so it takes no

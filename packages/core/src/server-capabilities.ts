@@ -97,7 +97,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   search: ["search"],
   "crash-reports": ["diagnostics.crash_reports"],
   "member-roles": ["members.roles"],
-  "spend-caps": ["usage.caps", "usage.caps_write"],
+  // Changing caps: the usage group's `caps_write` child, beside the group. The server reports no
+  // child for the read, which the group covers.
+  "spend-caps": ["usage.caps_write"],
   // The status read of a conversation's run in flight, which a reopened conversation re-attaches to.
   "run-status": ["chat.run_status"],
   // The workspace's Computer Use switch. The server reports it at the top level of the read,

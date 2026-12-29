@@ -124,7 +124,7 @@ const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   search: ["search"],
   "crash-reports": ["diagnostics.crash_reports"],
   "member-roles": ["members.roles"],
-  "spend-caps": ["usage.caps", "usage.caps_write"],
+  "spend-caps": ["usage.caps_write"],
 };
 
 /** Every entry `entries` needs on: each entry and the group of each child entry. */

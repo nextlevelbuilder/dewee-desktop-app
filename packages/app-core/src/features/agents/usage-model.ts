@@ -112,6 +112,9 @@ export type CapScope = { kind: "agent" } | { kind: "provider" } | { kind: "provi
 
 /** One cap policy as the server reports it, with its current window's use when reported. */
 export interface CapPolicy {
+  /** The cap's id and last change, as sent; absent from a server that does not name them. */
+  id?: string;
+  updatedAt?: string;
   /** `hour`, `day`, `week`, `month` or a window this client does not know, as sent. */
   window: string;
   enabled: boolean;
@@ -157,6 +160,8 @@ function toCapPolicy(item: unknown): CapPolicy | undefined {
   const tokenLimit = nonNegative(item.tokenLimit);
   if (costLimit === undefined && tokenLimit === undefined) return undefined;
   const cap: CapPolicy = { window: item.window, enabled: item.enabled === true, scope: scope as CapScope[] };
+  if (typeof item.id === "string" && item.id !== "") cap.id = item.id;
+  if (typeof item.updatedAt === "string") cap.updatedAt = item.updatedAt;
   if (item.origin !== undefined) cap.origin = typeof item.origin === "string" && item.origin.trim() !== "" ? item.origin : null;
   if (costLimit !== undefined) cap.costLimit = costLimit;
   if (tokenLimit !== undefined) cap.tokenLimit = tokenLimit;

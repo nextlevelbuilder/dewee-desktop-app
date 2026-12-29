@@ -26,6 +26,7 @@ pub mod sources;
 pub mod store;
 pub mod tls_pins;
 pub mod tombstones;
+pub mod usage_caps;
 
 #[cfg(test)]
 mod fake_server;

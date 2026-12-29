@@ -190,6 +190,9 @@ const NEVER_AUTO_RETRIED = new Set<ClientMethod>([
   "devboxes.stop",
   "agents.create",
   "agents.tools.write",
+  "usage.caps.create",
+  "usage.caps.update",
+  "usage.caps.delete",
 ]);
 
 /** Whether a failed `method` may be sent again without a person asking. */

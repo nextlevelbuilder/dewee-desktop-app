@@ -196,7 +196,7 @@ function PeriodBody({ period, summary }: { period: UsagePeriod; summary: ReturnT
   );
 }
 
-/** Board 28: spend against budget. Budget edits are a policy write and stay off in this build. */
+/** Board 28: spend against budget. Cap edits are a policy write the server serves to owners and admins. */
 export default function UsageScreen() {
   const t = useT(usageMessages);
   const locale = useLocale();
