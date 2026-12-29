@@ -21,12 +21,13 @@ const SHOW_DESIGN_ROUTES = import.meta.env.DEV || import.meta.env.VITE_DEWEE_DEM
  * skeleton while that read is in flight; `dark` renders the screen inside a shell frame that
  * marks it off in this build; `live` and `demo` render the screen.
  */
-export function Gate({ route }: { route: Pick<ScreenRoute, "feature" | "component"> }) {
+export function Gate({ route }: { route: Pick<ScreenRoute, "feature" | "orFeature" | "component"> }) {
   const availability = useAvailability(route.feature ?? "chat");
   const reason = useGateReason(route.feature ?? "chat");
   const connection = useConnectionState();
+  const other = useAvailability(route.orFeature ?? route.feature ?? "chat");
   const Screen = route.component;
-  if (route.feature && availability === "gated") {
+  if (route.feature && availability === "gated" && !(route.orFeature && other === "live")) {
     if (connection === "signed-out" || reason === "signed-out") return <Unavailable reason="signed-out" />;
     // Never the previous workspace's state: nothing shows until the read answers.
     if (reason === "pending") return <PageFallback />;

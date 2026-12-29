@@ -43,6 +43,8 @@ export interface ScreenRoute {
   id: ScreenId;
   path: string;
   feature?: FeatureId;
+  /** A second feature that also opens the screen, which then says what the first one withholds. */
+  orFeature?: FeatureId;
   /** Full-bleed screens render without the app shell. */
   bare?: boolean;
   component: LazyExoticComponent<ComponentType>;
@@ -68,7 +70,7 @@ export const ROUTES: ScreenRoute[] = [
   s("agents", "/agents/:agentId?", () => import("./screens/agents"), { feature: "agents" }),
   s("tasks", "/tasks", () => import("./screens/tasks"), { feature: "tasks" }),
   s("mcp-task", "/tasks/:taskId", () => import("./screens/mcp-task"), { feature: "tasks" }),
-  s("knowledge", "/knowledge/:documentId?", () => import("./screens/knowledge"), { feature: "knowledge" }),
+  s("knowledge", "/knowledge/:documentId?", () => import("./screens/knowledge"), { feature: "knowledge", orFeature: "knowledge-write" }),
   s("shared", "/shared/:roomId?", () => import("./screens/shared"), { feature: "shared-rooms" }),
   s("members", "/members", () => import("./screens/members"), { feature: "members" }),
   s("partner-invite", "/partners/invite", () => import("./screens/partner-invite"), { feature: "partner-invite" }),

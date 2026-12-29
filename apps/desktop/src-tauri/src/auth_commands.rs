@@ -17,6 +17,7 @@ use crate::auth::api::{Api, Progress, StreamFrame};
 use crate::auth::devbox_control::DevboxControlRequest;
 use crate::auth::files;
 use crate::auth::issuer::{self, Issuer};
+use crate::auth::knowledge_add::KnowledgeCreateRequest;
 use crate::auth::loopback::{PageLocale, WaitHint};
 use crate::auth::managed;
 use crate::auth::media::{parse_upload_meta, UploadMeta};
@@ -892,6 +893,16 @@ pub async fn client_setup_actions(
         .relay()?
         .setup_actions(&request, request_id.as_deref())
         .await
+}
+
+/// Add one knowledge document: a side effect, so it takes no `request_id` and cannot be cancelled
+/// once sent.
+#[tauri::command]
+pub async fn client_knowledge_create(
+    session: State<'_, Session>,
+    request: KnowledgeCreateRequest,
+) -> Result<Value, ClientError> {
+    session.relay()?.knowledge_create(&request).await
 }
 
 /// Create an agent or change one's tool rules: a side effect (or a preview), so it takes no

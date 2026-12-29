@@ -4,7 +4,8 @@ import { Link, useParams, useSearchParams } from "react-router";
 import { laneMessages } from "../../features/agents/messages";
 import { useDemoSamples } from "../../features/agents/samples";
 import { ActionsOff, LaneDemoBadge, OffButton } from "../../features/agents/ui";
-import { useRuntime, useT } from "../../runtime";
+import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
+import { AddDocument } from "./add-document";
 import { AddDocumentDialog, ConnectDriveDialog } from "./dialogs";
 import { DocumentDetail } from "./document-detail";
 import { DocumentList } from "./document-list";
@@ -53,20 +54,38 @@ function Frame({ nav, actions, badge, children }: { nav: ReactNode; actions: Rea
   );
 }
 
-/** Adding a document and connecting Drive are not served by the server yet: shown switched off, with the reason. */
-function WritesOff({ reason }: { reason: string }) {
+/**
+ * Adding a document where the server serves it to this person; otherwise the button stays off with
+ * the reason. Connecting Drive as a knowledge source is not served yet.
+ */
+function Writes() {
   const t = useT(knowledgeMessages);
+  const live = useAvailability("knowledge-write") === "live";
+  const reason = useGateReason("knowledge-write");
+  const off =
+    reason === "scope-required"
+      ? "addSignInAgain"
+      : reason === "forbidden"
+        ? "addForbidden"
+        : reason === "off"
+          ? "addSwitchedOff"
+          : "writesOff";
   return (
-    <ActionsOff reason={reason}>
-      {(describedBy) => (
-        <>
-          <OffButton describedBy={describedBy}>{t("connectDrive")}</OffButton>
-          <OffButton className="btn-p" describedBy={describedBy}>
-            {t("addDocument")}
-          </OffButton>
-        </>
-      )}
-    </ActionsOff>
+    <div className="row wrap">
+      <ActionsOff reason={t(live ? "driveOff" : off)}>
+        {(describedBy) => (
+          <>
+            <OffButton describedBy={describedBy}>{t("connectDrive")}</OffButton>
+            {!live && (
+              <OffButton className="btn-p" describedBy={describedBy}>
+                {t("addDocument")}
+              </OffButton>
+            )}
+          </>
+        )}
+      </ActionsOff>
+      {live && <AddDocument />}
+    </div>
   );
 }
 
@@ -87,6 +106,9 @@ function LiveKnowledge() {
   // A search covers every document, so no filter is current while one is shown; a filter link
   // leaves the search.
   const current = (f: string) => f === filter && !text;
+  // A member who may add documents but not browse them gets this page with nothing to read.
+  const browse = useAvailability("knowledge") === "live";
+  const addOnly = useAvailability("knowledge-write") === "live" && !browse;
   const nav = DOCUMENT_FILTERS.map((f) => (
     <Link
       key={f}
@@ -98,8 +120,14 @@ function LiveKnowledge() {
       {t(`filter-${f}`)}
     </Link>
   ));
+  if (addOnly)
+    return (
+      <Frame nav={null} actions={<Writes />}>
+        <StateNotice title={t("browseOffTitle")} body={t("browseOffBody")} />
+      </Frame>
+    );
   return (
-    <Frame nav={nav} actions={<WritesOff reason={t("writesOff")} />}>
+    <Frame nav={nav} actions={<Writes />}>
       {raw === undefined ? (
         <>
           <DocumentSearchBox />

@@ -68,6 +68,7 @@
     "allow-client-setup-actions",
     "allow-client-setup-action-respond",
     "allow-client-agent-change",
+    "allow-client-knowledge-create",
     "allow-client-trace",
     "allow-client-cancel",
     "allow-client-abort",

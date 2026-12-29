@@ -36,6 +36,7 @@ import {
   isRoomOperation,
   isSessionKey,
   isSourcesMethod,
+  knowledgeCreateOf,
   knowledgeDocumentIdOf,
   knowledgeDocumentsQuery,
   knowledgeSearchOf,
@@ -624,6 +625,12 @@ export function createDesktopChat(
         case "setup.actions.respond": {
           const answer = setupRespondOf(raw);
           return (await relay.setupActionRespond({ workspaceId: await sideEffectWorkspace(), ...answer })) as T;
+        }
+        // Adding a document: a side effect sent once under the person's key.
+        case "knowledge.documents.create": {
+          const { body, idempotencyKey } = knowledgeCreateOf(raw);
+          const workspaceId = await sideEffectWorkspace();
+          return (await relay.knowledgeCreate({ workspaceId, body, idempotencyKey })) as T;
         }
         // Creating an agent and changing its tool rules: a side effect sent once under the person's
         // key, or a preview that changes nothing.

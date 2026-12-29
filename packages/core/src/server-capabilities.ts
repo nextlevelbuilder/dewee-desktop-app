@@ -87,7 +87,9 @@ export const SERVER_ENTRIES: Readonly<Partial<Record<FeatureId, readonly string[
   "task-pause": ["work.task_pause"],
   "task-templates": ["work.task_templates"],
   "work-metrics": ["usage.work_metrics"],
-  "knowledge-write": ["knowledge.write"],
+  // Adding a document: the server reports this child to a member who may not browse the knowledge
+  // base either, so it does not need its group on (`WITHOUT_GROUP`).
+  "knowledge-write": ["knowledge.document_create"],
   "knowledge-drive": ["connectors.google_drive"],
   // Creating agents and changing their tool rules: the server's one `agents` entry, `on` only for an
   // owner or admin whose sign-in has the scope.
@@ -199,6 +201,9 @@ const REASON: Readonly<Record<Exclude<ServerCapabilityState, "on">, GateReason>>
   forbidden: "forbidden",
 };
 
+/** Children the server reports whatever their group's own state says. */
+const WITHOUT_GROUP: ReadonlySet<string> = new Set(["knowledge.document_create"]);
+
 /** The entries `id` needs: each listed entry, and the group of each child entry. */
 function required(id: FeatureId): readonly string[] {
   const entries = SERVER_ENTRIES[id];
@@ -206,7 +211,7 @@ function required(id: FeatureId): readonly string[] {
   const all = new Set<string>();
   for (const entry of entries) {
     const dot = entry.indexOf(".");
-    if (dot > 0) all.add(entry.slice(0, dot));
+    if (dot > 0 && !WITHOUT_GROUP.has(entry)) all.add(entry.slice(0, dot));
     all.add(entry);
   }
   return [...all];

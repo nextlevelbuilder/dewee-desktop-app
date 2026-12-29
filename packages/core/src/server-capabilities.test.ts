@@ -116,7 +116,7 @@ const KEPT_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "task-pause": ["work.task_pause"],
   "task-templates": ["work.task_templates"],
   "work-metrics": ["usage.work_metrics"],
-  "knowledge-write": ["knowledge.write"],
+  "knowledge-write": ["knowledge.document_create"],
   "knowledge-drive": ["connectors.google_drive"],
   "agent-admin": ["agents"],
   "audit-export": ["activity.export"],
@@ -139,7 +139,8 @@ describe("the kept design features", () => {
   });
 
   it("stay gated until the server reports every entry they need, then go live", () => {
-    for (const id of KEPT_FEATURE_IDS) {
+    // Adding a document alone does not need its group on; it has its own test below.
+    for (const id of KEPT_FEATURE_IDS.filter((id) => id !== "knowledge-write")) {
       const needs = withGroups(KEPT_ENTRIES[id] ?? []);
       const all = Object.fromEntries(needs.map((name) => [name, "on"]));
       expect(resolveFeature(id, features(all)), id).toEqual({ availability: "live" });
@@ -860,5 +861,20 @@ describe("a route's refusal", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("adding a knowledge document", () => {
+  it("follows the child entry whatever the group says", () => {
+    for (const state of ["on", "forbidden"]) {
+      const read = parseCapabilityRead({ features: { knowledge: { state, children: { document_create: { state: "on" } } } } })!;
+      expect(resolveFeature("knowledge-write", read)).toEqual({ availability: "live" });
+    }
+    const signIn = parseCapabilityRead({
+      features: { knowledge: { state: "on", children: { document_create: { state: "scope_required" } } } },
+    })!;
+    expect(resolveFeature("knowledge-write", signIn)).toEqual({ availability: "gated", reason: "scope-required" });
+    const older = parseCapabilityRead({ features: { knowledge: { state: "on" } } })!;
+    expect(resolveFeature("knowledge-write", older)).toEqual({ availability: "gated", reason: "unsupported" });
   });
 });

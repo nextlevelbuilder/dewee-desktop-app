@@ -10,6 +10,7 @@
     "./session-key": "./src/session-key.ts",
     "./chat-media": "./src/chat-media.ts",
     "./chat-file": "./src/chat-file.ts",
+    "./knowledge-add": "./src/knowledge-add.ts",
     "./knowledge-search": "./src/knowledge-search.ts",
     "./workspace-list": "./src/workspace-list.ts",
     "./workspace-search": "./src/workspace-search.ts",
