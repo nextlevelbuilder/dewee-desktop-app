@@ -45,6 +45,7 @@ export default function McpTaskScreen() {
   const shown = useRetryInPlace(query);
   const timelineShown = useRetryInPlace(timeline);
   const view = useMemo(() => buildRunView(timeline.data?.items ?? [], timeline.data?.more), [timeline.data]);
+  const traceOn = useAvailability("audit") === "live";
   const scope = useWorkScope();
   // The stop confirmation belongs to the session and the task it was opened for. It never
   // reopens for the next account, and Back or Forward to another task closes it rather
@@ -230,6 +231,11 @@ export default function McpTaskScreen() {
             </>
           ) : (
             <p className="small muted">{t("mcpOff")}</p>
+          )}
+          {traceOn && timeline.data?.traceId && (
+            <Link className="s13" to={`/audit/${timeline.data.traceId}`} style={{ alignSelf: "flex-start" }}>
+              {t("openTrace")}
+            </Link>
           )}
           <TechDetails
             rows={[

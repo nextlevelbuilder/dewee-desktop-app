@@ -1,6 +1,7 @@
 import { type GateReason, relayCodeOf } from "@dewee/core";
 import { ariaKeyShortcut, Dialog, formatShortcut, Icon, Skeleton, StateNotice } from "@dewee/ui";
 import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { Link } from "react-router";
 import { useAvailability, useGateReason, useRuntime, useT } from "../../runtime";
 import { RunTimeline } from "../../screens/mcp-task/run-timeline";
 import { isComposingKey } from "../../shared/composing-key";
@@ -82,6 +83,7 @@ function RunStepsBody({ runId }: { runId: string }) {
   const signedOut = useWorkSignedOut();
   const timeline = useRunTimeline(runId, on && !signedOut);
   const shown = useRetryInPlace(timeline);
+  const traceOn = useAvailability("audit") === "live";
   const view = useMemo(() => buildRunView(timeline.data?.items ?? [], timeline.data?.more), [timeline.data]);
   const scopeNotice = <StateNotice title={t("scopeTitle")} body={t("scopeBody")} action={<SignInAgain />} />;
 
@@ -120,6 +122,11 @@ function RunStepsBody({ runId }: { runId: string }) {
         notFound={notFound}
         more={timeline.data?.more}
       />
+      {traceOn && timeline.data?.traceId && (
+        <Link className="s13" to={`/audit/${timeline.data.traceId}`} style={{ alignSelf: "flex-start" }}>
+          {t("openTrace")}
+        </Link>
+      )}
       <TechDetails rows={[{ label: t("idRun"), value: runId }]} />
     </>
   );
