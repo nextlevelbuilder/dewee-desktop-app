@@ -379,7 +379,11 @@ impl Link {
                     return;
                 }
                 End::Retry { attached } => {
-                    if !self.post(0, RelayEvent::Offline) {
+                    let pin_refused = self.pin_refused.swap(false, Ordering::SeqCst);
+                    if pin_refused {
+                        log("the Gateway's certificate does not match its pins");
+                    }
+                    if !self.post(0, RelayEvent::Offline { pin_refused }) {
                         return;
                     }
                     if attached {
@@ -550,10 +554,6 @@ impl Link {
     /// Connects, challenges and attaches on a new socket, then serves it until it ends.
     fn session(&mut self, session: &mut u64, tls: &mut Option<Arc<ClientConfig>>) -> End {
         let Some(mut socket) = self.open(tls) else {
-            if self.pin_refused.swap(false, Ordering::SeqCst) {
-                log("the Gateway's certificate does not match its pins");
-                self.post(0, RelayEvent::PinRefused);
-            }
             return End::Retry { attached: false };
         };
         let mut ids = 0u64;

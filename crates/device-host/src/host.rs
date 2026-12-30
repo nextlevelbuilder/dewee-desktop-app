@@ -711,13 +711,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 self.detach()?;
                 self.set_relay_state(RelayState::Connecting)
             }
-            RelayEvent::PinRefused => {
-                self.relay_refusal = Some(RelayRefusal::CertificatePin);
+            RelayEvent::Offline { pin_refused } => {
                 self.detach()?;
-                self.set_relay_state(RelayState::Offline)
-            }
-            RelayEvent::Offline => {
-                self.detach()?;
+                // While the next attempt runs, the host still shows why this one failed.
+                self.relay_refusal = pin_refused.then_some(RelayRefusal::CertificatePin);
                 // The relay waits out its backoff before the next attach, which reports
                 // the displays as they are now.
                 self.refresh_displays();

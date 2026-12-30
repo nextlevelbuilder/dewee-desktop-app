@@ -162,10 +162,12 @@ pub enum RelayEvent {
         /// The lane the Gateway applied, named only by a control state answer.
         lane: Option<LaneReport>,
     },
-    /// The server's certificate did not match its pins; nothing was sent to it.
-    PinRefused,
-    /// The socket ended; the relay opens a new one after a backoff.
-    Offline,
+    /// The socket ended, or none could be opened; the relay opens a new one after a
+    /// backoff.
+    Offline {
+        /// The server's certificate did not match its pins, so nothing was sent to it.
+        pin_refused: bool,
+    },
     /// The Gateway refused the relay key; the relay ended.
     NeedTicket,
 }
