@@ -5,12 +5,13 @@
 //
 // Usage: ./session.sh --out <dir>   (session.sh gives it a D-Bus session and a secret service)
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startBroker } from "./lib/broker.mjs";
 import { SCREEN, startDesktop } from "./lib/desktop.mjs";
+import { colours, removeSecrets } from "./lib/evidence.mjs";
 import { startGateway } from "./lib/gateway.mjs";
 import { startStubModel } from "./lib/stub-llm.mjs";
 import { sleep, stopAll, waitFor } from "./lib/util.mjs";
@@ -24,6 +25,9 @@ const work = mkdtempSync(join(tmpdir(), "cu-e2e-"));
 
 const results = [];
 const failed = new Set();
+// Everything that must not be in the evidence: relay keys as they are minted, and the Gateway's
+// secrets once it runs.
+const secrets = [];
 /** Runs one check. A check whose `needs` failed is skipped and reported as such. */
 async function check(name, body, { needs = [] } = {}) {
   const missing = needs.filter((n) => failed.has(n));
@@ -87,6 +91,7 @@ const computer = (action, args = {}, extra = {}) => ({ tool: "computer", args: {
 
 try {
   gateway = await startGateway({ workDir: work, log: `${out}/gateway.log` });
+  secrets.push(...gateway.secrets);
   const desktop = await startDesktop({ workDir: work, logDir: out, env: cleanEnv });
 
   const run = randomBytes(4).toString("hex");
@@ -99,7 +104,6 @@ try {
   let publicKey;
   let sessionKey = "";
   let turns = 0;
-  const relayKeys = [];
 
   /** One chat message from Dewee Desktop, answered by the model script `steps`. */
   async function chat(steps, { actor = owner, session = sessionKey } = {}) {
@@ -132,20 +136,21 @@ try {
     return { seen, tools: seen[0].tools, answers, images: seen.at(-1).images };
   }
 
-  function mintRelayKey() {
-    return gateway.provision("computer-use/relay-key", {
+  async function mintRelayKey() {
+    const minted = await gateway.provision("computer-use/relay-key", {
       ...workspace,
       actor_user_id: owner,
       device_id: deviceId,
       sign_in_expires_at: new Date(Date.now() + 3600_000).toISOString(),
     });
+    if (minted.body?.api_key?.key) secrets.push(minted.body.api_key.key);
+    return minted;
   }
 
   async function connectBroker() {
     const minted = await mintRelayKey();
     assert(minted.status === 201 || minted.status === 200, `relay key answered ${minted.status}: ${minted.body?.error?.message}`);
     assert(minted.body.ws_url?.startsWith("ws://127.0.0.1:"), `unexpected ws_url ${minted.body.ws_url}`);
-    relayKeys.push(minted.body.api_key.key);
     const from = broker.mark();
     broker.send({ type: "connect", ws_url: minted.body.ws_url, relay_key: minted.body.api_key.key, device_id: deviceId });
     await broker.next("the relay to attach", (m) => m.type === "state" && m.relay === "attached", { from });
@@ -211,7 +216,7 @@ try {
     return `broker ${ready.broker_version}, ${ready.actions.length} actions`;
   });
 
-  await check("a workspace, its owner, a second member and an agent are provisioned", async () => {
+  await check("a workspace, two people and an agent are provisioned", async () => {
     const created = await gateway.provision("workspaces", {
       ...workspace,
       workspace_name: "E2E Computer Use",
@@ -222,7 +227,8 @@ try {
     assert(created.status < 300, `workspace answered ${created.status}: ${created.text.slice(0, 300)}`);
     const joined = await gateway.provision(
       "workspace-memberships",
-      { ...workspace, user_id: other, display_name: "Second person", role: "member", membership_revision: 1 },
+      // A second owner reaches every agent of the workspace, but never another person's computer.
+      { ...workspace, user_id: other, display_name: "Second person", role: "owner", membership_revision: 1 },
       { method: "PUT" },
     );
     assert(joined.status < 300, `membership answered ${joined.status}: ${joined.text.slice(0, 300)}`);
@@ -250,7 +256,7 @@ try {
     assert(agentKey, `no agent key in ${agent.text.slice(0, 300)}`);
   });
 
-  const provisioned = "a workspace, its owner, a second member and an agent are provisioned";
+  const provisioned = "a workspace, two people and an agent are provisioned";
   const started = "broker starts on X11 with the OS secret service";
 
   await check(
@@ -291,6 +297,8 @@ try {
     async () => {
       const mine = await chat([{ text: "hello" }]);
       assert(mine.tools.includes("computer"), `not offered; tools: ${mine.tools.join(", ")}`);
+      // Another person chats with the same agent: the attached device is not theirs.
+      const seen = model.script("other", [{ text: "hello" }]);
       const theirs = await gateway.provision("workspace-chat", {
         ...workspace,
         actor_user_id: other,
@@ -299,9 +307,10 @@ try {
         session_key: "",
         client: "dewee_desktop",
       });
-      // The second member has no access to the owner's agent at all.
-      assert(theirs.status === 403, `another member's chat answered ${theirs.status}: ${theirs.text.slice(0, 200)}`);
-      return `${mine.tools.length} tools offered to the owner; another member is refused the agent`;
+      assert(theirs.status === 200, `their chat answered ${theirs.status}: ${theirs.text.slice(0, 300)}`);
+      assert(seen.length > 0 && seen[0].tools.length > 0, "the Gateway offered their model no tools");
+      assert(!seen[0].tools.includes("computer"), "another person is offered the owner's computer");
+      return `${mine.tools.length} tools offered to the device's owner, ${seen[0].tools.length} to a second owner, without computer`;
     },
     { needs: [attached] },
   );
@@ -350,9 +359,11 @@ try {
       assert(reply.body?.status === "succeeded" && reply.path, `capture: ${describe(reply)}`);
       const png = await gateway.readFile(reply.path);
       assert(png.subarray(1, 4).toString() === "PNG", "the capture is not a PNG");
+      writeFileSync(`${out}/capture.png`, png);
       const size = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
       assert(size.width === SCREEN.width && size.height === SCREEN.height, `capture is ${size.width}x${size.height}`);
-      writeFileSync(`${out}/capture.png`, png);
+      // A frame that was never drawn has one colour; this screen has a terminal on it.
+      assert(colours(png) > 1, "the capture is one flat colour");
       capture = { ...size, png, images: turn.images };
       return `${png.length} bytes, ${size.width}x${size.height}`;
     },
@@ -363,14 +374,19 @@ try {
   await check(
     "screenshot: a vision model receives the pixels",
     async () => {
-      const attached = `data:image/png;base64,${capture.png.toString("base64")}`;
-      if (capture.images.includes(attached)) return "the stored capture, byte for byte, is in the model's request";
+      const dataUrl = (png) => `data:image/png;base64,${png.toString("base64")}`;
+      if (capture.images.includes(dataUrl(capture.png))) return "the stored capture, byte for byte, is in the model's request";
       // The other way to see it is the read_image tool the capture result points at.
       const read = await chat([
         computer("screen.capture", { target: "screen" }),
         (seen) => ({ tool: "read_image", args: { path: toolAnswer(seen.last).path } }),
         { text: "ok" },
       ]);
+      const own = read.answers[0]?.path;
+      if (own && read.images.includes(dataUrl(await gateway.readFile(own)))) {
+        return "read_image on the capture's path put the stored capture, byte for byte, in the model's request";
+      }
+      assert(!capture.images.length, "the model got an image with the capture, but not the stored one");
       throw new Error(
         `the model got only a file path (MEDIA:…), no image, and read_image on that path answered "${read.seen.at(-1).last.replace(/\s+/g, " ").slice(0, 200)}"`,
       );
@@ -378,6 +394,7 @@ try {
     { needs: [captured] },
   );
 
+  const MOUSE_REPORT = "\x1b[M";
   // Where to click, in capture pixels, which are screen pixels on a 1280x800 display.
   const centre = async () => {
     const g = await desktop.geometry();
@@ -403,6 +420,13 @@ try {
       assert(reply.body?.status === "succeeded", `click: ${describe(reply)}`);
       assert(reply.body.capture && reply.path, "no capture followed the click");
       await waitFor("the target to get the keyboard", () => desktop.focused(), { timeoutMs: 5_000 });
+      // The terminal reports a button press as input; Enter hands it over to the file.
+      await desktop.x("key", "Return");
+      await waitFor("the terminal to report the button press", () => desktop.typed().includes(MOUSE_REPORT), { timeoutMs: 5_000 }).catch(
+        () => {
+          throw new Error("no button press reached the target window");
+        },
+      );
       const pointer = await desktop.pointer();
       assert(
         Math.abs(pointer.x - at.x) <= 2 && Math.abs(pointer.y - at.y) <= 2,
@@ -433,11 +457,8 @@ try {
   const typed = "type: the text arrives in the target window";
 
   if (!failed.has(typed)) {
-    // Each action type asks for itself and screen.capture only, so each one is a new prompt.
-    const allowed = ["pointer.click", "keyboard.type"].map(
-      (action) => broker.messages.filter((m) => m.type === "consent_request" && m.actions.includes(action)).length,
-    );
-    if (allowed.every((n) => n > 0)) {
+    const asked = broker.messages.filter((m) => m.type === "consent_request").map((m) => m.actions);
+    if (!asked.some((actions) => actions.includes("pointer.click") && actions.includes("keyboard.type"))) {
       gap(
         "one consent prompt per action type",
         "looking, clicking and typing in one conversation each opened a consent prompt on the device",
@@ -502,27 +523,28 @@ try {
   await check(
     "stop during typing cuts the action and reports an unknown outcome",
     async () => {
-      const long = "dung lai ".repeat(1_100);
+      // Short lines: each Enter hands a line to the file, so typing can be watched. (The
+      // terminal would also cut one line longer than 4095 bytes.)
+      const long = `${"dung lai ".repeat(8)}\n`.repeat(130);
       const before = desktop.typed().length;
-      const turn = chat([computer("keyboard.type", { text: `${long}\n` }), { text: "ok" }]);
-      // The terminal hands a line over on Enter, so watch the broker instead: it answers
-      // nothing while it types.
-      await sleep(1_500);
+      const turn = chat([computer("keyboard.type", { text: long }), { text: "ok" }]);
+      await waitFor("typing to begin", () => desktop.typed().length > before, { timeoutMs: 30_000, intervalMs: 20 });
       const from = broker.mark();
       const at = Date.now();
       await desktop.x("key", "ctrl+alt+super+period");
       await broker.next("the broker to stop", (m) => m.type === "state" && m.stopped, { from, timeoutMs: 10_000 });
       const took = Date.now() - at;
       const reply = (await turn).answers.at(-1);
-      assert(reply.body?.status !== "succeeded", `the whole text was typed before stop took effect: ${describe(reply)}`);
-      await desktop.x("key", "--window", desktop.window, "Return").catch(() => {});
+      assert(reply.body?.status === "unknown", `expected an unknown outcome: ${describe(reply)}`);
       await desktop.x("key", "Return");
       await sleep(1_000);
       const arrived = desktop.typed().length - before;
       assert(arrived < long.length, `all ${long.length} characters arrived`);
+      await sleep(1_000);
+      assert(desktop.typed().length - before === arrived, "text kept arriving after stop");
       broker.send({ type: "resume" });
       await broker.next("the broker to resume", (m) => m.type === "state" && !m.stopped, { from });
-      return `${reply.body?.status ?? "?"} ${reply.body?.code ?? ""}; state reported ${took} ms after the key; ${arrived}/${long.length} characters arrived`;
+      return `${reply.body.status} ${reply.body.code ?? ""}; state reported ${took} ms after the key; ${arrived}/${long.length} characters arrived`;
     },
     { needs: [typed] },
   );
@@ -530,7 +552,8 @@ try {
   await check(
     "server switch off detaches the device and hides the tool",
     async () => {
-      await ask(computer("screen.capture", { target: "screen" }));
+      // A live grant when the switch goes off; an earlier stop will have ended it.
+      if (!broker.state.active_grant) await ask(computer("screen.capture", { target: "screen" }));
       const from = broker.mark();
       await gateway.cli(["feature-flags", "set", "computer_use", "--off"]);
       await broker.next("the relay to drop", (m) => m.type === "need_ticket" || (m.type === "state" && m.relay !== "attached"), {
@@ -540,7 +563,7 @@ try {
       const minted = await mintRelayKey();
       assert(
         minted.status === 404 && minted.body?.error?.details?.reason === "computer_use_disabled",
-        `relay key while off answered ${minted.status}: ${minted.text.slice(0, 200)}`,
+        `relay key while off answered ${minted.status}: ${minted.body?.error?.message}`,
       );
       const turn = await chat([computer("screen.capture", { target: "screen" }), { text: "off" }]);
       assert(!turn.tools.includes("computer"), "the tool is still offered");
@@ -597,18 +620,6 @@ try {
     },
     { needs: [attached] },
   );
-
-  await check(
-    "no relay key or Gateway secret in any log or transcript",
-    async () => {
-      const secrets = [...relayKeys, ...gateway.secrets];
-      for (const file of readdirSync(out)) {
-        const text = readFileSync(join(out, file)).toString("latin1");
-        assert(!secrets.some((secret) => text.includes(secret)), `a secret appears in ${file}`);
-      }
-    },
-    { needs: [attached] },
-  );
 } catch (error) {
   results.push({ name: "harness", status: "failed", detail: error.stack });
   console.error(error);
@@ -617,8 +628,16 @@ try {
   await gateway?.close();
   await stopAll();
   await model.close();
-  writeFileSync(`${out}/summary.json`, `${JSON.stringify(results, null, 2)}\n`);
   rmSync(work, { recursive: true, force: true });
+  const summary = () => writeFileSync(`${out}/summary.json`, `${JSON.stringify(results, null, 2)}\n`);
+  summary();
+  // Last, also after a failed run: nothing writes any more, and the evidence is kept either way.
+  await check("no relay key or Gateway secret in any log or transcript", async () => {
+    const found = removeSecrets(out, secrets);
+    assert(!found.length, `a secret appeared in ${found.join(", ")}; removed`);
+  });
+  summary();
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, "evidence_checked=true\n");
 }
 
 const count = (status) => results.filter((r) => r.status === status).length;

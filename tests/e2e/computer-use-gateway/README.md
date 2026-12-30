@@ -39,4 +39,5 @@ shortcoming the run observed on a path that still works.
 
 The output directory holds `summary.json`, what the model was offered and received
 (`model-*.json`), the broker's IPC transcript with relay keys redacted, the stored capture and the
-logs. The last check searches all of it for the run's keys and tokens.
+logs. The last check, which also runs after a failed run, searches all of it for the run's keys and
+tokens and deletes any file that holds one; the workflow uploads nothing unless that search ran.

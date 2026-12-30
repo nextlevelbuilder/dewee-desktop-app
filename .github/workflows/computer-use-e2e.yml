@@ -89,6 +89,7 @@ jobs:
           docker pull "$DEWEE_E2E_GATEWAY_IMAGE"
           docker image inspect --format 'Gateway image: {{join .RepoDigests ", "}}' "$DEWEE_E2E_GATEWAY_IMAGE"
       - name: Run the delegated path end to end
+        id: e2e
         timeout-minutes: 15
         env:
           DEWEE_E2E_POSTGRES_DSN: postgres://dewee:e2e-only@127.0.0.1:5432/dewee?sslmode=disable
@@ -96,8 +97,9 @@ jobs:
         run: tests/e2e/computer-use-gateway/session.sh --out "$RUNNER_TEMP/computer-use-e2e"
       # The Gateway's own log is left out: it is built from another repository, and artifacts
       # here are public. To read it, run the harness locally with the same image.
+      # Only once the run has searched the files for its keys and tokens, pass or fail.
       - name: Keep the evidence
-        if: always()
+        if: always() && steps.e2e.outputs.evidence_checked == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: computer-use-e2e
