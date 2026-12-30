@@ -1125,6 +1125,43 @@ impl Presser {
         Ok(())
     }
 
+    /// Whether another client holds the pointer, or has it frozen.
+    fn pointer_grab(&self) -> Result<String, String> {
+        let status = self
+            .conn
+            .grab_pointer(
+                false,
+                self.root,
+                EventMask::NO_EVENT,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .status;
+        self.conn
+            .ungrab_pointer(x11rb::CURRENT_TIME)
+            .map_err(|e| e.to_string())?;
+        self.sync()?;
+        Ok(format!("grab by another client: {status:?}"))
+    }
+
+    /// Waits up to `limit` for every button to be up; says how long it took.
+    fn release_wait(&self, limit: Duration) -> Result<String, String> {
+        let from = Instant::now();
+        while from.elapsed() < limit {
+            if self.held()?.1 == 0 {
+                return Ok(format!("released {} ms later", from.elapsed().as_millis()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(format!("still held {} s later", limit.as_secs()))
+    }
+
     /// The keys and buttons the server holds down now.
     fn held(&self) -> Result<(Vec<usize>, u16), String> {
         let keys = self
@@ -1258,8 +1295,11 @@ fn stop_trial(
     let events = pad.settled();
     let held = presser.held()?;
     if !held.0.is_empty() || held.1 != 0 {
-        std::thread::sleep(Duration::from_secs(1));
-        let later = presser.seen()?;
+        // Whether it is late or never, and whether something froze the pointer: a release
+        // waits behind a window manager's grab until that manager lets the events go.
+        let grab = presser.pointer_grab()?;
+        let wait = presser.release_wait(Duration::from_secs(20))?;
+        let later = format!("{wait}, {}; pointer {grab}", presser.seen()?);
         let posted = s.log.lock().map_or(0, |log| log.sent.len());
         // Let go of the button, so it does not decide the trials that follow.
         if held.1 != 0 {
@@ -1267,7 +1307,7 @@ fn stop_trial(
             presser.sync()?;
         }
         return Err(format!(
-            "still held after the stop: key codes {:?}, button mask {:#x}; 1 s later {later}; \
+            "still held after the stop: key codes {:?}, button mask {:#x}; {later}; \
              {posted} events posted; the action gave {:?}; the window saw {}",
             held.0,
             held.1,
