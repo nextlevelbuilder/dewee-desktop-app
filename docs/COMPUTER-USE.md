@@ -80,6 +80,35 @@ Owner test on the macOS and Linux beta, against staging:
 5. With an approval prompt open, ask the agent to click or type into it: nothing reaches the prompt.
 6. Ask the agent to write a file of many short lines: the approval prompt stays usable, with its buttons on screen.
 
+## Broker IPC: pause, stop one grant, takeover, certificate pins
+
+The desktop host and the broker speak one JSON object per line (`crates/device-host/src/ipc.rs` is the contract). Host lines are read strictly: an unknown member ends the broker. Broker lines are read leniently: a host skips members it does not know.
+
+Host to broker:
+
+| Line | Meaning |
+|---|---|
+| `{"type":"pause"}` | The person pauses. A running action ends between two input events, held keys and buttons are released, open approval prompts close, and every command is refused `paused` until `resume`. Grants stay. Works offline |
+| `{"type":"resume"}` | As before: ends a pause or a stop |
+| `{"type":"stop","scope":"all"}` | As before: the device stop |
+| `{"type":"stop","scope":"grant","grant_id":"<id>"}` | Ends one grant: it is revoked on this device at once, and an action running under it ends between two input events. Other grants keep working. The Gateway's device socket has no method for this, so the host also revokes the grant through the client API; until then, and if that fails, the broker still refuses the grant |
+| `{"type":"connect",…,"pins":["sha256/<base64>"]}` | New optional member: the certificate pins (1 to 3) of the server `ws_url` names, as [certificate pins](DESKTOP-SIGN-IN.md#certificate-pins) writes them. Leave it out for a server that is not pinned. The host reads the pins when it writes the line |
+| `{"type":"pins","pins":["sha256/<base64>"]}` | The pins of the server the last `connect` named changed; `[]` removes them. A socket opened under other pins (none included) ends at once, and the broker opens a new one under these with the same relay key |
+
+Broker to host, new members of `state`:
+
+| Member | Meaning |
+|---|---|
+| `paused_by` | `person` (the `pause` line) or `takeover` (the person used the mouse or keyboard). Only while `paused`; left out when the broker does not know, as after a restart. A takeover pause stays `takeover` when the person then presses pause |
+| `grants` | Every live grant, strongest first, at most 32 (`active_grant.live_grants` counts them all): `grant_id`, `agent_id`, `agent_name` (untrusted, may be absent), `mode`, `resource`, `actions`, `expires_at_ms`. Left out when there is none. This is what a per-grant stop names |
+| `relay_refusal` | `certificate_pin` while the socket is down because the server's certificate did not match the pins |
+
+The broker now writes `state` whenever `stopped`, `paused`, `paused_by`, the grants or `relay_refusal` change, so a takeover shows at once.
+
+**Taking over during an action.** Where the provider watches the person's input (macOS, X11), it checks between every two input events, so between two typed chunks and two drag steps. When the person used the mouse or keyboard after the action began, or the watch that was running ended, nothing but releases goes out; a drag releases where the pointer is and is not moved back. An action that had sent nothing is refused `taken_over`; one that had sent part of its input is `outcome_unknown`. Either way Computer Use pauses (`paused_by: takeover`) and the Gateway is told `taken_over`. Wayland reports no input of the person's, so a running action there ends only on stop or pause.
+
+A pause the person asked for is reported to the Gateway as `paused` without a reason, which does not fence the lease; a takeover is reported with `taken_over`, which does.
+
 ## Adaptive concurrency
 
 Start serialized; enable parallel control only after proof of provider/resource isolation. Gateway admission/quota, broker final local arbiter. Bounded device/session admission; app lock where shared state; independent windows/tabs only if verified; document/file shared reads/exclusive writes; clipboard/global foreground mouse/keyboard exclusive; scoped concurrent observation; verify modal parent ancestry. Different windows need not isolate app state. Deterministic lock order/atomic acquisition, bounded fair conflict queues, deadlines, cancellation, generation fencing, human priority. Avoid holding locks during model wait; re-observe/recheck before effect, release after cleanup/held input release. Unknown isolation -> serialize or deny. Per-agent/session/resource and independent device-wide stop.
