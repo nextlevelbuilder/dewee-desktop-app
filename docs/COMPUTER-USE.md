@@ -22,7 +22,7 @@ Dewee Gateway authoritative for tenant, identity, delegation, ACL, policy, appro
 | Files | `crates/provider-files` on cap-std: one folder the person picks, opened as a directory handle; list, read and write below it only. See [Folder access](#folder-access) |
 | Desktop | Native providers on public OS APIs, reachable only through the broker's policy path. Cua Driver and computer-use-rs NO-GO as bundled dependencies |
 | macOS | ScreenCaptureKit capture, CGEvent input, AX semantics where useful; Screen Recording and Accessibility granted by the person in System Settings; no private SPI or self-approved prompts |
-| Windows | After macOS and Linux, re-scoped then. P0: UI Automation and `PrintWindow` behind the broker guard and a Job Object kill path; classic Win32 limits the semantic path only |
+| Windows | GDI and `PrintWindow` capture, `SendInput`, low-level hooks for takeover and a registered stop hotkey in `crates/provider-windows` ([what it does and refuses](../crates/README.md)). Not linked into the broker and in no Windows build. UI Automation is used only to refuse password fields; semantic control and the Job Object kill path of the P0 sketch are not built |
 | Linux | Wayland: xdg-desktop-portal RemoteDesktop and ScreenCast (compositor consent, PipeWire frames). X11: XTest plus capture behind in-app consent. AT-SPI semantics optional |
 | Alternatives | DSH lifecycle reference, not runtime. A Cua sidecar needs the hardening in ADR 0007 and a new owner decision |
 

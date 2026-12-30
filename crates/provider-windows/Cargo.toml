@@ -1,0 +1,62 @@
+[package]
+name = "dewee-provider-windows"
+version = "0.0.0"
+description = "PROPOSAL: Windows desktop provider (SendInput, GDI and PrintWindow captures, low-level hooks, UI Automation password check) for the Dewee control session; not linked from any binary"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dewee-desktop-control = { path = "../desktop-control" }
+dewee-device-broker = { path = "../device-broker" }
+dewee-device-protocol = { path = "../protocol" }
+dewee-provider-shared = { path = "../provider-shared" }
+jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+# 0.61 is the newest line that builds with the workspace's rust-version (1.80): 0.62
+# needs 1.82 and later lines 1.85.
+windows = { version = "0.61", default-features = false, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[features]
+## The self-test only: lets it name no own processes, so it can drive its own fixture
+## windows, and builds that fixture window and the injection of "the person's" input. A
+## release build never turns off the refusal of Dewee's own windows.
+selftest = []
+
+[[example]]
+name = "selftest-windows"
+required-features = ["selftest"]
+
+[lints.rust]
+# The workspace forbids unsafe code, and `forbid` cannot be lowered for one module. This
+# crate denies it instead, and allows it only in its `win` module, the OS bindings.
+unsafe_code = "deny"
+missing_docs = "warn"
