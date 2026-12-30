@@ -3,11 +3,14 @@ import { Icon } from "@dewee/ui";
 import { useContext, useState } from "react";
 import { useLocale, useRuntime, useT } from "../../runtime";
 import { formatBytes } from "../start/build-info";
-import { DeliveredImage } from "./delivered-image";
-import { localPreview, PREVIEW_PART } from "./local-image-previews";
+import { DeliveredImage, useDeliveredRead } from "./delivered-image";
+import { ImageMosaic, type MosaicImage } from "./image-mosaic";
+import { isPreviewableImage, localPreview, PREVIEW_PART } from "./local-image-previews";
 import { OwnFileOpening, useFileOpen } from "./markdown-text";
+import { mediaMessages } from "./media-messages";
 import { convMessages } from "./messages";
 import { SentImagePreview } from "./sent-image-preview";
+import { TextPreviewDialog } from "./text-preview";
 import type { ChatMessage } from "./types";
 import { useVerifiedKey } from "./verified-key";
 
@@ -81,7 +84,9 @@ function withRef(f: SentFile, ref: string | undefined): SentFile {
 }
 
 /**
- * The files a person's message carried. An image this device still holds (sent from here, not
+ * The files a person's message carried. Two or more images are a mosaic above the other files,
+ * with one lightbox over all of them. A text file this device still holds opens in a preview.
+ * An image this device still holds (sent from here, not
  * yet reloaded) is a thumbnail that opens a larger preview (`SentImagePreview`). A file the
  * server kept a copy of (`path`), while reading it back is on here (`OwnFileOpening`), is a chip
  * that opens it, and an image among them also a thumbnail read from the server
@@ -93,6 +98,7 @@ function withRef(f: SentFile, ref: string | undefined): SentFile {
  */
 export function SentFileChips({ files }: { files: SentFile[] }) {
   const t = useT(convMessages);
+  const t2 = useT(mediaMessages);
   const locale = useLocale();
   /** Who is looking: only images this verified identity sent are previewed. */
   const viewer = useVerifiedKey(PREVIEW_PART);
@@ -102,30 +108,75 @@ export function SentFileChips({ files }: { files: SentFile[] }) {
   const { open, busy, status } = useFileOpen(scope, readable && files.some((f) => f.path));
   /** Files whose image did not decode: shown as a chip that says so. */
   const [broken, setBroken] = useState<ReadonlySet<number>>(() => new Set());
+  const readImage = useDeliveredRead(scope);
+  /** The text file whose preview is open. */
+  const [reading, setReading] = useState<number>();
   if (!files.length) return null;
+  const kindOf = (f: SentFile) => (f.kind ? t(KIND_LABEL[f.kind]) : t("sharedFile"));
+  const sizeOf = (f: SentFile) => (f.size === undefined ? "" : formatBytes(f.size, locale));
+  const detailsOf = (f: SentFile) => [f.name ? kindOf(f) : "", sizeOf(f)].filter(Boolean).join(" · ");
+  const held = (f: SentFile, i: number) => (broken.has(i) ? undefined : localPreview(f.previewRef, viewer));
+  const fail = (i: number) => setBroken((s) => new Set(s).add(i));
+
+  const images = files.flatMap((f, i): (MosaicImage & { index: number })[] => {
+    const label = f.name || kindOf(f);
+    const blob = held(f, i);
+    const path = readable ? f.path : undefined;
+    const download = path ? () => open(path, label) : undefined;
+    if (blob && isPreviewableImage(blob.type)) {
+      const details = detailsOf(f);
+      return [
+        {
+          index: i,
+          name: label,
+          details,
+          source: blob,
+          download,
+          tile: (onOpen) => <SentImagePreview blob={blob} name={label} details={details} onError={() => fail(i)} onOpen={onOpen} />,
+        },
+      ];
+    }
+    if (blob || !path || !scope || f.kind !== "image" || !mayBeChatImage(f)) return [];
+    return [
+      {
+        index: i,
+        name: label,
+        source: readImage(path),
+        download,
+        tile: (onOpen) => <DeliveredImage scope={scope} path={path} name={label} onOpen={onOpen} />,
+      },
+    ];
+  });
+  // One image keeps its own thumbnail, beside its chip.
+  const tiled = new Set(images.length > 1 ? images.map((image) => image.index) : []);
+
   return (
     <>
+      {tiled.size > 0 && <ImageMosaic images={images} />}
       <ul className="cv-msg-files row wrap small" aria-label={t("attachedFiles")}>
         {files.map((f, i) => {
-          const kind = f.kind ? t(KIND_LABEL[f.kind]) : t("sharedFile");
-          const size = f.size === undefined ? "" : formatBytes(f.size, locale);
+          const kind = kindOf(f);
+          const size = sizeOf(f);
           const label = f.name || kind;
-          const blob = broken.has(i) ? undefined : localPreview(f.previewRef, viewer);
-          if (blob) {
+          const blob = held(f, i);
+          // A tiled image the server kept still has its chip, which opens the file.
+          if (tiled.has(i) && (blob || !readable || !f.path)) return null;
+          if (blob && isPreviewableImage(blob.type)) {
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
               <li key={i} className="cv-msg-thumb-item">
                 <SentImagePreview
                   blob={blob}
                   name={label}
-                  details={[f.name ? kind : "", size].filter(Boolean).join(" · ")}
-                  onError={() => setBroken((s) => new Set(s).add(i))}
+                  details={detailsOf(f)}
+                  onError={() => fail(i)}
+                  download={readable && f.path ? () => open(f.path as string, label) : undefined}
                 />
               </li>
             );
           }
           const path = readable ? f.path : undefined;
-          const image = f.kind === "image" && mayBeChatImage(f);
+          const image = !tiled.has(i) && !blob && f.kind === "image" && mayBeChatImage(f);
           const note = broken.has(i) ? t("previewBroken") : f.kind === "image" && !path ? t("previewNotKept") : "";
           const title = [label, f.name ? kind : "", size, note].filter(Boolean).join(" · ");
           const chip = (
@@ -138,6 +189,31 @@ export function SentFileChips({ files }: { files: SentFile[] }) {
               {size && <span className="cv-msg-file-size muted"> · {size}</span>}
             </>
           );
+          if (blob) {
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
+              <li key={i}>
+                <button
+                  type="button"
+                  className="cv-msg-file cv-msg-file-open"
+                  title={[title, t2("previewFile", { name: label })].join(" · ")}
+                  aria-haspopup="dialog"
+                  onClick={() => setReading(i)}
+                >
+                  {chip}
+                </button>
+                {reading === i && (
+                  <TextPreviewDialog
+                    blob={blob}
+                    name={label}
+                    details={detailsOf(f)}
+                    download={path ? () => open(path, label) : undefined}
+                    onClose={() => setReading(undefined)}
+                  />
+                )}
+              </li>
+            );
+          }
           if (!path) {
             return (
               // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
@@ -149,7 +225,7 @@ export function SentFileChips({ files }: { files: SentFile[] }) {
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
             <li key={i} className={image ? "cv-msg-thumb-item" : undefined}>
-              {image && scope && <DeliveredImage scope={scope} path={path} name={label} />}
+              {image && scope && <DeliveredImage scope={scope} path={path} name={label} download={() => open(path, label)} />}
               <button
                 type="button"
                 className="cv-msg-file cv-msg-file-open"

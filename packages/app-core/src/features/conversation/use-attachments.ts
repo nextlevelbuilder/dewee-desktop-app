@@ -271,5 +271,8 @@ export function useAttachments(transport: Transport, resetKey: string) {
     }
   }, []);
 
-  return { items, ready, busy, failed, tooMany, add, remove, retry, clear, rememberSent };
+  /** The bytes of an attached file still held here, for its preview before sending. */
+  const fileOf = useCallback((id: string): File | undefined => files.current.get(id), []);
+
+  return { items, ready, busy, failed, tooMany, add, remove, retry, clear, rememberSent, fileOf };
 }

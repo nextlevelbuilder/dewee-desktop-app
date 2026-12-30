@@ -12,7 +12,8 @@ import { createContext, Fragment, type ReactNode, useCallback, useContext, useEf
 import { useAvailability, useRuntime, useT } from "../../runtime";
 import { useSession } from "../../shell/session";
 import { useServerOrigin } from "../start/sign-in-adapter";
-import { DeliveredImage } from "./delivered-image";
+import { DeliveredImage, useDeliveredRead } from "./delivered-image";
+import { ImageMosaic } from "./image-mosaic";
 import { markdownMessages } from "./messages";
 import { splitMentions } from "./ui-helpers";
 
@@ -854,6 +855,10 @@ export function MarkdownText({
   const server = useServerOrigin();
   const t = useT(markdownMessages);
   const files = useAgentFiles(fromAgent, server);
+  const readImage = useDeliveredRead(scope);
+  // Two or more images are a mosaic over the files' own buttons; one stays with its button.
+  const images = delivered?.filter((f) => f.image) ?? [];
+  const mosaic = images.length > 1 && !!scope && !!files.links;
   const opening = useMemo((): Opening => {
     if (!fromAgent || !server) return asShown;
     const signed = signedFileUrls(text);
@@ -865,15 +870,33 @@ export function MarkdownText({
       <LinkOpening.Provider value={opening}>
         <FileLinksContext.Provider value={files.links}>
           <Blocks blocks={parseBlocks(withoutFileTokens(text))} names={names} prefix="b" />
-          {files.links && delivered && delivered.length > 0 && (
+          {mosaic && (
+            <ImageMosaic
+              images={images.map((f) => {
+                const label = f.name || agentFileBaseName(f.path);
+                const download = () => files.links?.open(f.path, label);
+                return {
+                  name: label,
+                  source: readImage(f.path),
+                  download,
+                  tile: (onOpen) => <DeliveredImage scope={scope} path={f.path} name={label} onOpen={onOpen} />,
+                };
+              })}
+            />
+          )}
+          {files.links && delivered?.some((f) => !mosaic || !f.linked) && (
             <ul className="md-files row wrap" aria-label={t("deliveredFiles")}>
               {delivered.map((f, i) => {
                 const label = f.name || agentFileBaseName(f.path);
+                const thumb = !mosaic && f.image;
+                if (mosaic && f.linked) return null;
                 return (
                   // biome-ignore lint/suspicious/noArrayIndexKey: two files may share a name; the list never reorders
-                  <li key={i} className={f.image ? "md-image-item" : undefined}>
-                    {f.image && scope && <DeliveredImage scope={scope} path={f.path} name={label} />}
-                    {!f.linked && <FileLink path={f.path} label={label} clipped={f.image} />}
+                  <li key={i} className={thumb ? "md-image-item" : undefined}>
+                    {thumb && scope && (
+                      <DeliveredImage scope={scope} path={f.path} name={label} download={() => files.links?.open(f.path, label)} />
+                    )}
+                    {!f.linked && <FileLink path={f.path} label={label} clipped={thumb} />}
                   </li>
                 );
               })}

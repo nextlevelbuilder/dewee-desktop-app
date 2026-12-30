@@ -1,0 +1,133 @@
+/* The image mosaic, the lightbox and the text preview. */
+.cv-mosaic {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: 4px;
+  width: min(360px, 100%);
+  aspect-ratio: 2 / 1;
+}
+.cv-mosaic[data-count="3"],
+.cv-mosaic[data-count="4"] {
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  aspect-ratio: 4 / 3;
+}
+.cv-mosaic[data-count="3"] > :first-child {
+  grid-row: span 2;
+}
+.cv-mosaic-tile {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+.cv-mosaic .md-image,
+.cv-mosaic .md-image-box,
+.cv-mosaic .cv-msg-thumb {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+}
+.cv-mosaic-more {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 55%);
+  color: #fff;
+  font: inherit;
+  font-size: 1.4rem;
+  cursor: zoom-in;
+}
+.cv-mosaic-more:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: -4px;
+}
+
+.cv-lightbox,
+.cv-text-preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 8px;
+  padding: 12px;
+}
+.cv-lightbox p {
+  margin: 0;
+}
+.cv-lightbox-stage {
+  display: flex;
+  flex: 1;
+  min-height: 160px;
+  overflow: auto;
+}
+.cv-lightbox-zoomed {
+  cursor: grab;
+}
+/* Sized by the zoom; a turned image swaps its sides against this frame. */
+.cv-lightbox-frame {
+  position: relative;
+  flex: none;
+  margin: auto;
+  container-type: size;
+}
+.cv-lightbox-frame img {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 100cqw;
+  height: 100cqh;
+  object-fit: contain;
+}
+.cv-lightbox-frame img.cv-lightbox-sideways {
+  width: 100cqh;
+  height: 100cqw;
+}
+.cv-lightbox-tools {
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+}
+
+.cv-text-loading {
+  flex: 1;
+}
+.cv-text-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper-2);
+}
+.cv-text-body pre {
+  margin: 0;
+  padding: 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+.cv-text-body table {
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+.cv-text-body td {
+  border: 1px solid var(--rule);
+  padding: 4px 8px;
+  max-width: 40ch;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cv-lightbox-stage:focus-visible,
+.cv-text-body:focus-visible {
+  outline: 2px solid var(--accent, currentColor);
+  outline-offset: -2px;
+}
+
+.cv-lightbox .cv-preview-head,
+.cv-text-preview .cv-preview-head {
+  justify-content: space-between;
+  margin-bottom: 0;
+}
