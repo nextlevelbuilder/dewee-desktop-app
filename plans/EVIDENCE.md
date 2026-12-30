@@ -97,6 +97,10 @@ In one run (52715742994) neither AppImage job showed a window within 90 s; the n
 - Ubuntu 22.04: in an `ubuntu:22.04` container, a broker built without the glibc shim did not load (`GLIBC_2.38' not found`); built with it, it loaded and answered `provider_unavailable` (PipeWire 0.3.48). The same run's AppImage job on Ubuntu 22.04 got that answer from the broker the pull request builds.
 - Wayland without the GlobalShortcuts portal: tested against a stand-in portal on a private bus. Not run on GNOME.
 
+## Computer Use: waiting for the focus after Tab or Enter on Windows (container only)
+
+Refs #12. 2026-12-30, Linux container; **nothing was run on Windows** here, and no gate or issue status changes. Three provider tests over the in-memory backend failed on `c826f065` by typing into a password field: two Enters in a row where only the second moves on, focus that cannot be told while it moves, and a Tab as the last key of a command (`key.press` or the end of `text.type`). They pass with the fix. A focus move reported more than 1 s late is still missed, as is one by a key that follows text after the same key kept the focus earlier in the same text.
+
 ## Computer Use CI evidence (not a gate pass)
 
 [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.
