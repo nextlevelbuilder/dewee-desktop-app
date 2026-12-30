@@ -1,0 +1,278 @@
+name: Computer Use VM
+
+# Computer Use self-tests on hosted virtual machines: every provider action and the stop
+# hotkey's latency on Linux (X11 under Xvfb) and on macOS, and a start check of the
+# published beta AppImage with its bundled broker. This is VM evidence; it never stands for
+# a physical machine.
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - "crates/Cargo.lock"
+      - "crates/protocol/**"
+      - "crates/device-broker/**"
+      - "crates/device-host/**"
+      - "crates/desktop-control/**"
+      - "crates/provider-shared/**"
+      - "crates/provider-linux/**"
+      - "crates/provider-macos/**"
+      - ".github/workflows/computer-use-vm.yml"
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: Stop-latency trials per scenario and load
+        default: "40"
+      appimage_tag:
+        description: Release whose AppImage to start (empty for the newest published beta)
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: computer-use-vm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEWEE_SELFTEST_TRIALS: ${{ inputs.trials || '40' }}
+
+jobs:
+  linux:
+    name: Linux X11 parity and stop latency
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build dependencies, X server, window and compositing managers, GTK
+        timeout-minutes: 20
+        run: >-
+          .github/scripts/apt-install.sh libpipewire-0.3-dev libdbus-1-dev clang pkg-config xvfb
+          openbox picom python3-gi gir1.2-gtk-3.0
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: computer-use-vm-linux
+      - name: Build the self-test
+        working-directory: crates
+        run: cargo build --locked -p dewee-provider-linux --features selftest --example selftest-linux
+      - name: Parity and stop latency under openbox and picom
+        working-directory: crates
+        timeout-minutes: 30
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_PARITY: "1"
+          DEWEE_SELFTEST_PYTHON: /usr/bin/python3
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-linux.md
+          XDG_SESSION_TYPE: x11
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c
+          'openbox >/dev/null 2>&1 & picom --backend xrender >/dev/null 2>&1 & sleep 2;
+          exec target/debug/examples/selftest-linux'
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f "$RUNNER_TEMP/computer-use-linux.md" ]; then
+            cat "$RUNNER_TEMP/computer-use-linux.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No Linux report was written." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: computer-use-linux-report
+          path: ${{ runner.temp }}/computer-use-linux.md
+          if-no-files-found: ignore
+
+  macos:
+    name: macOS parity and stop latency
+    # The Intel image the release builds on: hosted arm64 macOS runners are
+    # capacity-constrained and often never start a job.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates
+          key: computer-use-vm-macos
+      - name: Build the self-test
+        working-directory: crates
+        run: cargo build --locked -p dewee-provider-macos --features selftest --example selftest
+      # A step the runner's privacy (TCC) permissions do not allow is recorded as skipped,
+      # with the permissions it had at the top of the report.
+      - name: Parity and stop latency
+        working-directory: crates
+        timeout-minutes: 35
+        env:
+          DEWEE_SELFTEST: "1"
+          DEWEE_SELFTEST_PARITY: "1"
+          DEWEE_SELFTEST_OPEN_APP: com.apple.calculator
+          DEWEE_SELFTEST_REPORT: ${{ runner.temp }}/computer-use-macos.md
+        run: |
+          sw_vers
+          target/debug/examples/selftest
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f "$RUNNER_TEMP/computer-use-macos.md" ]; then
+            cat "$RUNNER_TEMP/computer-use-macos.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No macOS report was written." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: computer-use-macos-report
+          path: ${{ runner.temp }}/computer-use-macos.md
+          if-no-files-found: ignore
+
+  appimage:
+    name: Beta AppImage starts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The broker answers provider_unavailable here: PipeWire 0.3 is older than 1.0.
+          - os: ubuntu-22.04
+            libraries: libpipewire-0.3-0 libdbus-1-3
+            broker: provider_unavailable
+          - os: ubuntu-24.04
+            libraries: libpipewire-0.3-0t64 libdbus-1-3
+            broker: ready
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: X server, window manager and the libraries the packages depend on
+        timeout-minutes: 20
+        env:
+          LIBRARIES: ${{ matrix.libraries }}
+        run: |
+          read -r -a libraries <<< "$LIBRARIES"
+          # The GL libraries come with every desktop install, not with a server image.
+          .github/scripts/apt-install.sh xvfb openbox dbus xdotool imagemagick jq libegl1 libgl1 libgles2 \
+            "${libraries[@]}"
+      - name: Download the published beta AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.appimage_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '[.[] | select((.draft | not) and (.tag_name | test("-beta[.][0-9]+$")))][0].tag_name')
+          fi
+          echo "Release $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*_amd64.AppImage' \
+            --dir "$RUNNER_TEMP/appimage"
+          cd "$RUNNER_TEMP/appimage"
+          chmod +x ./*.AppImage
+          # Extracted rather than mounted: the runner has no FUSE 2.
+          ./*.AppImage --appimage-extract > /dev/null
+      - name: The app starts, opens its window and stays open
+        timeout-minutes: 5
+        env:
+          XDG_SESSION_TYPE: x11
+          OUT: ${{ runner.temp }}/appimage-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/start-check.sh" <<'EOF'
+          set -euo pipefail
+          openbox >/dev/null 2>&1 &
+          # A window mapped while the window manager is still starting can stay invisible.
+          for _ in $(seq 100); do
+            xdotool get_desktop >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          "$RUNNER_TEMP/appimage/squashfs-root/AppRun" > "$OUT/app.log" 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          # What the app was doing when it did not come up: its output, every window's name,
+          # its processes and the screen.
+          fail() {
+            echo "::error::$1"
+            tail -50 "$OUT/app.log"
+            echo "Window names:"
+            for w in $(xdotool search --name '.' 2>/dev/null | head -40); do
+              xdotool getwindowname "$w" 2>/dev/null || true
+            done
+            ps -e -o pid,ppid,stat,etimes,pcpu,wchan:32,comm --forest
+            import -window root "$OUT/screen.png" || true
+            exit 1
+          }
+          window=""
+          for _ in $(seq 90); do
+            kill -0 "$app" 2>/dev/null || fail "The app exited before showing a window"
+            window=$(xdotool search --onlyvisible --name 'Dewee' | head -n 1) && [ -n "$window" ] && break
+            sleep 1
+          done
+          [ -n "$window" ] || fail "No Dewee window within 90 s"
+          sleep 30
+          kill -0 "$app" 2>/dev/null || fail "The app exited within 30 s of showing its window"
+          echo "Window: $(xdotool getwindowname "$window"), still running after 30 s" | tee "$OUT/window.txt"
+          import -window root "$OUT/screen.png"
+          EOF
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash "$RUNNER_TEMP/start-check.sh"
+          cat "$OUT/window.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: The bundled broker answers for this system
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        env:
+          XDG_SESSION_TYPE: x11
+          EXPECTED: ${{ matrix.broker }}
+          OUT: ${{ runner.temp }}/appimage-evidence
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          broker="$RUNNER_TEMP/appimage/squashfs-root/usr/bin/dewee-device-broker-beta"
+          data=$(mktemp -d)
+          hello=$(jq -cn --arg data "$data" \
+            '{type:"hello",build:"vm-check",platform:"linux",data_dir:$data,server_switch_on:true,device_opt_in:true}')
+          status=0
+          printf '%s\n{"type":"shutdown"}\n' "$hello" |
+            timeout 60 xvfb-run -a dbus-run-session -- "$broker" > "$OUT/broker.out" 2> "$OUT/broker.err" || status=$?
+          echo "exit $status"
+          cat "$OUT/broker.out" "$OUT/broker.err"
+          # The session bus may log to standard output too; the broker answers in JSON lines.
+          first=$(grep -m 1 '^{' "$OUT/broker.out" || true)
+          echo "Broker (exit $status): ${first:-$(head -n 1 "$OUT/broker.err")}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EXPECTED" = ready ]; then
+            answer='.type == "ready"'
+          else
+            answer='.type == "error" and .code == "provider_unavailable"'
+          fi
+          if ! jq -e "$answer" <<< "${first:-null}" > /dev/null; then
+            echo "::error::The broker did not answer $EXPECTED: ${first:-$(head -n 1 "$OUT/broker.err")}"
+            exit 1
+          fi
+          if [ "$EXPECTED" = provider_unavailable ]; then
+            grep -h 'PipeWire' "$OUT/broker.out" "$OUT/broker.err"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: appimage-evidence-${{ matrix.os }}
+          path: ${{ runner.temp }}/appimage-evidence
+          if-no-files-found: ignore

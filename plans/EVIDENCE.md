@@ -53,6 +53,32 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 
 [Design and gates](../docs/ADAPTIVE-INTELLIGENCE.md). No existing acceptance status changed.
 
+## Computer Use VM evidence (hosted runners, not a gate result)
+
+2026-12-30, PR #545, `.github/workflows/computer-use-vm.yml` run 52718091260 on 7f429df0. Every machine is a GitHub-hosted VM: nothing here is physical-device evidence, and no gate or issue status above changes. Stop latency is from the hotkey (synthetic events) to the stopped lane, 40 trials per row, with 8 CPU burners for "loaded".
+
+| Stop latency p50/p95/max, ms | macOS 15 (Intel VM) | Ubuntu 24.04 X11 (Xvfb, openbox) |
+|---|---|---|
+| typing ASCII, idle | 22.6 / 29.2 / 112.8 | 9.9 / 24.7 / 26.7, 3 of 40 presses ignored |
+| typing Vietnamese NFD, idle | 20.5 / 40.3 / 99.1 | 67.0 / 129.8 / 130.5 |
+| dragging, idle | 19.6 / 81.6 / 306.0 | 17.4 / 27.4 / 31.8 |
+| typing ASCII, loaded | 24.9 / 148.3 / 308.3 | 27.4 / 59.4 / 60.5, 3 of 40 presses ignored |
+| typing Vietnamese NFD, loaded | 25.9 / 119.0 / 200.1 | 51.2 / 133.7 / 153.1 |
+| dragging, loaded | 16.5 / 33.4 / 41.6 | 18.6 / 31.6 / 33.2 |
+
+p95 on shared VMs varies between runs: macOS loaded ASCII typing measured 359.6 ms in one earlier run (52710352537), over the self-test's 250 ms limit.
+
+| Check | Result |
+|---|---|
+| macOS parity (TCC Accessibility and Screen Recording already granted on the runner) | 40 steps PASS, 10 FAIL: every `window:` target click, drag and scroll. The same actions pass under the `screen` target. The events reach the fixture app with no window; a left click leaves it in menu-bar tracking. |
+| Linux X11 parity | 35 steps PASS, 5 FAIL: Vietnamese NFC into a busy app loses 13 of 45 characters; the stop hotkey does nothing with Shift down or while another client holds the keyboard; some presses during ASCII typing are ignored (idle and loaded). |
+| Linux X11, button after a stop | Held after a stop during a drag under load in 2 of 6 hosted runs (52703292800, 52710352537); not seen in the three runs after that, nor in 16 local trials. Cause not established. |
+| Beta AppImage v0.3.0-beta.9, Ubuntu 24.04 | Window opens and stays 30 s; bundled broker answers `ready`. |
+| Beta AppImage v0.3.0-beta.9, Ubuntu 22.04 | Window opens and stays 30 s; the bundled broker does not load (`GLIBC_2.38' not found`), so Computer Use cannot start. |
+| Ubuntu 24.04 GNOME Wayland | Not run. From the code and the 46.x `gnome.portal` file: no GlobalShortcuts portal, so the Linux provider refuses all input there. |
+
+In one run (52715742994) neither AppImage job showed a window within 90 s; the next run did, with no change to the app. Cause not established. Linux Wayland, a physical keyboard, the person's-takeover path and multiple or HiDPI displays were not tested.
+
 ## Computer Use CI evidence (not a gate pass)
 
 [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.
