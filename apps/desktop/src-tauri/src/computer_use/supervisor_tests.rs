@@ -11,8 +11,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHal
 use tokio::sync::{mpsc, oneshot};
 
 use super::consent::{Dismiss, Done, FolderPicker, Locale, Picked, Prompt, Prompter};
+use super::enrolments::{self, Enrolments};
 use super::gateway::{Gateway, GatewayFailure, Pending};
 use super::indicator::{Event, Events, Indicator, Seen, Words};
+use super::keep_awake::{self, Hold, Power, Refused};
 use super::opt_in::OptInStore;
 use super::process::{LaunchError, Launched, Launcher, Os, Process, SidecarLauncher};
 use super::supervisor::{
@@ -22,7 +24,10 @@ use super::view::{
     ComputerUseView, GrantFailed, IndicatorNotice, NotConnected, ServerSwitch, Status, Unavailable,
 };
 use crate::auth::secret::Secret;
-use crate::auth::session::ComputerTicket;
+use crate::auth::session::{ComputerTicket, Installation};
+
+#[path = "supervisor_host_tests.rs"]
+mod host;
 
 const WORKSPACE: &str = "ws_acme";
 const DEVICE: &str = "0b6f3c1e-8d2a-4c55-9b1e-2f4a6c8d0e12";
@@ -129,6 +134,10 @@ struct ServerState {
     enrol: Result<(), GatewayFailure>,
     enrolled_keys: Vec<String>,
     tickets: usize,
+    /// Removals fail so while set.
+    unenroll_failure: Option<GatewayFailure>,
+    /// Removals asked, as (account, workspace, device).
+    unenrolled: Vec<(String, String, String)>,
 }
 
 struct FakeGateway(Arc<Mutex<ServerState>>);
@@ -180,6 +189,21 @@ impl Gateway for FakeGateway {
         } else {
             Err(GatewayFailure::Off)
         };
+        Box::pin(async move { result })
+    }
+
+    fn unenroll(
+        &self,
+        account_id: String,
+        installation: Installation,
+    ) -> Pending<Result<(), GatewayFailure>> {
+        let mut s = self.0.lock().unwrap();
+        s.unenrolled.push((
+            account_id,
+            installation.workspace_id,
+            installation.device_id,
+        ));
+        let result = s.unenroll_failure.map_or(Ok(()), Err);
         Box::pin(async move { result })
     }
 
@@ -344,8 +368,54 @@ impl FakePicker {
     }
 }
 
+/// The system's power controls: what the lock says, and the holds now taken.
+struct FakePower {
+    locked: Mutex<Option<bool>>,
+    refuse: AtomicBool,
+    held: Arc<AtomicUsize>,
+    taken: AtomicUsize,
+}
+
+impl Default for FakePower {
+    fn default() -> Self {
+        Self {
+            locked: Mutex::new(Some(false)),
+            refuse: AtomicBool::new(false),
+            held: Arc::default(),
+            taken: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Power for FakePower {
+    fn hold(
+        &self,
+        _reason: &'static str,
+        _limit: Duration,
+    ) -> keep_awake::Pending<Result<Hold, Refused>> {
+        let result = if self.refuse.load(Ordering::SeqCst) {
+            Err(Refused)
+        } else {
+            self.taken.fetch_add(1, Ordering::SeqCst);
+            self.held.fetch_add(1, Ordering::SeqCst);
+            let held = self.held.clone();
+            Ok(Hold::new(move || {
+                held.fetch_sub(1, Ordering::SeqCst);
+            }))
+        };
+        Box::pin(async move { result })
+    }
+
+    fn locked(&self) -> keep_awake::Pending<Option<bool>> {
+        let locked = *self.locked.lock().unwrap();
+        Box::pin(async move { locked })
+    }
+}
+
 struct Harness {
     handle: Handle,
+    power: Arc<FakePower>,
+    enrolments: Arc<Enrolments>,
     picker: Arc<FakePicker>,
     server: Arc<Mutex<ServerState>>,
     prompter: Arc<FakePrompter>,
@@ -380,6 +450,10 @@ struct Setup {
     switch_poll: Duration,
     /// How long the indicator says how the access ended.
     result_shown: Duration,
+    /// One minute of a chosen keep-awake time.
+    keep_awake_minute: Duration,
+    /// Enrolments left by an earlier run, as (account, workspace, device) to remove.
+    left_to_remove: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 impl Default for Setup {
@@ -392,6 +466,8 @@ impl Default for Setup {
             consent_timeout: Duration::from_secs(30),
             switch_poll: Duration::from_millis(60),
             result_shown: Duration::from_secs(30),
+            keep_awake_minute: Duration::from_secs(60),
+            left_to_remove: Vec::new(),
         }
     }
 }
@@ -427,7 +503,14 @@ fn harness(setup: Setup) -> Harness {
         enrol: Ok(()),
         enrolled_keys: Vec::new(),
         tickets: 0,
+        unenroll_failure: None,
+        unenrolled: Vec::new(),
     }));
+    let power = Arc::new(FakePower::default());
+    let record = Arc::new(Enrolments::load(Some(dir.join(enrolments::FILE_NAME))));
+    for (account, workspace, device) in setup.left_to_remove {
+        record.record(account, workspace, device, false);
+    }
     let prompter = Arc::new(FakePrompter::default());
     let picker = Arc::new(FakePicker::default());
     let indicator = Arc::new(FakeIndicator::default());
@@ -450,6 +533,9 @@ fn harness(setup: Setup) -> Harness {
     cfg.ticket_gap = Duration::from_millis(20);
     cfg.session_poll = Duration::from_millis(30);
     cfg.switch_poll = setup.switch_poll;
+    cfg.keep_awake_tick = Duration::from_millis(20);
+    cfg.keep_awake_minute = setup.keep_awake_minute;
+    cfg.removal_retry = Duration::from_millis(60);
     cfg.indicator = IndicatorTimes {
         tick: Duration::from_millis(20),
         wait: Duration::from_millis(500),
@@ -465,9 +551,13 @@ fn harness(setup: Setup) -> Harness {
         picker: picker.clone(),
         indicator: indicator.clone(),
         opt_in: OptInStore::new(Some(dir.join("opt-in.json"))),
+        enrolments: record.clone(),
+        power: power.clone(),
         notify: Arc::new(move |view: &ComputerUseView| seen.lock().unwrap().push(view.clone())),
     };
     Harness {
+        power,
+        enrolments: record,
         handle: start(cfg, deps),
         picker,
         server,

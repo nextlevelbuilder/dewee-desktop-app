@@ -35,6 +35,9 @@ class TestHost implements ComputerUseHost {
   resume = vi.fn();
   retry = vi.fn();
   dismissGrantFailed = vi.fn(() => this.set({ grantFailed: undefined }));
+  keepAwake = vi.fn((minutes: number | null) =>
+    this.set({ keepAwake: minutes === null ? undefined : { untilMs: Date.UTC(2026, 0, 1, 12), holding: false } }),
+  );
 }
 
 function mount(
@@ -676,5 +679,83 @@ describe("the macOS permission steps", () => {
     for (const bad of [null, "x", {}, { accessibility: "denied", screenRecording: "granted" }, { accessibility: "granted" }]) {
       expect(parseComputerUsePermissions(bad)).toBeNull();
     }
+  });
+});
+
+const HELD: ComputerUseGrant = {
+  agentId: "agent-1",
+  agentName: "Bot",
+  mode: { access: "control", presence: "foreground" },
+  resource: "desktop:dev-1",
+  actions: ["pointer.click"],
+  expiresAtMs: Date.UTC(2026, 0, 1, 12),
+  liveGrants: 1,
+  liveAgents: 1,
+};
+
+describe("keeping the computer awake", () => {
+  it("is off until chosen, says the computer stays unlocked, and turns on for the chosen time", () => {
+    const host = new TestHost(RUNNING);
+    mount(<ComputerUseSection />, { host });
+    expect(screen.getByText(/stays unlocked while you are away/)).toBeTruthy();
+    expect(host.keepAwake).not.toHaveBeenCalled();
+    const time = screen.getByRole("combobox", { name: "For how long" }) as HTMLSelectElement;
+    expect(time.value).toBe("60");
+    fireEvent.change(time, { target: { value: "240" } });
+    fireEvent.click(screen.getByRole("button", { name: "Keep awake" }));
+    expect(host.keepAwake).toHaveBeenLastCalledWith(240);
+    expect(screen.getByText(/It starts when an agent has access/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Let it sleep" }));
+    expect(host.keepAwake).toHaveBeenLastCalledWith(null);
+  });
+
+  it("is not offered while Computer Use is off or stopped, or by a host that cannot", () => {
+    for (const view of [{ optIn: true }, { ...RUNNING, stopped: true }]) {
+      mount(<ComputerUseSection />, { host: new TestHost(view) });
+      expect(screen.queryByRole("button", { name: "Keep awake" })).toBeNull();
+      cleanup();
+    }
+    const host = new TestHost(RUNNING);
+    Object.assign(host, { keepAwake: undefined });
+    mount(<ComputerUseSection />, { host });
+    expect(screen.queryByRole("button", { name: "Keep awake" })).toBeNull();
+  });
+
+  it("is one press in the stop bar while an agent has access, and says while it holds", () => {
+    const host = new TestHost(RUNNING);
+    mount(<ComputerUseBar host={host} />, { host });
+    expect(screen.queryByRole("button", { name: /Keep awake/ })).toBeNull();
+    act(() => host.set({ activeGrant: HELD }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep awake · 1 hour" }));
+    expect(host.keepAwake).toHaveBeenLastCalledWith(60);
+    act(() => host.set({ keepAwake: { untilMs: HELD.expiresAtMs, holding: true } }));
+    expect(screen.getByText(/Keeping this computer awake and unlocked until/)).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("unlocked until");
+    expect(screen.getByRole("button", { name: /^Stop/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Let it sleep" }));
+    expect(host.keepAwake).toHaveBeenLastCalledWith(null);
+  });
+
+  it("says why it ended, in Vietnamese too", () => {
+    const host = new TestHost({ ...RUNNING, keepAwakeEnded: "locked" });
+    mount(<ComputerUseSection />, { host });
+    expect(screen.getByText("Keep awake ended: the screen was locked.")).toBeTruthy();
+    cleanup();
+    mount(<ComputerUseSection />, { host: new TestHost({ ...RUNNING, keepAwakeEnded: "unavailable" }), locale: "vi" });
+    expect(screen.getByText(/Dewee không giữ được máy này thức/)).toBeTruthy();
+  });
+
+  it("says why Computer Use turned off after the person removed this computer", () => {
+    mount(<ComputerUseSection />, { host: new TestHost({ removedHere: true }) });
+    expect(screen.getByText(/You removed this computer/)).toBeTruthy();
+  });
+
+  it("reads the host's keep-awake state and drops what it does not know", () => {
+    const raw = { optIn: true, status: "running", keepAwake: { untilMs: 5, holding: true }, keepAwakeEnded: "later" };
+    const view = parseComputerUseView(raw);
+    expect(view?.keepAwake).toEqual({ untilMs: 5, holding: true });
+    expect(view?.keepAwakeEnded).toBeUndefined();
+    expect(view?.removedHere).toBeUndefined();
+    expect(parseComputerUseView({ ...raw, keepAwake: { holding: true } })?.keepAwake).toBeUndefined();
   });
 });

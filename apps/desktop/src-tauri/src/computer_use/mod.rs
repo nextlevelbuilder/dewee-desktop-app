@@ -8,14 +8,19 @@
 //! ask to try again, and it cannot answer a consent prompt.
 //!
 //! When the app ends, the broker's stdin closes with it, and the broker ends on its own.
+//! The host also keeps the computer awake when the person chooses that for an agent's
+//! access, and unenrols this computer when they turn the opt-in off, sign out or remove it.
 
 mod consent;
+mod enrolments;
 pub(crate) mod gateway;
 mod indicator;
+mod keep_awake;
 mod native_indicator;
 mod native_prompt;
 mod opt_in;
 mod permissions;
+mod power;
 mod process;
 mod relay_url;
 mod supervisor;
@@ -29,9 +34,10 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
-use crate::auth::session::SessionManager;
+use crate::auth::session::{ComputerInstallations, Installation, SessionManager};
 use crate::end_session::Unsent;
 use consent::Locale;
+use enrolments::Enrolments;
 use gateway::{Gateway, SessionGateway};
 use native_indicator::NativeIndicator;
 use native_prompt::{NativeFolderPicker, NativePrompter};
@@ -50,6 +56,40 @@ const DATA_DIR: &str = "computer-use";
 /// The supervisor the commands talk to, and the macOS permission steps.
 pub struct ComputerUse(Handle, MacPermissions);
 
+/// How the session reaches the record of enrolments: a sign-out unenrols from it, and a
+/// removal in the app is passed to the supervisor.
+struct Record {
+    enrolments: Arc<Enrolments>,
+    handle: Handle,
+}
+
+impl ComputerInstallations for Record {
+    fn signing_out(&self, account_id: &str) -> Vec<Installation> {
+        self.enrolments.signing_out(account_id)
+    }
+
+    fn unenrolled(&self, account_id: &str, device_id: &str) {
+        self.enrolments.unenrolled(account_id, device_id);
+    }
+
+    fn removing(&self, device_id: &str) {
+        self.enrolments.removing(device_id);
+    }
+
+    fn removal_answered(&self, device_id: &str, removed: bool) {
+        // Another device's removal is not this computer's business.
+        if !self.enrolments.is_removing(device_id) {
+            return;
+        }
+        let device_id = device_id.to_owned();
+        self.handle.send(if removed {
+            Command::DeviceRemoved { device_id }
+        } else {
+            Command::DeviceKept { device_id }
+        });
+    }
+}
+
 /// Starts the supervisor for this app. `session` is none in a build without sign-in, where
 /// Computer Use shows as not in this build.
 pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUse {
@@ -66,12 +106,19 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
         Os::current(),
     );
     let emitter = app.clone();
+    let enrolments = Arc::new(Enrolments::load(
+        app_data.as_ref().map(|dir| dir.join(enrolments::FILE_NAME)),
+    ));
     let deps = Deps {
         launcher: Arc::new(SidecarLauncher {
             program,
             args: Vec::new(),
         }),
-        gateway: session.map(|m| Arc::new(SessionGateway(m)) as Arc<dyn Gateway>),
+        gateway: session
+            .clone()
+            .map(|m| Arc::new(SessionGateway(m)) as Arc<dyn Gateway>),
+        enrolments: enrolments.clone(),
+        power: power::native(app.config().identifier.clone()),
         // A prompt the host never closed still goes after a little longer than the longest
         // timeout, the approval prompt's.
         prompter: Arc::new(NativePrompter::new(
@@ -87,6 +134,12 @@ pub fn init(app: &AppHandle, session: Option<Arc<SessionManager>>) -> ComputerUs
     };
     // The supervisor's tasks run on the app's async runtime.
     let handle = tauri::async_runtime::block_on(async move { supervisor::start(cfg, deps) });
+    if let Some(session) = session {
+        session.keep_installations(Arc::new(Record {
+            enrolments,
+            handle: handle.clone(),
+        }));
+    }
     ComputerUse(handle, permissions)
 }
 
@@ -149,6 +202,20 @@ pub fn computer_use_stop(state: State<'_, ComputerUse>) {
 #[tauri::command]
 pub fn computer_use_resume(state: State<'_, ComputerUse>) {
     state.0.send(Command::Resume);
+}
+
+/// The person keeps the computer awake for this many minutes while an agent holds access,
+/// or turns that off with none. Nothing is kept on disk.
+#[tauri::command]
+pub fn computer_use_keep_awake(
+    state: State<'_, ComputerUse>,
+    minutes: Option<u32>,
+) -> Result<(), String> {
+    if minutes.is_some_and(|m| !keep_awake::CHOICES_MIN.contains(&m)) {
+        return Err("invalid time".into());
+    }
+    state.0.send(Command::KeepAwake(minutes));
+    Ok(())
 }
 
 /// Try again after Computer Use showed as unavailable.

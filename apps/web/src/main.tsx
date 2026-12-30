@@ -17,6 +17,7 @@ import type { ChoiceStorage } from "./bff/bff-sign-in-adapter";
 import { type BootView, startBoot } from "./bff/boot";
 import { BootScreen, SignInNoticeBanner } from "./bff/boot-screen";
 import { NoticeStore, takeSignInReason } from "./bff/sign-in-notice";
+import { createWebDraftStore } from "./draft-store";
 import { createWebPwaHost } from "./pwa";
 
 const storage: PreferenceStorage & ChoiceStorage = {
@@ -102,6 +103,8 @@ async function mount(bff: BffParts | null, appViewOrigin: string | null): Promis
     preferences,
     openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
     reserveExternal: reserveTab,
+    // Drafts survive a restart only for a real sign-in, and only where the browser can store them.
+    ...(bff && typeof indexedDB !== "undefined" ? { drafts: createWebDraftStore() } : {}),
     // Agent file links open only through the BFF's file route; demo and signed-out builds keep them text.
     openAgentFile: bff ? createAgentFileOpener(parts.transport) : undefined,
     pwa,

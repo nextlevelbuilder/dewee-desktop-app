@@ -1,5 +1,5 @@
 //! What the supervisor asks of the server, as the signed-in person: the workspace's
-//! Computer Use switch, enrolment and relay keys. The person's access token stays inside the
+//! Computer Use switch, enrolment, unenrolment and relay keys. The person's access token stays inside the
 //! session manager; the supervisor only ever holds the relay key, which goes to the broker.
 
 use std::future::Future;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::auth::session::{
-    ClientError, ComputerEnrollment, ComputerTicket, SessionManager, SessionView,
+    ClientError, ComputerEnrollment, ComputerTicket, Installation, SessionManager, SessionView,
 };
 
 /// A future the supervisor can run on its own task.
@@ -55,6 +55,13 @@ pub trait Gateway: Send + Sync {
         platform: &'static str,
         broker_version: String,
     ) -> Pending<Result<String, GatewayFailure>>;
+    /// Unenrols an installation of `account_id` for good. One the server no longer has, or
+    /// one of a workspace the person is no longer in, is done with.
+    fn unenroll(
+        &self,
+        account_id: String,
+        installation: Installation,
+    ) -> Pending<Result<(), GatewayFailure>>;
     /// A relay key for the device.
     fn ticket(
         &self,
@@ -163,6 +170,21 @@ impl Gateway for SessionGateway {
                 .computer_enroll(&workspace_id, &enrollment)
                 .await
                 .map_err(|e| failure_of(&e))
+        })
+    }
+
+    fn unenroll(
+        &self,
+        account_id: String,
+        installation: Installation,
+    ) -> Pending<Result<(), GatewayFailure>> {
+        let manager = self.0.clone();
+        Box::pin(async move {
+            match manager.computer_unenroll(&account_id, &installation).await {
+                // A removed member's installation is left to an owner or admin.
+                Err(e) if e.code == "TENANT_ACCESS_REVOKED" => Ok(()),
+                other => other.map_err(|e| failure_of(&e)),
+            }
         })
     }
 

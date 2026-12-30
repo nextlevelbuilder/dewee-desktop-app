@@ -19,6 +19,7 @@ import { createAppViewWindowHost } from "./app-view-window";
 import { createComputerUseHost, followWorkspace } from "./computer-use";
 import { createDesktopFileOpener } from "./desktop-file-opener";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
+import { createDesktopDraftStore } from "./draft-store";
 import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
 import { createServerTrustHost } from "./server-trust";
@@ -100,6 +101,8 @@ async function boot(): Promise<void> {
     ...parts,
     preferences,
     openExternal: (url) => void openUrl(url),
+    // Drafts survive a restart only for a real sign-in; the host holds the key.
+    ...(session && !demo ? { drafts: createDesktopDraftStore(hostBridge.invoke) } : {}),
     // Agent file links open through the native session only; demo and signed-out builds keep them text.
     ...(session && !demo ? { openAgentFile: createDesktopFileOpener(session.transport) } : {}),
     onCloseRequested,

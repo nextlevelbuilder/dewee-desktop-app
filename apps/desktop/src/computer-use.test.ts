@@ -96,6 +96,12 @@ describe("the host's Computer Use", () => {
     cu.resume();
     cu.retry();
     cu.dismissGrantFailed();
+    cu.keepAwake?.(60);
+    cu.keepAwake?.(null);
+    expect(host.calls.slice(-2)).toEqual([
+      ["computer_use_keep_awake", { minutes: 60 }],
+      ["computer_use_keep_awake", { minutes: null }],
+    ]);
     expect(host.calls.map(([c]) => c)).toEqual([
       "computer_use_view",
       "computer_use_set_opt_in",
@@ -103,6 +109,8 @@ describe("the host's Computer Use", () => {
       "computer_use_resume",
       "computer_use_retry",
       "computer_use_dismiss_grant_failed",
+      "computer_use_keep_awake",
+      "computer_use_keep_awake",
     ]);
     expect(host.calls[1]?.[1]).toEqual({ on: true });
   });

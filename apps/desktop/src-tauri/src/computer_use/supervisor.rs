@@ -7,33 +7,43 @@
 //! from a broker run carries that run's number, so nothing of an earlier run acts on a
 //! later one.
 //!
+//! The computer is kept awake (`keep_awake`) only for the person's choice, only while an
+//! agent holds access, and never past the time they chose; a stop, a lock, the end of the
+//! access or Computer Use turning off ends it.
+//!
+//! This computer is unenrolled (`enrolments`) when the person turns the opt-in off or
+//! removes it in the app, and by the session when they sign out. A removal that fails is
+//! tried again while that account is signed in.
+//!
 //! A broker that never says `ready` leaves Computer Use unavailable, with the reason, and is
 //! not started again until something changes (the opt-in, the workspace, the account) or
 //! the person asks to try again. A broker that ends after `ready` is started again with a
 //! growing delay, a bounded number of times.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::consent::{self, Dismiss, FolderPicker, Locale, Prompter};
+use super::enrolments::Enrolments;
 use super::gateway::{Gateway, GatewayFailure};
 use super::indicator::{self, Event, Indicator, Seen, Standing, Words};
+use super::keep_awake::{self, Hold, Power, Refused};
 use super::opt_in::OptInStore;
 use super::process::{read_line, LaunchError, Launched, Launcher, Os, Process, Read};
 use super::relay_url::{self, SocketRefused};
 use super::view::{
-    ComputerUseView, GrantFailed, IndicatorNotice, LastActivity, NotConnected, ServerSwitch,
-    Status, Unavailable,
+    ComputerUseView, GrantFailed, IndicatorNotice, KeepAwake, KeepAwakeEnded, LastActivity,
+    NotConnected, ServerSwitch, Status, Unavailable,
 };
 use super::wire::{
     self, Answer, ApprovalRequest, BrokerEvent, ConsentRequest, HostLine, ShownAccess,
 };
-use crate::auth::session::ComputerTicket;
+use crate::auth::session::{ComputerTicket, Installation};
 
 /// How long the broker may take to say `ready`. On Linux the desktop portal asks the
 /// person to share the screen before the provider starts, so this allows for an answer.
@@ -62,6 +72,11 @@ const STOP_CONFIRM: Duration = Duration::from_secs(2);
 const RESULT_SHOWN: Duration = Duration::from_secs(6);
 /// The most consent requests kept waiting behind the one shown; more are denied.
 const MAX_QUEUED_CONSENTS: usize = 8;
+
+/// How often the lock and the time limit are checked while keeping awake is chosen.
+const KEEP_AWAKE_TICK: Duration = Duration::from_secs(2);
+/// The shortest wait before a removal that failed is tried again.
+const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
 /// Restarts after the broker ended while it ran.
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +118,10 @@ pub struct Config {
     /// server stops the broker within this time (plus the read itself).
     pub switch_poll: Duration,
     pub indicator: IndicatorTimes,
+    pub keep_awake_tick: Duration,
+    /// One minute of the time the person chooses for keeping awake.
+    pub keep_awake_minute: Duration,
+    pub removal_retry: Duration,
 }
 
 /// The access indicator's timings.
@@ -133,6 +152,9 @@ impl Config {
             ticket_gap: Duration::from_secs(5),
             session_poll: Duration::from_secs(5),
             switch_poll: SWITCH_POLL,
+            keep_awake_tick: KEEP_AWAKE_TICK,
+            keep_awake_minute: Duration::from_secs(60),
+            removal_retry: REMOVAL_RETRY,
             indicator: IndicatorTimes {
                 tick: INDICATOR_TICK,
                 wait: INDICATOR_WAIT,
@@ -154,6 +176,10 @@ pub struct Deps {
     /// Shows who has access, with Stop, while Dewee's window may be hidden.
     pub indicator: Arc<dyn Indicator>,
     pub opt_in: OptInStore,
+    /// What this computer is enrolled as.
+    pub enrolments: Arc<Enrolments>,
+    /// Keeps the computer awake.
+    pub power: Arc<dyn Power>,
     /// Told of every view change.
     pub notify: Arc<dyn Fn(&ComputerUseView) + Send + Sync>,
 }
@@ -173,6 +199,17 @@ pub enum Command {
     Retry,
     /// The person has read that an approval did not take effect.
     DismissGrantFailed,
+    /// Keep the computer awake for this many minutes while an agent holds access, or stop
+    /// doing so.
+    KeepAwake(Option<u32>),
+    /// The person removed this computer in the app: the server no longer has `device_id`.
+    DeviceRemoved {
+        device_id: String,
+    },
+    /// Their removal of this computer did not happen.
+    DeviceKept {
+        device_id: String,
+    },
 }
 
 /// The handle the app keeps.
@@ -214,7 +251,27 @@ enum Input {
     },
     Enrolled {
         run: u64,
+        account: String,
+        workspace_id: String,
         result: Result<String, GatewayFailure>,
+    },
+    /// A removal of an installation ended.
+    Unenrolled {
+        account: String,
+        device_id: String,
+        result: Result<(), GatewayFailure>,
+    },
+    KeepAwakeTick {
+        token: u64,
+    },
+    /// Whether the screen is locked; none when the system does not say.
+    ScreenLocked {
+        token: u64,
+        locked: Option<bool>,
+    },
+    Held {
+        token: u64,
+        result: Result<Hold, Refused>,
     },
     RetryEnrol {
         run: u64,
@@ -369,6 +426,27 @@ impl Broker {
     }
 }
 
+/// The person's choice to keep the computer awake, for one session of access.
+struct Awake {
+    token: u64,
+    until: Instant,
+    /// The same end on the wall clock, which moves on while the computer sleeps.
+    until_ms: u64,
+    /// An agent has held access since it was chosen: the choice ends with that access.
+    had_access: bool,
+    /// The screen was last seen unlocked. Nothing is held before it was.
+    unlocked: bool,
+    checking: bool,
+    asking: bool,
+    hold: Option<Hold>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
 struct Actor {
     cfg: Config,
     deps: Deps,
@@ -398,6 +476,14 @@ struct Actor {
     restart_pending: bool,
     indicated: Option<Indicated>,
     indicators: u64,
+    awake: Option<Awake>,
+    awake_ended: Option<KeepAwakeEnded>,
+    awakes: u64,
+    /// Removals sent and not yet answered, by account and device.
+    removals_in_flight: HashSet<(String, String)>,
+    /// When a removal that failed may be tried again.
+    removal_after: HashMap<(String, String), Instant>,
+    removed_here: bool,
 }
 
 /// Starts the supervisor on the current Tokio runtime.
@@ -428,7 +514,17 @@ pub fn start(cfg: Config, deps: Deps) -> Handle {
         restart_pending: false,
         indicated: None,
         indicators: 0,
+        awake: None,
+        awake_ended: None,
+        awakes: 0,
+        removals_in_flight: HashSet::new(),
+        removal_after: HashMap::new(),
+        removed_here: false,
     };
+    // Off is off: an installation left from a run that ended before it was removed goes.
+    if !opt_in {
+        actor.deps.enrolments.remove_all();
+    }
     actor.publish();
     every(&tx, actor.cfg.session_poll, || Input::Poll);
     every(&tx, actor.cfg.switch_poll, || Input::SwitchPoll);
@@ -548,7 +644,50 @@ impl Actor {
                     }
                 }
             }
-            Input::Enrolled { run, result } => self.enrolled(run, result),
+            Input::Enrolled {
+                run,
+                account,
+                workspace_id,
+                result,
+            } => {
+                // Kept even when the run has ended since: the server has the installation.
+                if let Ok(device_id) = &result {
+                    // Not wanted once the opt-in went off or the account signed out while
+                    // the enrolment ran.
+                    let signed_in = self.deps.gateway.as_ref().and_then(|g| g.session());
+                    let wanted = self.opt_in && signed_in.as_ref() == Some(&account);
+                    self.deps
+                        .enrolments
+                        .record(&account, &workspace_id, device_id, wanted);
+                }
+                self.enrolled(run, result)
+            }
+            Input::Unenrolled {
+                account,
+                device_id,
+                result,
+            } => self.unenrolled(account, device_id, result),
+            Input::KeepAwakeTick { token } => self.keep_awake_tick(token),
+            Input::ScreenLocked { token, locked } => {
+                if let Some(awake) = self.awake.as_mut().filter(|a| a.token == token) {
+                    awake.checking = false;
+                    match locked {
+                        Some(false) => awake.unlocked = true,
+                        Some(true) => self.end_awake(Some(KeepAwakeEnded::Locked)),
+                        None => self.end_awake(Some(KeepAwakeEnded::Unavailable)),
+                    }
+                }
+            }
+            // A hold answered for a choice that ended is dropped here, which releases it.
+            Input::Held { token, result } => {
+                if let Some(awake) = self.awake.as_mut().filter(|a| a.token == token) {
+                    awake.asking = false;
+                    match result {
+                        Ok(hold) => awake.hold = Some(hold),
+                        Err(Refused) => self.end_awake(Some(KeepAwakeEnded::Unavailable)),
+                    }
+                }
+            }
             Input::RetryEnrol { run } => self.enrol(run),
             Input::Ticket { run, result } => self.ticket(run, result),
             Input::TicketDue { run } => {
@@ -614,6 +753,7 @@ impl Actor {
             }
         }
         self.reconcile();
+        self.retry_removals();
     }
 
     fn command(&mut self, command: Command) {
@@ -634,11 +774,18 @@ impl Actor {
                 let saved = self.deps.opt_in.save(on);
                 if saved.is_ok() {
                     self.opt_in = on;
+                    self.removed_here = false;
                     self.reset();
+                    if !on {
+                        self.removal_after.clear();
+                        self.deps.enrolments.remove_all();
+                    }
                 }
                 let _ = reply.send(saved);
             }
             Command::Stop => {
+                // Before the broker says it stopped: the computer may sleep again now.
+                self.end_awake(None);
                 // Shown consent prompts no longer matter: a stopped device takes no answer, so
                 // the prompt on screen is closed and none queued is shown.
                 if let Some(b) = self.broker.as_mut() {
@@ -664,6 +811,29 @@ impl Actor {
                 self.read_switch();
             }
             Command::DismissGrantFailed => self.view.grant_failed = None,
+            Command::KeepAwake(Some(minutes)) => self.keep_awake(minutes),
+            Command::KeepAwake(None) => {
+                self.end_awake(None);
+                self.awake_ended = None;
+            }
+            Command::DeviceRemoved { device_id } => {
+                self.deps.enrolments.removal_settled(&device_id, true);
+                if let Err(error) = self.deps.opt_in.save(false) {
+                    eprintln!("Computer Use: the opt-in could not be saved: {error}");
+                }
+                // Off even when it could not be saved: the person removed this computer.
+                self.opt_in = false;
+                self.removed_here = true;
+                self.removal_after.clear();
+                self.deps.enrolments.remove_all();
+                self.reset();
+            }
+            Command::DeviceKept { device_id } => {
+                self.deps.enrolments.removal_settled(&device_id, false);
+                if let Some(run) = self.broker.as_ref().map(|b| b.run) {
+                    self.fetch_ticket(run);
+                }
+            }
         }
     }
 
@@ -675,6 +845,9 @@ impl Actor {
         self.server_on = None;
         self.end_broker();
         self.reset();
+        self.end_awake(None);
+        self.awake_ended = None;
+        self.removal_after.clear();
     }
 
     /// Reads the open workspace's switch again.
@@ -1002,10 +1175,20 @@ impl Actor {
             return;
         };
         let (platform, version) = (b.platform, b.broker_version.clone());
+        let Some(account) = self.session.clone() else {
+            return;
+        };
         let tx = self.tx.clone();
         tokio::spawn(async move {
-            let result = gateway.enroll(workspace, key, platform, version).await;
-            let _ = tx.send(Input::Enrolled { run, result });
+            let result = gateway
+                .enroll(workspace.clone(), key, platform, version)
+                .await;
+            let _ = tx.send(Input::Enrolled {
+                run,
+                account,
+                workspace_id: workspace,
+                result,
+            });
         });
     }
 
@@ -1144,6 +1327,14 @@ impl Actor {
             Ok(ticket) => ticket,
             Err(failure) if self.server_failure(run, failure) => return,
             Err(GatewayFailure::DeviceUnknown) => {
+                // The person is removing this computer here: it is not enrolled again.
+                let removing = self
+                    .current(run)
+                    .and_then(|b| b.device_id.as_deref())
+                    .is_some_and(|d| self.deps.enrolments.is_removing(d));
+                if removing {
+                    return;
+                }
                 // The installation was removed: enrol the same key again, once per run.
                 let again = self.current_mut(run).is_some_and(|b| {
                     b.device_id = None;
@@ -1200,6 +1391,166 @@ impl Actor {
             b.send(line);
         }
         self.view.not_connected = None;
+    }
+
+    /// Unenrols what is marked for removal for the signed-in account, except where the
+    /// person is using Computer Use again, which enrols the same installation.
+    fn retry_removals(&mut self) {
+        let Some(gateway) = self.deps.gateway.clone() else {
+            return;
+        };
+        let Some(account) = gateway.session() else {
+            return;
+        };
+        let now = Instant::now();
+        let in_use = self.workspace.as_deref().filter(|_| self.opt_in);
+        for installation in self.deps.enrolments.to_remove(&account, in_use) {
+            let key = (account.clone(), installation.device_id.clone());
+            if self.removals_in_flight.contains(&key)
+                || self.removal_after.get(&key).is_some_and(|at| *at > now)
+            {
+                continue;
+            }
+            self.removals_in_flight.insert(key);
+            self.unenroll(gateway.clone(), account.clone(), installation);
+        }
+    }
+
+    fn unenroll(&self, gateway: Arc<dyn Gateway>, account: String, installation: Installation) {
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let device_id = installation.device_id.clone();
+            let result = gateway.unenroll(account.clone(), installation).await;
+            let _ = tx.send(Input::Unenrolled {
+                account,
+                device_id,
+                result,
+            });
+        });
+    }
+
+    fn unenrolled(
+        &mut self,
+        account: String,
+        device_id: String,
+        result: Result<(), GatewayFailure>,
+    ) {
+        let key = (account, device_id);
+        self.removals_in_flight.remove(&key);
+        match result {
+            Ok(()) => {
+                self.removal_after.remove(&key);
+                self.deps.enrolments.unenrolled(&key.0, &key.1);
+            }
+            Err(failure) => {
+                eprintln!("Computer Use: this computer could not be unenrolled yet");
+                // A server that cannot be reached is asked again soon; one that refused,
+                // much later.
+                let retry = self.cfg.removal_retry;
+                let after = match failure {
+                    GatewayFailure::Unavailable {
+                        retry_after_ms: Some(ms),
+                    } => Duration::from_millis(ms).max(retry),
+                    GatewayFailure::Unavailable {
+                        retry_after_ms: None,
+                    } => retry,
+                    _ => retry.saturating_mul(30),
+                };
+                self.removal_after.insert(key, Instant::now() + after);
+            }
+        }
+    }
+
+    /// The person chose to keep the computer awake: for a running Computer Use that is not
+    /// stopped, for one of the offered times.
+    fn keep_awake(&mut self, minutes: u32) {
+        if self.view.status != Status::Running
+            || self.view.stopped
+            || !keep_awake::CHOICES_MIN.contains(&minutes)
+        {
+            return;
+        }
+        let time = self.cfg.keep_awake_minute.saturating_mul(minutes);
+        self.awakes += 1;
+        let token = self.awakes;
+        self.awake = Some(Awake {
+            token,
+            until: Instant::now() + time,
+            until_ms: now_ms().saturating_add(u64::try_from(time.as_millis()).unwrap_or(0)),
+            had_access: false,
+            unlocked: false,
+            checking: false,
+            asking: false,
+            hold: None,
+        });
+        self.awake_ended = None;
+        let _ = self.tx.send(Input::KeepAwakeTick { token });
+    }
+
+    /// Ends the choice, which releases a hold. `why` is said to the person.
+    fn end_awake(&mut self, why: Option<KeepAwakeEnded>) {
+        if self.awake.take().is_some() {
+            self.awake_ended = why;
+        }
+    }
+
+    fn keep_awake_tick(&mut self, token: u64) {
+        let Some(awake) = self.awake.as_mut().filter(|a| a.token == token) else {
+            return;
+        };
+        if !awake.checking {
+            awake.checking = true;
+            let (power, tx) = (self.deps.power.clone(), self.tx.clone());
+            tokio::spawn(async move {
+                let locked = power.locked().await;
+                let _ = tx.send(Input::ScreenLocked { token, locked });
+            });
+        }
+        later(
+            &self.tx,
+            self.cfg.keep_awake_tick,
+            Input::KeepAwakeTick { token },
+        );
+    }
+
+    /// Holds or releases to match what the broker reports in `view`, and puts the choice in
+    /// it.
+    fn sync_keep_awake(&mut self, view: &mut ComputerUseView) {
+        if let Some(awake) = self.awake.as_mut() {
+            let access = view.active_grant.is_some();
+            if view.status != Status::Running || view.stopped {
+                self.end_awake(None);
+            } else if Instant::now() >= awake.until || now_ms() >= awake.until_ms {
+                self.end_awake(Some(KeepAwakeEnded::Expired));
+            } else if awake.had_access && !access {
+                self.end_awake(None);
+            } else {
+                awake.had_access |= access;
+                // Paused, or with the indicator not on screen, the agent can do nothing.
+                let wanted = awake.unlocked
+                    && access
+                    && !view.paused
+                    && view.indicator != Some(IndicatorNotice::NotShown);
+                if !wanted {
+                    awake.hold = None;
+                } else if awake.hold.is_none() && !awake.asking {
+                    awake.asking = true;
+                    let token = awake.token;
+                    let limit = awake.until.saturating_duration_since(Instant::now());
+                    let reason = keep_awake::reason(self.locale);
+                    let (power, tx) = (self.deps.power.clone(), self.tx.clone());
+                    tokio::spawn(async move {
+                        let result = power.hold(reason, limit).await;
+                        let _ = tx.send(Input::Held { token, result });
+                    });
+                }
+            }
+        }
+        view.keep_awake = self.awake.as_ref().map(|a| KeepAwake {
+            until_ms: a.until_ms,
+            holding: a.hold.is_some(),
+        });
+        view.keep_awake_ended = self.awake_ended;
     }
 
     /// Shows the request's prompt, or queues it behind the one on screen. Beyond the queue's
@@ -1607,6 +1958,8 @@ impl Actor {
             view.clear_broker();
         }
         self.sync_indicator(&mut view);
+        self.sync_keep_awake(&mut view);
+        view.removed_here = self.removed_here;
         self.view = view.clone();
         let mut shared = self
             .shared
