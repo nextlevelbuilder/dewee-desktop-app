@@ -1930,6 +1930,7 @@ impl Actor {
         let standing = match phase {
             Phase::Live => Standing::Live {
                 paused: view.paused,
+                by: view.paused_by,
             },
             Phase::Stopping(at) if now.duration_since(at) >= times.stop_confirm => {
                 Standing::NotConfirmed

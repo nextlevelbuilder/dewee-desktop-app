@@ -333,6 +333,12 @@ async fn pause_reaches_the_broker_releases_the_hold_and_says_who_paused() {
     })
     .await;
     h.until_held(0).await;
+    h.wait("the indicator says the person paused it", |_| {
+        h.indicator
+            .words()
+            .is_some_and(|w| w.note.starts_with("You paused it."))
+    })
+    .await;
     h.handle.send(Command::Resume);
     loop {
         if broker.recv().await == json!({"type": "resume"}) {
