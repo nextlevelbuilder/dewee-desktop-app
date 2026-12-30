@@ -17,6 +17,7 @@ mod auth_commands;
 mod browser;
 mod computer_use;
 mod deep_link;
+mod drafts;
 mod end_session;
 mod server_trust_commands;
 mod updater;
@@ -253,6 +254,7 @@ pub fn run() {
             // In-app updates: a background check shortly after launch (src/updater.rs).
             app.manage(updater::Updates::default());
             updater::check_after_launch(app.handle());
+            app.manage(drafts::for_app(app.handle()));
             app.manage(Started(refused.is_none()));
             app.manage(session);
             if let Some(error) = refused {
@@ -308,6 +310,9 @@ pub fn run() {
             auth_commands::auth_sign_out,
             auth_commands::auth_open_workspace,
             deep_link::deep_link_take,
+            drafts::drafts_load,
+            drafts::drafts_apply,
+            drafts::drafts_purge,
             auth_commands::client_workspaces,
             auth_commands::client_agents,
             auth_commands::client_capabilities,

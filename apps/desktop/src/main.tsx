@@ -20,6 +20,7 @@ import { createComputerUseHost, followWorkspace } from "./computer-use";
 import { createDesktopDeepLinks } from "./deep-link";
 import { createDesktopFileOpener } from "./desktop-file-opener";
 import { createDesktopSession, type DesktopSession, loadAppViewOrigin } from "./desktop-session";
+import { createDesktopDraftStore } from "./draft-store";
 import { loadManagedServer } from "./managed-server";
 import { hostBridge, openUrl } from "./native";
 import { createServerTrustHost } from "./server-trust";
@@ -103,6 +104,8 @@ async function boot(): Promise<void> {
     openExternal: (url) => void openUrl(url),
     // The conversation a `dewee://` link names; demo and signed-out builds follow none.
     ...(session && !demo ? { deepLinks: createDesktopDeepLinks(hostBridge) } : {}),
+    // Drafts survive a restart only for a real sign-in; the host holds the key.
+    ...(session && !demo ? { drafts: createDesktopDraftStore(hostBridge.invoke) } : {}),
     // Agent file links open through the native session only; demo and signed-out builds keep them text.
     ...(session && !demo ? { openAgentFile: createDesktopFileOpener(session.transport) } : {}),
     onCloseRequested,

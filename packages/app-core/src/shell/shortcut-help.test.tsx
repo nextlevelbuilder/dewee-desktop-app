@@ -59,7 +59,7 @@ describe("shortcut help", () => {
   it("groups the shortcuts under named sections", () => {
     const dialog = renderHelp();
     const headings = within(dialog).getAllByRole("heading", { level: 3 });
-    expect(headings.map((h) => h.textContent)).toEqual(["Everywhere", "Menus and lists", "Writing messages", "Search"]);
+    expect(headings.map((h) => h.textContent)).toEqual(["Everywhere", "Moving around", "Menus and lists", "Writing messages", "Search"]);
     const messages = within(dialog).getByRole("region", { name: "Writing messages" });
     expect(within(messages).getByText("Send a message")).toBeTruthy();
     expect(within(messages).queryByText("Search or run a command")).toBeNull();

@@ -39,7 +39,9 @@ export function useDockedWidth(panel: RefObject<HTMLElement | null>, docked: boo
   useLayoutEffect(() => {
     const room = panel.current?.parentElement;
     if (!docked || !room) return;
-    const measure = () => setMax(widestIn(room));
+    // Laid over the conversation, the panel takes no room from it.
+    const measure = () =>
+      setMax(panel.current && getComputedStyle(panel.current).position === "absolute" ? STEPS_MAX_WIDTH : widestIn(room));
     measure();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
     observer?.observe(room);
@@ -56,7 +58,7 @@ export function useDockedWidth(panel: RefObject<HTMLElement | null>, docked: boo
  * The panel's left edge, dragged or moved with the arrow keys, Home and End. The panel sits on
  * the right, so moving the edge left widens it. Absent where the window leaves no room to choose.
  */
-export function StepsResizeHandle({ panelId, width, max }: { panelId: string; width: number; max: number }) {
+export function StepsResizeHandle({ panelId, width, max, label }: { panelId: string; width: number; max: number; label: string }) {
   const t = useT(runStepsMessages);
   const drag = useRef<{ pointer: number; x: number; width: number } | null>(null);
   const movable = max > STEPS_MIN_WIDTH;
@@ -100,13 +102,13 @@ export function StepsResizeHandle({ panelId, width, max }: { panelId: string; wi
       role="separator"
       tabIndex={0}
       aria-orientation="vertical"
-      aria-label={t("resize")}
+      aria-label={label}
       aria-controls={panelId}
       aria-valuemin={STEPS_MIN_WIDTH}
       aria-valuemax={max}
       aria-valuenow={width}
       aria-valuetext={t("resizeValue", { width })}
-      title={t("resize")}
+      title={label}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}

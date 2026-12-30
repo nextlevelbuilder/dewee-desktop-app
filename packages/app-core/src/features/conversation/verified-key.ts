@@ -55,6 +55,11 @@ export interface KeptPerIdentity {
   keys(): Iterable<string>;
   /** Drops these keys (all of them belong to the account that signed out). */
   discard(keys: string[]): void;
+  /**
+   * The account signed out, whether or not this store held keys for it: for what lies outside
+   * memory. `signOutAccount` and `announceSignOut` resolve only once it settles.
+   */
+  signedOut?(account: { server: string; where: string; id: string }): Promise<void>;
 }
 
 const stores = new Set<KeptPerIdentity>();
@@ -111,18 +116,23 @@ export function onSignOut(listener: () => void): () => void {
   };
 }
 
-function discardAccount(tag: string): void {
+function discardAccount(tag: string): Promise<unknown> {
+  const [server, where, id] = JSON.parse(tag) as [string, string, string];
+  const pending: Promise<void>[] = [];
   signOuts.set(tag, (signOuts.get(tag) ?? 0) + 1);
   for (const store of stores) {
     try {
       const gone = [...store.keys()].filter((key) => accountOf(key) === tag);
       if (gone.length) store.discard(gone);
+      const purge = store.signedOut?.({ server, where, id });
+      if (purge) pending.push(purge.catch((error: unknown) => console.error("Sign-out cleanup failed", error)));
     } catch (error) {
       // One store failing never keeps another from discarding the account's data.
       console.error("Sign-out cleanup failed", error);
     }
   }
   for (const listener of signOutListeners) listener();
+  return Promise.all(pending);
 }
 
 /**
@@ -133,8 +143,8 @@ function discardAccount(tag: string): void {
  */
 export function announceSignOut(account: SignedInAccount): Promise<void> {
   const tag = accountTag(account);
-  discardAccount(tag);
-  return tellOtherWindows(tag);
+  const purged = discardAccount(tag);
+  return Promise.all([purged, tellOtherWindows(tag)]).then(() => {});
 }
 
 /**

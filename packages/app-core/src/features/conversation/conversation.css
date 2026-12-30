@@ -37,6 +37,19 @@ label.cv-off {
   gap: 16px;
   overflow: auto;
 }
+.cv-side[hidden] {
+  display: none;
+}
+.cv-side-show {
+  flex: none;
+  align-self: flex-start;
+  margin: 10px 4px;
+}
+@media (max-width: 767px) {
+  .cv-side-show {
+    display: none;
+  }
+}
 .cv-filter {
   flex: none;
   gap: 4px;
@@ -389,10 +402,39 @@ label.cv-off {
   animation: none;
   opacity: 0.55;
 }
-/* The docked steps panel and its left edge, which resizes it (steps-panel-resize.tsx). The handle
-   lies mostly inside the panel, clear of the conversation's scrollbar. */
-.cv-steps {
+/* The side panel (inspector.tsx) and its left edge, which resizes it (steps-panel-resize.tsx).
+   The handle lies mostly inside the panel, clear of the conversation's scrollbar. */
+.cv-inspector {
   position: relative;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--rule);
+  background: var(--surface);
+}
+.cv-inspector-head h2 {
+  margin: 0;
+}
+.cv-inspector-tabs {
+  min-width: 0;
+}
+.cv-inspector-tabs .tabs {
+  border-bottom: 0;
+}
+.cv-inspector-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+@media (pointer: coarse) {
+  .cv-inspector-head button {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
 }
 .cv-steps-resize {
   position: absolute;
@@ -503,6 +545,46 @@ label.cv-off {
     width: min(430px, 100%);
     max-width: none;
   }
+}
+/* Two classes, so this outranks the width tokens.css gives a mini-app panel. */
+.cv-room .cv-inspector {
+  width: var(--inspector-w);
+}
+/* The inspector lies over the conversation from 1024 down, is 85% of it on a tablet and all of
+   it on a phone. */
+@media (max-width: 1024px) {
+  .cv-room .cv-inspector {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    box-shadow: var(--shadow-3);
+  }
+}
+@media (max-width: 1023px) {
+  .cv-room .cv-inspector {
+    width: 85%;
+  }
+  .cv-inspector .cv-steps-resize {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .cv-room .cv-inspector {
+    width: 100%;
+    border-left: 0;
+  }
+  .cv-inspector .cv-inspector-expand {
+    display: none;
+  }
+}
+.cv-room .cv-inspector.expanded {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  width: 100%;
+  border-left: 0;
 }
 /* Narrow window (390): the list and the room are separate views; panels become sheets. */
 @media (max-width: 767px) {

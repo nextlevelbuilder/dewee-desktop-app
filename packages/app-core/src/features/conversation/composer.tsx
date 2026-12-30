@@ -7,9 +7,11 @@ import { carriesFiles } from "../../shell/file-drop-guard";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { formatBytes } from "../start/build-info";
 import { reportAttached } from "./attached-files";
+import { AttachedPreview } from "./attached-preview";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "./composer-format";
 import { asTyped, isSnippet, lineCount, pasteLinkEdit, snippetName } from "./composer-paste";
 import { pasteMessages } from "./composer-paste-messages";
+import { DraftNotSaved } from "./draft-not-saved";
 import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "./drafts";
 import { type ConvKey, PROBLEM_COPY } from "./file-problem-copy";
 import { FormatToolbar } from "./format-toolbar";
@@ -113,7 +115,18 @@ const problemCopy = (t: ConvT, file: Attachment) => t(PROBLEM_COPY[file.problem 
 const percentOf = (file: Attachment) => (file.size > 0 ? Math.min(100, Math.floor((file.sent / file.size) * 100)) : 0);
 
 /** One attached file: its name, size and state, with Stop, Retry or Remove. */
-export function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemove(): void; onRetry(): void }) {
+export function FileChip({
+  file,
+  content,
+  onRemove,
+  onRetry,
+}: {
+  file: Attachment;
+  /** The file's bytes, when it can still be previewed before sending. */
+  content?: File;
+  onRemove(): void;
+  onRetry(): void;
+}) {
   const t = useT(convMessages);
   const locale = useLocale();
   const moving = file.state === "waiting" || file.state === "uploading" || file.state === "finishing";
@@ -155,6 +168,7 @@ export function FileChip({ file, onRemove, onRetry }: { file: Attachment; onRemo
           </div>
         )}
       </div>
+      {content && <AttachedPreview file={content} name={file.name} />}
       {canRetry(file) && (
         <button
           type="button"
@@ -433,7 +447,13 @@ export function Composer({
         {files.items.length > 0 && (
           <ul ref={list} className="cv-files" aria-label={t("attachedFiles")}>
             {files.items.map((f) => (
-              <FileChip key={f.id} file={f} onRemove={() => removeFile(f.id)} onRetry={() => retryFile(f.id)} />
+              <FileChip
+                key={f.id}
+                file={f}
+                content={files.fileOf(f.id)}
+                onRemove={() => removeFile(f.id)}
+                onRetry={() => retryFile(f.id)}
+              />
             ))}
           </ul>
         )}
@@ -444,6 +464,7 @@ export function Composer({
         <div className="small" role="alert" style={{ color: "var(--danger)", display: files.tooMany ? undefined : "none" }}>
           {files.tooMany ? t("tooManyFiles") : ""}
         </div>
+        <DraftNotSaved draftKey={verified} text={text} />
         <div className="row cv-write">
           <label className="grow">
             <span className="sr">{t("messageLabel")}</span>

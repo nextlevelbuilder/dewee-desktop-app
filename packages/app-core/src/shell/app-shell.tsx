@@ -23,6 +23,7 @@ import {
   shellThemeFor,
   showsDock,
 } from "./nav";
+import { useNavigationShortcuts } from "./navigation-shortcuts";
 import { NoWorkspaceNotice } from "./no-workspace-notice";
 import { IosInstallHelp, PwaPrompts, useInstallAction } from "./pwa-prompts";
 import { useSession } from "./session";
@@ -306,6 +307,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const showShortcuts = useCallback(() => setHelpOpen(true), []);
   const install = useInstallAction(() => setIosHelpOpen(true));
   const { platform } = useRuntime();
+  useNavigationShortcuts(platform);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
