@@ -473,10 +473,11 @@ jobs:
         run: node .github/scripts/stamp-desktop-version.mjs "$VERSION"
       # The device broker sidecar is binaries/<name>-<target triple>, named per channel
       # (dewee-device-broker on stable, dewee-device-broker-beta on beta); the matching
-      # tauri.sidecar[.beta].conf.json is passed to the build below on macOS and Linux only,
-      # so Windows ships without it (a platform config would make every host build on these
-      # OSes need the binary). Tauri signs the sidecar with the app when signing is
-      # configured. Both steps run before the signing variables are exported.
+      # tauri.sidecar[.beta].conf.json is passed to the build below on macOS and Linux, and on
+      # Windows for the beta identity only, so public-beta and stable Windows ship without it
+      # (a platform config would make every host build on these OSes need the binary). Tauri
+      # signs the sidecar with the app when signing is configured. These steps run before the
+      # signing variables are exported.
       - name: Device broker sidecar (macOS)
         # The macOS matrix entry builds --target universal-apple-darwin. CI runs the same script.
         if: runner.os == 'macOS'
@@ -484,6 +485,10 @@ jobs:
         env:
           CHANNEL: ${{ needs.version.outputs.identity }}
         run: .github/scripts/build-device-broker.sh "$CHANNEL" aarch64-apple-darwin x86_64-apple-darwin
+      - name: Device broker sidecar (Windows, beta only)
+        if: runner.os == 'Windows' && needs.version.outputs.identity == 'beta'
+        shell: bash
+        run: .github/scripts/build-device-broker.sh beta x86_64-pc-windows-msvc
       - name: Device broker sidecar (Linux, built on Ubuntu 24.04)
         if: runner.os == 'Linux'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -618,14 +623,15 @@ jobs:
           # Windows MSI rejects non-numeric prerelease versions; beta and public-beta ship
           # NSIS only. Beta builds take the beta identity, so they install beside stable,
           # never over it; public-beta takes the production identity. macOS and Linux bundle
-          # the device broker sidecar built above, named per identity. Windows is
+          # the device broker sidecar built above, named per identity, and so does Windows
+          # for the beta identity. Windows is
           # Authenticode-signed with SSL.com on public-beta and stable only. Every build bakes in
           # its own channel's update manifest and writes signed update archives.
           args: >-
             ${{ matrix.args }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'stable' && '--bundles nsis' || '' }}
             ${{ needs.version.outputs.identity == 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.beta.conf.json', github.workspace) || '' }}
-            ${{ runner.os != 'Windows' && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.identity == 'beta' && '.beta' || '') || '' }}
+            ${{ (runner.os != 'Windows' || needs.version.outputs.identity == 'beta') && format('--config {0}/apps/desktop/src-tauri/tauri.sidecar{1}.conf.json', github.workspace, needs.version.outputs.identity == 'beta' && '.beta' || '') || '' }}
             ${{ runner.os == 'Windows' && needs.version.outputs.channel != 'beta' && format('--config {0}/apps/desktop/src-tauri/tauri.windows-signing.conf.json', github.workspace) || '' }}
             --config ${{ github.workspace }}/apps/desktop/src-tauri/tauri.updater.${{ needs.version.outputs.channel }}.conf.json
 
