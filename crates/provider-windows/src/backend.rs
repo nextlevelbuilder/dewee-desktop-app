@@ -144,7 +144,8 @@ pub struct Target {
     /// Its process. For a packaged app hosted in a frame window, the app's own process.
     pub pid: i32,
     /// The process of the window that owns it (a drop-down or dialog of another window),
-    /// else `pid`.
+    /// else `pid`. Where that is a WebView2 process, the app that hosts it, as a WebView2
+    /// popup need not be owned by any window.
     pub owner_pid: i32,
     /// Its app, when it can be named.
     pub app: Option<AppId>,

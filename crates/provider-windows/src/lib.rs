@@ -1,8 +1,9 @@
 //! The Windows desktop provider for the Dewee control session: GDI and `PrintWindow`
 //! captures, `SendInput` mouse and keyboard, window listing and focus, the clipboard,
-//! low-level hooks for the person's input and a `RegisterHotKey` stop hotkey. Nothing
-//! links it yet, and it is reached only through `dewee_desktop_control::ControlSession`,
-//! behind its enablement, grants, policy and stop lanes.
+//! low-level hooks for the person's input and a `RegisterHotKey` stop hotkey. The device
+//! broker links it on Windows, and it is reached only through
+//! `dewee_desktop_control::ControlSession`, behind its enablement, grants, policy and stop
+//! lanes.
 //!
 //! - [`WinProvider`] holds every decision: what each action sends, where its input may
 //!   land, what is refused (lock screen, secure desktop, permission prompts, elevated
@@ -46,7 +47,7 @@ pub use dewee_provider_shared::{CaptureSource, OsRect, OwnProcesses};
 pub use image::Rgb;
 pub use program::may_start;
 pub use provider::{WinProvider, PROVIDER_NAME};
-pub use state::{desktop_state, hook_behind, parse_window_id, window_id};
+pub use state::{desktop_state, hook_behind, parse_window_id, webview_host, window_id};
 pub use synth::{absolute, synthesize, Synthetic};
 
 /// The provider over the real Windows backend.

@@ -54,6 +54,9 @@ struct TestBackend {
     focus_unreadable: bool,
     wheel_to_focus: bool,
     mark: Option<u64>,
+    /// The person acts just after the mark is first read, before anything is sent.
+    acts_after_start: bool,
+    mark_reads: Cell<u32>,
     captures: Vec<CaptureRequest>,
     clipboard: Option<String>,
     opened: Vec<AppId>,
@@ -115,6 +118,8 @@ impl TestBackend {
             focus_unreadable: false,
             wheel_to_focus: false,
             mark: Some(0),
+            acts_after_start: false,
+            mark_reads: Cell::new(0),
             captures: Vec::new(),
             clipboard: None,
             opened: Vec::new(),
@@ -205,7 +210,9 @@ impl Backend for TestBackend {
         self.mark.map(|_| 1.5)
     }
     fn human_input_mark(&self) -> Option<u64> {
+        let reads = self.mark_reads.replace(self.mark_reads.get() + 1);
         self.mark
+            .map(|m| m + u64::from(self.acts_after_start && reads > 0))
     }
     fn capture(&mut self, request: &CaptureRequest) -> Result<Vec<u8>, ProviderError> {
         self.captures.push(request.clone());
@@ -661,6 +668,35 @@ fn an_unwatched_person_does_not_end_an_action_the_session_allowed() {
     assert_eq!(p.ms_since_human_input(), None);
     p.perform(&type_text(LONG), &[], &editor()).unwrap();
     assert_eq!(typed(&p), LONG);
+}
+
+#[test]
+fn a_person_who_acts_before_the_first_input_takes_over_with_nothing_sent() {
+    let actions = [
+        (type_text("yes"), Vec::new()),
+        (key(&["ctrl", "p"]), Vec::new()),
+        (click(Button::Left, 1, Vec::new()), vec![IN_EDITOR]),
+        (drag_action(), vec![IN_EDITOR, ALSO_IN_EDITOR]),
+    ];
+    for (action, points) in actions {
+        let mut p = provider_with(|b| b.acts_after_start = true);
+        assert_eq!(
+            p.perform(&action, &points, &editor()),
+            Err(ProviderError::TakenOver),
+            "{action:?}"
+        );
+        assert!(p.backend.sent.is_empty(), "{action:?}");
+    }
+}
+
+#[test]
+fn a_stop_before_the_first_input_sends_nothing() {
+    let mut p = provider_with(|b| b.lane.stop());
+    assert_eq!(
+        p.perform(&type_text("yes"), &[], &editor()),
+        Err(ProviderError::TargetGone)
+    );
+    assert!(p.backend.sent.is_empty());
 }
 
 #[test]
