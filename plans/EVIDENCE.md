@@ -79,6 +79,15 @@ p95 on shared VMs varies between runs: macOS loaded ASCII typing measured 359.6 
 
 In one run (52715742994) neither AppImage job showed a window within 90 s; the next run did, with no change to the app. Cause not established. Linux Wayland, a physical keyboard, the person's-takeover path and multiple or HiDPI displays were not tested.
 
+## Computer Use VM evidence: macOS pointer input under a window target
+
+2026-12-30, `.github/workflows/computer-use-vm.yml` run 52752531630 on d934ac80, job "macOS parity and stop latency" (GitHub-hosted `macos-15-intel` VM). Refs #546. Nothing here is physical-device evidence, and no gate or issue status changes.
+
+- 51 steps PASS, none FAIL or skipped, including move, left, right, middle, double and Shift click, drag and four scroll directions under a `window:` target.
+- With another app's window laid over the target, move, click, scroll and drag were refused `target_unavailable` and neither fixture app received an event.
+- Stop latency p95 at most 139.8 ms over 40 trials per row, idle and loaded.
+- Not covered: an `app:` target on a real system (covered by the in-memory backend only), other toolkits than AppKit, several or HiDPI displays, a window appearing between the check and the event.
+
 ## Computer Use: Linux fixes for the VM findings (VM and container, not a gate result)
 
 2026-12-30, hosted VMs and a Linux container, never a physical machine; no gate or issue status changes. Issue #546, items B to G, PR #552.
