@@ -713,7 +713,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             }
             RelayEvent::PinRefused => {
                 self.relay_refusal = Some(RelayRefusal::CertificatePin);
-                Ok(())
+                self.detach()?;
+                self.set_relay_state(RelayState::Offline)
             }
             RelayEvent::Offline => {
                 self.detach()?;

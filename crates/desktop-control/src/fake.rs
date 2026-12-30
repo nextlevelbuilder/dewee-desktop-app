@@ -102,6 +102,15 @@ pub struct LiveTakeover {
     pub human_idle_ms: Option<u64>,
 }
 
+/// Something a test does while an input action runs.
+pub struct Hook(pub Box<dyn FnOnce() + Send>);
+
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Hook")
+    }
+}
+
 /// A fake provider with an in-memory desktop: displays, windows, apps, a cursor, a focused
 /// window, typed text and a clipboard. Tests script failures, human input and display
 /// changes.
@@ -144,6 +153,8 @@ pub struct FakeProvider {
     pub idle_during_input: Option<Option<u64>>,
     /// Returned by the next input action before it sends anything, once.
     pub input_error: Option<ProviderError>,
+    /// Run while the next input action runs, once: what happens on another thread then.
+    pub during_input: Option<Hook>,
     /// Actions the fake claims to support.
     pub supported: Vec<&'static str>,
     /// Takeover support it reports.
@@ -253,6 +264,7 @@ impl Default for FakeProvider {
             human_idle_ms: Some(u64::MAX),
             idle_during_input: None,
             input_error: None,
+            during_input: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
             live_takeover: None,
@@ -519,6 +531,9 @@ impl DesktopProvider for FakeProvider {
         if action.uses_input() {
             if let Some(idle) = self.idle_during_input.take() {
                 self.human_idle_ms = idle;
+            }
+            if let Some(hook) = self.during_input.take() {
+                (hook.0)();
             }
             if let Some(error) = self.input_error.take() {
                 return Err(error);
