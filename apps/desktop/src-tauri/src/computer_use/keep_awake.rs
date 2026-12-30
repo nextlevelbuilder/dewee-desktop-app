@@ -25,6 +25,8 @@ pub struct Refused;
 pub struct Hold(Option<Box<dyn FnOnce() + Send>>);
 
 impl Hold {
+    // No system here takes a hold yet, so only the tests make one.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     pub fn new(release: impl FnOnce() + Send + 'static) -> Self {
         Self(Some(Box::new(release)))
     }
