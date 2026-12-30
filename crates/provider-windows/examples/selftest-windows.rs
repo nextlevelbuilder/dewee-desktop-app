@@ -624,7 +624,7 @@ mod selftest {
             // Let the page load and focus its first field.
             let round = probe::ROUND.load(Ordering::SeqCst) as u64;
             let wait = if std::env::var_os("DEWEE_UIA_PROBE").is_some() {
-                [0, 200, 500, 1_000, 2_000, 4_000][(round % 6) as usize]
+                [0, 20, 50, 100, 200, 400, 800, 2_000][(round % 8) as usize]
             } else {
                 2_000
             };
@@ -952,13 +952,28 @@ mod selftest {
         std::thread::sleep(Duration::from_millis(1_100));
 
         if std::env::var_os("DEWEE_UIA_PROBE").is_some() {
-            for round in 0..12 {
+            record("probe others", probe::others(&mut r));
+            for round in 0..24 {
                 probe::ROUND.store(round, Ordering::SeqCst);
                 record(
                     "probe password page",
                     r.in_browser(PASSWORD_PAGE, probe::on_page),
                 );
                 record("probe sign-in page", r.in_browser(SIGN_IN_PAGE, probe::tab));
+                if round < 3 {
+                    println!("probe: contenteditable");
+                    record("probe editor", r.in_browser("<!doctype html><title>sign-in editor</title><div contenteditable autofocus tabindex=\"0\" id=\"e\">text</div><script>e.focus()</script>", probe::plain));
+                    println!("probe: body only");
+                    record(
+                        "probe body",
+                        r.in_browser(
+                            "<!doctype html><title>sign-in body</title><p>nothing to type into</p>",
+                            probe::plain,
+                        ),
+                    );
+                    println!("probe: password in frame");
+                    record("probe frame", r.in_browser("<!doctype html><title>sign-in frame</title><iframe id=\"f\" srcdoc=\"<input type=password autofocus>\" onload=\"f.focus()\"></iframe>", probe::plain));
+                }
             }
             return Ok(());
         }
@@ -1059,6 +1074,49 @@ mod selftest {
                 .map_err(|e| e.to_string())
         }
 
+        /// Programs other than the two pages: whether their focused element reports that it
+        /// holds the keyboard focus.
+        pub(super) fn others(r: &mut Runner) -> Step {
+            let automation = client()?;
+            println!("probe: fixture");
+            r.focus()?;
+            std::thread::sleep(Duration::from_millis(500));
+            sample(r, &automation, 500, 10);
+            if let Some(at) = r.fixture.text_center() {
+                let _ = r.click(at);
+                println!("probe: fixture text field");
+                std::thread::sleep(Duration::from_millis(500));
+                sample(r, &automation, 500, 10);
+            }
+            for (program, args) in [
+                ("notepad.exe", &[][..]),
+                ("conhost.exe", &["cmd.exe", "/k", "set /p x=name: "][..]),
+                ("mspaint.exe", &[][..]),
+                ("explorer.exe", &["C:\\Windows"][..]),
+                ("powershell_ise.exe", &[][..]),
+                ("wordpad.exe", &[][..]),
+            ] {
+                match std::process::Command::new(program).args(args).spawn() {
+                    Ok(mut child) => {
+                        std::thread::sleep(Duration::from_secs(6));
+                        println!("probe: {program}");
+                        sample(r, &automation, 500, 10);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        std::thread::sleep(Duration::from_millis(800));
+                    }
+                    Err(e) => println!("probe: {program} did not start: {e}"),
+                }
+            }
+            Ok("sampled".into())
+        }
+
+        pub(super) fn plain(r: &mut Runner, _: &Scope) -> Step {
+            let automation = client()?;
+            sample(r, &automation, 1_500, 10);
+            Ok("sampled".into())
+        }
+
         pub(super) fn on_page(r: &mut Runner, _: &Scope) -> Step {
             let automation = client()?;
             println!(
@@ -1087,6 +1145,7 @@ mod selftest {
                 act_as_person(&event).map_err(|e| format!("{e:?}"))?;
             }
             sample(r, &automation, 1_000, 2);
+            r.resume();
             Ok("sampled".into())
         }
     }

@@ -72,7 +72,7 @@ jobs:
       - name: Build the self-test
         run: cargo build --locked -p dewee-provider-windows --features selftest --example selftest-windows
       - name: Probe UI Automation (temporary)
-        timeout-minutes: 8
+        timeout-minutes: 15
         env:
           DEWEE_SELFTEST: "1"
           DEWEE_UIA_PROBE: "1"
