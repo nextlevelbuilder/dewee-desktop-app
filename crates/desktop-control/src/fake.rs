@@ -139,6 +139,11 @@ pub struct FakeProvider {
     /// Milliseconds since human input that the fake reports; by default longer than any
     /// clock has run.
     pub human_idle_ms: Option<u64>,
+    /// When set, what `human_idle_ms` becomes while the next input action runs, once: the
+    /// person using the mouse then, or the watch ending (`None`).
+    pub idle_during_input: Option<Option<u64>>,
+    /// Returned by the next input action before it sends anything, once.
+    pub input_error: Option<ProviderError>,
     /// Actions the fake claims to support.
     pub supported: Vec<&'static str>,
     /// Takeover support it reports.
@@ -246,6 +251,8 @@ impl Default for FakeProvider {
             preflight_error: None,
             fail_after_press: false,
             human_idle_ms: Some(u64::MAX),
+            idle_during_input: None,
+            input_error: None,
             supported: DesktopAction::NAMES.to_vec(),
             takeover: TakeoverSupport::Reliable,
             live_takeover: None,
@@ -509,6 +516,14 @@ impl DesktopProvider for FakeProvider {
         focus: &FocusConstraint,
     ) -> Result<ActionOutput, ProviderError> {
         self.performed.push(action.name());
+        if action.uses_input() {
+            if let Some(idle) = self.idle_during_input.take() {
+                self.human_idle_ms = idle;
+            }
+            if let Some(error) = self.input_error.take() {
+                return Err(error);
+            }
+        }
         Ok(match action {
             DesktopAction::ListDisplays => ActionOutput::Displays(self.displays.clone()),
             DesktopAction::Capture {

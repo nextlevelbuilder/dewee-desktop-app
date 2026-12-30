@@ -12,7 +12,7 @@ use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 pub use dewee_provider_shared::{app_id, is_unbundled, unbundled_app_id};
 use dewee_provider_shared::{
-    cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag, OwnProcesses,
+    cursor_pixel, hit_allowed, keys_allowed, plan_capture, ActionWatch, Drag, OwnProcesses,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
@@ -37,7 +37,8 @@ const WAIT_SLICE_MS: u64 = 50;
 /// cannot carry them elsewhere; only a whole-computer constraint posts to the session.
 ///
 /// A stop of the lane given to [`MacProvider::interrupt_on`] ends an action between two
-/// events. The stop hotkey is delivered by the main thread's event loop, so the session
+/// events, and so does the person using the mouse or keyboard after the action began, where
+/// their input is watched. The stop hotkey is delivered by the main thread's event loop, so the session
 /// must run the provider on another thread: input and waits on the main thread are refused
 /// as `unsupported_environment`. Whatever ends an action, every key and button this provider
 /// pressed is released.
@@ -65,6 +66,8 @@ struct Progress {
     started: bool,
     /// The process every event of the action is posted to; `None` posts to the session.
     to: Option<i32>,
+    /// Whether the person takes over while it runs.
+    person: ActionWatch,
 }
 
 impl Progress {
@@ -163,7 +166,33 @@ impl<B: Backend> MacProvider<B> {
         if to.is_some_and(|pid| self.own.contains(pid)) {
             return Err(ProviderError::OwnWindow);
         }
-        Ok(Progress { started: false, to })
+        let person = ActionWatch::begin(self.backend.seconds_since_human_input());
+        Ok(Progress {
+            started: false,
+            to,
+            person,
+        })
+    }
+
+    /// True when the person used the mouse or keyboard since the action began.
+    fn person_acted(&self, progress: &Progress) -> bool {
+        progress
+            .person
+            .taken_over(|| self.backend.seconds_since_human_input())
+    }
+
+    /// Ends the action when the person has taken over: everything held is released, and
+    /// nothing else is sent.
+    fn yield_to_person(&mut self, progress: &Progress) -> Result<(), ProviderError> {
+        if !self.person_acted(progress) {
+            return Ok(());
+        }
+        self.release_all();
+        Err(if progress.started {
+            ProviderError::FailedAfterStart
+        } else {
+            ProviderError::TakenOver
+        })
     }
 
     /// Fails the action, releasing everything held first.
@@ -172,12 +201,14 @@ impl<B: Backend> MacProvider<B> {
         progress.fail()
     }
 
-    /// Before a key event or typed chunk: no stop, and the focused window allowed.
+    /// Before a key event or typed chunk: the person has not taken over, no stop, and the
+    /// focused window allowed.
     fn guard_keys(
         &mut self,
         focus: &FocusConstraint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
+        self.yield_to_person(progress)?;
         let focused = self.backend.keyboard_focus();
         let own = focused.as_ref().is_some_and(|f| self.is_own(&f.app));
         self.refuse_own(own, progress)?;
@@ -191,14 +222,15 @@ impl<B: Backend> MacProvider<B> {
         Ok(())
     }
 
-    /// Before a pointer event at `at`: no stop, and the topmost window under it, across
-    /// every layer, allowed.
+    /// Before a pointer event at `at`: the person has not taken over, no stop, and the
+    /// topmost window under it, across every layer, allowed.
     fn guard_point(
         &mut self,
         focus: &FocusConstraint,
         at: OsPoint,
         progress: &Progress,
     ) -> Result<(), ProviderError> {
+        self.yield_to_person(progress)?;
         let verdict = self.point_check(focus, at);
         self.refuse_own(verdict == Err(ProviderError::OwnWindow), progress)?;
         if (progress.started && self.interrupted()) || verdict.is_err() {
@@ -892,6 +924,7 @@ impl<B: Backend> Drag for Dragging<'_, B> {
         let p = &mut *self.provider;
         p.guard_point(self.focus, from, &self.progress)?;
         p.post(InputEvent::MouseMove { at: from }, &mut self.progress)?;
+        p.yield_to_person(&self.progress)?;
         let down = InputEvent::MouseDown {
             button: MouseButton::Left,
             at: from,
@@ -907,6 +940,10 @@ impl<B: Backend> Drag for Dragging<'_, B> {
 
     fn stopped(&self) -> bool {
         self.provider.interrupted()
+    }
+
+    fn taken_over(&mut self) -> bool {
+        self.provider.person_acted(&self.progress)
     }
 
     fn may_continue(&mut self) -> Result<(), ProviderError> {

@@ -134,6 +134,10 @@ pub enum ProviderError {
     SecureInput,
     /// An OS permission prompt is in front: `target_unavailable`. It is never driven.
     PermissionPrompt,
+    /// The person used the mouse or keyboard after the action began, before it sent any
+    /// input: `taken_over`. Once input was sent, a provider answers
+    /// [`ProviderError::FailedAfterStart`] instead.
+    TakenOver,
     /// The input would land in a window of Dewee Desktop itself, where its consent and
     /// approval dialogs are: `busy`. Only the person's own keyboard and pointer answer
     /// them. Nothing was sent.
@@ -187,6 +191,7 @@ impl ProviderError {
             Self::FileFailed => FailureCode::ProviderFailed,
             Self::OsPermissionMissing(_) => FailureCode::OsPermissionMissing,
             Self::ScreenLocked => FailureCode::ScreenLocked,
+            Self::TakenOver => FailureCode::TakenOver,
             Self::SecureInput => FailureCode::SecureInput,
             Self::UnsupportedEnvironment | Self::UnsupportedAction => {
                 FailureCode::UnsupportedEnvironment

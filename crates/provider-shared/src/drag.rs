@@ -1,6 +1,7 @@
 //! The order of a drag, the same on every OS: everything that can be checked is checked
 //! before the button goes down; once it is down, a failure ends the drag back where it
-//! started, except a stop, after which nothing but releases goes out.
+//! started, except a stop or the person taking over, after which nothing but releases goes
+//! out.
 
 use dewee_desktop_control::{DisplayInfo, OsPoint, ProviderError};
 
@@ -47,6 +48,11 @@ pub trait Drag {
     fn pause(&mut self);
     /// The person stopped the lane.
     fn stopped(&self) -> bool;
+    /// The person used the mouse or keyboard since the drag began. Where the provider
+    /// cannot tell, never.
+    fn taken_over(&mut self) -> bool {
+        false
+    }
     /// What must still hold between two steps besides no stop, such as no authentication
     /// prompt on screen.
     fn may_continue(&mut self) -> Result<(), ProviderError>;
@@ -67,11 +73,12 @@ pub trait Drag {
 /// - Before the button goes down: every point of the path lies on one of the displays,
 ///   read once (none in a gap between two, or off them), and a drop at `to` is allowed, as a drop on another
 ///   app's window is input there. A refusal sends nothing.
-/// - Between two steps: a stop releases the button where the pointer is, with no move:
-///   it is the person's emergency stop, and they may be holding the mouse. Anything else
-///   that fails ends the drag back at `from`.
-/// - Before the release: the drop is checked again, as another window may have come under
-///   it; if it may not drop, the drag ends back at `from`.
+/// - Between two steps: a stop, or the person using the mouse or keyboard, releases the
+///   button where the pointer is, with no move: the person may be holding the mouse.
+///   Anything else that fails ends the drag back at `from`, unless the person has taken
+///   over by then.
+/// - Before the release: the person and then the drop are checked again, as another window
+///   may have come under it; if it may not drop, the drag ends back at `from`.
 pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), ProviderError> {
     let path = drag_path(from, to, DRAG_STEPS);
     let displays = d.displays();
@@ -87,14 +94,30 @@ pub fn drag(d: &mut impl Drag, from: OsPoint, to: OsPoint) -> Result<(), Provide
         if d.stopped() {
             return Err(d.abort(ProviderError::TargetGone));
         }
+        if d.taken_over() {
+            return Err(d.abort(ProviderError::TakenOver));
+        }
         if let Err(reason) = d.may_continue().and_then(|()| d.step(at)) {
-            return Err(d.drop_back(from, reason));
+            return Err(give_up(d, from, reason));
         }
     }
+    if d.taken_over() {
+        return Err(d.abort(ProviderError::TakenOver));
+    }
     if let Err(reason) = d.may_continue().and_then(|()| d.drop_allowed(to)) {
-        return Err(d.drop_back(from, reason));
+        return Err(give_up(d, from, reason));
     }
     d.release(to)
+}
+
+/// Ends a drag that failed after the press: back at `from`, unless the person has taken
+/// over, whose pointer is then not moved.
+fn give_up(d: &mut impl Drag, from: OsPoint, reason: ProviderError) -> ProviderError {
+    if d.taken_over() {
+        d.abort(ProviderError::TakenOver)
+    } else {
+        d.drop_back(from, reason)
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +147,8 @@ mod tests {
         stop_after: Option<usize>,
         fail_step_after: Option<usize>,
         prompt_after: Option<usize>,
+        /// Steps sent before the person takes over.
+        person_after: Option<usize>,
         pauses: usize,
     }
 
@@ -169,6 +194,9 @@ mod tests {
         }
         fn stopped(&self) -> bool {
             self.stop_after.is_some_and(|n| steps(&self.sent) >= n)
+        }
+        fn taken_over(&mut self) -> bool {
+            self.person_after.is_some_and(|n| steps(&self.sent) >= n)
         }
         fn may_continue(&mut self) -> Result<(), ProviderError> {
             match self.prompt_after {
@@ -278,6 +306,31 @@ mod tests {
         assert_eq!(steps(&d.sent), 3);
         assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
         assert!(!d.sent.iter().any(|s| matches!(s, Sent::Back(_))));
+    }
+
+    #[test]
+    fn the_person_taking_over_releases_without_moving_the_pointer() {
+        // Between two steps, and after the last one, before the release.
+        for n in [3, DRAG_STEPS as usize] {
+            // Also when something else would drop back at the same time.
+            for prompt_after in [None, Some(n)] {
+                let mut d = Fake {
+                    person_after: Some(n),
+                    prompt_after,
+                    ..fake()
+                };
+                assert_eq!(
+                    drag(&mut d, at(100.0), at(200.0)),
+                    Err(ProviderError::TakenOver)
+                );
+                assert_eq!(steps(&d.sent), n);
+                assert_eq!(d.sent.last(), Some(&Sent::ReleaseAll));
+                assert!(!d
+                    .sent
+                    .iter()
+                    .any(|s| matches!(s, Sent::Back(_) | Sent::Release(_))));
+            }
+        }
     }
 
     #[test]
