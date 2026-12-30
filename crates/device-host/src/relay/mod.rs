@@ -23,6 +23,7 @@
 //! attach answer and from every fence, and it only goes up.
 
 mod link;
+pub mod pin;
 
 pub(crate) use link::SharedBackoff;
 pub mod wire;
@@ -35,6 +36,7 @@ use dewee_desktop_control::{Clock, DisplayInfo, GrantCreate};
 use dewee_device_broker::{GovernanceMode, Grant, Policy, PolicyLayer, Risk, UnknownRisk};
 use dewee_device_protocol::{CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, TenantId};
 use dewee_relay_url::RelayUrl;
+use rustls::client::danger::ServerCertVerifier;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,6 +82,9 @@ pub struct RelayOptions {
     pub displays_retry_min: Duration,
     /// The longest wait before a refused update is sent again.
     pub displays_retry_max: Duration,
+    /// What decides whether a `wss://` server's chain is trusted, in place of the
+    /// operating system's verifier. Only tests set it; pins narrow whichever it is.
+    pub base_verifier: Option<Arc<dyn ServerCertVerifier>>,
 }
 
 impl Default for RelayOptions {
@@ -95,6 +100,7 @@ impl Default for RelayOptions {
             // The Gateway allows 30 updates a minute: one more every 2 s.
             displays_retry_min: Duration::from_secs(2),
             displays_retry_max: Duration::from_secs(60),
+            base_verifier: None,
         }
     }
 }
@@ -156,8 +162,12 @@ pub enum RelayEvent {
         /// The lane the Gateway applied, named only by a control state answer.
         lane: Option<LaneReport>,
     },
-    /// The socket ended; the relay opens a new one after a backoff.
-    Offline,
+    /// The socket ended, or none could be opened; the relay opens a new one after a
+    /// backoff.
+    Offline {
+        /// The server's certificate did not match its pins, so nothing was sent to it.
+        pin_refused: bool,
+    },
     /// The Gateway refused the relay key; the relay ended.
     NeedTicket,
 }
@@ -183,7 +193,12 @@ pub enum Outbound {
     /// The person's decision on an approval request.
     ApprovalResolve(wire::ApprovalResolve),
     /// The local stop lane's state.
-    ControlState(LaneReport),
+    ControlState {
+        /// The lane.
+        state: LaneReport,
+        /// Why it is paused, when the pause fences the lease.
+        reason: Option<&'static str>,
+    },
     /// The displays changed: the link sends the latest list once they settle.
     DisplaysChanged,
 }
@@ -280,6 +295,8 @@ pub struct RelayParams {
     pub actions: Vec<String>,
     /// The displays each attach reports.
     pub displays: DisplaySnapshot,
+    /// The pins of the server `url` names; empty when it has none.
+    pub pins: Vec<pin::CertificatePin>,
     /// How long to wait before the first attempt: after a refused relay key, the next
     /// key is tried no sooner than the backoff allows.
     pub first_delay: Duration,
@@ -325,6 +342,8 @@ impl Relay {
             outbound: queue,
             stop: Arc::clone(&stop),
             cancelled: Arc::clone(&cancelled),
+            pins: params.pins,
+            pin_refused: Arc::new(AtomicBool::new(false)),
         };
         std::thread::Builder::new()
             .name("gateway-relay".into())
@@ -340,6 +359,17 @@ impl Relay {
     /// This relay's number.
     pub fn link(&self) -> u64 {
         self.link
+    }
+
+    /// The flag that stops this relay, for whatever must end its socket from another
+    /// thread. Once set, the relay sends nothing more.
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
+    /// True once something stopped this relay.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
     }
 
     /// Queues `body` for socket session `session`.

@@ -5,7 +5,8 @@ import { isComposingKey } from "../../shared/composing-key";
 import { useSession } from "../../shell/session";
 import { bindingMatches, COMPOSER_SHORTCUTS } from "../../shell/shortcut-registry";
 import { applyEdit, type Format, formatEdit, type Refusal, refusalOf } from "../conversation/composer-format";
-import { adoptDraft, onDraftsDiscarded, peekDraft, writeDraft } from "../conversation/drafts";
+import { DraftNotSaved } from "../conversation/draft-not-saved";
+import { adoptDraft, onDraftRestored, onDraftsDiscarded, peekDraft, writeDraft } from "../conversation/drafts";
 import { FormatToolbar } from "../conversation/format-toolbar";
 import { convMessages } from "../conversation/messages";
 import { scopeOf, useConversationScope } from "../conversation/scope";
@@ -62,7 +63,23 @@ export function useRoomDraftKey(room: string, thread?: string) {
   return { scope, draftKey: `${scope}|${localKey}`, verified: useVerifiedKey(localKey) };
 }
 
-export function RoomComposer({
+/**
+ * A draft read from the device can arrive after its composer opened empty. An untouched
+ * composer starts again with it; left as it was, its next write would remove that draft.
+ */
+export function RoomComposer(props: Props) {
+  const [late, setLate] = useState({ count: 0, focused: false });
+  return (
+    <Composer
+      key={late.count}
+      {...props}
+      focusOnMount={late.focused}
+      onLateDraft={(focused) => setLate((l) => ({ count: l.count + 1, focused }))}
+    />
+  );
+}
+
+function Composer({
   feed,
   directory,
   name,
@@ -80,7 +97,9 @@ export function RoomComposer({
   onSent,
   consent,
   refresh,
-}: Props) {
+  onLateDraft,
+  focusOnMount,
+}: Props & { onLateDraft: (focused: boolean) => void; focusOnMount: boolean }) {
   const t = useT(collab);
   const tc = useT(convMessages);
   const { platform } = useRuntime();
@@ -142,6 +161,16 @@ export function RoomComposer({
       }),
     [verified],
   );
+  const untouched = !text && !restricted && recipients.length === 0 && !uncertain && !inflight.current;
+  const pristine = useRef(untouched);
+  pristine.current = untouched;
+  useEffect(
+    () =>
+      onDraftRestored((key) => {
+        if (key === verified && pristine.current) onLateDraft(document.activeElement === input.current);
+      }),
+    [verified, onLateDraft],
+  );
   const [formatting, setFormatting] = useState(false);
   const [refused, setRefused] = useState<{ why: Refusal; text: string } | null>(null);
   const composing = useRef(false);
@@ -172,8 +201,8 @@ export function RoomComposer({
     onQuoted?.();
   }, [quoted, onQuoted, setFailed]);
   useEffect(() => {
-    if (focus) input.current?.focus();
-  }, [focus]);
+    if (focus || focusOnMount) input.current?.focus();
+  }, [focus, focusOnMount]);
   const direct = feed.room.kind === "dm";
   const options = feed.members.flatMap((m) => {
     const label = directory.people.get(m.id);
@@ -227,6 +256,7 @@ export function RoomComposer({
             )}
           </div>
         )}
+        <DraftNotSaved draftKey={verified} text={text} />
         {asked && <div className="small">{t("asksAgent", { name: asked })}</div>}
         {unasked && (
           <div className="row wrap small">

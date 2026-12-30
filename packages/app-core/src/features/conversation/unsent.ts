@@ -18,10 +18,10 @@ export interface UnsentCounts {
  * The one count behind every warning about unsent text, so they cannot drift apart:
  * signing out (Settings), closing the desktop window, and reloading or closing the page.
  *
- * A warning counts only what would really be lost. Messages and drafts live in memory
- * only, so a reload or a closed window loses every one of them, and all of them count.
- * A draft persisted for the same verified identity would survive a reload and must not
- * count here; no draft is persisted today.
+ * A warning counts only what would really be lost. Messages and attached files live in memory
+ * only, so a reload or a closed window loses every one of them, and all of them count. A draft
+ * saved on this device (`draft-persistence.ts`) survives a reload and does not count there; one
+ * not saved (not yet, refused as secret-like, or no store) does.
  *
  * Without an account: what closing or reloading loses. With one: what signing that account
  * out discards.

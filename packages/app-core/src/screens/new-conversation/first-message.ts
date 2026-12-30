@@ -1,5 +1,5 @@
 import type { ClientReason } from "@dewee/core";
-import { peekDraft, writeDraft } from "../../features/conversation/drafts";
+import { draftNote, holdDraft, peekDraft, writeDraft, writeDraftNote } from "../../features/conversation/drafts";
 import type { TurnRefusal } from "../../features/conversation/errors";
 import { onScopeChange } from "../../features/conversation/scope";
 import { keepUntilSignOut } from "../../features/conversation/verified-key";
@@ -9,9 +9,10 @@ export type Problem = { kind: "refused"; clientReason?: ClientReason; refused?: 
 
 /**
  * What goes with the first message's draft (`drafts.ts` holds the text): the agent it is
- * written for, the send still out, and why the last one failed. It lives as the draft does:
- * in memory only, under the same keys, hidden from any other identity and dropped on
- * sign-out. So leaving the screen during a send and coming back cannot send the message
+ * written for, the send still out, and why the last one failed. It lives as the draft does,
+ * under the same keys, hidden from any other identity and dropped on sign-out. Only the agent
+ * is saved with the draft; while a send is out or its outcome unknown the draft is not saved at
+ * all, so a restart can never offer it as never sent. So leaving the screen during a send and coming back cannot send the message
  * twice, point it at another agent, or hide that it may have started already.
  */
 export interface FirstMessage {
@@ -50,7 +51,16 @@ export function onFirstMessageChange(listener: () => void): () => void {
   };
 }
 
+/** The part of a verified message the device may save: its agent, and nothing while it may be sent. */
+function mark(verified: string, message: FirstMessage): void {
+  writeDraftNote(verified, message.agentId);
+  holdDraft(verified, message.sending !== null || message.problem?.kind === "unknown");
+}
+
 export function peekFirstMessage(verified: string | null, scopedKey: string): FirstMessage {
+  // A draft restored after a restart brings its agent back.
+  const agentId = verified && !kept.has(verified) ? draftNote(verified) : "";
+  if (verified && agentId) kept.set(verified, { ...NONE, agentId });
   return scoped.get(scopedKey) ?? (verified ? kept.get(verified) : undefined) ?? NONE;
 }
 
@@ -59,6 +69,7 @@ export function patchFirstMessage(verified: string | null, scopedKey: string, pa
   if (verified) {
     scoped.delete(scopedKey);
     kept.set(verified, next);
+    mark(verified, next);
   } else scoped.set(scopedKey, next);
   changed();
 }
@@ -73,18 +84,24 @@ export function adoptFirstMessage(verified: string | null, scopedKey: string): v
   if (verified && earlier) {
     scoped.delete(scopedKey);
     kept.set(verified, earlier);
+    mark(verified, earlier);
   } else {
     const now = peekFirstMessage(verified, scopedKey);
     if (now === NONE || now.sending || peekDraft(verified, scopedKey)) return;
-    if (verified) kept.delete(verified);
-    else scoped.delete(scopedKey);
+    if (verified) {
+      kept.delete(verified);
+      mark(verified, NONE);
+    } else scoped.delete(scopedKey);
   }
   changed();
 }
 
 /** Cancelled: nothing of it is kept, and a send still out no longer touches what is written next. */
 export function forgetFirstMessage(verified: string | null, scopedKey: string): void {
-  if (verified) kept.delete(verified);
+  if (verified) {
+    kept.delete(verified);
+    mark(verified, NONE);
+  }
   scoped.delete(scopedKey);
   changed();
 }
@@ -99,10 +116,14 @@ export function settleFirstMessage(send: symbol, problem: Problem | null): boole
   for (const map of [kept, scoped]) {
     for (const [key, message] of map) {
       if (message.sending !== send) continue;
-      if (problem) map.set(key, { ...message, sending: null, problem });
-      else {
+      if (problem) {
+        const next = { ...message, sending: null, problem };
+        map.set(key, next);
+        if (map === kept) mark(key, next);
+      } else {
         map.delete(key);
         writeDraft(map === kept ? key : null, key, "");
+        if (map === kept) mark(key, NONE);
       }
       changed();
       return true;

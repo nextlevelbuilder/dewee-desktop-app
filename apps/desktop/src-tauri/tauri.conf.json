@@ -26,6 +26,7 @@
     "license": "Apache-2.0"
   },
   "plugins": {
+    "deep-link": { "desktop": { "schemes": ["dewee"] } },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBRTQ1NTg3N0YwQ0MxREMKUldUY3dReC9oMVhrMmxhdWNzdVh5QWVlVEdqelNhU2hlUDdwRjVBWFVIWWNmQXU2MHdzNTFsejYK",
       "endpoints": [],

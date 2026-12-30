@@ -12,7 +12,7 @@ use dewee_desktop_control::{
 use dewee_device_broker::{LaneState, Resolved, StopLane, TargetState};
 use dewee_device_protocol::TargetId;
 use dewee_provider_shared::{
-    cursor_pixel, hit_allowed, keys_allowed, plan_capture, Drag, OwnProcesses,
+    cursor_pixel, hit_allowed, keys_allowed, plan_capture, ActionWatch, Drag, OwnProcesses,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeSet;
@@ -42,8 +42,9 @@ const WAIT_SLICE_MS: u64 = 50;
 ///
 /// Input needs the stop hotkey: without it every input action is refused as
 /// `unsupported_environment`. A stop of the lane given to [`LinuxProvider::interrupt_on`]
-/// ends an action between two events, and whatever ends an action, every key and button
-/// this provider pressed is released.
+/// ends an action between two events, and so does the person using the mouse or keyboard
+/// after the action began, where their input is watched (X11; Wayland reports none).
+/// Whatever ends an action, every key and button this provider pressed is released.
 #[derive(Debug)]
 pub struct LinuxProvider<B: Backend> {
     backend: B,
@@ -59,6 +60,8 @@ pub struct LinuxProvider<B: Backend> {
 /// Where an action stands: before any input was sent, a refusal means nothing happened.
 struct Progress {
     started: bool,
+    /// Whether the person takes over while it runs.
+    person: ActionWatch,
 }
 
 impl Progress {
@@ -141,7 +144,18 @@ impl<B: Backend> LinuxProvider<B> {
         if self.backend.session() == SessionKind::Wayland && *focus != FocusConstraint::Device {
             return Err(ProviderError::UnsupportedEnvironment);
         }
-        Ok(Progress { started: false })
+        let person = ActionWatch::begin(self.backend.seconds_since_human_input());
+        Ok(Progress {
+            started: false,
+            person,
+        })
+    }
+
+    /// True when the person used the mouse or keyboard since the action began.
+    fn person_acted(&self, progress: &Progress) -> bool {
+        progress
+            .person
+            .taken_over(|| self.backend.seconds_since_human_input())
     }
 
     /// Fails the action for `reason`, releasing everything held first.
@@ -266,10 +280,10 @@ impl<B: Backend> LinuxProvider<B> {
         allowed.then_some(()).ok_or(ProviderError::TargetGone)
     }
 
-    /// Checks `check`, that no authentication prompt is on screen unless the event only
-    /// releases something, and, once input was sent, that no stop came; then sends one
-    /// event and tracks what it holds. A refusal or failure after any input was sent is an
-    /// unknown outcome.
+    /// Checks that no stop came and, unless the event only releases something, `check`,
+    /// that no authentication prompt is on screen and that the person has not taken over;
+    /// then sends one event and tracks what it holds. A refusal or failure after any input
+    /// was sent is an unknown outcome.
     fn send(
         &mut self,
         event: InputEvent,
@@ -277,13 +291,16 @@ impl<B: Backend> LinuxProvider<B> {
         focus: &FocusConstraint,
         progress: &mut Progress,
     ) -> Result<(), ProviderError> {
-        if progress.started && self.interrupted() {
+        if self.interrupted() {
             return Err(self.abort(progress, ProviderError::TargetGone));
         }
         let release = matches!(
             event,
             InputEvent::KeyUp { .. } | InputEvent::ButtonUp { .. }
         );
+        if !release && self.person_acted(progress) {
+            return Err(self.abort(progress, ProviderError::TakenOver));
+        }
         let verdict =
             if release { Ok(()) } else { self.may_continue() }.and_then(|()| match check {
                 None => Ok(()),
@@ -864,6 +881,10 @@ impl<B: Backend> Drag for Dragging<'_, B> {
 
     fn stopped(&self) -> bool {
         self.provider.interrupted()
+    }
+
+    fn taken_over(&mut self) -> bool {
+        self.provider.person_acted(&self.progress)
     }
 
     fn may_continue(&mut self) -> Result<(), ProviderError> {

@@ -1,0 +1,271 @@
+//! Processes: their names, start times and integrity levels, and starting an app without
+//! ever asking for elevation.
+
+use crate::program::may_start;
+use dewee_desktop_control::{AppId, ProviderError};
+use dewee_provider_shared::is_unbundled;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use windows::core::{Owned, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{ERROR_SUCCESS, FILETIME, HANDLE};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenElevationType,
+    TokenElevationTypeFull, TokenIntegrityLevel, TOKEN_ELEVATION_TYPE, TOKEN_INFORMATION_CLASS,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Registry::{
+    RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+};
+use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+use windows::Win32::System::Threading::{
+    CreateProcessW, GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken,
+    CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+};
+
+/// Every process's id, parent and executable file name, lower-cased. The snapshot names
+/// processes this one may not open, such as those of UAC prompts.
+pub(super) fn snapshot() -> HashMap<i32, (i32, String)> {
+    let mut all = HashMap::new();
+    // SAFETY: a snapshot of the process list; the handle is owned and closed on drop.
+    let Ok(handle) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return all;
+    };
+    // SAFETY: a handle this function owns.
+    let handle = unsafe { Owned::new(handle) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `entry` is writable and its dwSize is set.
+    let mut more = unsafe { Process32FirstW(*handle, &mut entry) };
+    while more.is_ok() {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
+        if let (Ok(pid), Ok(parent)) = (
+            i32::try_from(entry.th32ProcessID),
+            i32::try_from(entry.th32ParentProcessID),
+        ) {
+            all.insert(pid, (parent, name));
+        }
+        // SAFETY: as for Process32FirstW.
+        more = unsafe { Process32NextW(*handle, &mut entry) };
+    }
+    all
+}
+
+/// The process that started this one.
+pub(super) fn parent_pid() -> Option<i32> {
+    let own = i32::try_from(std::process::id()).ok()?;
+    snapshot().get(&own).map(|(parent, _)| *parent)
+}
+
+fn open(pid: i32) -> Option<Owned<HANDLE>> {
+    let pid = u32::try_from(pid).ok()?;
+    // SAFETY: asks for the least access that reads a process's times and token; the handle
+    // is owned and closed on drop.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: a handle this function owns.
+    Some(unsafe { Owned::new(handle) })
+}
+
+/// When process `pid` started, Unix seconds.
+pub(super) fn started_secs(pid: i32) -> Option<u64> {
+    let process = open(pid)?;
+    let mut created = FILETIME::default();
+    let (mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: every out-parameter is a writable FILETIME.
+    unsafe { GetProcessTimes(*process, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+    let ticks = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    // FILETIME counts 100 ns from 1601.
+    (ticks / 10_000_000).checked_sub(11_644_473_600)
+}
+
+/// Reads one fixed-size or variable token value of `process` into a buffer aligned for it.
+fn token_info(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is a writable place for the handle, owned and closed below.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    // SAFETY: a handle this function owns.
+    let token = unsafe { Owned::new(token) };
+    let mut buffer = vec![0u64; 32];
+    let mut returned = 0u32;
+    // SAFETY: the buffer is writable for the length in bytes passed.
+    unsafe {
+        GetTokenInformation(
+            *token,
+            class,
+            Some(buffer.as_mut_ptr().cast()),
+            (buffer.len() * 8) as u32,
+            &mut returned,
+        )
+    }
+    .ok()?;
+    Some(buffer)
+}
+
+/// The integrity level of `process`, the last part of its mandatory label's SID.
+fn integrity_of(process: HANDLE) -> Option<u32> {
+    let buffer = token_info(process, TokenIntegrityLevel)?;
+    // SAFETY: the buffer holds a TOKEN_MANDATORY_LABEL, is aligned for it, and the SID it
+    // points to lies inside the buffer, which lives to the end of this function.
+    unsafe {
+        let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let count = GetSidSubAuthorityCount(label.Label.Sid);
+        if count.is_null() || *count == 0 {
+            return None;
+        }
+        let last = GetSidSubAuthority(label.Label.Sid, u32::from(*count) - 1);
+        (!last.is_null()).then(|| *last)
+    }
+}
+
+pub(super) fn own_integrity() -> Option<u32> {
+    // SAFETY: the pseudo-handle of the calling process, which needs no closing.
+    integrity_of(unsafe { GetCurrentProcess() })
+}
+
+/// Process `pid` runs above `own`, or that cannot be ruled out. Windows drops input sent up
+/// an integrity level and says nothing, so such a window is never driven.
+pub(super) fn above(pid: i32, own: Option<u32>) -> bool {
+    let theirs = open(pid).and_then(|p| integrity_of(*p));
+    match (theirs, own) {
+        (Some(theirs), Some(own)) => theirs > own,
+        _ => true,
+    }
+}
+
+/// This process was elevated through UAC ("Run as administrator"), or that cannot be told.
+pub(super) fn elevated_by_uac() -> bool {
+    // SAFETY: the pseudo-handle of the calling process, which needs no closing.
+    let Some(buffer) = token_info(unsafe { GetCurrentProcess() }, TokenElevationType) else {
+        return true;
+    };
+    // SAFETY: the buffer holds a TOKEN_ELEVATION_TYPE and is aligned for it.
+    let kind = unsafe { *buffer.as_ptr().cast::<TOKEN_ELEVATION_TYPE>() };
+    kind == TokenElevationTypeFull
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// The default value of the app's `App Paths` key under `root`.
+fn app_path(root: HKEY, name: &str) -> Option<PathBuf> {
+    let key = wide(&format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}"
+    ));
+    let mut value = [0u16; 1024];
+    let mut bytes = std::mem::size_of_val(&value) as u32;
+    // SAFETY: the key name is NUL-terminated, the buffer is writable for `bytes` bytes, and
+    // RRF_RT_REG_SZ allows only a string (an expandable one arrives expanded).
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            PCWSTR(key.as_ptr()),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let end = value.iter().position(|&c| c == 0)?;
+    let text = String::from_utf16_lossy(&value[..end]);
+    Some(PathBuf::from(text.trim().trim_matches('"')))
+}
+
+fn system_folders() -> Vec<PathBuf> {
+    let mut buffer = [0u16; 260];
+    let mut out = Vec::new();
+    // SAFETY: each call writes at most the slice's length and returns the length written.
+    let system = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+    if system > 0 && system < buffer.len() {
+        out.push(PathBuf::from(String::from_utf16_lossy(&buffer[..system])));
+    }
+    // SAFETY: as above.
+    let windows = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    if windows > 0 && windows < buffer.len() {
+        out.push(PathBuf::from(String::from_utf16_lossy(&buffer[..windows])));
+    }
+    out
+}
+
+/// Where the program `name` is installed: its `App Paths` entry, else the system folders.
+/// The current directory and `PATH` are never searched.
+fn program(name: &str) -> Option<PathBuf> {
+    if !name.ends_with(".exe") {
+        return None;
+    }
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .filter_map(|root| app_path(root, name))
+        .chain(system_folders().into_iter().map(|folder| folder.join(name)))
+        .find(|path| path.is_absolute() && path.is_file())
+}
+
+/// The start of the file, where an executable says what kind of program it is.
+fn header(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
+/// Starts the app, when [`may_start`] says it is one. `CreateProcessW` refuses a program that needs elevation instead of
+/// showing a UAC prompt, and passes on none of this process's handles, so the host's pipes
+/// stay the broker's alone.
+pub(super) fn open_app(app: &AppId) -> Result<(), ProviderError> {
+    if is_unbundled(app) {
+        return Err(ProviderError::TargetGone);
+    }
+    let path = program(app.as_str()).ok_or(ProviderError::TargetGone)?;
+    if !header(&path).is_some_and(|h| may_start(app.as_str(), &h)) {
+        return Err(ProviderError::TargetGone);
+    }
+    let folder = path.parent().ok_or(ProviderError::TargetGone)?;
+    let path = path.to_str().ok_or(ProviderError::TargetGone)?;
+    let program = wide(path);
+    let mut command = wide(&format!("\"{path}\""));
+    let folder = wide(folder.to_str().ok_or(ProviderError::TargetGone)?);
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: every string is NUL-terminated and lives through the call, the command line
+    // is writable as CreateProcessW requires, and the structures are initialised.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(program.as_ptr()),
+            Some(PWSTR(command.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
+            None,
+            PCWSTR(folder.as_ptr()),
+            &startup,
+            &mut started,
+        )
+    }
+    .map_err(|_| ProviderError::TargetGone)?;
+    // SAFETY: the two handles of the new process, owned here and closed on drop.
+    drop(unsafe { (Owned::new(started.hProcess), Owned::new(started.hThread)) });
+    Ok(())
+}
