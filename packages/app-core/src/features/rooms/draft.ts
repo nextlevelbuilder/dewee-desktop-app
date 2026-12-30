@@ -1,7 +1,7 @@
 /**
  * What a native room composer keeps when the person looks elsewhere: the words together with
  * who may read them, what they answer and any send still unconfirmed. Text is never kept
- * without its audience. It lives in the shared draft store, in memory only.
+ * without its audience. It lives in the shared draft store, saved on the device where drafts are.
  */
 export type Envelope = {
   room_id: string;
