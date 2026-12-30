@@ -160,6 +160,7 @@ impl Broker {
                         displays_debounce: DEBOUNCE,
                         displays_retry_min: RETRY_MIN,
                         displays_retry_max: RETRY_MIN * 2,
+                        base_verifier: None,
                     },
                 }),
             };

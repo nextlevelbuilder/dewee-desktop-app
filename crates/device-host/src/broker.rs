@@ -9,9 +9,11 @@
 //! command is refused; nothing here reaches the provider another way.
 
 use crate::ipc::{
-    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, ShownAccess,
+    ActiveGrant, Answer, ApprovalAnswer, ApprovalPrompt, ConsentAnswer, ConsentRequest, LiveGrant,
+    PausedBy, ShownAccess, MAX_LISTED_GRANTS,
 };
 use crate::output::encode_output;
+use crate::relay::pin::CertificatePin;
 use crate::relay::wire::{ApprovalResolve, Decision};
 use dewee_desktop_control::{
     action_access, is_high_risk, parse_approval_cancelled, parse_approval_request,
@@ -34,7 +36,7 @@ use dewee_device_protocol::{
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// The most grant requests waiting for the person's answer. A new one beyond it replaces
@@ -154,11 +156,29 @@ pub const ANSWERED_COMMANDS: usize = 256;
 /// foreground control grant may have.
 pub const DEFAULT_GRANT_TTL_SECONDS: u64 = MAX_CONTROL_GRANT_TTL_SECONDS;
 
+/// What the stop control keeps for the threads that use it.
+#[derive(Default)]
+struct Control {
+    /// The interrupt lane stays paused: a stop, a pause or the broker's end.
+    held: bool,
+    /// The person's pause paused the device lane, not a takeover.
+    paused_by_person: bool,
+    /// Pauses read from the host that the broker has yet to handle.
+    pauses_ahead: usize,
+    /// The grant of the command running now.
+    running: Option<GrantId>,
+    /// Grants the person stopped that the store has not revoked yet.
+    stopped_grants: Vec<GrantId>,
+    /// The pins the current relay connects under, and the flag that stops it.
+    socket: Option<(Vec<CertificatePin>, Arc<AtomicBool>)>,
+}
+
 struct StopInner {
     /// Given to the provider: it ends a long action between two input events once this
-    /// lane is not running. Paused on every stop and resumed on resume, as a stopped lane
-    /// never runs again.
+    /// lane is not running. Paused on every stop and pause and while a command of a
+    /// stopped grant runs, and resumed after, as a stopped lane never runs again.
     interrupt: Arc<StopLane>,
+    control: Mutex<Control>,
     /// The current store's device lane.
     device: Mutex<Arc<StopLane>>,
     /// A stop that has not reached the store yet.
@@ -172,6 +192,9 @@ struct StopInner {
 /// from another thread. [`StopSwitch::trip`] stops dispatch at once without any lock on
 /// the store; the broker then completes the device stop (revoking every grant and
 /// releasing held input) before it handles anything else.
+///
+/// The person's pause and the stop of one grant come through it too, so each takes effect
+/// while an action runs.
 #[derive(Clone)]
 pub struct StopSwitch(Arc<StopInner>);
 
@@ -189,6 +212,7 @@ impl StopSwitch {
     pub fn new(on_trip: impl Fn() + Send + Sync + 'static) -> Self {
         Self(Arc::new(StopInner {
             interrupt: Arc::new(StopLane::new()),
+            control: Mutex::new(Control::default()),
             device: Mutex::new(Arc::new(StopLane::new())),
             tripped: AtomicBool::new(false),
             indicator_gone: AtomicUsize::new(0),
@@ -203,10 +227,117 @@ impl StopSwitch {
 
     /// Stops dispatch now: the provider's interrupt lane and the store's device lane.
     pub fn trip(&self) {
+        // Both lanes before anything that could wait.
         self.0.interrupt.pause();
         self.device_lane().stop();
         self.0.tripped.store(true, Ordering::SeqCst);
+        self.hold();
         (self.0.on_trip)();
+    }
+
+    fn control(&self) -> MutexGuard<'_, Control> {
+        self.0
+            .control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pause_locked(&self, control: &mut Control) {
+        control.held = true;
+        self.0.interrupt.pause();
+        if self.device_lane().pause() {
+            control.paused_by_person = true;
+        }
+    }
+
+    /// The person's pause: the running action ends between two input events, and nothing
+    /// runs until [`Broker::resume`]. Grants stay.
+    pub fn pause(&self) {
+        self.pause_locked(&mut self.control());
+    }
+
+    /// The host's `pause` was read: it pauses now, ahead of its turn in the queue.
+    pub(crate) fn pause_read(&self) {
+        let mut control = self.control();
+        control.pauses_ahead += 1;
+        self.pause_locked(&mut control);
+    }
+
+    fn pause_handled(&self) {
+        let mut control = self.control();
+        control.pauses_ahead = control.pauses_ahead.saturating_sub(1);
+    }
+
+    /// Ends the running action between two input events, without pausing the device:
+    /// the broker is about to end.
+    pub(crate) fn hold(&self) {
+        let mut control = self.control();
+        control.held = true;
+        self.0.interrupt.pause();
+    }
+
+    /// Stops one grant: its running action ends between two input events, and the broker
+    /// revokes it before it runs anything else.
+    pub fn stop_grant(&self, grant_id: &GrantId) {
+        let mut control = self.control();
+        if !control.stopped_grants.contains(grant_id) {
+            control.stopped_grants.push(grant_id.clone());
+        }
+        if control.running.as_ref() == Some(grant_id) {
+            self.0.interrupt.pause();
+        }
+    }
+
+    /// A command of `grant_id` is about to run. Returns the grants to revoke first; a
+    /// stop of its grant from now on ends it.
+    fn begin(&self, grant_id: &GrantId) -> Vec<GrantId> {
+        let mut control = self.control();
+        control.running = Some(grant_id.clone());
+        std::mem::take(&mut control.stopped_grants)
+    }
+
+    fn end(&self) {
+        let mut control = self.control();
+        control.running = None;
+        if !control.held {
+            self.0.interrupt.resume();
+        }
+    }
+
+    fn grant_revoked(&self, grant_id: &GrantId) {
+        self.control().stopped_grants.retain(|g| g != grant_id);
+    }
+
+    fn paused_by_person(&self) -> bool {
+        self.control().paused_by_person
+    }
+
+    /// Runs `resume` and lets actions run again, unless a pause was read that the broker
+    /// has yet to handle: that pause came after this resume and overtakes it.
+    fn resume_with<E>(&self, resume: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+        let mut control = self.control();
+        if control.pauses_ahead > 0 {
+            return Ok(());
+        }
+        resume()?;
+        control.held = false;
+        control.paused_by_person = false;
+        self.0.interrupt.resume();
+        Ok(())
+    }
+
+    /// The relay now connects under `pins`; `stop` ends it.
+    pub(crate) fn guard_socket(&self, pins: Vec<CertificatePin>, stop: Arc<AtomicBool>) {
+        self.control().socket = Some((pins, stop));
+    }
+
+    /// The server's pins are now `pins`: a relay under others sends nothing more.
+    pub(crate) fn repin(&self, pins: &[CertificatePin]) {
+        if let Some((held, stop)) = &self.control().socket {
+            if held != pins {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
     }
 
     /// The host said its access indicator is no longer on screen. Commands queued ahead of
@@ -358,6 +489,8 @@ pub struct Broker<P: DesktopProvider> {
     window: ConsentWindow,
     clock: Clock,
     switch: StopSwitch,
+    /// The device lane was paused because the person took over, not by their pause.
+    takeover_pause: bool,
     device_id: Option<DeviceId>,
     connection: Option<Connection>,
     /// The policy epoch of the last connection, kept while there is none.
@@ -470,6 +603,7 @@ impl<P: DesktopProvider> Broker<P> {
             window,
             clock,
             switch,
+            takeover_pause: false,
             device_id: None,
             connection: None,
             policy_epoch: None,
@@ -540,7 +674,8 @@ impl<P: DesktopProvider> Broker<P> {
     /// released and pending consent prompts are dropped. Only [`Broker::resume`] starts
     /// the device again, and then only grants the person consents to afresh run.
     pub fn stop(&mut self) {
-        self.switch.0.interrupt.pause();
+        self.switch.hold();
+        self.takeover_pause = false;
         self.store.stop_device();
         self.session.halt();
         self.pending.clear();
@@ -550,36 +685,66 @@ impl<P: DesktopProvider> Broker<P> {
         self.grants.clear();
     }
 
-    /// Resumes after a takeover pause or a stop. A stopped device lane never runs again,
-    /// so after a stop the store is closed and opened afresh on the same journal, with no
-    /// grants and a new consent window: work continues only under new consent. If the
-    /// store cannot be opened again, the broker stays stopped. What the person did with the
-    /// mouse or keyboard before the agent's next input pauses nothing, and that input waits
-    /// until they are still: see [`ControlSession::hand_over`].
+    /// The person's pause: the running action ends between two input events, held input is
+    /// released and commands are refused `paused` until [`Broker::resume`]. Grants stay.
+    /// Approval prompts are the caller's to close. A device already paused by a takeover
+    /// stays paused as one.
+    pub fn pause(&mut self) {
+        self.switch.pause_handled();
+        self.sync_stop();
+        self.switch.pause();
+        self.session.halt();
+    }
+
+    /// Stops one grant, as the person asked on this device: it is revoked at once, and the
+    /// other grants keep working. Returns the approval prompts of its commands, to close.
+    /// The Gateway is told by the host, not from here.
+    pub fn stop_grant(&mut self, grant_id: &GrantId) -> Vec<ApprovalId> {
+        self.revoke_grant(grant_id);
+        self.switch.grant_revoked(grant_id);
+        self.session.halt();
+        self.given.retain(|g| &g.request.grant_id != grant_id);
+        let (ended, kept): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.approvals)
+            .into_iter()
+            .partition(|p| &p.request.grant_id == grant_id);
+        self.approvals = kept;
+        ended.into_iter().map(|p| p.request.approval_id).collect()
+    }
+
+    /// Resumes after a pause, a takeover or a stop. A stopped device lane never runs
+    /// again, so after a stop the store is closed and opened afresh on the same journal,
+    /// with no grants and a new consent window: work continues only under new consent. If
+    /// the store cannot be opened again, the broker stays stopped. A resume that a later
+    /// pause has already overtaken does nothing. What the person did with the mouse or
+    /// keyboard before the agent's next input pauses nothing, and that input waits until
+    /// they are still: see [`ControlSession::hand_over`].
     pub fn resume(&mut self) -> Result<(), JournalError> {
         self.sync_stop();
-        match self.store.device_lane().state() {
-            LaneState::Stopped => {
-                let now = self.clock.now_ms();
-                // A failed clean shutdown only makes the next load stricter.
-                let _ = self.store.shutdown(now);
-                let (store, window, _) = open_store(&self.journal, now)?;
-                self.store = store;
-                self.window = window;
-                self.switch.set_device_lane(self.store.device_lane());
-                if let Some(generation) = self.installation_generation {
-                    // The new store starts below it; it cannot be lower.
-                    let _ = self.store.adopt_generation(generation);
+        let switch = self.switch.clone();
+        switch.resume_with(|| {
+            match self.store.device_lane().state() {
+                LaneState::Stopped => {
+                    let now = self.clock.now_ms();
+                    // A failed clean shutdown only makes the next load stricter.
+                    let _ = self.store.shutdown(now);
+                    let (store, window, _) = open_store(&self.journal, now)?;
+                    self.store = store;
+                    self.window = window;
+                    self.switch.set_device_lane(self.store.device_lane());
+                    if let Some(generation) = self.installation_generation {
+                        // The new store starts below it; it cannot be lower.
+                        let _ = self.store.adopt_generation(generation);
+                    }
                 }
+                LaneState::Paused => {
+                    self.store.device_lane().resume();
+                }
+                LaneState::Running => {}
             }
-            LaneState::Paused => {
-                self.store.device_lane().resume();
-            }
-            LaneState::Running => {}
-        }
-        self.session.hand_over();
-        self.switch.0.interrupt.resume();
-        Ok(())
+            self.takeover_pause = false;
+            self.session.hand_over();
+            Ok(())
+        })
     }
 
     /// True while the device lane is stopped.
@@ -587,9 +752,21 @@ impl<P: DesktopProvider> Broker<P> {
         self.store.device_lane().state() == LaneState::Stopped
     }
 
-    /// True while the device lane is paused by a takeover.
+    /// True while the device lane is paused, by the person or by a takeover.
     pub fn is_paused(&self) -> bool {
         self.store.device_lane().state() == LaneState::Paused
+    }
+
+    /// Who paused the device; `None` while it is not paused, and for a pause kept from
+    /// before a restart, whose cause is not recorded.
+    pub fn paused_by(&self) -> Option<PausedBy> {
+        if !self.is_paused() {
+            None
+        } else if self.switch.paused_by_person() {
+            Some(PausedBy::Person)
+        } else {
+            self.takeover_pause.then_some(PausedBy::Takeover)
+        }
     }
 
     /// The grants that can still authorize a command: not expired, and issued under the
@@ -627,6 +804,24 @@ impl<P: DesktopProvider> Broker<P> {
             live_grants: self.live_grants().count(),
             live_agents: agents.len(),
         })
+    }
+
+    /// Every live grant, strongest first, at most [`MAX_LISTED_GRANTS`].
+    pub fn live_grant_list(&self) -> Vec<LiveGrant> {
+        let mut live: Vec<&HeldGrant> = self.live_grants().collect();
+        live.sort_by_key(|g| std::cmp::Reverse(strength(&g.grant)));
+        live.into_iter()
+            .take(MAX_LISTED_GRANTS)
+            .map(|HeldGrant { grant, shown }| LiveGrant {
+                grant_id: grant.grant_id.clone(),
+                agent_id: grant.agent_id.clone(),
+                agent_name: shown.as_ref().map(|s| s.agent_name.clone()),
+                mode: grant.mode,
+                resource: grant.resource.clone(),
+                actions: grant.actions.iter().cloned().collect(),
+                expires_at_ms: grant.expires_at_ms,
+            })
+            .collect()
     }
 
     /// The host's access indicator is on screen, saying `shown`; or it is not on screen
@@ -1272,6 +1467,12 @@ impl<P: DesktopProvider> Broker<P> {
         let PendingCommand {
             parsed, received, ..
         } = *pending;
+        // Grants the person stopped while this command waited are revoked before it runs,
+        // and a stop of its own from here on ends it between two input events.
+        for id in self.switch.begin(&parsed.command().grant_id) {
+            self.revoke_grant(&id);
+        }
+        let was_paused = self.is_paused();
         // Refused `busy` (try again later). The refusal is remembered by command id, so the
         // same command sent again is still refused; a new command runs once the consent
         // has ended (allowed, denied or timed out).
@@ -1319,6 +1520,11 @@ impl<P: DesktopProvider> Broker<P> {
             }
             _ => Err(RunError::Refused(FailureCode::CapabilityOff)),
         };
+        self.switch.end();
+        // Paused while it ran, and not by the person's pause: they took over.
+        if !was_paused && self.is_paused() && !self.switch.paused_by_person() {
+            self.takeover_pause = true;
+        }
         let at_ms = self.clock.now_ms();
         // An unknown action is refused before any effect, like an observation.
         let control = action_access(parsed.action.as_str()) == Some(Access::Control);

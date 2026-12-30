@@ -7,10 +7,11 @@
 use crate::broker::{ApprovalAsk, Broker, Connection, ConsentAnswerError, Inbound, StopSwitch};
 use crate::install_key::{InstallKey, SecretStore};
 use crate::ipc::{
-    parse_host_message, read_line, write_message, ActiveGrant, BrokerMessage, Connect, ErrorCode,
-    GrantFailure, Hello, HostMessage, IpcError, RelayState, StateReport,
+    parse_host_message, read_line, write_message, BrokerMessage, Connect, ErrorCode, GrantFailure,
+    Hello, HostMessage, IpcError, PausedBy, RelayRefusal, RelayState, StateReport,
 };
-use crate::relay::wire::LaneReport;
+use crate::relay::pin::CertificatePin;
+use crate::relay::wire::{LaneReport, REASON_TAKEN_OVER};
 use crate::relay::{
     authority, local_grant, Attached, DisplaySnapshot, Outbound, Relay, RelayEvent, RelayNote,
     RelayOptions, RelayParams, RelaySetup, SharedBackoff, COMMAND_INPUTS,
@@ -53,8 +54,9 @@ pub enum Event {
 /// [`Event`]. A refused line is the last one read.
 ///
 /// A stop also trips `switch` here, so it does not wait behind an action the broker's thread
-/// is still running. When the broker is about to end, that action ends too: nobody would
-/// be shown that it goes on. When the host's indicator is gone, no queued command starts, but
+/// is still running; so do a pause, the stop of one grant and a change of the server's
+/// pins. When the broker is about to end, that action ends too: nobody would be shown that
+/// it goes on. When the host's indicator is gone, no queued command starts, but
 /// the running action is left to finish.
 pub fn spawn_reader<R: BufRead + Send + 'static>(
     mut input: R,
@@ -70,12 +72,15 @@ pub fn spawn_reader<R: BufRead + Send + 'static>(
                 Err(e) => Event::Line(Err(e)),
             };
             let last = !matches!(event, Event::Line(Ok(_)));
-            if matches!(event, Event::Line(Ok(HostMessage::Stop))) {
-                switch.trip();
-            } else if matches!(event, Event::Line(Ok(HostMessage::Indicator(None)))) {
-                switch.indicator_gone();
-            } else if last || matches!(event, Event::Line(Ok(HostMessage::Shutdown))) {
-                switch.interrupt_lane().pause();
+            match &event {
+                Event::Line(Ok(HostMessage::Stop)) => switch.trip(),
+                Event::Line(Ok(HostMessage::Pause)) => switch.pause_read(),
+                Event::Line(Ok(HostMessage::StopGrant(id))) => switch.stop_grant(id),
+                Event::Line(Ok(HostMessage::Pins(pins))) => switch.repin(pins),
+                Event::Line(Ok(HostMessage::Indicator(None))) => switch.indicator_gone(),
+                Event::Line(Ok(HostMessage::Shutdown)) => switch.hold(),
+                _ if last => switch.hold(),
+                _ => {}
             }
             if events.send(event).is_err() || last {
                 return;
@@ -142,6 +147,7 @@ struct Session {
 /// A running broker and its connection to the host.
 pub struct Host<P: DesktopProvider, W: Write> {
     broker: Broker<P>,
+    switch: StopSwitch,
     out: W,
     secrets: Box<dyn SecretStore>,
     clock: Clock,
@@ -183,8 +189,10 @@ pub struct Host<P: DesktopProvider, W: Write> {
     display_generation: u64,
     /// When the display generation is next compared, while attached.
     next_display_check: Option<Instant>,
-    /// The grant the host was last told is active.
-    reported_grant: Option<ActiveGrant>,
+    /// Why the relay is not connected, when it refused to.
+    relay_refusal: Option<RelayRefusal>,
+    /// The state the host was last told, or the one it starts from.
+    reported_state: Option<StateReport>,
 }
 
 /// An allowed consent whose `computer.grant.create` has no result yet.
@@ -272,6 +280,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             device_consent: hello.device_opt_in,
         };
         let clock = options.clock.clone();
+        let stop_control = switch.clone();
         let broker = match Broker::open(provider, journal, enablement, options.clock, switch) {
             Ok((mut broker, outcome)) => {
                 if outcome != LoadOutcome::Clean {
@@ -295,6 +304,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         let mut host = Self {
             broker,
+            switch: stop_control,
             out,
             secrets,
             clock,
@@ -321,8 +331,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             lost_creates: Vec::new(),
             display_generation: 0,
             next_display_check: None,
-            reported_grant: None,
+            relay_refusal: None,
+            reported_state: None,
         };
+        host.reported_state = Some(host.state());
         let ready = BrokerMessage::Ready {
             broker_version: BROKER_VERSION.into(),
             actions: host
@@ -363,22 +375,29 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         write_message(&mut self.out, message)
     }
 
+    /// Where the broker stands.
+    fn state(&self) -> StateReport {
+        StateReport {
+            relay: self.relay_state,
+            stopped: self.broker.is_stopped(),
+            paused: self.broker.is_paused(),
+            paused_by: self.broker.paused_by(),
+            active_grant: self.broker.active_grant(),
+            grants: self.broker.live_grant_list(),
+            relay_refusal: self.relay_refusal,
+        }
+    }
+
     /// Writes the broker's state.
     pub fn send_state(&mut self) -> io::Result<()> {
-        let active_grant = self.broker.active_grant();
-        if active_grant.is_none() {
+        let state = self.state();
+        if state.active_grant.is_none() {
             // The host takes its indicator down on this. A grant that is live later, a clock
             // set back included, waits for it again.
             self.broker.set_indicator(None);
         }
-        self.reported_grant.clone_from(&active_grant);
-        let state = BrokerMessage::State(StateReport {
-            relay: self.relay_state,
-            stopped: self.broker.is_stopped(),
-            paused: self.broker.is_paused(),
-            active_grant,
-        });
-        self.send(&state)
+        self.reported_state = Some(state.clone());
+        self.send(&BrokerMessage::State(state))
     }
 
     /// How long until the grant the host shows may change by time alone; `None` with no
@@ -391,10 +410,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         })
     }
 
-    /// Tells the host when the active grant is no longer the one it was last told: one
-    /// expired, or the policy moved past it.
+    /// Tells the host when the state is no longer the one it was last told: a grant
+    /// expired, the policy moved past one, or the person took over.
     pub fn check_grants(&mut self) -> io::Result<()> {
-        if self.broker.active_grant() == self.reported_grant {
+        if self.reported_state.as_ref() == Some(&self.state()) {
             return Ok(());
         }
         self.send_state()
@@ -460,13 +479,23 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         // A stop not yet applied, and not yet sent on this session, goes first.
         let sent_on = Some((relay.link(), session.id));
+        // A takeover fences the lease; the person's pause does not. A pause whose cause is
+        // not known counts as a takeover.
+        let reason = |state: LaneReport| {
+            (state == LaneReport::Paused && self.broker.paused_by() != Some(PausedBy::Person))
+                .then_some(REASON_TAKEN_OVER)
+        };
+        let report = |state| Outbound::ControlState {
+            state,
+            reason: reason(state),
+        };
         if self.stop_unreported && self.stop_sent_on != sent_on {
-            relay.send(session.id, Outbound::ControlState(LaneReport::Stopped));
+            relay.send(session.id, report(LaneReport::Stopped));
             self.reported_lane = LaneReport::Stopped;
             self.stop_sent_on = sent_on;
         }
         if lane != self.reported_lane {
-            relay.send(session.id, Outbound::ControlState(lane));
+            relay.send(session.id, report(lane));
             self.reported_lane = lane;
             if lane == LaneReport::Stopped {
                 self.stop_sent_on = sent_on;
@@ -527,6 +556,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             clock_offset_ms: a.clock_offset_ms,
         };
         // The key was accepted: the next refusal waits only the shortest backoff.
+        self.relay_refusal = None;
         self.backoff.reset();
         self.retry_at = None;
         self.broker
@@ -680,6 +710,10 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             RelayEvent::Connecting => {
                 self.detach()?;
                 self.set_relay_state(RelayState::Connecting)
+            }
+            RelayEvent::PinRefused => {
+                self.relay_refusal = Some(RelayRefusal::CertificatePin);
+                Ok(())
             }
             RelayEvent::Offline => {
                 self.detach()?;
@@ -841,6 +875,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         // The running relay stops when dropped; its socket session ends with it.
         self.relay = None;
+        self.relay_refusal = None;
         if let Err(e) = self.detach() {
             return self.reply(Err(e));
         }
@@ -860,6 +895,7 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 .map(str::to_owned)
                 .collect(),
             displays: self.displays.clone(),
+            pins: connect.pins.clone(),
             backoff: self.backoff.clone(),
             first_delay: self.retry_at.map_or(Duration::ZERO, |at| {
                 at.saturating_duration_since(Instant::now())
@@ -867,6 +903,8 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
         };
         match Relay::start(self.links, params, &setup, self.clock.clone()) {
             Ok(relay) => {
+                self.switch
+                    .guard_socket(connect.pins.clone(), relay.stop_flag());
                 self.relay = Some(relay);
                 self.relay_state = RelayState::Connecting;
             }
@@ -876,6 +914,28 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
             }
         }
         Flow::Continue
+    }
+
+    /// The pins of the server the last `connect` named changed. A relay under the old ones
+    /// is replaced by one under these, with the same key.
+    fn repin(&mut self, pins: Vec<CertificatePin>) -> Flow {
+        let Some(connect) = self.connect.as_mut() else {
+            return Flow::Continue;
+        };
+        if connect.pins == pins {
+            return Flow::Continue;
+        }
+        connect.pins = pins;
+        let connect = connect.clone();
+        // A refused key left no relay: the next `connect` brings the pins it needs.
+        if self.relay.is_none() {
+            return Flow::Continue;
+        }
+        if let Flow::Exit(exit) = self.start_relay(&connect) {
+            return Flow::Exit(exit);
+        }
+        let sent = self.send_state();
+        self.reply(sent)
     }
 
     fn dispatch(&mut self, event: Event) -> Flow {
@@ -978,6 +1038,21 @@ impl<P: DesktopProvider, W: Write> Host<P, W> {
                 let sent = self.send_state();
                 self.reply(sent)
             }
+            HostMessage::StopGrant(grant_id) => {
+                for id in self.broker.stop_grant(&grant_id) {
+                    if self.send(&BrokerMessage::ApprovalClosed(id)).is_err() {
+                        return Flow::Exit(Exit::Failed);
+                    }
+                }
+                let sent = self.send_state();
+                self.reply(sent)
+            }
+            HostMessage::Pause => {
+                self.broker.pause();
+                let sent = self.send_state();
+                self.reply(sent)
+            }
+            HostMessage::Pins(pins) => self.repin(pins),
             HostMessage::Resume => {
                 if let Err(e) = self.broker.resume() {
                     eprintln!("dewee-device-broker: resume: {e}");
