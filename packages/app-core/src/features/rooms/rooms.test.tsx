@@ -9,7 +9,8 @@ import {
   NoAnswerError,
   RpcError,
 } from "@dewee/core";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeProvider } from "../../runtime";
@@ -191,6 +192,161 @@ it("clears visible messages and composer on loss of membership", async () => {
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(screen.queryByText("hidden")).toBeNull();
 });
+describe.each(["web", "desktop"] as const)("room re-entry on %s", (platform) => {
+  it("opens fresh history from the returning room link without leaving its route", async () => {
+    let membership: "original" | "removed" | "returned" = "original";
+    const returningRoom = { ...room, policy_epoch: 2, last_public_seq: 2, last_read_public_seq: 2 };
+    const returnedPage = {
+      ...page,
+      policy_epoch: 2,
+      snapshot_cursor: "c2",
+      last_public_seq: 2,
+      messages: [{ ...message, id: "m2", public_seq: 2, body_md: "Welcome back" }],
+    };
+    const requireMembership = () => {
+      if (membership === "removed") throw new RpcError({ code: "NOT_FOUND", message: "hidden" });
+    };
+    const list = vi.fn(() => ({
+      rooms: membership === "removed" ? [] : [membership === "returned" ? returningRoom : room],
+      self_user_id: "me",
+    }));
+    const get = vi.fn((_args: unknown) => {
+      requireMembership();
+      return membership === "returned" ? { ...metadata, room: returningRoom } : metadata;
+    });
+    const history = vi.fn((_args: unknown) => {
+      requireMembership();
+      return membership === "returned" ? returnedPage : page;
+    });
+    const router = renderRoom(
+      "/rooms/room-1",
+      {
+        "collab.list": list,
+        "collab.get": get,
+        "collab.messages": history,
+        "collab.sync": () => {
+          requireMembership();
+          return membership === "returned" ? { ...sync, policy_epoch: 2, next_cursor: "c2" } : sync;
+        },
+      },
+      platform,
+    );
+    const refreshList = () =>
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+    const roomLink = () => screen.queryByRole("link", { name: "Launch" });
+    try {
+      await screen.findByText("Ship today?");
+      await screen.findByRole("link", { name: "Launch" });
+      membership = "removed";
+      fireEvent(document, new Event("visibilitychange"));
+      await screen.findByText(/Can't open this conversation/);
+      await waitFor(() => expect(roomLink()).toBeNull());
+      expect(screen.queryByText("Ship today?")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(router.state.location.pathname).toBe("/rooms/room-1");
+
+      // A later list refresh while still removed must not keep attempting to open the room.
+      const listReads = list.mock.calls.length;
+      const deniedReads = history.mock.calls.length;
+      fireEvent.keyDown(window, { key: "|", code: "Backslash", ctrlKey: true, shiftKey: true });
+      expect(router.state.location.search).toBe("");
+      refreshList();
+      await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(listReads));
+      expect(history).toHaveBeenCalledTimes(deniedReads);
+      expect(roomLink()).toBeNull();
+
+      membership = "returned";
+      refreshList();
+      const link = await screen.findByRole("link", { name: "Launch" });
+      expect(link.getAttribute("href")).toBe("/rooms/room-1");
+      expect(router.state.location.pathname).toBe("/rooms/room-1");
+      expect(screen.queryByText("Ship today?")).toBeNull();
+      fireEvent.click(link);
+      await screen.findByText("Welcome back");
+      expect(router.state.location.pathname).toBe("/rooms/room-1");
+      expect(screen.queryByText("Ship today?")).toBeNull();
+      expect(body()).toBeTruthy();
+      expect(get.mock.calls.length).toBeGreaterThan(1);
+      expect(history.mock.calls.length).toBeGreaterThan(deniedReads);
+      expect(history.mock.lastCall?.[0]).toEqual({ room_id: "room-1" });
+    } finally {
+      focusManager.setFocused(undefined);
+    }
+  });
+
+  it("checks again only on request when the room is still denied, then opens once allowed", async () => {
+    vi.useFakeTimers();
+    const flush = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    let allowed = false;
+    const history = vi.fn(() => {
+      if (!allowed) throw new RpcError({ code: "PERMISSION_DENIED", message: "hidden", details: { relay_code: "forbidden" } });
+      return page;
+    });
+    try {
+      renderRoom("/rooms/room-1", { "collab.messages": history, "collab.list": () => ({ rooms: [], self_user_id: "me" }) }, platform);
+      await flush(50);
+      expect(history).toHaveBeenCalledTimes(1);
+      fireEvent.click(button("Check again"));
+      await flush(50);
+      expect(history).toHaveBeenCalledTimes(2);
+      expect(button("Check again")).toBeTruthy();
+      expect(screen.queryByText("Ship today?")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+
+      fireEvent(document, new Event("visibilitychange"));
+      await flush(31000);
+      expect(history).toHaveBeenCalledTimes(2);
+
+      allowed = true;
+      fireEvent.click(button("Check again"));
+      await flush(50);
+      expect(history).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("Ship today?")).toBeTruthy();
+      expect(body()).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["scope_required", "PERMISSION_DENIED"],
+    ["membership_suspended", "TENANT_ACCESS_REVOKED"],
+  ])("does not re-open after a %s denial on the workspace", async (relayCode, code) => {
+    vi.useFakeTimers();
+    const flush = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const history = vi.fn(() => page);
+    const syncRoom = vi.fn(() => {
+      throw new RpcError({ code, message: "hidden", details: { relay_code: relayCode } });
+    });
+    try {
+      renderRoom("/rooms/room-1", { "collab.messages": history, "collab.sync": syncRoom }, platform);
+      await flush(50);
+      expect(screen.getByText("Ship today?")).toBeTruthy();
+      fireEvent(document, new Event("visibilitychange"));
+      await flush(50);
+      expect(syncRoom).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Ship today?")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByRole("button", { name: /Check again|Try again/ })).toBeNull();
+
+      // A still-listed room must not lead the halted reader to start over.
+      fireEvent.click(screen.getByRole("link", { name: "Launch" }));
+      fireEvent(document, new Event("visibilitychange"));
+      await flush(31000);
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(syncRoom).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Ship today?")).toBeNull();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+});
+
 it("shows the server's unread count alongside existing chat entry points", async () => {
   renderRoom("/chat", { "collab.list": () => ({ rooms: [{ ...room, last_public_seq: 5 }], self_user_id: "me" }) });
   expect(await screen.findByText("4 unread")).toBeTruthy();
@@ -278,6 +434,10 @@ it("keeps a draft with its audience and reply while the person looks elsewhere",
   fireEvent.click(button("Everyone in the room"));
   fireEvent.click(screen.getByRole("checkbox", { name: "An" }));
   type("Only for An");
+  const composer = body();
+  fireEvent.click(screen.getByRole("link", { name: "Launch" }));
+  expect(body()).toBe(composer);
+  expect(body().value).toBe("Only for An");
   await router.navigate("/chat");
   await router.navigate("/rooms/room-1");
   await screen.findByText("Ship today?");

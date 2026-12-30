@@ -12,6 +12,7 @@ interface State {
   error?: unknown;
   paging?: boolean;
   offline?: boolean;
+  canReopen?: boolean;
 }
 type Action = "sync" | "older" | "reset" | "seen";
 export const roomKeys = (scope: string) => ["rooms", scope] as const;
@@ -103,10 +104,16 @@ export function useRoomFeed(id: string) {
         ) {
           purge();
           halted = true;
-        } else {
-          delay = Math.min(30000, 2000 * 2 ** Math.min(4, failures));
-          retryAt = Date.now() + (failure.retryAfterMs ?? 0);
+          // Room membership can return. Wait for an explicit reopen, never poll a denial.
+          const canReopen =
+            failure.kind !== "signed-out" &&
+            failure.kind !== "not-member" &&
+            (code === "not_found" || code === "forbidden" || code === "permission_denied");
+          set({ error, canReopen });
+          return;
         }
+        delay = Math.min(30000, 2000 * 2 ** Math.min(4, failures));
+        retryAt = Date.now() + (failure.retryAfterMs ?? 0);
         set({ feed, error });
       } finally {
         pending = false;
@@ -118,7 +125,11 @@ export function useRoomFeed(id: string) {
       if (action === "reset") {
         reader?.abort();
         purge();
-        halted = false;
+        if (halted) {
+          failures = 0;
+          retryAt = 0;
+          halted = false;
+        }
       }
       if (action === "older" && feed?.older) {
         paging = true;
