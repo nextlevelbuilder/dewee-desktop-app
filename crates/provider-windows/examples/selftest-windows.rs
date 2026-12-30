@@ -622,7 +622,13 @@ mod selftest {
             }
             let window = window.ok_or("the page's window did not appear within 20 seconds")?;
             // Let the page load and focus its first field.
-            std::thread::sleep(Duration::from_secs(2));
+            let round = probe::ROUND.load(Ordering::SeqCst) as u64;
+            let wait = if std::env::var_os("DEWEE_UIA_PROBE").is_some() {
+                [0, 200, 500, 1_000, 2_000, 4_000][(round % 6) as usize]
+            } else {
+                2_000
+            };
+            std::thread::sleep(Duration::from_millis(wait));
             let scope = Scope {
                 target: format!("window:{}", window.id),
                 ..self.desktop.clone()
@@ -945,6 +951,17 @@ mod selftest {
         // The person's input just before counts against the first input for a second.
         std::thread::sleep(Duration::from_millis(1_100));
 
+        if std::env::var_os("DEWEE_UIA_PROBE").is_some() {
+            for round in 0..12 {
+                probe::ROUND.store(round, Ordering::SeqCst);
+                record(
+                    "probe password page",
+                    r.in_browser(PASSWORD_PAGE, probe::on_page),
+                );
+                record("probe sign-in page", r.in_browser(SIGN_IN_PAGE, probe::tab));
+            }
+            return Ok(());
+        }
         record("windows.focus", r.focus());
         record("window capture", r.capture_window());
         record("screen capture", r.capture_screen());
@@ -988,6 +1005,90 @@ mod selftest {
             Outcome::Fail(d) => ("FAIL", d),
         };
         println!("selftest: {label} {name}: {detail} [{place}]");
+    }
+
+    #[allow(unsafe_code)]
+    mod probe {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+        };
+        use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2};
+
+        pub static ROUND: AtomicUsize = AtomicUsize::new(0);
+
+        fn ask(automation: &IUIAutomation2) -> String {
+            // SAFETY: calls on a live COM object of this thread.
+            unsafe {
+                match automation.GetFocusedElement() {
+                    Err(e) => format!("no element {:?}", e.code()),
+                    Ok(el) => format!(
+                        "type {:?} class {:?} framework {:?} password {:?} kbd {:?} children? name {:?}",
+                        el.CurrentControlType().map(|t| t.0),
+                        el.CurrentClassName().map(|s| s.to_string()),
+                        el.CurrentFrameworkId().map(|s| s.to_string()),
+                        el.CurrentIsPassword().map(|b| b.as_bool()),
+                        el.CurrentHasKeyboardFocus().map(|b| b.as_bool()),
+                        el.CurrentName().map(|s| s.to_string()),
+                    ),
+                }
+            }
+        }
+
+        fn sample(r: &Runner, automation: &IUIAutomation2, for_ms: u64, every_ms: u64) {
+            let started = Instant::now();
+            let mut last = String::new();
+            while started.elapsed() < Duration::from_millis(for_ms) {
+                let at = started.elapsed().as_millis();
+                let id = r.session.provider().backend().focused_element();
+                let now = format!("{} id {id:?}", ask(automation));
+                if now != last {
+                    println!("probe: +{at}ms {now}");
+                    last = now;
+                }
+                std::thread::sleep(Duration::from_millis(every_ms));
+            }
+        }
+
+        fn client() -> Result<IUIAutomation2, String> {
+            // SAFETY: COM set-up for this thread.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            // SAFETY: creates the in-process client.
+            unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| e.to_string())
+        }
+
+        pub(super) fn on_page(r: &mut Runner, _: &Scope) -> Step {
+            let automation = client()?;
+            println!(
+                "probe: round {} password page",
+                ROUND.load(Ordering::SeqCst)
+            );
+            sample(r, &automation, 1_500, 10);
+            Ok("sampled".into())
+        }
+
+        pub(super) fn tab(r: &mut Runner, _: &Scope) -> Step {
+            let automation = client()?;
+            println!("probe: round {} sign-in page", ROUND.load(Ordering::SeqCst));
+            sample(r, &automation, 1_000, 10);
+            println!("probe: Tab");
+            for event in [
+                InputEvent::KeyDown {
+                    vk: 0x09,
+                    extended: false,
+                },
+                InputEvent::KeyUp {
+                    vk: 0x09,
+                    extended: false,
+                },
+            ] {
+                act_as_person(&event).map_err(|e| format!("{e:?}"))?;
+            }
+            sample(r, &automation, 1_000, 2);
+            Ok("sampled".into())
+        }
     }
 
     pub fn main() -> ExitCode {
