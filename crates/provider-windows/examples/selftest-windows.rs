@@ -35,8 +35,8 @@ mod selftest {
         WindowId,
     };
     use dewee_device_broker::{
-        AuthorityContext, ConsentScope, GovernanceMode, Grant, GrantStore, Policy, PolicyLayer,
-        Resolved, Risk, TargetState,
+        AuthorityContext, ConsentScope, ConsentWindow, GovernanceMode, Grant, GrantStore, Policy,
+        PolicyLayer, Resolved, Risk, TargetState,
     };
     use dewee_device_protocol::{
         Access, ActionName, AgentId, CommandEnvelope, CommandId, DeviceId, FailureCode, GrantId,
@@ -159,6 +159,7 @@ mod selftest {
     /// as the host does after the person approves in the native UI.
     fn grant(
         store: &mut GrantStore,
+        window: &ConsentWindow,
         scope: &Scope,
         actions: &[&str],
         now: u64,
@@ -181,7 +182,6 @@ mod selftest {
             policy_epoch: EPOCH,
             lease_generation: 0,
         };
-        let window = store.consent_window().ok_or("no consent window")?;
         let consent_scope = ConsentScope {
             agent: grant.agent_id.clone(),
             session: grant.session_id.clone(),
@@ -191,7 +191,7 @@ mod selftest {
             max_ttl_ms: grant.expires_at_ms - grant.issued_at_ms,
         };
         let consent = store
-            .mint_consent(&window, consent_scope, now)
+            .mint_consent(window, consent_scope, now)
             .map_err(|e| format!("consent refused: {e:?}"))?;
         store
             .insert(grant, consent.as_str(), &context(now, "screen"))
@@ -742,8 +742,11 @@ mod selftest {
         let clock = Clock::system();
         let mut store = GrantStore::new();
         let now = clock.now_ms();
+        // The store hands out its consent window once.
+        let consents = store.consent_window().ok_or("no consent window")?;
         grant(
             &mut store,
+            &consents,
             &app,
             &[
                 "windows.focus",
@@ -759,12 +762,14 @@ mod selftest {
         )?;
         grant(
             &mut store,
+            &consents,
             &clipboard,
             &["clipboard.read", "clipboard.write"],
             now,
         )?;
         grant(
             &mut store,
+            &consents,
             &desktop,
             &["screen.capture", "apps.open", "apps.focus"],
             now,
