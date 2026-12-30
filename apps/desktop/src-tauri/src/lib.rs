@@ -345,6 +345,7 @@ pub fn run() {
             computer_use::computer_use_resume,
             computer_use::computer_use_retry,
             computer_use::computer_use_dismiss_grant_failed,
+            computer_use::computer_use_keep_awake,
             computer_use::computer_use_permissions,
             computer_use::computer_use_request_permission,
             computer_use::computer_use_restart_app,

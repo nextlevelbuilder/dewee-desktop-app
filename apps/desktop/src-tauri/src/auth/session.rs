@@ -17,7 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -638,6 +638,8 @@ pub struct SessionManager {
     /// The server of the stored active account the start did not restore because the
     /// managed policy does not allow it.
     restore_skipped: SyncMutex<Option<String>>,
+    /// The host's record of its Computer Use installations, once Computer Use is set up.
+    installations: OnceLock<Arc<dyn ComputerInstallations>>,
 }
 
 /// Lock a std mutex held only for short, non-async work, ignoring poisoning: every
@@ -675,6 +677,7 @@ impl SessionManager {
             tombstones_stale: AtomicBool::new(false),
             reads: Reads::default(),
             restore_skipped: SyncMutex::new(None),
+            installations: OnceLock::new(),
         }
     }
 
@@ -1555,6 +1558,10 @@ impl SessionManager {
     /// `LocalCopyPending` (marked, never restored) or `LocalCopyKept` (not even marked,
     /// so a restart may bring it back). The active account's session carries the same
     /// notice. None when the copy was deleted.
+    ///
+    /// Computer Use installations this host enrolled for the account are unenrolled with
+    /// the same sign-in before it is revoked (ADR-039). One that cannot be reached is
+    /// kept by the host, which tries again at the account's next sign-in.
     pub async fn sign_out(&self, id: &str) -> Result<Option<SignedOutNotice>, AuthFailure> {
         let mut active = self.active.lock().await;
         let notice;
@@ -1590,10 +1597,60 @@ impl SessionManager {
                 .map(|issuer| (issuer, refresh))
         };
         drop(active);
-        if let Some((issuer, refresh)) = held {
+        // Asked after the session lock is gone: the calls below can wait on the network.
+        let removals = self
+            .installations
+            .get()
+            .map(|i| i.signing_out(id))
+            .unwrap_or_default();
+        if let Some((issuer, mut refresh)) = held {
+            if !removals.is_empty() {
+                refresh = self
+                    .unenrol_signed_out(&issuer, refresh, id, &removals)
+                    .await;
+            }
             self.revoke(&issuer, &refresh).await;
         }
         Ok(notice)
+    }
+
+    /// Unenrols a signed-out account's installations before its sign-in is revoked, with a
+    /// new access token from that sign-in: the one held may have run out. Each wait is
+    /// bounded, and what fails stays in the host's record. Answers the newest refresh
+    /// token, which is the one to revoke.
+    async fn unenrol_signed_out(
+        &self,
+        issuer: &Issuer,
+        refresh: Secret,
+        account_id: &str,
+        removals: &[Installation],
+    ) -> Secret {
+        let api = &self.host.api;
+        let answer = tokio::time::timeout(REVOKE_TIMEOUT, api.refresh(issuer, &refresh)).await;
+        let Ok(Ok(tokens)) = answer else {
+            return refresh;
+        };
+        let _ = tokio::time::timeout(REVOKE_TIMEOUT, async {
+            for installation in removals {
+                let Some(path) = unenrol_path(installation) else {
+                    continue;
+                };
+                let answer = api.delete_no_content(issuer, &path, &tokens.access).await;
+                let gone =
+                    answer.map_or_else(|e| already_unenrolled(&map_api_error(&e, true)), |()| true);
+                if let (true, Some(record)) = (gone, self.installations.get()) {
+                    record.unenrolled(account_id, &installation.device_id);
+                }
+            }
+        })
+        .await;
+        tokens.refresh
+    }
+
+    /// Keeps the host's record of its Computer Use installations, so a sign-out and a
+    /// removal in the app reach it. Set once.
+    pub fn keep_installations(&self, record: Arc<dyn ComputerInstallations>) {
+        let _ = self.installations.set(record);
     }
 
     /// Rotate `account`'s tokens. Callers hold the session lock, so refreshes never overlap.
@@ -2702,13 +2759,25 @@ impl SessionManager {
     /// Revoke one device (`POST …/devices/{uuid}/revoke`): ends its enrolment, its grants and
     /// its session.
     pub async fn device_revoke(&self, request: &DeviceRevokeRequest) -> Result<Value, ClientError> {
-        self.revoke_at(
-            &request.workspace_id,
-            "devices",
-            &request.device_id,
-            &request.idempotency_key,
-        )
-        .await
+        // The host is told before the request leaves: the Gateway closes this computer's
+        // socket before it answers, and the host must not enrol it again meanwhile.
+        let record = self.installations.get();
+        if let Some(record) = record {
+            record.removing(&request.device_id);
+        }
+        let answer = self
+            .revoke_at(
+                &request.workspace_id,
+                "devices",
+                &request.device_id,
+                &request.idempotency_key,
+            )
+            .await;
+        if let Some(record) = record {
+            let removed = answer.as_ref().map_or_else(already_unenrolled, |_| true);
+            record.removal_answered(&request.device_id, removed);
+        }
+        answer
     }
 
     /// Revoke one device grant (`POST …/devices/grants/{uuid}/revoke`); the device stays
@@ -4086,6 +4155,80 @@ impl SessionManager {
             .await
             .map_err(computer_error)?;
         computer_ticket_from(&answer, device_id).ok_or_else(computer_unreadable)
+    }
+}
+
+/// One Computer Use installation this host enrolled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installation {
+    pub workspace_id: String,
+    pub device_id: String,
+}
+
+/// The host's record of what it enrolled for Computer Use, so a sign-out and a removal in
+/// the app unenrol it.
+pub trait ComputerInstallations: Send + Sync {
+    /// The installations of `account_id`, which is signing out, each now marked for
+    /// removal.
+    fn signing_out(&self, account_id: &str) -> Vec<Installation>;
+    /// The server no longer has this installation of `account_id`.
+    fn unenrolled(&self, account_id: &str, device_id: &str);
+    /// The person asked, in the app, to remove this device (which may not be this
+    /// computer).
+    fn removing(&self, device_id: &str);
+    /// That request ended; `removed` when the server no longer has the device.
+    fn removal_answered(&self, device_id: &str, removed: bool);
+}
+
+/// The path that unenrols `installation`, or none for ids the server never gives out.
+fn unenrol_path(installation: &Installation) -> Option<String> {
+    if !valid_document_id(&installation.device_id) {
+        return None;
+    }
+    let tail = format!("computer/devices/{}", installation.device_id);
+    workspace_path(&installation.workspace_id, &tail).ok()
+}
+
+/// The server's own answer that it has no such installation, so there is nothing left to
+/// remove. A generic 404 page is not that answer.
+fn already_unenrolled(error: &ClientError) -> bool {
+    error.code == "NOT_FOUND"
+        && error
+            .details
+            .as_ref()
+            .and_then(|d| d.get("relay_code"))
+            .and_then(Value::as_str)
+            == Some("not_found")
+}
+
+impl SessionManager {
+    /// Unenrols an installation for good (`DELETE …/computer/devices/{id}`), as the account
+    /// that enrolled it: refused without a request while another is signed in. An
+    /// installation the server no longer has counts as removed. Works while Computer Use
+    /// is off.
+    pub async fn computer_unenroll(
+        &self,
+        account_id: &str,
+        installation: &Installation,
+    ) -> Result<(), ClientError> {
+        let snapshot = self.snapshot();
+        if !matches!(&snapshot.session, SessionView::SignedIn { account } if account.id == account_id)
+        {
+            return Err(ClientError::account_changed());
+        }
+        let path =
+            unenrol_path(installation).ok_or_else(|| ClientError::invalid("invalid device id"))?;
+        let api = &self.host.api;
+        let answer = self
+            .call(Call::SideEffect, |issuer, token| {
+                let path = path.clone();
+                async move { api.delete_no_content(&issuer, &path, &token).await }
+            })
+            .await;
+        match answer {
+            Err(error) if !already_unenrolled(&error) => Err(computer_error(error)),
+            _ => Ok(()),
+        }
     }
 }
 

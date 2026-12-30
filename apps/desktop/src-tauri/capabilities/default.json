@@ -85,6 +85,7 @@
     "allow-computer-use-resume",
     "allow-computer-use-retry",
     "allow-computer-use-dismiss-grant-failed",
+    "allow-computer-use-keep-awake",
     "allow-computer-use-permissions",
     "allow-computer-use-request-permission",
     "allow-computer-use-restart-app",
