@@ -79,6 +79,15 @@ p95 on shared VMs varies between runs: macOS loaded ASCII typing measured 359.6 
 
 In one run (52715742994) neither AppImage job showed a window within 90 s; the next run did, with no change to the app. Cause not established. Linux Wayland, a physical keyboard, the person's-takeover path and multiple or HiDPI displays were not tested.
 
+## Computer Use: Linux fixes for the VM findings (container, not a gate result)
+
+2026-12-30, a Linux container, not a physical machine; no gate or issue status changes. Issue #546, items B to G.
+
+- X11 parity self-test under Xvfb with openbox and picom: 42 steps, 0 failed, 40 stop trials per row with no missed press; stop p95 at most 26 ms idle and 68 ms with 8 CPU burners (hotkey to stopped and released). New steps: more characters than spare key codes into a busy app, and a window that answers no ping (`outcome_unknown`).
+- Button held after a stop during a drag: the failing self-test step did not reproduce locally. The mechanism did: openbox grabs its bindings again on every key map change, and a button released after 0, 500 and 3000 changes stayed held for 0.2, 4.4 and 29.5 s. The provider no longer changes the key map for each character.
+- Ubuntu 22.04: in an `ubuntu:22.04` container, a broker built without the glibc shim did not load (`GLIBC_2.38' not found`); built with it, it loaded and answered `provider_unavailable` (PipeWire 0.3.48).
+- Wayland without the GlobalShortcuts portal: tested against a stand-in portal on a private bus. Not run on GNOME.
+
 ## Computer Use CI evidence (not a gate pass)
 
 [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.
