@@ -1277,11 +1277,13 @@ fn stop_trial(
             ));
         }
     };
+    // The watch for the person's input can pause the lane on the hotkey's own keys before
+    // the hotkey's stop lands, so wait for the stop itself.
     let deadline = Instant::now() + Duration::from_secs(2);
-    while s.lane.state() == LaneState::Running && Instant::now() < deadline {
+    while s.lane.state() != LaneState::Stopped && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
-    if s.lane.state() == LaneState::Running {
+    if s.lane.state() != LaneState::Stopped {
         run.trials += 1;
         run.missed.push(format!(
             "[{before} just before it; the action ended {:.0} ms after it with {}]",
@@ -1364,10 +1366,10 @@ fn stop_with_shift_down(presser: &Presser) -> Result<String, String> {
     presser.sync()?;
     let pressed = presser.press();
     let deadline = Instant::now() + Duration::from_secs(1);
-    while s.lane.state() == LaneState::Running && Instant::now() < deadline {
+    while s.lane.state() != LaneState::Stopped && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let stopped = s.lane.state() != LaneState::Running;
+    let stopped = s.lane.state() == LaneState::Stopped;
     presser.fake(KEY_RELEASE_EVENT, presser.shift)?;
     presser.sync()?;
     pressed?;
@@ -1398,10 +1400,10 @@ fn stop_with_keyboard_grabbed(presser: &Presser) -> Result<String, String> {
     }
     let pressed = presser.press();
     let deadline = Instant::now() + Duration::from_secs(1);
-    while s.lane.state() == LaneState::Running && Instant::now() < deadline {
+    while s.lane.state() != LaneState::Stopped && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let stopped = s.lane.state() != LaneState::Running;
+    let stopped = s.lane.state() == LaneState::Stopped;
     presser
         .conn
         .ungrab_keyboard(CURRENT_TIME)

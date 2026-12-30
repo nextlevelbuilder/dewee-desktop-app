@@ -1464,12 +1464,14 @@ fn stop_trial(
             ))
         }
     };
+    // The watch for the person's input can pause the lane on the hotkey's own keys before
+    // the hotkey's stop lands, so wait for the stop itself.
     let deadline = Instant::now() + Duration::from_secs(2);
-    while s.lane.state() == LaneState::Running && Instant::now() < deadline {
+    while s.lane.state() != LaneState::Stopped && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(1));
     }
     run.trials += 1;
-    if s.lane.state() == LaneState::Running {
+    if s.lane.state() != LaneState::Stopped {
         run.missed.push(format!(
             "[the action ended {:.0} ms after the press with {}]",
             ms(pressed, returned),
