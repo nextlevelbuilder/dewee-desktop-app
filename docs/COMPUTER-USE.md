@@ -144,6 +144,19 @@ Start serialized; enable parallel control only after proof of provider/resource 
 
 Strict (each effectful action), session-based (within task/resource/time grant), adaptive risk-based (proposed default). Configure by workspace, agent, app/resource, device, action and risk. Effective authority intersects operator/platform caps, workspace policy, requester, delegation, ACL, OS/local and session grant. Deny overrides; strictest applicable approval wins; unknown policy fails closed. Low read/observe, medium scoped edits, high send/publish/export/delete, critical financial/permission change requires explicit step-up or deny, restricted elevation/bypass/auto-consent always deny. Risk depends on effect and context, not click name; verified rules, not LLM alone. Unknown effect -> trusted approval or deny. Approval binds exact resource/params/revision/requester/expiry/policy epoch; revalidate after approval. Agent cannot self-approve; Dewee owns policy, broker enforces locally.
 
+### Workspace policy, refused consent and one prompt
+
+What this release of the broker does, against a Gateway that serves the workspace policy (the contract is in the protocol fixtures):
+
+- The policy is a preset (`adaptive`, the default; `strict`; `session`) with `allow`, `ask` or `deny` per capability: `screen`, `input`, `clipboard_read`, `clipboard_write`, `files_read` and `files_write`. File writes can only be `ask` or `deny`. `adaptive` asks before a clipboard read and a file write, `strict` also before input and clipboard writes, and `session` allows what the person's consent covers. Workspace owners and admins change it on the Gateway; the device only reads it.
+- The broker reads it after each attach and after each policy epoch. It never shows a consent or approval prompt for a denied action, and refuses its commands. An `ask` action runs only with an approval given on this device, one command at a time, in a prompt that says what the command would do. While the policy for the current epoch is unread, commands are refused `busy`. A new epoch closes every open consent and approval prompt unanswered, since the Gateway has forgotten the request. The policy narrows the broker's own rules and never widens them.
+- Approving an input command counts as the person handing control back: the agent's input runs once they have left the mouse and keyboard alone for one second.
+- A refused consent is sent to the Gateway, which tells the agent at once.
+- The first request for desktop access names every desktop action the device supports and the policy allows, in one prompt with control access, stated as plain capabilities. An agent may ask only to look; a later click or keystroke then asks again. The clipboard and folders keep their own consent.
+- A Gateway without the policy answers the read as an unknown method, and the broker behaves as before.
+
+Rules per agent, application, resource or device are not part of it, and neither CCP nor the desktop app has a screen to edit it yet.
+
 ## UX and privacy
 
 Conversation initiates request -> trusted native consent/approval -> authorized outcome in original context, private results only to requester. Device panel shows capability, grant, agent, target/mode, activity, countdown, queue/reason. Read-only default, explicit control grant, pause/takeover/revoke/stop, release held keys/buttons, resume with fresh authority. Offline/unsupported/denied/expired/protected/unknown states. No hidden background activation. Sensitive screenshot/tree bounded encrypted ephemeral data, no recording by default, minimize/redact and deny unsafe surfaces; no perfect secret detection claim. Redacted trace metadata/hash/outcome. Optional live view separate read grant, not input.

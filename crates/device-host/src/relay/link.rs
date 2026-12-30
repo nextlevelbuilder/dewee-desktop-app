@@ -8,7 +8,7 @@ use super::pin::{self, CertificatePin};
 use super::wire::{self, codes, names, InFrame};
 use super::{
     Attached, CancelledCommands, DisplaySnapshot, Outbound, Queued, RelayEvent, RelayNote,
-    RelayOptions, MAX_EARLY_EVENTS,
+    RelayOptions, WorkspacePolicy, MAX_EARLY_EVENTS,
 };
 use crate::host::Event;
 use crate::install_key::InstallKey;
@@ -96,6 +96,59 @@ enum Pending {
     DeviceMessage,
     ControlState,
     Displays(Vec<wire::Display>),
+    GrantDeny,
+    Policy,
+}
+
+/// The workspace policy reads of one attached socket. The Gateway states the policy only
+/// when asked, so it is asked at the attach and again after a new policy epoch.
+#[derive(Debug, Default)]
+struct PolicyReads {
+    /// The Gateway has `computer.device.policy`.
+    offered: bool,
+    /// The newest epoch heard of.
+    wanted: u64,
+    /// The epoch of the newest policy read.
+    read: u64,
+    in_flight: bool,
+    /// A read is to be sent.
+    due: bool,
+}
+
+impl PolicyReads {
+    fn after_attach(epoch: u64, policy: &WorkspacePolicy) -> Self {
+        Self {
+            offered: *policy != WorkspacePolicy::NotOffered,
+            wanted: epoch,
+            read: match policy {
+                WorkspacePolicy::Read(p) => p.policy_epoch,
+                _ => 0,
+            },
+            in_flight: false,
+            due: false,
+        }
+    }
+
+    /// The policy of the newest epoch is not read yet.
+    fn behind(&self) -> bool {
+        self.offered && self.read < self.wanted
+    }
+
+    /// The Gateway announced `epoch`.
+    fn announced(&mut self, epoch: u64) {
+        self.wanted = self.wanted.max(epoch);
+        self.due = self.behind();
+    }
+
+    /// True when a read is to be sent now; it then counts as in flight.
+    fn take(&mut self) -> bool {
+        if !self.due || self.in_flight || !self.behind() {
+            return false;
+        }
+        self.due = false;
+        self.in_flight = true;
+        true
+    }
 }
 
 /// The display updates of one attached socket. A change waits until the displays settle,
@@ -486,9 +539,8 @@ impl Link {
         socket.send(Message::text(frame)).is_ok()
     }
 
-    /// Sends a request and waits for its answer, within the I/O timeout. Events that
-    /// arrive first are kept in `early`, to handle once the attach succeeds; anything else
-    /// is ignored, since nothing is attached yet.
+    /// [`Link::ask`] for a step the attach cannot go on without: any refusal ends the
+    /// socket.
     fn call(
         &self,
         socket: &mut Socket,
@@ -496,6 +548,23 @@ impl Link {
         frame: &str,
         early: &mut EarlyEvents,
     ) -> Result<Vec<u8>, End> {
+        self.ask(socket, id, frame, early)?.map_err(|code| {
+            log(&format!("attach step refused: {code}"));
+            End::Retry { attached: false }
+        })
+    }
+
+    /// Sends a request and waits for its answer, within the I/O timeout: the payload, or
+    /// the code it was refused with. Events that arrive first are kept in `early`, to
+    /// handle once the attach succeeds; anything else is ignored, since nothing is
+    /// attached yet.
+    fn ask(
+        &self,
+        socket: &mut Socket,
+        id: u64,
+        frame: &str,
+        early: &mut EarlyEvents,
+    ) -> Result<Result<Vec<u8>, String>, End> {
         // A stopped link, such as one whose pins changed, sends nothing more.
         if self.stopped() {
             return Err(End::Stopped);
@@ -524,14 +593,13 @@ impl Link {
                         continue;
                     }
                     if frame.ok == Some(true) {
-                        return Ok(frame.payload_bytes().to_vec());
+                        return Ok(Ok(frame.payload_bytes().to_vec()));
                     }
                     let code = refusal(&frame);
                     if key_refused(code) {
                         return Err(End::NeedTicket);
                     }
-                    log(&format!("attach step refused: {code}"));
-                    return Err(End::Retry { attached: false });
+                    return Ok(Err(code.to_owned()));
                 }
                 Ok(Message::Close(_)) => return Err(End::Retry { attached: false }),
                 Ok(_) => {}
@@ -573,6 +641,7 @@ impl Link {
                 return end;
             }
         };
+        let mut reads = PolicyReads::after_attach(attached.policy_epoch, &attached.policy);
         *session += 1;
         let _ = socket
             .get_ref()
@@ -593,11 +662,11 @@ impl Link {
             let Some(frame) = InFrame::parse(&bytes) else {
                 continue;
             };
-            if !self.event(&frame, *session) {
+            if !self.event(&frame, *session, &mut reads) {
                 return End::Stopped;
             }
         }
-        self.serve(&mut socket, *session, &mut ids, displays)
+        self.serve(&mut socket, *session, &mut ids, displays, reads)
     }
 
     fn attach(
@@ -682,14 +751,51 @@ impl Link {
             log("the Gateway attached another installation");
             return Err(End::Retry { attached: false });
         }
+        let policy = self.read_policy(socket, ids, early)?;
         Ok(Attached {
             tenant_id,
             principal_id,
+            policy,
             policy_epoch: response.policy_epoch,
             lease: response.lease,
             grants: response.grants.into_iter().map(|g| g.grant_id).collect(),
             clock_offset_ms: i128::from(response.server_time_ms) - i128::from(at_ms),
         })
+    }
+
+    /// The workspace policy, asked for right after the attach. A Gateway without the
+    /// method answers `INVALID_REQUEST` and keeps its own checks.
+    fn read_policy(
+        &self,
+        socket: &mut Socket,
+        ids: &mut u64,
+        early: &mut EarlyEvents,
+    ) -> Result<WorkspacePolicy, End> {
+        *ids += 1;
+        let Some(frame) = self.policy_request(*ids) else {
+            return Err(End::Stopped);
+        };
+        Ok(match self.ask(socket, *ids, &frame, early)? {
+            Ok(answer) => match wire::DevicePolicy::read(&answer, &self.device_id) {
+                Some(policy) => WorkspacePolicy::Read(policy),
+                None => {
+                    log("the device policy does not parse");
+                    WorkspacePolicy::Unread
+                }
+            },
+            Err(code) if code == codes::INVALID_REQUEST => WorkspacePolicy::NotOffered,
+            Err(code) => {
+                log(&format!("device policy refused: {code}"));
+                WorkspacePolicy::Unread
+            }
+        })
+    }
+
+    fn policy_request(&self, id: u64) -> Option<String> {
+        let params = wire::raw(&wire::DeviceRequest {
+            device_id: &self.device_id,
+        })?;
+        Some(wire::request(id, names::DEVICE_POLICY, &params))
     }
 
     /// The frame and the answer awaited for one queued message.
@@ -721,6 +827,16 @@ impl Link {
                     Pending::DeviceMessage,
                 ))
             }
+            Outbound::GrantDeny(request_id) => {
+                let params = wire::raw(&wire::GrantDeny {
+                    device_id: &self.device_id,
+                    request_id: &request_id,
+                })?;
+                Some((
+                    wire::request(id, names::GRANT_DENY, &params),
+                    Pending::GrantDeny,
+                ))
+            }
             // Taken by `serve`, which sends the latest list once the displays settle.
             Outbound::DisplaysChanged => None,
             Outbound::ControlState { state, reason } => {
@@ -744,6 +860,7 @@ impl Link {
         session: u64,
         ids: &mut u64,
         attached_with: Vec<wire::Display>,
+        mut reads: PolicyReads,
     ) -> End {
         let lost = End::Retry { attached: true };
         let mut pending: HashMap<u64, Pending> = HashMap::new();
@@ -811,13 +928,29 @@ impl Link {
                     return lost;
                 }
                 pending.insert(*ids, Pending::Heartbeat);
+                // A read that failed is tried again with the heartbeat.
+                reads.due = reads.behind();
+            }
+            if reads.take() {
+                *ids += 1;
+                let Some(frame) = self.policy_request(*ids) else {
+                    return End::Stopped;
+                };
+                if !Self::send(socket, &frame) {
+                    return lost;
+                }
+                pending.insert(*ids, Pending::Policy);
             }
             match socket.read() {
                 Ok(Message::Text(text)) => {
                     last_inbound = Instant::now();
-                    if let Err(end) =
-                        self.frame(text.as_bytes(), session, &mut pending, &mut updates)
-                    {
+                    if let Err(end) = self.frame(
+                        text.as_bytes(),
+                        session,
+                        &mut pending,
+                        &mut updates,
+                        &mut reads,
+                    ) {
                         return end;
                     }
                 }
@@ -853,13 +986,14 @@ impl Link {
         session: u64,
         pending: &mut HashMap<u64, Pending>,
         updates: &mut DisplayUpdates,
+        reads: &mut PolicyReads,
     ) -> Result<(), End> {
         let Some(frame) = InFrame::parse(bytes) else {
             log("a frame that does not parse was ignored");
             return Ok(());
         };
         let posted = match frame.kind.as_str() {
-            "event" => self.event(&frame, session),
+            "event" => self.event(&frame, session, reads),
             "res" => {
                 let Some(awaited) = frame
                     .id
@@ -873,7 +1007,7 @@ impl Link {
                     Self::displays_answer(&frame, list, updates);
                     return Ok(());
                 }
-                self.answer(&frame, awaited, session)?
+                self.answer(&frame, awaited, session, reads)?
             }
             _ => true,
         };
@@ -903,7 +1037,16 @@ impl Link {
     }
 
     /// Handles the answer to a request sent on the attached socket.
-    fn answer(&self, frame: &InFrame, awaited: Pending, session: u64) -> Result<bool, End> {
+    fn answer(
+        &self,
+        frame: &InFrame,
+        awaited: Pending,
+        session: u64,
+        reads: &mut PolicyReads,
+    ) -> Result<bool, End> {
+        if matches!(awaited, Pending::Policy) {
+            reads.in_flight = false;
+        }
         if frame.ok != Some(true) {
             let code = refusal(frame);
             return match awaited {
@@ -926,11 +1069,33 @@ impl Link {
                 }
                 // Answered in `frame`.
                 Pending::Displays(_) => Ok(true),
+                Pending::GrantDeny => {
+                    log(&format!("grant denial not taken: {code}"));
+                    Ok(true)
+                }
+                Pending::Policy => {
+                    log(&format!("device policy refused: {code}"));
+                    Ok(true)
+                }
             };
         }
         let payload = frame.payload_bytes();
         Ok(match awaited {
-            Pending::Heartbeat | Pending::DeviceMessage | Pending::Displays(_) => true,
+            Pending::Heartbeat
+            | Pending::DeviceMessage
+            | Pending::Displays(_)
+            | Pending::GrantDeny => true,
+            Pending::Policy => match wire::DevicePolicy::read(payload, &self.device_id) {
+                Some(policy) => {
+                    reads.read = reads.read.max(policy.policy_epoch);
+                    reads.wanted = reads.wanted.max(policy.policy_epoch);
+                    self.post(session, RelayEvent::Policy(Box::new(policy)))
+                }
+                None => {
+                    log("the device policy does not parse");
+                    true
+                }
+            },
             Pending::GrantCreate { consent_id } => {
                 match wire::body::<wire::GrantCreateResponse>(payload) {
                     Some(r)
@@ -962,7 +1127,7 @@ impl Link {
     }
 
     /// Handles one Gateway event. False once the broker's loop is gone.
-    fn event(&self, frame: &InFrame, session: u64) -> bool {
+    fn event(&self, frame: &InFrame, session: u64, reads: &mut PolicyReads) -> bool {
         let payload = frame.payload_bytes();
         let ours = |device: &DeviceId| device == &self.device_id;
         match frame.event.as_deref() {
@@ -992,6 +1157,7 @@ impl Link {
             },
             Some(names::POLICY_EPOCH) => match wire::body::<wire::PolicyEpochEvent>(payload) {
                 Some(e) if ours(&e.device_id) => {
+                    reads.announced(e.policy_epoch);
                     self.post(session, RelayEvent::PolicyEpoch(e.policy_epoch))
                 }
                 _ => true,
@@ -1014,6 +1180,26 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_policy_is_read_again_only_when_behind_and_one_at_a_time() {
+        let mut reads = PolicyReads::after_attach(7, &WorkspacePolicy::NotOffered);
+        reads.announced(8);
+        assert!(!reads.take(), "an older Gateway is never asked");
+
+        let mut reads = PolicyReads::after_attach(7, &WorkspacePolicy::Unread);
+        assert!(!reads.take(), "not before the heartbeat");
+        reads.announced(7);
+        assert!(reads.take() && !reads.take());
+        reads.announced(8);
+        assert!(!reads.take(), "one at a time");
+        reads.in_flight = false;
+        assert!(reads.take());
+        reads.in_flight = false;
+        reads.read = 8;
+        reads.announced(8);
+        assert!(!reads.take(), "already read");
+    }
 
     #[test]
     fn backoff_doubles_to_its_bound_and_resets() {

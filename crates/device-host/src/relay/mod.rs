@@ -15,12 +15,14 @@
 //! What the Gateway sends besides the command envelope and the grant request is read with
 //! the shapes in [`wire`].
 //!
-//! The device's own check of a command ([`authority`] and [`COMMAND_INPUTS`]) adds nothing
-//! the Gateway did not already decide: a command runs only under a live grant the person
-//! consented to, whose actions include it, in a mode that covers it, at the current policy
-//! epoch and lease generation, with an approval digest that matches its arguments when it
-//! carries an approval. The lease generation is the Gateway's: the store adopts it from the
-//! attach answer and from every fence, and it only goes up.
+//! The device's own check of a command ([`authority`], [`governed`] and [`COMMAND_INPUTS`])
+//! never allows more than the Gateway decided: a command runs only under a live grant the
+//! person consented to, whose actions include it, in a mode that covers it, at the current
+//! policy epoch and lease generation, with an approval digest that matches its arguments
+//! when it carries an approval. A Gateway that states the workspace policy has it checked
+//! again here: a denied action is refused, and one it asks about runs only with this
+//! device's own approval. The lease generation is the Gateway's: the store adopts it from
+//! the attach answer and from every fence, and it only goes up.
 
 mod link;
 pub mod pin;
@@ -32,9 +34,15 @@ use crate::broker::{local_ms, CommandInputs};
 use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
-use dewee_desktop_control::{Clock, DisplayInfo, GrantCreate};
-use dewee_device_broker::{GovernanceMode, Grant, Policy, PolicyLayer, Risk, UnknownRisk};
-use dewee_device_protocol::{CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, TenantId};
+use dewee_desktop_control::{
+    Capability, Clock, DesktopAction, DisplayInfo, FilesAction, GrantCreate,
+};
+use dewee_device_broker::{
+    GovernanceMode, Grant, Matcher, Policy, PolicyLayer, Restriction, Risk, Rule, UnknownRisk,
+};
+use dewee_device_protocol::{
+    ActionName, CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, RequestId, TenantId,
+};
 use dewee_relay_url::RelayUrl;
 use rustls::client::danger::ServerCertVerifier;
 use std::collections::VecDeque;
@@ -43,7 +51,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use wire::{LaneReport, Lease, WireGrant};
+use wire::{CapabilityEffects, DevicePolicy, Effect, LaneReport, Lease, WireGrant};
 
 /// How often an attached broker heartbeats: every 20 s, and the Gateway detaches an
 /// installation after 60 s without one (`adr-039`, section 3).
@@ -129,6 +137,19 @@ pub struct Attached {
     pub grants: Vec<GrantId>,
     /// The Gateway's clock minus the broker's, in milliseconds, at the attach.
     pub clock_offset_ms: i128,
+    /// The workspace policy, as asked for after the attach.
+    pub policy: WorkspacePolicy,
+}
+
+/// What the Gateway said of the workspace policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspacePolicy {
+    /// A Gateway that does not state it: its own checks are the only policy.
+    NotOffered,
+    /// The Gateway states it, but it is not read yet: commands wait.
+    Unread,
+    /// The policy of one epoch.
+    Read(DevicePolicy),
 }
 
 /// What a relay tells the broker.
@@ -155,6 +176,8 @@ pub enum RelayEvent {
     GrantRevoked(GrantId),
     /// A new policy epoch.
     PolicyEpoch(u64),
+    /// The workspace policy, read after a new epoch or a failed read.
+    Policy(Box<DevicePolicy>),
     /// The installation's lease generation, from a fence or a control state answer.
     Generation {
         /// The Gateway's generation.
@@ -201,6 +224,8 @@ pub enum Outbound {
     },
     /// The displays changed: the link sends the latest list once they settle.
     DisplaysChanged,
+    /// The person declined this grant request.
+    GrantDeny(RequestId),
 }
 
 /// A message for one socket session. One queued for a socket that already ended is never
@@ -405,6 +430,44 @@ pub fn authority(epoch: u64) -> Policy {
             unknown_risk: UnknownRisk::Deny,
             rules: Vec::new(),
         }],
+    }
+}
+
+/// [`authority`] narrowed by the workspace policy the Gateway stated for `epoch`: an
+/// action of a denied capability is refused, and one of a capability that asks runs only
+/// with the person's approval of the exact command.
+pub fn governed(epoch: u64, capabilities: &CapabilityEffects) -> Policy {
+    let rules = DesktopAction::NAMES
+        .iter()
+        .chain(FilesAction::NAMES)
+        .filter_map(|name| {
+            let then = match capabilities.of(Capability::of(name)?) {
+                Effect::Allow => return None,
+                Effect::Ask => Restriction::Ask,
+                Effect::Deny => Restriction::Deny,
+            };
+            Some(Rule {
+                when: Matcher {
+                    action: Some(ActionName::new(*name).ok()?),
+                    ..Matcher::default()
+                },
+                then,
+            })
+        })
+        .collect();
+    let mut policy = authority(epoch);
+    for layer in &mut policy.layers {
+        layer.rules.clone_from(&rules);
+    }
+    policy
+}
+
+/// The policy at `epoch` while the workspace policy for it is not read: nothing is known,
+/// so nothing runs.
+pub fn unread(epoch: u64) -> Policy {
+    Policy {
+        epoch,
+        layers: Vec::new(),
     }
 }
 

@@ -8,13 +8,13 @@ use dewee_device_broker::{
     FileJournal, GovernanceMode, Grant, LaneState, Policy, PolicyLayer, Risk, StoreJournal,
 };
 use dewee_device_host::broker::{
-    Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
+    ApprovalAsk, Broker, CommandInputs, Connection, ConsentAnswerError, Inbound, StopSwitch,
     CONSENT_REQUEST_TTL_MS, MAX_HELD_GRANTS,
 };
-use dewee_device_host::ipc::{Answer, ConsentAnswer, PausedBy, ShownAccess};
+use dewee_device_host::ipc::{Answer, ApprovalAnswer, ConsentAnswer, PausedBy, ShownAccess};
 use dewee_device_protocol::{
-    Access, DeviceId, FailureCode, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef,
-    TenantId,
+    params_digest, Access, ApprovalId, DeviceId, FailureCode, GrantId, OutgoingMessage,
+    PrincipalId, RequestId, ResourceRef, TenantId,
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1087,6 +1087,43 @@ fn only_a_new_consent_to_input_forgives_what_the_person_did_before() {
     assert_eq!(env.gateway_grants(&create), grant);
     env.now.store(now, Ordering::SeqCst);
     assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("taken_over"));
+}
+
+/// A policy approval of typing "hi", as the Gateway asks for it.
+fn typing_approval(grant: &str) -> Vec<u8> {
+    let args = json!({"text": "hi"});
+    json!({
+        "device_id": "dev-1", "approval_id": "apr-1", "agent_id": BILLING.0,
+        "agent_name": "Billing", "session_id": "sess-1", "grant_id": grant,
+        "resource": "desktop:dev-1", "action": "keyboard.type",
+        "params_digest": params_digest(args.as_object().unwrap()),
+        "preview": {"text_head": "hi", "truncated": false},
+        "expires_at_ms": u64::MAX / 2, "required_by": "policy",
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[test]
+fn approving_input_counts_the_click_as_the_persons_word_not_a_takeover() {
+    let (mut env, person) = Person::at_a_broker(TakeoverSupport::Reliable);
+    let grant = env.consented_grant("req-1");
+    assert_eq!(type_hi(&mut env, &grant), None);
+    person.time_passes(&env, 1000);
+    let asked = env.broker.approval_request(&typing_approval(&grant));
+    assert!(matches!(asked, Ok(ApprovalAsk::Prompt(_))), "{asked:?}");
+    // The click on Allow in the approval prompt is the person's input too.
+    person.acts(&env);
+    env.broker
+        .answer_approval(&ApprovalAnswer {
+            approval_id: ApprovalId::new("apr-1").unwrap(),
+            answer: Answer::Allow,
+        })
+        .unwrap();
+    assert_eq!(type_hi(&mut env, &grant).as_deref(), Some("busy"));
+    assert!(!env.broker.is_paused());
+    person.time_passes(&env, 1000);
+    assert_eq!(type_hi(&mut env, &grant), None);
 }
 
 #[test]

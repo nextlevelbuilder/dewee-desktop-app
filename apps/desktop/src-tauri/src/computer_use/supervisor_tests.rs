@@ -1439,6 +1439,39 @@ async fn a_folder_picked_after_the_timeout_is_dropped() {
     assert!(h.prompter.shown.lock().unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_consent_closes_its_prompt_or_leaves_the_queue_unanswered() {
+    let mut h = harness(Setup::default());
+    let mut broker = h.connected().await;
+    for id in ["req-1", "req-2", "req-3"] {
+        broker
+            .send(
+                json!({"type": "consent_request", "request_id": id, "agent_name": "Bot",
+                "mode": {"access": "control", "presence": "foreground"},
+                "resource": "desktop:dev-1", "actions": ["pointer.click"],
+                "takeover": "reliable"}),
+            )
+            .await;
+    }
+    h.wait("prompt", |_| !h.prompter.shown.lock().unwrap().is_empty())
+        .await;
+    broker
+        .send(json!({"type": "consent_closed", "request_id": "req-2"}))
+        .await;
+    broker
+        .send(json!({"type": "consent_closed", "request_id": "req-1"}))
+        .await;
+    h.wait("next prompt", |_| {
+        h.prompter.shown.lock().unwrap().len() == 2
+    })
+    .await;
+    assert_eq!(h.prompter.events(), ["show 1", "close 1", "show 2"]);
+    h.prompter.answer_first(true);
+    assert!(broker.quiet().await, "a withdrawn request gets no answer");
+    h.prompter.answer_first(true);
+    assert_eq!(broker.recv().await["request_id"], "req-3");
+}
+
 fn approval_request(id: &str) -> Value {
     json!({"type": "approval_request", "approval_id": id, "agent_name": "Bot",
         "resource": "folder:fld-aaaaaaaaaaaaaaaaaaaaaaaaaa", "action": "files.write",

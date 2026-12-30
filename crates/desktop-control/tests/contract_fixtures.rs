@@ -4,10 +4,10 @@
 
 use dewee_desktop_control::{
     is_files_command, parse_approval_cancelled, parse_approval_request, parse_desktop_command,
-    parse_files_command, parse_grant_create, parse_grant_request, CaptureRegistry,
-    CaptureTransform, DesktopAction, FilesAction,
+    parse_files_command, parse_grant_create, parse_grant_request, ApprovalPreview, CaptureRegistry,
+    CaptureTransform, DesktopAction, FilesAction, RequiredBy,
 };
-use dewee_device_protocol::{parse_command, FailureCode, ResourceRef};
+use dewee_device_protocol::{params_digest, parse_command, FailureCode, ResourceRef};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -152,7 +152,31 @@ fn refusals_match(prefix: &str, parse: fn(&[u8]) -> Result<(), FailureCode>) {
 fn every_approval_request_fixture_parses_or_is_refused_with_its_code() {
     for name in names("event.computer.approval.request", ".json") {
         let r = parse_approval_request(&read(&name)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert_eq!(r.action.as_str(), "files.write", "{name}");
+        // The policy's approvals carry `required_by`; a high-risk action's do not.
+        match r.required_by {
+            Some(RequiredBy::Policy) => assert!(name.contains(".policy."), "{name}"),
+            None => assert_eq!(r.action.as_str(), "files.write", "{name}"),
+        }
+    }
+    // Each policy approval names the digest of its command fixture's own arguments, and its
+    // preview is what this device rebuilds from them.
+    for action in ["pointer.click", "keyboard.type"] {
+        let short = action.rsplit('.').next().unwrap();
+        let request = parse_approval_request(&read(&format!(
+            "event.computer.approval.request.policy.{short}.json"
+        )))
+        .unwrap();
+        let command = parse_command(&read(&format!("command.{action}.json"))).unwrap();
+        assert_eq!(
+            request.params_digest,
+            params_digest(&command.args),
+            "{action}"
+        );
+        assert_eq!(
+            ApprovalPreview::of_command(&command.into_envelope()),
+            Some(request.preview),
+            "{action}"
+        );
     }
     let binary =
         parse_approval_request(&read("event.computer.approval.request.binary.json")).unwrap();

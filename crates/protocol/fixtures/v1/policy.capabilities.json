@@ -1,0 +1,21 @@
+{
+  "displays.list": "screen",
+  "screen.capture": "screen",
+  "apps.list": "screen",
+  "windows.list": "screen",
+  "observe.wait": "",
+  "clipboard.read": "clipboard_read",
+  "pointer.move": "input",
+  "pointer.click": "input",
+  "pointer.drag": "input",
+  "pointer.scroll": "input",
+  "keyboard.type": "input",
+  "keyboard.key": "input",
+  "apps.open": "input",
+  "apps.focus": "input",
+  "windows.focus": "input",
+  "clipboard.write": "clipboard_write",
+  "files.list": "files_read",
+  "files.read": "files_read",
+  "files.write": "files_write"
+}
