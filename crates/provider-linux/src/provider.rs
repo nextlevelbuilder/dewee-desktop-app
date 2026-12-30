@@ -211,6 +211,9 @@ impl<B: Backend> LinuxProvider<B> {
         }
         match focus {
             FocusConstraint::Device => true,
+            FocusConstraint::Except(_) => {
+                !focus.excludes(&popup.app) && keys_allowed(focus, &focused)
+            }
             FocusConstraint::App(app) => popup.app == *app && keys_allowed(focus, &focused),
             FocusConstraint::Window(id) => {
                 window_owner(id) == Some(popup_owner) && keys_allowed(focus, &focused)

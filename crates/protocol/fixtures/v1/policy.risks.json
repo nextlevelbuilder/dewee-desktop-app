@@ -1,0 +1,21 @@
+{
+  "displays.list": "low",
+  "screen.capture": "low",
+  "apps.list": "low",
+  "windows.list": "low",
+  "observe.wait": "low",
+  "clipboard.read": "high",
+  "pointer.move": "medium",
+  "pointer.click": "medium",
+  "pointer.drag": "medium",
+  "pointer.scroll": "medium",
+  "keyboard.type": "medium",
+  "keyboard.key": "medium",
+  "apps.open": "medium",
+  "apps.focus": "medium",
+  "windows.focus": "medium",
+  "clipboard.write": "medium",
+  "files.list": "low",
+  "files.read": "low",
+  "files.write": "high"
+}

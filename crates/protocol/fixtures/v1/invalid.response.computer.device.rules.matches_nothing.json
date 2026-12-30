@@ -1,0 +1,11 @@
+{
+  "device_id": "0193a5b0-7000-4000-8000-0000000000d1",
+  "policy_epoch": 4,
+  "rules": [
+    {
+      "effect": "deny",
+      "resource": "app:com.example.vault",
+      "capability": "files_read"
+    }
+  ]
+}

@@ -35,13 +35,14 @@ use crate::host::Event;
 use crate::install_key::InstallKey;
 use crate::ipc::RelayKey;
 use dewee_desktop_control::{
-    Capability, Clock, DesktopAction, DisplayInfo, FilesAction, GrantCreate,
+    Capability, Clock, DesktopAction, DisplayInfo, FilesAction, GrantCreate, RuleRisk,
 };
 use dewee_device_broker::{
     GovernanceMode, Grant, Matcher, Policy, PolicyLayer, Restriction, Risk, Rule, UnknownRisk,
 };
 use dewee_device_protocol::{
-    ActionName, CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, RequestId, TenantId,
+    ActionName, CommandId, DeviceId, GrantId, OutgoingMessage, PrincipalId, RequestId, ResourceRef,
+    TenantId,
 };
 use dewee_relay_url::RelayUrl;
 use rustls::client::danger::ServerCertVerifier;
@@ -51,7 +52,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use wire::{CapabilityEffects, DevicePolicy, Effect, LaneReport, Lease, WireGrant};
+use wire::{
+    CapabilityEffects, DevicePolicy, DeviceRule, Effect, LaneReport, Lease, RuleEffect, WireGrant,
+};
 
 /// How often an attached broker heartbeats: every 20 s, and the Gateway detaches an
 /// installation after 60 s without one (`adr-039`, section 3).
@@ -435,9 +438,10 @@ pub fn authority(epoch: u64) -> Policy {
 
 /// [`authority`] narrowed by the workspace policy the Gateway stated for `epoch`: an
 /// action of a denied capability is refused, and one of a capability that asks runs only
-/// with the person's approval of the exact command.
-pub fn governed(epoch: u64, capabilities: &CapabilityEffects) -> Policy {
-    let rules = DesktopAction::NAMES
+/// with the person's approval of the exact command. Each workspace rule then narrows the
+/// actions it selects further, for its agent and resource.
+pub fn governed(epoch: u64, capabilities: &CapabilityEffects, workspace: &[DeviceRule]) -> Policy {
+    let mut rules: Vec<Rule> = DesktopAction::NAMES
         .iter()
         .chain(FilesAction::NAMES)
         .filter_map(|name| {
@@ -455,11 +459,60 @@ pub fn governed(epoch: u64, capabilities: &CapabilityEffects) -> Policy {
             })
         })
         .collect();
+    rules.extend(workspace.iter().flat_map(selected));
     let mut policy = authority(epoch);
     for layer in &mut policy.layers {
         layer.rules.clone_from(&rules);
     }
     policy
+}
+
+/// `rule` as the broker evaluates it: one rule for each action it selects. A rule on an
+/// application never rules the clipboard or files, one on a folder rules only files, and
+/// none asks before `observe.wait`, which reads and changes nothing.
+fn selected(rule: &DeviceRule) -> impl Iterator<Item = Rule> + '_ {
+    let resource = rule.resource.as_ref().map(ResourceRef::as_str);
+    DesktopAction::NAMES
+        .iter()
+        .chain(FilesAction::NAMES)
+        .copied()
+        .filter(move |name| {
+            let capability = Capability::of(name);
+            let files = FilesAction::NAMES.contains(name);
+            let fits = match resource {
+                Some(r) if r.starts_with("app:") => !matches!(
+                    capability,
+                    Some(
+                        Capability::ClipboardRead
+                            | Capability::ClipboardWrite
+                            | Capability::FilesRead
+                            | Capability::FilesWrite
+                    )
+                ),
+                Some(_) => files,
+                None => true,
+            };
+            fits && rule.action.as_deref().map_or(true, |a| a == *name)
+                && rule
+                    .capability
+                    .map_or(true, |c| capability == Some(c.capability()))
+                && rule.risk.map_or(true, |r| RuleRisk::of(name) == r.risk())
+                && !(rule.effect == RuleEffect::Ask && *name == "observe.wait")
+        })
+        .filter_map(|name| {
+            Some(Rule {
+                when: Matcher {
+                    agent: rule.agent_id.clone(),
+                    resource: rule.resource.clone(),
+                    action: Some(ActionName::new(name).ok()?),
+                    ..Matcher::default()
+                },
+                then: match rule.effect {
+                    RuleEffect::Ask => Restriction::Ask,
+                    RuleEffect::Deny => Restriction::Deny,
+                },
+            })
+        })
 }
 
 /// The policy at `epoch` while the workspace policy for it is not read: nothing is known,
@@ -560,6 +613,36 @@ mod tests {
         }
         assert!(!c.take(&id(0)));
         assert!(c.take(&id(MAX_CANCELLED)));
+    }
+
+    /// Each rule becomes one rule for each action it selects, on its agent and resource.
+    #[test]
+    fn a_workspace_rule_selects_the_actions_it_names() {
+        let selected_by = |rule: serde_json::Value| {
+            let rule: DeviceRule = serde_json::from_value(rule).unwrap();
+            selected(&rule)
+                .map(|r| r.when.action.unwrap().as_str().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            selected_by(serde_json::json!({"effect": "ask", "risk": "high"})),
+            ["clipboard.read", "files.write"]
+        );
+        // No ask before `observe.wait`; a deny covers it.
+        let low = serde_json::json!({"effect": "ask", "risk": "low"});
+        assert!(!selected_by(low).contains(&"observe.wait".to_owned()));
+        let low = serde_json::json!({"effect": "deny", "risk": "low"});
+        assert!(selected_by(low).contains(&"observe.wait".to_owned()));
+        // An application rules no clipboard or files; a folder rules only files.
+        let app = selected_by(serde_json::json!({"effect": "deny", "resource": "app:a.b"}));
+        assert!(app.contains(&"screen.capture".to_owned()));
+        assert!(!app
+            .iter()
+            .any(|a| a.starts_with("clipboard.") || a.starts_with("files.")));
+        assert_eq!(
+            selected_by(serde_json::json!({"effect": "deny", "resource": "folder:fld-a"})),
+            ["files.list", "files.read", "files.write"]
+        );
     }
 
     #[test]

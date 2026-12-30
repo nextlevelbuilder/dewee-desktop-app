@@ -221,7 +221,7 @@ impl<B: Backend> WinProvider<B> {
     /// The start of an action under `focus`: nothing sent yet, and the constrained app
     /// running.
     fn start(&self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
-        if !matches!(focus, FocusConstraint::Device) {
+        if !matches!(focus, FocusConstraint::Device | FocusConstraint::Except(_)) {
             let app = match focus {
                 FocusConstraint::App(app) => Some(app.clone()),
                 _ => self.constrained_app(focus),
@@ -564,6 +564,9 @@ fn allows(focus: &FocusConstraint, target: Option<&Target>) -> Result<(), Provid
             target.is_some_and(|t| t.app.is_some() && t.window.as_ref() == Some(id))
         }
         FocusConstraint::App(app) => target.is_some_and(|t| t.app.as_ref() == Some(app)),
+        FocusConstraint::Except(_) => {
+            target.is_some_and(|t| t.app.as_ref().is_some_and(|a| !focus.excludes(a)))
+        }
     };
     allowed.then_some(()).ok_or(ProviderError::TargetGone)
 }

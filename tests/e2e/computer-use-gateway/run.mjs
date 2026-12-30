@@ -100,6 +100,7 @@ try {
   const other = member();
   const workspace = { source: "dewee-app", external_workspace_id: `ws_e2e_${run}` };
   let agentKey;
+  let agentId;
   let deviceId;
   let tenantId;
   let publicKey;
@@ -186,6 +187,31 @@ try {
     return prompt;
   }
 
+  /**
+   * Changes the workspace policy the way only a person may: as the owner signed in to the
+   * control plane does it, with their session. Answers the policy, or the refusal's status.
+   */
+  async function policyWriter() {
+    const minted = await gateway.provision("workspace-session-token", {
+      ...workspace,
+      actor_user_id: owner,
+      scopes: ["customer.workspace_settings.manage"],
+    });
+    assert(minted.status < 300 && minted.body?.token, `the owner's session answered ${minted.status}`);
+    secrets.push(minted.body.token);
+    return async (change, { expect = 200 } = {}) => {
+      const response = await fetch(`${gateway.url}/v1/computer/policy`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" },
+        body: JSON.stringify(change),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await response.text();
+      assert(response.status === expect, `policy write answered ${response.status}: ${text.slice(0, 300)}`);
+      return response.status === 200 ? JSON.parse(text) : undefined;
+    };
+  }
+
   /** Whether the live grant covers `action`: a Gateway may ask for several in one prompt. */
   const granted = (action) => broker.state.active_grant?.actions.includes(action) ?? false;
 
@@ -258,6 +284,7 @@ try {
     });
     assert(agent.status === 201, `agent answered ${agent.status}: ${agent.text.slice(0, 300)}`);
     agentKey = agent.body.agent.agent_key ?? agent.body.agent.key;
+    agentId = agent.body.agent.id;
     assert(agentKey, `no agent key in ${agent.text.slice(0, 300)}`);
   });
 
@@ -609,25 +636,7 @@ try {
       // The switch check left its consent prompt open, and input waits while one is.
       const open = broker.messages.findLast((m) => m.type === "consent_request");
       broker.send({ type: "consent", request_id: open.request_id, answer: "deny" });
-      // Only a person may change the policy, so it is changed as the owner signed in to the
-      // control plane does it, with their session.
-      const minted = await gateway.provision("workspace-session-token", {
-        ...workspace,
-        actor_user_id: owner,
-        scopes: ["customer.workspace_settings.manage"],
-      });
-      assert(minted.status < 300 && minted.body?.token, `the owner's session answered ${minted.status}`);
-      secrets.push(minted.body.token);
-      const set = async (change) => {
-        const response = await fetch(`${gateway.url}/v1/computer/policy`, {
-          method: "PUT",
-          headers: { authorization: `Bearer ${minted.body.token}`, "content-type": "application/json" },
-          body: JSON.stringify(change),
-          signal: AbortSignal.timeout(30_000),
-        });
-        const text = await response.text();
-        assert(response.status === 200, `policy write answered ${response.status}: ${text.slice(0, 300)}`);
-      };
+      const set = await policyWriter();
       await set({ capabilities: { input: "ask", clipboard_write: "deny" } });
       sessionKey = "";
       const denied = await chat([computer("clipboard.write", { text: "no" }), { text: "ok" }]);
@@ -655,6 +664,56 @@ try {
       return "denied refused, asked typed only after the device's approval";
     },
     { needs: ["server switch on again: the device returns and needs a new consent"] },
+  );
+
+  await check(
+    "a workspace rule narrows one agent and keeps an application out of the whole desktop",
+    async () => {
+      // An older Gateway has no such command; its CLI prints the help of `computer` instead.
+      const help = (await gateway.cli(["computer", "policy", "rules", "--help"])).stdout;
+      if (!/Add a rule to the computer-use policy/.test(help)) {
+        gap("workspace computer-use rules", "this Gateway has none");
+        return "not offered by this Gateway";
+      }
+      const set = await policyWriter();
+      const rules = async (change) => (await set(change)).rules;
+      const refusal = (turn) => turn.answers.at(-1).body;
+      const screen = computer("screen.capture", { target: "screen" });
+      const list = computer("windows.list");
+
+      let [rule] = await rules({ add_rules: [{ effect: "deny", agent_id: agentId, action: "keyboard.type" }] });
+      sessionKey = "";
+      const typing = await chat([computer("keyboard.type", { text: "no" }), { text: "ok" }]);
+      assert(refusal(typing)?.code === "policy_denied", `typing this agent is denied: ${describe(typing.answers.at(-1))}`);
+      await rules({ remove_rules: [rule.id] });
+
+      // Which application the window on screen belongs to, as the device names it.
+      await ask(list);
+      const listed = await chat([list, { text: "ok" }]);
+      const windows = refusal(listed)?.output?.windows;
+      assert(windows?.length, `no windows listed: ${JSON.stringify(listed.answers.at(-1))}`);
+      const app = windows[0].app_id;
+
+      [rule] = await rules({ add_rules: [{ effect: "deny", resource: `app:${app}` }] });
+      sessionKey = "";
+      // The device reads the rules before it runs anything under the new epoch.
+      await ask(screen);
+      const captured = await chat([screen, { text: "ok" }]);
+      const refused = refusal(captured);
+      assert(refused?.code === "policy_denied", `the screen with the application on it: ${describe(captured.answers.at(-1))}`);
+      assert(!/update Dewee Desktop/.test(refused.message ?? ""), "the Gateway refused, not the device");
+      const hidden = await chat([list, { text: "ok" }]);
+      const left = refusal(hidden)?.output?.windows;
+      assert(left && left.every((w) => w.app_id !== app), `the window is still listed: ${JSON.stringify(left)}`);
+
+      await rules({ remove_rules: [rule.id] });
+      sessionKey = "";
+      await ask(screen);
+      const again = await chat([screen, { text: "ok" }]);
+      assert(refusal(again)?.status === "succeeded", `without the rule: ${describe(again.answers.at(-1))}`);
+      return `typing refused for the agent; ${app} kept out of the screen and the window list`;
+    },
+    { needs: ["the workspace policy is checked again on the device"] },
   );
 
   await check(

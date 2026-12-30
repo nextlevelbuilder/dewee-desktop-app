@@ -1204,8 +1204,28 @@
       "sha256": "970af0bf82fc09ff47a37ab0a42f808037badea05aafeb77ef29c5a3b68e5ea2"
     },
     {
+      "file": "invalid.response.computer.device.rules.allow_effect.expect.json",
+      "sha256": "c4b262cf409db027ff592a7cc7de304a5133c7644831798c2d8defcf867e3e70"
+    },
+    {
+      "file": "invalid.response.computer.device.rules.allow_effect.json",
+      "sha256": "1703ab55e239893dbed9583dd70c9b101e97f491a9e8ed3b71e03cce5e194032"
+    },
+    {
+      "file": "invalid.response.computer.device.rules.matches_nothing.expect.json",
+      "sha256": "f0c9c99faad7dae9026c453262504c4defd6af343d242035e0bd68b58c47a345"
+    },
+    {
+      "file": "invalid.response.computer.device.rules.matches_nothing.json",
+      "sha256": "d13d55aae24db585847e33f943fd442201ea8e1634286466331197721d5fa383"
+    },
+    {
       "file": "policy.capabilities.json",
       "sha256": "a64e3b1cfe530960f8f128f758ed54e643cf41c738589f7765cc12ba586de2be"
+    },
+    {
+      "file": "policy.risks.json",
+      "sha256": "3b8f941b37f3fc9e261fae8a883cfe2edf2b72a8dbc8bd21cc525b4bd4b4a465"
     },
     {
       "file": "proof.computer.device.attach.json",
@@ -1350,6 +1370,10 @@
     {
       "file": "response.computer.device.policy.json",
       "sha256": "c08e7f8ddc1bf1335d7609d4824d1dd51bee4b2f5def4ff5eb4caa877b95c43a"
+    },
+    {
+      "file": "response.computer.device.rules.json",
+      "sha256": "390ac3c74c08838b1438c0ba669591ac2521461dfa5d627652cd54d006a9dd1b"
     },
     {
       "file": "response.computer.grant.create.json",

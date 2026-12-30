@@ -29,9 +29,9 @@ use dewee_device_broker::{
     MAX_APPROVAL_LIFETIME_MS, MAX_CONSENTS,
 };
 use dewee_device_protocol::{
-    is_folder_resource, parse_command, Access, ActionName, ApprovalId, CommandEnvelope, CommandId,
-    DeviceId, FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId, RequestId,
-    ResourceRef, TargetId, TenantId, UnknownReason, FOLDER_PICK,
+    is_folder_resource, parse_command, Access, ActionName, AgentId, ApprovalId, CommandEnvelope,
+    CommandId, DeviceId, FailureCode, GrantId, OutgoingMessage, ParsedCommand, PrincipalId,
+    RequestId, ResourceRef, TargetId, TenantId, UnknownReason, FOLDER_PICK,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
@@ -940,7 +940,11 @@ impl<P: DesktopProvider> Broker<P> {
         {
             return Err(FailureCode::InvalidCommand);
         }
-        if request.actions.iter().any(|a| self.policy_denies(a)) {
+        if request
+            .actions
+            .iter()
+            .any(|a| self.policy_denies(&request.agent_id, &request.resource, a))
+        {
             return Err(FailureCode::PolicyDenied);
         }
         let folder_label = self.folder_label(&request.resource)?;
@@ -967,14 +971,19 @@ impl<P: DesktopProvider> Broker<P> {
         Ok(prompt)
     }
 
-    /// True when the workspace policy read for this connection denies `action`.
-    fn policy_denies(&self, action: &ActionName) -> bool {
+    /// True when the workspace policy read for this connection denies `agent` the
+    /// `action` on `resource`.
+    fn policy_denies(&self, agent: &AgentId, resource: &ResourceRef, action: &ActionName) -> bool {
         self.connection.as_ref().is_some_and(|c| {
-            c.policy
-                .layers
-                .iter()
-                .flat_map(|l| &l.rules)
-                .any(|r| r.then == Restriction::Deny && r.when.action.as_ref() == Some(action))
+            c.policy.layers.iter().flat_map(|l| &l.rules).any(|r| {
+                r.then == Restriction::Deny
+                    && r.when.action.as_ref() == Some(action)
+                    && r.when.agent.as_ref().map_or(true, |a| a == agent)
+                    && r.when
+                        .resource
+                        .as_ref()
+                        .map_or(true, |x| x.as_str().eq_ignore_ascii_case(resource.as_str()))
+            })
         })
     }
 
@@ -1198,7 +1207,7 @@ impl<P: DesktopProvider> Broker<P> {
             return Err(FailureCode::WrongDevice);
         }
         let owner = self.folder_owner().ok_or(FailureCode::CapabilityOff)?;
-        if self.policy_denies(&request.action) {
+        if self.policy_denies(&request.agent_id, &request.resource, &request.action) {
             return Err(FailureCode::PolicyDenied);
         }
         let folder_label = self.folder_label(&request.resource)?;

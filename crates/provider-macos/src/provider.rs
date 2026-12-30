@@ -160,7 +160,7 @@ impl<B: Backend> MacProvider<B> {
     /// go to. [`ProviderError::TargetGone`] when the constrained app is not running.
     fn start(&self, focus: &FocusConstraint) -> Result<Progress, ProviderError> {
         let to = match focus {
-            FocusConstraint::Device => None,
+            FocusConstraint::Device | FocusConstraint::Except(_) => None,
             FocusConstraint::App(app) => {
                 Some(self.backend.app_pid(app).ok_or(ProviderError::TargetGone)?)
             }

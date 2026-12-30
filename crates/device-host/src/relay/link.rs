@@ -92,12 +92,16 @@ enum End {
 /// What a request the link sent is waiting for.
 enum Pending {
     Heartbeat,
-    GrantCreate { consent_id: String },
+    GrantCreate {
+        consent_id: String,
+    },
     DeviceMessage,
     ControlState,
     Displays(Vec<wire::Display>),
     GrantDeny,
     Policy,
+    /// The rules of this policy, which counts as read once they are.
+    Rules(Box<wire::DevicePolicy>),
 }
 
 /// The workspace policy reads of one attached socket. The Gateway states the policy only
@@ -113,6 +117,8 @@ struct PolicyReads {
     in_flight: bool,
     /// A read is to be sent.
     due: bool,
+    /// A policy was read and its rules are to be asked for.
+    awaiting_rules: Option<Box<wire::DevicePolicy>>,
 }
 
 impl PolicyReads {
@@ -126,6 +132,7 @@ impl PolicyReads {
             },
             in_flight: false,
             due: false,
+            awaiting_rules: None,
         }
     }
 
@@ -777,7 +784,7 @@ impl Link {
         };
         Ok(match self.ask(socket, *ids, &frame, early)? {
             Ok(answer) => match wire::DevicePolicy::read(&answer, &self.device_id) {
-                Some(policy) => WorkspacePolicy::Read(policy),
+                Some(policy) => self.read_rules(socket, ids, early, policy)?,
                 None => {
                     log("the device policy does not parse");
                     WorkspacePolicy::Unread
@@ -789,6 +796,46 @@ impl Link {
                 WorkspacePolicy::Unread
             }
         })
+    }
+
+    /// The rules of `policy`, asked for right after it. A Gateway without the method
+    /// answers `INVALID_REQUEST` and holds no rules. Otherwise the policy counts as read
+    /// only with the rules of its own epoch.
+    fn read_rules(
+        &self,
+        socket: &mut Socket,
+        ids: &mut u64,
+        early: &mut EarlyEvents,
+        mut policy: wire::DevicePolicy,
+    ) -> Result<WorkspacePolicy, End> {
+        *ids += 1;
+        let Some(frame) = self.rules_request(*ids) else {
+            return Err(End::Stopped);
+        };
+        Ok(match self.ask(socket, *ids, &frame, early)? {
+            Ok(answer) => match wire::DeviceRules::read(&answer, &self.device_id) {
+                Some(r) if r.policy_epoch == policy.policy_epoch => {
+                    policy.rules = r.rules;
+                    WorkspacePolicy::Read(policy)
+                }
+                _ => {
+                    log("the device rules do not answer the policy");
+                    WorkspacePolicy::Unread
+                }
+            },
+            Err(code) if code == codes::INVALID_REQUEST => WorkspacePolicy::Read(policy),
+            Err(code) => {
+                log(&format!("device rules refused: {code}"));
+                WorkspacePolicy::Unread
+            }
+        })
+    }
+
+    fn rules_request(&self, id: u64) -> Option<String> {
+        let params = wire::raw(&wire::DeviceRequest {
+            device_id: &self.device_id,
+        })?;
+        Some(wire::request(id, names::DEVICE_RULES, &params))
     }
 
     fn policy_request(&self, id: u64) -> Option<String> {
@@ -941,6 +988,16 @@ impl Link {
                 }
                 pending.insert(*ids, Pending::Policy);
             }
+            if let Some(policy) = reads.awaiting_rules.take() {
+                *ids += 1;
+                let Some(frame) = self.rules_request(*ids) else {
+                    return End::Stopped;
+                };
+                if !Self::send(socket, &frame) {
+                    return lost;
+                }
+                pending.insert(*ids, Pending::Rules(policy));
+            }
             match socket.read() {
                 Ok(Message::Text(text)) => {
                     last_inbound = Instant::now();
@@ -1044,12 +1101,20 @@ impl Link {
         session: u64,
         reads: &mut PolicyReads,
     ) -> Result<bool, End> {
-        if matches!(awaited, Pending::Policy) {
+        if matches!(awaited, Pending::Policy | Pending::Rules(_)) {
             reads.in_flight = false;
         }
         if frame.ok != Some(true) {
             let code = refusal(frame);
             return match awaited {
+                // A Gateway without the method holds no rules.
+                Pending::Rules(policy) if code == codes::INVALID_REQUEST => {
+                    Ok(self.apply_policy(session, reads, policy))
+                }
+                Pending::Rules(_) => {
+                    log(&format!("device rules refused: {code}"));
+                    Ok(true)
+                }
                 Pending::Heartbeat if key_refused(code) => Err(End::NeedTicket),
                 Pending::Heartbeat => {
                     log(&format!("heartbeat refused: {code}"));
@@ -1087,15 +1152,33 @@ impl Link {
             | Pending::GrantDeny => true,
             Pending::Policy => match wire::DevicePolicy::read(payload, &self.device_id) {
                 Some(policy) => {
-                    reads.read = reads.read.max(policy.policy_epoch);
                     reads.wanted = reads.wanted.max(policy.policy_epoch);
-                    self.post(session, RelayEvent::Policy(Box::new(policy)))
+                    reads.in_flight = true;
+                    reads.awaiting_rules = Some(Box::new(policy));
+                    true
                 }
                 None => {
                     log("the device policy does not parse");
                     true
                 }
             },
+            Pending::Rules(mut policy) => {
+                match wire::DeviceRules::read(payload, &self.device_id) {
+                    Some(r) if r.policy_epoch == policy.policy_epoch => {
+                        policy.rules = r.rules;
+                        self.apply_policy(session, reads, policy)
+                    }
+                    Some(r) => {
+                        // Changed in between: the next read asks for both again.
+                        reads.wanted = reads.wanted.max(r.policy_epoch);
+                        true
+                    }
+                    None => {
+                        log("the device rules do not parse");
+                        true
+                    }
+                }
+            }
             Pending::GrantCreate { consent_id } => {
                 match wire::body::<wire::GrantCreateResponse>(payload) {
                     Some(r)
@@ -1124,6 +1207,17 @@ impl Link {
                 }
             },
         })
+    }
+
+    /// Hands a policy that has its rules to the broker. False once its loop is gone.
+    fn apply_policy(
+        &self,
+        session: u64,
+        reads: &mut PolicyReads,
+        policy: Box<wire::DevicePolicy>,
+    ) -> bool {
+        reads.read = reads.read.max(policy.policy_epoch);
+        self.post(session, RelayEvent::Policy(policy))
     }
 
     /// Handles one Gateway event. False once the broker's loop is gone.
