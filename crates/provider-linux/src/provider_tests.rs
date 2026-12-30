@@ -75,6 +75,8 @@ struct TestBackend {
     unconfirmed: bool,
     /// How often a button is asked for before it may go down.
     press_not_ready: usize,
+    /// The person uses the mouse while a button is asked for.
+    person_while_asked: bool,
     cursor: Option<OsPoint>,
     clipboard: Option<String>,
     activated: Vec<AppId>,
@@ -172,6 +174,7 @@ impl TestBackend {
             stop_while_waiting: None,
             unconfirmed: false,
             press_not_ready: 0,
+            person_while_asked: false,
             cursor: None,
             clipboard: None,
             activated: Vec::new(),
@@ -315,6 +318,9 @@ impl Backend for TestBackend {
         Ok(())
     }
     fn ready_to_press(&mut self) -> bool {
+        if self.person_while_asked {
+            self.person_after = Some(0);
+        }
         if self.press_not_ready > 0 {
             if let Some(lane) = &self.stop_while_waiting {
                 lane.stop();
@@ -1414,6 +1420,21 @@ fn a_button_waits_until_it_can_be_released_and_a_stop_ends_the_wait() {
         LinuxProvider::new(TestBackend::new(SessionKind::X11)).interrupt_on(Arc::clone(&lane));
     p.backend.press_not_ready = 1_000;
     p.backend.stop_while_waiting = Some(Arc::clone(&lane));
+    let r = p.perform(&left, &[IN_FIXTURE], &on_app(FIXTURE));
+    assert_eq!(r, Err(ProviderError::FailedAfterStart));
+    assert_eq!(
+        p.backend.posted,
+        [InputEvent::PointerMove { at: IN_FIXTURE }],
+        "the button never went down"
+    );
+    assert!(held_nothing(&p));
+}
+
+#[test]
+fn a_person_who_takes_over_while_the_button_is_asked_for_is_not_clicked_over() {
+    let mut p = provider();
+    p.backend.person_while_asked = true;
+    let left = click(Button::Left, 1, vec![]);
     let r = p.perform(&left, &[IN_FIXTURE], &on_app(FIXTURE));
     assert_eq!(r, Err(ProviderError::FailedAfterStart));
     assert_eq!(

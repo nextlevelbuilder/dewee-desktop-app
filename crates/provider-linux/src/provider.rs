@@ -390,9 +390,13 @@ impl<B: Backend> LinuxProvider<B> {
             }
             self.backend.sleep_ms(TYPE_WAIT_MS);
         }
-        // The wait may have outlasted the action.
+        // The wait may have outlasted the action, and the person may have taken over while
+        // the last ask was answered.
         if self.interrupted() {
             return Err(self.abort(progress, ProviderError::TargetGone));
+        }
+        if self.person_acted(progress) {
+            return Err(self.abort(progress, ProviderError::TakenOver));
         }
         Ok(())
     }
