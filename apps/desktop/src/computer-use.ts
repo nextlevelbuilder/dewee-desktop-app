@@ -15,7 +15,7 @@ export const COMPUTER_USE_EVENT = "dewee://computer-use";
 /**
  * Computer Use as the native host runs it. The host decides when the broker runs (its own
  * capability read, the opt-in, the signed-in session) and shows the consent prompt itself;
- * this only shows its state and passes on the person's opt-in, stop and resume.
+ * this only shows its state and passes on the person's opt-in, stop, resume and keep awake.
  */
 export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | "listen">): Promise<ComputerUseHost> {
   const listeners = new Set<() => void>();
@@ -34,8 +34,8 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
   };
   await bridge.listen<unknown>(COMPUTER_USE_EVENT, take);
   take(await bridge.invoke<unknown>("computer_use_view"));
-  const send = (command: string) => {
-    bridge.invoke(command).catch((error: unknown) => console.warn(`Dewee could not ${command}`, error));
+  const send = (command: string, args?: Record<string, unknown>) => {
+    bridge.invoke(command, args).catch((error: unknown) => console.warn(`Dewee could not ${command}`, error));
   };
   return {
     view: () => current,
@@ -50,6 +50,7 @@ export async function createComputerUseHost(bridge: Pick<HostBridge, "invoke" | 
     resume: () => send("computer_use_resume"),
     retry: () => send("computer_use_retry"),
     dismissGrantFailed: () => send("computer_use_dismiss_grant_failed"),
+    keepAwake: (minutes) => send("computer_use_keep_awake", { minutes }),
     async permissions() {
       return parseComputerUsePermissions(await bridge.invoke<unknown>("computer_use_permissions"));
     },

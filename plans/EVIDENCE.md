@@ -52,3 +52,7 @@ Refs #12, #519. Container and CI evidence only (Linux x86_64, 2026-12-30): **no 
 | V0/V2/V4/V6/V7 contracts/outcomes | #342 + owning Gateway issues | NOT TESTED |
 
 [Design and gates](../docs/ADAPTIVE-INTELLIGENCE.md). No existing acceptance status changed.
+
+## Computer Use: keep awake and unenrolment (CI/VM only)
+
+2026-12-30, Linux container. Rust host tests with a fake broker, fake server and fake power controls; a stand-in D-Bus peer for the Linux inhibitor and lock reads; Vitest for the Settings and stop bar; `cargo clippy` for Linux, and for the macOS power module alone against `aarch64-apple-darwin`. **NOT TESTED** on a physical Mac or Linux desktop: whether the screen stays on and unlocked, whether a manual lock releases the hold, and unenrolment against staging. No gate status changes.
