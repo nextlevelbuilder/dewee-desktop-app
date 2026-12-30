@@ -79,6 +79,15 @@ p95 on shared VMs varies between runs: macOS loaded ASCII typing measured 359.6 
 
 In one run (52715742994) neither AppImage job showed a window within 90 s; the next run did, with no change to the app. Cause not established. Linux Wayland, a physical keyboard, the person's-takeover path and multiple or HiDPI displays were not tested.
 
+## Computer Use VM evidence: macOS pointer input under a window target
+
+2026-12-30, `.github/workflows/computer-use-vm.yml` run 52752531630 on d934ac80, job "macOS parity and stop latency" (GitHub-hosted `macos-15-intel` VM). Refs #546. Nothing here is physical-device evidence, and no gate or issue status changes.
+
+- 51 steps PASS, none FAIL or skipped, including move, left, right, middle, double and Shift click, drag and four scroll directions under a `window:` target.
+- With another app's window laid over the target, move, click, scroll and drag were refused `target_unavailable` and neither fixture app received an event.
+- Stop latency p95 at most 139.8 ms over 40 trials per row, idle and loaded.
+- Not covered: an `app:` target on a real system (covered by the in-memory backend only), other toolkits than AppKit, several or HiDPI displays, a window appearing between the check and the event.
+
 ## Computer Use CI evidence (not a gate pass)
 
 [`tests/e2e/computer-use-gateway`](../tests/e2e/computer-use-gateway/README.md) runs a real Gateway and the real Device Broker on Ubuntu 24.04 under Xvfb (X11), with the control plane, desktop host and model stood in for. On 2026-12-30, in a Linux container (not hardware), 19 of 19 checks passed with the broker of `c5868c17` and a Gateway built from its `dev` branch plus a then-unmerged fix that hands captures to the model; without that fix the vision check fails. It does not cover the desktop app, Wayland, macOS, Windows or human takeover, so CU-P2 (#18) stays NOT TESTED.

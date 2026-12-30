@@ -4,8 +4,10 @@
 //!
 //! One child process shows a text view, which the typing and clipboard steps read back.
 //! The other shows a pad whose view records the mouse events it receives, and whose app
-//! records the key events. Input under a `window:` target is posted to the child's process;
-//! under the `screen` target it goes to the login session.
+//! records the key events. Keys and text under a `window:` target are posted to the child's
+//! process; pointer events, and everything under the `screen` target, go to the login
+//! session. One step lays the text window over the pad and checks that a `window:` target
+//! on the pad sends nothing to either.
 //!
 //! It presses the stop hotkey itself and replaces the clipboard's contents.
 
@@ -19,7 +21,7 @@ use crate::common::{
 use crate::macos::{describe, grant, policy, Runner, ON};
 use dewee_desktop_control::{
     ActionOutput, AppId, AppInfo, Bounds, Clock, ControlSession, DisplayInfo, OsPoint,
-    ProviderError, RunError, TakeoverSupport, WindowInfo,
+    ProviderError, RunError, TakeoverSupport, WindowId, WindowInfo,
 };
 use dewee_device_broker::{GrantStore, LaneState, StopLane};
 use dewee_device_protocol::{FailureCode, ResourceRef};
@@ -32,12 +34,10 @@ use objc2::runtime::{NSObject, Sel};
 use objc2::{class, define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
-    NSEventType, NSResponder, NSTextView, NSView, NSWindow, NSWindowStyleMask,
+    NSEventType, NSFloatingWindowLevel, NSNormalWindowLevel, NSResponder, NSTextView, NSView,
+    NSWindow, NSWindowStyleMask,
 };
-use objc2_core_foundation::CGPoint;
-use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
-};
+use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -46,6 +46,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Where the pad's window is, from the screen's bottom left.
+const PAD_ORIGIN: NSPoint = NSPoint::new(60.0, 390.0);
 
 /// Set in a child run that shows one fixture window: `text` or `pad`.
 pub(crate) const FIXTURE_ROLE: &str = "DEWEE_SELFTEST_FIXTURE";
@@ -235,7 +238,7 @@ pub(crate) fn fixture(kind: &str) -> ExitCode {
     app.finishLaunching();
     // One above the other, without overlap, on a screen as small as 1024 by 768.
     let (title, origin) = if kind == "pad" {
-        (PAD_TITLE, NSPoint::new(60.0, 390.0))
+        (PAD_TITLE, PAD_ORIGIN)
     } else {
         (TEXT_TITLE, NSPoint::new(60.0, 40.0))
     };
@@ -329,6 +332,17 @@ pub(crate) fn fixture(kind: &str) -> ExitCode {
                 if let Some(text) = &text {
                     text.setString(&NSString::from_str(""));
                 }
+                json!({})
+            }
+            // Lies over the pad's window, above every ordinary window.
+            Some("cover") => {
+                window.setLevel(NSFloatingWindowLevel);
+                window.setFrameOrigin(PAD_ORIGIN);
+                json!({})
+            }
+            Some("uncover") => {
+                window.setLevel(NSNormalWindowLevel);
+                window.setFrameOrigin(origin);
                 json!({})
             }
             Some("take") => {
@@ -648,6 +662,10 @@ impl Backend for Tap {
         self.inner.app_pid(app)
     }
 
+    fn window_pid(&self, window: &WindowId) -> Option<i32> {
+        self.inner.window_pid(window)
+    }
+
     fn post(&mut self, event: &InputEvent, to: Option<i32>) -> Result<(), ProviderError> {
         let posted = self.inner.post(event, to);
         let release = matches!(event, InputEvent::MouseUp { .. } | InputEvent::KeyUp { .. });
@@ -718,7 +736,7 @@ impl Shot {
 /// Where pointer and key commands aim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Aim {
-    /// The `window:` target: events are posted to the window's process.
+    /// The `window:` target: input is checked against that window.
     Window,
     /// The `screen` target: events are posted to the login session.
     Screen,
@@ -1060,40 +1078,65 @@ fn key_steps(report: &mut Report, s: &mut Session, pad: &mut Fixture, aim: Aim) 
     );
 }
 
-/// Posts a left click to the pad's process with the pad's window named in the events,
-/// which the provider does not do, and says whether the view heard it. This probes a
-/// cause; it checks nothing about the provider.
-fn click_naming_the_window(s: &mut Session, pad: &mut Fixture) -> Result<String, String> {
+/// With another app's window over the pad, every pointer action aimed at the pad's window
+/// is refused, and neither app receives a mouse event.
+fn covered_steps(report: &mut Report, s: &mut Session, text: &mut Fixture, pad: &mut Fixture) {
     let id = pad.window.clone();
-    s.focus(&id)?;
-    let bounds = s.window(&id)?.bounds;
-    let number: i64 = id.parse().map_err(|_| format!("window id {id}"))?;
-    let pid = i32::try_from(pad.child.id()).map_err(|e| e.to_string())?;
-    let at = (80.0, 200.0);
-    let point = CGPoint::new(
-        bounds.x as f64 + at.0,
-        bounds.y as f64 + f64::from(bounds.height) - at.1,
-    );
-    pad.take()?;
-    for kind in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
-        let event = CGEvent::new_mouse_event(None, kind, point, CGMouseButton::Left)
-            .ok_or("no mouse event")?;
-        for field in [
-            CGEventField::MouseEventWindowUnderMousePointer,
-            CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+    let target = format!("window:{id}");
+    let refused = s.focus(&id).and_then(|()| {
+        let bounds = s.window(&id)?.bounds;
+        let shot = s.shot(Aim::Window, &id)?;
+        let (x, y) = pixel(&shot, bounds, (80.0, 200.0));
+        let (to_x, to_y) = pixel(&shot, bounds, (400.0, 260.0));
+        text.ask(json!({ "cmd": "cover" }))?;
+        std::thread::sleep(Duration::from_millis(500));
+        pad.take()?;
+        text.take()?;
+        let mut wrong = Vec::new();
+        for (action, args) in [
+            (
+                "pointer.move",
+                json!({ "capture_id": shot.id, "x": x, "y": y }),
+            ),
+            (
+                "pointer.click",
+                json!({ "capture_id": shot.id, "x": x, "y": y, "button": "left", "count": 1,
+                        "modifiers": [] }),
+            ),
+            (
+                "pointer.scroll",
+                json!({ "capture_id": shot.id, "x": x, "y": y, "dx": 0, "dy": 3 }),
+            ),
+            (
+                "pointer.drag",
+                json!({ "capture_id": shot.id, "from": { "x": x, "y": y },
+                        "to": { "x": to_x, "y": to_y }, "button": "left" }),
+            ),
         ] {
-            CGEvent::set_integer_value_field(Some(&event), field, number);
+            match s.on(&target).run(action, args) {
+                Err(RunError::Refused(FailureCode::TargetUnavailable)) => {}
+                other => wrong.push(format!("{action} gave {:?}", other.map_err(describe))),
+            }
         }
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, 1);
-        CGEvent::post_to_pid(pid, Some(&event));
-    }
-    let got = pad.settled()?;
-    let heard = |kind| got.iter().any(|e| e.view && e.kind == kind && e.near(at));
-    if heard(LEFT_DOWN) && heard(LEFT_UP) {
-        Ok("the view heard the press and release where aimed".into())
-    } else {
-        Err(format!("not heard where aimed; {}", summary(&got)))
-    }
+        for (name, got) in [("pad", pad.settled()?), ("text", text.take()?)] {
+            if !got.is_empty() {
+                wrong.push(format!("the {name} fixture received {}", summary(&got)));
+            }
+        }
+        if wrong.is_empty() {
+            Ok(
+                "move, click, scroll and drag refused as target_unavailable; no event sent"
+                    .to_owned(),
+            )
+        } else {
+            Err(wrong.join("; "))
+        }
+    });
+    let uncovered = text.ask(json!({ "cmd": "uncover" }));
+    report.check(
+        "pointer actions on a covered window (window target)",
+        refused.and_then(|detail| uncovered.map(|_| detail)),
+    );
 }
 
 /// Types `text` into the text fixture and reads back what it holds. With `busy_ms`, the
@@ -1628,11 +1671,10 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
                 Err(e) => report.step("pointer actions", Outcome::Fail(e)),
             }
         }
-        let probe = Session::open(slot).and_then(|mut s| click_naming_the_window(&mut s, &mut pad));
-        report.note(format!(
-            "probe, a click posted to the process with its window named: {}",
-            probe.unwrap_or_else(|e| e)
-        ));
+        match Session::open(slot) {
+            Ok(mut s) => covered_steps(report, &mut s, &mut text, &mut pad),
+            Err(e) => report.step("pointer actions on a covered window", Outcome::Fail(e)),
+        }
     } else {
         report.step(
             "pointer actions",
