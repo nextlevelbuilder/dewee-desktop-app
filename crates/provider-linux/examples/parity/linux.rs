@@ -1247,7 +1247,7 @@ fn stop_trial(
     if s.lane.state() == LaneState::Running {
         run.trials += 1;
         run.missed.push(format!(
-            "[{before} just before it; the action ended {} ms after it with {}]",
+            "[{before} just before it; the action ended {:.0} ms after it with {}]",
             ms(pressed, returned),
             result
                 .as_ref()

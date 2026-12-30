@@ -28,17 +28,21 @@ use dewee_provider_macos::{
     Backend, CaptureRequest, InputEvent, KeyboardFocus, MacProvider, OwnProcesses, StackedWindow,
 };
 use objc2::rc::Retained;
-use objc2::runtime::NSObject;
-use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{NSObject, Sel};
+use objc2::{class, define_class, msg_send, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
     NSEventType, NSResponder, NSTextView, NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
+use objc2_core_foundation::CGPoint;
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton,
+};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -198,6 +202,26 @@ define_class!(
     }
 );
 
+/// Gives the fixture a menu bar, as every real app has one.
+fn main_menu(app: &NSApplication) {
+    // SAFETY: documented NSMenu and NSMenuItem messages with their declared types, on the
+    // main thread (the caller holds the application, which only that thread can).
+    unsafe {
+        let menu: Retained<NSObject> = msg_send![class!(NSMenu), new];
+        let item: Retained<NSObject> = msg_send![class!(NSMenuItem), new];
+        let submenu: Retained<NSObject> = msg_send![class!(NSMenu), new];
+        let _: Retained<NSObject> = msg_send![
+            &*submenu,
+            addItemWithTitle: &*NSString::from_str("Quit"),
+            action: None::<Sel>,
+            keyEquivalent: &*NSString::from_str(""),
+        ];
+        let () = msg_send![&*item, setSubmenu: &*submenu];
+        let () = msg_send![&*menu, addItem: &*item];
+        let () = msg_send![app, setMainMenu: &*menu];
+    }
+}
+
 /// The child run: one window of `kind`, answering JSON-line commands on standard input
 /// until it closes.
 pub(crate) fn fixture(kind: &str) -> ExitCode {
@@ -207,6 +231,7 @@ pub(crate) fn fixture(kind: &str) -> ExitCode {
     };
     let app = NSApplication::sharedApplication(main);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    main_menu(&app);
     app.finishLaunching();
     // One above the other, without overlap, on a screen as small as 1024 by 768.
     let (title, origin) = if kind == "pad" {
@@ -405,11 +430,17 @@ impl Fixture {
         answered.map_err(|e| {
             let what = format!("the {} fixture, asked {}: {e}", self.kind, command["cmd"]);
             eprintln!("parity: {what}");
-            sample(self.child.id());
+            // Once is enough to see where it hangs.
+            static SAMPLED: AtomicBool = AtomicBool::new(false);
+            if !SAMPLED.swap(true, Ordering::Relaxed) {
+                sample(self.child.id());
+            }
             match Self::start(self.kind) {
                 Ok(new) => *self = new,
                 Err(e) => eprintln!("parity: the fixture did not restart: {e}"),
             }
+            // A new app takes a moment to be listed.
+            std::thread::sleep(Duration::from_secs(1));
             what
         })
     }
@@ -1029,6 +1060,42 @@ fn key_steps(report: &mut Report, s: &mut Session, pad: &mut Fixture, aim: Aim) 
     );
 }
 
+/// Posts a left click to the pad's process with the pad's window named in the events,
+/// which the provider does not do, and says whether the view heard it. This probes a
+/// cause; it checks nothing about the provider.
+fn click_naming_the_window(s: &mut Session, pad: &mut Fixture) -> Result<String, String> {
+    let id = pad.window.clone();
+    s.focus(&id)?;
+    let bounds = s.window(&id)?.bounds;
+    let number: i64 = id.parse().map_err(|_| format!("window id {id}"))?;
+    let pid = i32::try_from(pad.child.id()).map_err(|e| e.to_string())?;
+    let at = (80.0, 200.0);
+    let point = CGPoint::new(
+        bounds.x as f64 + at.0,
+        bounds.y as f64 + f64::from(bounds.height) - at.1,
+    );
+    pad.take()?;
+    for kind in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
+        let event = CGEvent::new_mouse_event(None, kind, point, CGMouseButton::Left)
+            .ok_or("no mouse event")?;
+        for field in [
+            CGEventField::MouseEventWindowUnderMousePointer,
+            CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+        ] {
+            CGEvent::set_integer_value_field(Some(&event), field, number);
+        }
+        CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, 1);
+        CGEvent::post_to_pid(pid, Some(&event));
+    }
+    let got = pad.settled()?;
+    let heard = |kind| got.iter().any(|e| e.view && e.kind == kind && e.near(at));
+    if heard(LEFT_DOWN) && heard(LEFT_UP) {
+        Ok("the view heard the press and release where aimed".into())
+    } else {
+        Err(format!("not heard where aimed; {}", summary(&got)))
+    }
+}
+
 /// Types `text` into the text fixture and reads back what it holds. With `busy_ms`, the
 /// fixture handles no event for that long from just before the typing starts.
 fn type_into(
@@ -1388,7 +1455,7 @@ fn stop_trial(
     run.trials += 1;
     if s.lane.state() == LaneState::Running {
         run.missed.push(format!(
-            "[the action ended {} ms after the press with {}]",
+            "[the action ended {:.0} ms after the press with {}]",
             ms(pressed, returned),
             result
                 .as_ref()
@@ -1543,6 +1610,11 @@ fn steps(report: &mut Report, slot: &HotkeySlot) -> Result<(), String> {
                 Err(e) => report.step("pointer actions", Outcome::Fail(e)),
             }
         }
+        let probe = Session::open(slot).and_then(|mut s| click_naming_the_window(&mut s, &mut pad));
+        report.note(format!(
+            "probe, a click posted to the process with its window named: {}",
+            probe.unwrap_or_else(|e| e)
+        ));
     } else {
         report.step(
             "pointer actions",
