@@ -226,9 +226,9 @@ pub fn run() {
             // In-app updates: a background check shortly after launch (src/updater.rs).
             app.manage(updater::Updates::default());
             updater::check_after_launch(app.handle());
+            app.manage(drafts::for_app(app.handle()));
             app.manage(Started(refused.is_none()));
             app.manage(session);
-            app.manage(drafts::for_app(app.handle()));
             if let Some(error) = refused {
                 refuse_to_start(app.handle(), &error);
             }
