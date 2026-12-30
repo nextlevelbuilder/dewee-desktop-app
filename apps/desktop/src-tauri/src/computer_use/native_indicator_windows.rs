@@ -23,16 +23,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Accessibility::NotifyWinEvent;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetLayeredWindowAttributes, GetWindow,
-    GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW,
+    GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
     RegisterClassExW, SendMessageW, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, BN_CLICKED,
     BS_PUSHBUTTON, BS_VCENTER, EVENT_SYSTEM_ALERT, GWL_EXSTYLE, GW_HWNDPREV, HTCAPTION, HTCLIENT,
     HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, NONCLIENTMETRICSW, OBJID_CLIENT, SPI_GETNONCLIENTMETRICS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_NCHITTEST,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_NCHITTEST,
     WM_NCLBUTTONDBLCLK, WM_SETFOCUS, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WS_BORDER, WS_CHILD,
     WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_TABSTOP,
     WS_VISIBLE,
@@ -53,6 +53,8 @@ const SETTLE_MS: u32 = 150;
 const LOOK_AND_FIX: usize = 1;
 /// The timer that looks again after it was brought back.
 const LOOK_AGAIN: usize = 2;
+/// Posted when the window itself got the keyboard focus, to pass it to Stop.
+const FOCUS_STOP: u32 = WM_APP;
 /// Static control styles: wrap as an edit control does, and show `&` as it is.
 const SS_EDITCONTROL: u32 = 0x2000;
 const SS_NOPREFIX: u32 = 0x80;
@@ -658,11 +660,22 @@ unsafe extern "system" fn procedure(
             }
             0
         }
-        // The window itself takes no keys: after Alt+Tab, Space has to press Stop.
+        // The window itself takes no keys: after Alt+Tab, Space has to press Stop. The focus
+        // is passed on later, as doing it here, inside a press on the button that is
+        // activating the window, would undo that press.
         WM_SETFOCUS => {
+            // SAFETY: a window of this thread.
+            unsafe { PostMessageW(window, FOCUS_STOP, 0, 0) };
+            0
+        }
+        FOCUS_STOP => {
             if let Some(shown) = &shown {
-                // SAFETY: the button of this window, on this thread.
-                unsafe { SetFocus(shown.stop) };
+                // SAFETY: queries and sets the focus among this thread's own windows.
+                unsafe {
+                    if GetFocus() == window {
+                        SetFocus(shown.stop);
+                    }
+                }
             }
             0
         }
@@ -719,7 +732,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetForegroundWindow, IsWindow, PeekMessageW, BM_CLICK, MSG, PM_REMOVE,
         SW_MINIMIZE, WS_EX_TOOLWINDOW,
@@ -819,11 +832,15 @@ mod tests {
         unsafe { SendMessageW(shown.stop, BM_CLICK, 0, 0) };
         until("Stop reports", &events, Event::Stop);
         // What activating the window does, as Alt+Tab to it would.
-        // SAFETY: windows of this thread.
-        unsafe {
-            SetFocus(shown.window);
-            assert_eq!(GetFocus(), shown.stop, "the keyboard reaches Stop");
-        }
+        // SAFETY: a window of this thread.
+        unsafe { SetFocus(shown.window) };
+        pump(Duration::from_millis(100));
+        // SAFETY: a query with no arguments.
+        assert_eq!(
+            unsafe { GetFocus() },
+            shown.stop,
+            "the keyboard reaches Stop"
+        );
         // SAFETY: a window of this thread; Alt+F4 sends this.
         unsafe { SendMessageW(shown.window, WM_CLOSE, 0, 0) };
         // SAFETY: a query that accepts any handle value.
